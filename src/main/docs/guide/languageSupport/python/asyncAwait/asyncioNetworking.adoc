@@ -81,7 +81,7 @@ ssl_options = {
 }
 ----
 
-Server TLS requires `certfile` and `keyfile`. `trust_all` is intended for tests and controlled internal environments. Full Python `ssl.SSLContext` objects are not inspected and fail with `NotImplementedError`; use `ssl=True` for default client TLS or the explicit mapping shown above. TLS transports report `can_write_eof() == False`.
+Server TLS requires `certfile` and `keyfile`. Any other key fails the call with the list of supported options. TLS clients verify that the server certificate names `server_hostname` (the host by default). `trust_all` skips that check along with certificate validation and is intended for tests and controlled internal environments. When `cafile` is given as well, `cafile` takes precedence: the server certificate is validated against it and the host name is verified, so `trust_all` has no effect. A TLS context is built once per set of options and rebuilt when one of its files changes (its modification time, its identity or its size, so a file replaced by a rename is picked up); the 32 most recently used contexts are kept. Full Python `ssl.SSLContext` objects are not inspected and fail with `NotImplementedError`; use `ssl=True` for default client TLS or the explicit mapping shown above. TLS transports report `can_write_eof() == False`.
 
 == Transport extras
 

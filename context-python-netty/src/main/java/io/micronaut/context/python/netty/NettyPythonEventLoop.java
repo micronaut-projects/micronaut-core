@@ -58,12 +58,14 @@ import java.net.InetSocketAddress;
 import java.net.SocketAddress;
 import java.net.UnixDomainSocketAddress;
 import java.nio.ByteBuffer;
+import java.nio.channels.ClosedChannelException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
@@ -249,7 +251,7 @@ public final class NettyPythonEventLoop implements PythonEventLoop {
                 Bootstrap bootstrap = new Bootstrap()
                     .group(eventLoop)
                     .resolver(resolver())
-                    .channel(support.channelClass(eventLoop, NettyChannelType.CLIENT_SOCKET))
+                    .channelFactory(() -> support.newChannel(eventLoop, NettyChannelType.CLIENT_SOCKET))
                     .handler(new ChannelInitializer<SocketChannel>() {
                         @Override
                         protected void initChannel(SocketChannel channel) {
@@ -269,11 +271,7 @@ public final class NettyPythonEventLoop implements PythonEventLoop {
                 future.completeExceptionally(e);
             }
         };
-        if (eventLoop.inEventLoop()) {
-            connect.run();
-        } else {
-            execute(connect);
-        }
+        runOperation(connect, future);
         return future;
     }
 
@@ -377,7 +375,7 @@ public final class NettyPythonEventLoop implements PythonEventLoop {
                     bootstrap.channelFactory(() -> (ServerChannel) support.newServerChannel(eventLoop, wildcardFamily));
                     bindAddress = wildcardAddress(port, wildcardFamily);
                 } else {
-                    bootstrap.channel(serverChannelClass(NettyChannelType.SERVER_SOCKET));
+                    bootstrap.channelFactory(() -> (ServerChannel) support.newChannel(eventLoop, NettyChannelType.SERVER_SOCKET));
                     bindAddress = host == null ? wildcardAddress(port, family) : InetSocketAddress.createUnresolved(host, port);
                 }
                 // asyncio binds one listening socket per resolved address of the host
@@ -386,11 +384,7 @@ public final class NettyPythonEventLoop implements PythonEventLoop {
                 future.completeExceptionally(e);
             }
         };
-        if (eventLoop.inEventLoop()) {
-            bind.run();
-        } else {
-            execute(bind);
-        }
+        runOperation(bind, future);
         return future;
     }
 
@@ -424,6 +418,11 @@ public final class NettyPythonEventLoop implements PythonEventLoop {
                     // the pipeline and the protocol callbacks belong to the channel's own loop
                     throw new IllegalArgumentException("The accepted channel belongs to another event loop; adopt it from the loop that accepted it");
                 }
+                if (channel.pipeline().context(NettySocketHandler.class) != null) {
+                    // the handler of the existing transport would keep consuming every read, so the new
+                    // protocol would never receive data
+                    throw new IllegalArgumentException("The channel is already served by an asyncio transport");
+                }
                 support.track(channel);
                 closeOnFailure(future, channel);
                 NettyPythonEventLoopSupport.TlsOptions tlsOptions = support.tlsOptions(ssl, true, null, -1, sslHandshakeTimeout, sslShutdownTimeout);
@@ -439,11 +438,7 @@ public final class NettyPythonEventLoop implements PythonEventLoop {
                 future.completeExceptionally(e);
             }
         };
-        if (eventLoop.inEventLoop()) {
-            connect.run();
-        } else {
-            execute(connect);
-        }
+        runOperation(connect, future);
         return future;
     }
 
@@ -473,7 +468,7 @@ public final class NettyPythonEventLoop implements PythonEventLoop {
                 NettyPythonEventLoopSupport.TlsOptions tlsOptions = support.tlsOptions(ssl, false, serverHostname, -1, sslHandshakeTimeout, sslShutdownTimeout);
                 Bootstrap bootstrap = new Bootstrap()
                     .group(eventLoop)
-                    .channel(support.channelClass(eventLoop, NettyChannelType.DOMAIN_SOCKET))
+                    .channelFactory(() -> support.newChannel(eventLoop, NettyChannelType.DOMAIN_SOCKET))
                     .handler(new ChannelInitializer<Channel>() {
                         @Override
                         protected void initChannel(Channel channel) {
@@ -490,11 +485,7 @@ public final class NettyPythonEventLoop implements PythonEventLoop {
                 future.completeExceptionally(e);
             }
         };
-        if (eventLoop.inEventLoop()) {
-            connect.run();
-        } else {
-            execute(connect);
-        }
+        runOperation(connect, future);
         return future;
     }
 
@@ -527,7 +518,7 @@ public final class NettyPythonEventLoop implements PythonEventLoop {
                 AcceptedClients clients = new AcceptedClients();
                 ServerBootstrap bootstrap = new ServerBootstrap()
                     .group(eventLoop, eventLoop)
-                    .channel(serverChannelClass(NettyChannelType.DOMAIN_SERVER_SOCKET))
+                    .channelFactory(() -> (ServerChannel) support.newChannel(eventLoop, NettyChannelType.DOMAIN_SERVER_SOCKET))
                     .option(ChannelOption.SO_BACKLOG, backlog)
                     .option(ChannelOption.AUTO_READ, startServing)
                     .childHandler(new ChannelInitializer<Channel>() {
@@ -554,11 +545,7 @@ public final class NettyPythonEventLoop implements PythonEventLoop {
                 future.completeExceptionally(e);
             }
         };
-        if (eventLoop.inEventLoop()) {
-            bind.run();
-        } else {
-            execute(bind);
-        }
+        runOperation(bind, future);
         return future;
     }
 
@@ -659,11 +646,7 @@ public final class NettyPythonEventLoop implements PythonEventLoop {
                 future.completeExceptionally(e);
             }
         };
-        if (eventLoop.inEventLoop()) {
-            bind.run();
-        } else {
-            execute(bind);
-        }
+        runOperation(bind, future);
         return future;
     }
 
@@ -852,6 +835,26 @@ public final class NettyPythonEventLoop implements PythonEventLoop {
     }
 
     /**
+     * Run a factory operation on this loop: inline when called from it, otherwise scheduled. A loop
+     * that refuses the task (it has shut down) fails the future, so the operation registered by
+     * {@link #beginOperation(CompletableFuture)} ends and shutdown does not wait for it.
+     *
+     * @param operation The operation, which completes the future
+     * @param future The future of the operation
+     */
+    private void runOperation(Runnable operation, CompletableFuture<?> future) {
+        if (eventLoop.inEventLoop()) {
+            operation.run();
+            return;
+        }
+        try {
+            execute(operation);
+        } catch (RejectedExecutionException e) {
+            future.completeExceptionally(e);
+        }
+    }
+
+    /**
      * Register an operation with the provider so shutdown refuses new ones and waits for this one's
      * channel, even if it is created later; a refused operation fails the future.
      *
@@ -942,10 +945,6 @@ public final class NettyPythonEventLoop implements PythonEventLoop {
     @SuppressWarnings({"unchecked", "rawtypes"})
     private AddressResolverGroup<SocketAddress> resolver() {
         return (AddressResolverGroup) support.resolver(eventLoop);
-    }
-
-    private Class<? extends ServerChannel> serverChannelClass(NettyChannelType type) {
-        return support.channelClass(eventLoop, type).asSubclass(ServerChannel.class);
     }
 
     private Runnable bound(Runnable runnable) {
@@ -1182,7 +1181,10 @@ public final class NettyPythonEventLoop implements PythonEventLoop {
         protected void channelRead0(ChannelHandlerContext ctx, ByteBuf content) {
             Value current = protocol;
             Value bytesFactory = bytesType;
-            if (current == null || bytesFactory == null) {
+            NettySocketTransport currentTransport = transport;
+            if (current == null || bytesFactory == null || currentTransport != null && currentTransport.closing) {
+                // asyncio stops reading when close() is called: data that arrives while the buffered
+                // data drains, or that was already read, is dropped
                 return;
             }
             byte[] bytes = new byte[content.readableBytes()];
@@ -1359,11 +1361,20 @@ public final class NettyPythonEventLoop implements PythonEventLoop {
             }
             closing = true;
             // the channel handler reports connection_lost when the channel goes inactive
-            channel.close().addListener(ChannelFutureListener.FIRE_EXCEPTION_ON_FAILURE);
+            closeChannel();
         }
 
         public final void abort() {
-            close();
+            closing = true;
+            // asyncio's abort: the buffered data is dropped and the transport closes at once
+            channel.close().addListener(ChannelFutureListener.FIRE_EXCEPTION_ON_FAILURE);
+        }
+
+        /**
+         * Close the channel for {@link #close()}.
+         */
+        protected void closeChannel() {
+            channel.close().addListener(ChannelFutureListener.FIRE_EXCEPTION_ON_FAILURE);
         }
 
         @SuppressWarnings("DoNotCallSuggester")
@@ -1401,12 +1412,26 @@ public final class NettyPythonEventLoop implements PythonEventLoop {
             super(channel, protocol, support);
         }
 
+        /**
+         * asyncio's {@code close()} sends the data still buffered before it closes: an empty write
+         * completes after every write queued before it, and the channel closes then.
+         */
+        @Override
+        protected void closeChannel() {
+            // reading goes on (TLS reads the peer's close_notify), and channelRead0 drops the data
+            channel.writeAndFlush(Unpooled.EMPTY_BUFFER).addListener(ChannelFutureListener.CLOSE);
+        }
+
         public void write(byte[] bytes) {
             if (closing) {
                 return;
             }
             channel.writeAndFlush(Unpooled.wrappedBuffer(bytes)).addListener((ChannelFutureListener) future -> {
                 if (!future.isSuccess()) {
+                    if (closing && future.cause() instanceof ClosedChannelException) {
+                        // a write the transport's own abort dropped: connection_lost(None) reports the close
+                        return;
+                    }
                     // the socket handler reports connection_lost exactly once and closes the channel
                     channel.pipeline().fireExceptionCaught(future.cause());
                 }
@@ -1479,7 +1504,8 @@ public final class NettyPythonEventLoop implements PythonEventLoop {
             if (high != null) {
                 highWaterMark = high;
             } else {
-                highWaterMark = low != null ? 4 * low : 64 * 1024;
+                // four times low, as asyncio has it, capped where Netty's int watermark ends
+                highWaterMark = low != null ? (int) Math.min(Integer.MAX_VALUE, 4L * low) : 64 * 1024;
             }
             int lowWaterMark = low != null ? low : highWaterMark / 4;
             if (highWaterMark < 0 || lowWaterMark < 0 || lowWaterMark > highWaterMark) {

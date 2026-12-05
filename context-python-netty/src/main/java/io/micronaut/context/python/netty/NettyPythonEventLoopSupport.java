@@ -16,9 +16,11 @@
 package io.micronaut.context.python.netty;
 
 import io.micronaut.core.annotation.Internal;
+import io.micronaut.core.util.ExceptionUtils;
 import io.micronaut.core.util.StringUtils;
 import io.micronaut.http.netty.channel.NettyChannelType;
 import io.netty.channel.Channel;
+import io.netty.channel.ChannelException;
 import io.netty.channel.ChannelFutureListener;
 import io.netty.channel.ChannelOption;
 import io.netty.channel.EventLoop;
@@ -48,7 +50,16 @@ import org.jspecify.annotations.Nullable;
 import javax.net.ssl.SSLException;
 import java.io.File;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
+import java.nio.file.Path;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.nio.file.attribute.FileTime;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.lang.reflect.Constructor;
+import java.lang.reflect.InvocationTargetException;
 import java.net.StandardProtocolFamily;
 import java.nio.channels.ServerSocketChannel;
 import java.nio.channels.spi.SelectorProvider;
@@ -56,14 +67,20 @@ import java.net.InetSocketAddress;
 import java.net.SocketAddress;
 import java.net.UnixDomainSocketAddress;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HexFormat;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Internal Netty transport, DNS, and TLS support used by the Python asyncio loop.
@@ -74,9 +91,14 @@ final class NettyPythonEventLoopSupport {
     static final double DEFAULT_SSL_HANDSHAKE_TIMEOUT = 60.0;
     /** asyncio's {@code SSL_SHUTDOWN_TIMEOUT}, in seconds. */
     static final double DEFAULT_SSL_SHUTDOWN_TIMEOUT = 30.0;
+    /** The options of an {@code ssl={...}} mapping. */
+    static final Set<String> TLS_OPTIONS = Set.of("certfile", "keyfile", "key_password", "cafile", "trust_all", "client_auth", "protocols", "ciphers");
+    /** How many TLS contexts are kept: a client rotating through versioned certificate paths keeps the latest. */
+    static final int MAX_CACHED_SSL_CONTEXTS = 32;
+    private static final String HTTPS_ENDPOINT_IDENTIFICATION = "HTTPS";
 
     private final Set<Channel> channels = ConcurrentHashMap.newKeySet();
-    /** Guards the closed flag, channel tracking and resolver creation against shutdown. */
+    /** Guards the closed flag, channel tracking, resolver creation and the TLS caches against shutdown. */
     private final Object lifecycle = new Object();
     private volatile boolean closed;
     /** Completes once every tracked channel, late ones included, has closed after shutdown. */
@@ -85,6 +107,22 @@ final class NettyPythonEventLoopSupport {
     private int pendingOperations;
     private final Map<EventLoop, AddressResolverGroup<InetSocketAddress>> resolvers = new ConcurrentHashMap<>();
     private final Map<EventLoop, Transport> transports = new ConcurrentHashMap<>();
+    /**
+     * TLS contexts by their options: building one reads the PEM files (or the JDK trust store) and
+     * runs on the event loop of the connection, so it happens once per set of options and again only
+     * when one of the files changes. The least recently used goes past {@link #MAX_CACHED_SSL_CONTEXTS}.
+     * Guarded by {@link #lifecycle}, so a context built after shutdown is never kept.
+     */
+    private final Map<TlsKey, CachedSslContext> sslContexts = new LinkedHashMap<>(16, 0.75f, true) {
+        private static final long serialVersionUID = 1L;
+
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<TlsKey, CachedSslContext> eldest) {
+            return size() > MAX_CACHED_SSL_CONTEXTS;
+        }
+    };
+    /** The client context of {@code ssl=True}, built on first use. */
+    private final AtomicReference<@Nullable SslContext> defaultClientSslContext = new AtomicReference<>();
 
     /**
      * The transport an event loop runs on. Netty 4.2 event loops are all
@@ -221,17 +259,56 @@ final class NettyPythonEventLoopSupport {
             }
             // a transport without a family-specific constructor: its default socket
             return newChannel(eventLoop, type);
+        } catch (InvocationTargetException e) {
+            throw constructorFailure(e);
         } catch (ReflectiveOperationException e) {
             throw new IllegalStateException("Cannot create a " + family + " " + type + " channel of type " + channelClass.getName(), e);
         }
     }
 
     Channel newChannel(EventLoop eventLoop, NettyChannelType type) {
+        return newChannel(channelClass(eventLoop, type), type);
+    }
+
+    /**
+     * A new channel of a class, for the bootstraps: the failure of its constructor is thrown as the
+     * channel threw it, see {@link #constructorFailure(InvocationTargetException)}.
+     *
+     * @param channelClass The class of the channel
+     * @param type The type of the channel, for the message of a failure
+     * @return The channel
+     */
+    static Channel newChannel(Class<? extends Channel> channelClass, NettyChannelType type) {
         try {
-            return channelClass(eventLoop, type).getDeclaredConstructor().newInstance();
+            return channelClass.getDeclaredConstructor().newInstance();
+        } catch (InvocationTargetException e) {
+            throw constructorFailure(e);
         } catch (ReflectiveOperationException e) {
             throw new IllegalStateException("Cannot create Netty channel for " + type, e);
         }
+    }
+
+    /**
+     * The failure of a channel constructor as the channel would have thrown it: a socket that cannot
+     * be opened (no IPv6, too many open files) is the {@link IOException} Netty wraps in a
+     * {@link ChannelException}, which Python raises as an {@code OSError} that asyncio code handles.
+     *
+     * @param e The failure of the constructor
+     * @return The exception to throw; an I/O failure is thrown from here, undeclared
+     */
+    static RuntimeException constructorFailure(InvocationTargetException e) {
+        Throwable cause = e.getCause();
+        if (cause instanceof ChannelException channelException && channelException.getCause() instanceof IOException ioException) {
+            // thrown undeclared: every caller completes a future with what it catches
+            return ExceptionUtils.sneakyThrow(ioException);
+        }
+        if (cause instanceof RuntimeException runtimeException) {
+            return runtimeException;
+        }
+        if (cause instanceof Error error) {
+            throw error;
+        }
+        return new ChannelException(cause);
     }
 
     SocketAddress domainSocketAddress(EventLoop eventLoop, String path) {
@@ -316,6 +393,10 @@ final class NettyPythonEventLoopSupport {
             snapshot = List.copyOf(channels);
             resolverSnapshot = List.copyOf(resolvers.values());
             resolvers.clear();
+            // no key material is kept once the application's networking is shut down, and a context
+            // an operation admitted before builds now is not cached again: closed is set
+            sslContexts.clear();
+            defaultClientSslContext.set(null);
         }
         resolverSnapshot.forEach(AddressResolverGroup::close);
         for (Channel channel : snapshot) {
@@ -328,6 +409,15 @@ final class NettyPythonEventLoopSupport {
         // nothing tracked and nothing in flight: complete now; otherwise the last close or completion does
         completeIfDrained();
         return drained.copy();
+    }
+
+    /**
+     * @return How many TLS contexts are cached, for tests
+     */
+    int cachedSslContexts() {
+        synchronized (lifecycle) {
+            return sslContexts.size();
+        }
     }
 
     @Nullable TlsOptions tlsOptions(@Nullable Object ssl,
@@ -346,11 +436,10 @@ final class NettyPythonEventLoopSupport {
             if (server) {
                 throw new IllegalArgumentException("Server TLS requires an explicit ssl mapping with certfile and keyfile");
             }
-            return new TlsOptions(SslContextBuilder.forClient().build(), serverHostname, port, handshakeTimeout, shutdownTimeout);
+            return new TlsOptions(defaultClientSslContext(), serverHostname, port, handshakeTimeout, shutdownTimeout);
         }
         if (ssl instanceof Map<?, ?> map) {
-            SslContextBuilder builder = sslContextBuilder(map, server);
-            return new TlsOptions(builder.build(), serverHostname, port, handshakeTimeout, shutdownTimeout);
+            return new TlsOptions(sslContext(map, server), serverHostname, port, handshakeTimeout, shutdownTimeout);
         }
         if (ssl instanceof Value value) {
             if (value.isBoolean()) {
@@ -359,8 +448,7 @@ final class NettyPythonEventLoopSupport {
             if (!value.hasHashEntries() && !value.hasMember("get")) {
                 throw new NotImplementedException("Python ssl.SSLContext is not supported by the Micronaut Netty asyncio event loop. Use ssl=True or an ssl={...} mapping.");
             }
-            SslContextBuilder builder = sslContextBuilder(value, server);
-            return new TlsOptions(builder.build(), serverHostname, port, handshakeTimeout, shutdownTimeout);
+            return new TlsOptions(sslContext(value, server), serverHostname, port, handshakeTimeout, shutdownTimeout);
         }
         throw new NotImplementedException("Python ssl.SSLContext is not supported by the Micronaut Netty asyncio event loop. Use ssl=True or an ssl={...} mapping.");
     }
@@ -383,8 +471,35 @@ final class NettyPythonEventLoopSupport {
         return handler;
     }
 
-    private SslContextBuilder sslContextBuilder(Value options, boolean server) {
-        return sslContextBuilder(new TlsOptionAccessor() {
+    /**
+     * The client context of {@code ssl=True}: the JDK trust store, loaded once.
+     *
+     * @return The context
+     * @throws SSLException If the context cannot be built
+     */
+    private SslContext defaultClientSslContext() throws SSLException {
+        SslContext context = defaultClientSslContext.get();
+        if (context == null) {
+            // a race builds it twice at worst
+            context = SslContextBuilder.forClient()
+                .endpointIdentificationAlgorithm(HTTPS_ENDPOINT_IDENTIFICATION)
+                .build();
+            synchronized (lifecycle) {
+                if (!closed) {
+                    defaultClientSslContext.set(context);
+                }
+            }
+        }
+        return context;
+    }
+
+    private SslContext sslContext(Value options, boolean server) throws SSLException {
+        return sslContext(new TlsOptionAccessor() {
+            @Override
+            public Set<String> names() {
+                return NettyPythonEventLoopSupport.optionNames(options);
+            }
+
             @Override
             public @Nullable String stringOption(String name) {
                 return NettyPythonEventLoopSupport.stringOption(options, name);
@@ -402,8 +517,15 @@ final class NettyPythonEventLoopSupport {
         }, server);
     }
 
-    private SslContextBuilder sslContextBuilder(Map<?, ?> options, boolean server) {
-        return sslContextBuilder(new TlsOptionAccessor() {
+    private SslContext sslContext(Map<?, ?> options, boolean server) throws SSLException {
+        return sslContext(new TlsOptionAccessor() {
+            @Override
+            public Set<String> names() {
+                Set<String> names = new LinkedHashSet<>();
+                options.keySet().forEach(name -> names.add(String.valueOf(name)));
+                return names;
+            }
+
             @Override
             public @Nullable String stringOption(String name) {
                 return NettyPythonEventLoopSupport.stringOption(options, name);
@@ -421,14 +543,58 @@ final class NettyPythonEventLoopSupport {
         }, server);
     }
 
-    private SslContextBuilder sslContextBuilder(TlsOptionAccessor options, boolean server) {
-        String certfile = options.stringOption("certfile");
-        String keyfile = options.stringOption("keyfile");
+    /**
+     * The context for a TLS mapping: cached by its options, and rebuilt when a file it reads changed.
+     *
+     * @param options The mapping
+     * @param server Whether the context is for a server
+     * @return The context
+     * @throws SSLException If the context cannot be built
+     */
+    private SslContext sslContext(TlsOptionAccessor options, boolean server) throws SSLException {
+        Set<String> unsupported = new TreeSet<>(options.names());
+        unsupported.removeAll(TLS_OPTIONS);
+        if (!unsupported.isEmpty()) {
+            // a misspelt option (ca_file) or one of Python's SSLContext (check_hostname) would otherwise
+            // be ignored, and the connection would fail later or not be configured as asked
+            throw new IllegalArgumentException("Unsupported ssl option(s) " + unsupported + "; the supported options are " + new TreeSet<>(TLS_OPTIONS));
+        }
         String keyPassword = options.stringOption("key_password");
-        String cafile = options.stringOption("cafile");
-        boolean trustAll = options.booleanOption("trust_all", false);
+        TlsKey key = new TlsKey(
+            server,
+            options.stringOption("certfile"),
+            options.stringOption("keyfile"),
+            keyPassword == null ? null : sha256(keyPassword),
+            options.stringOption("cafile"),
+            options.booleanOption("trust_all", false),
+            options.stringOption("client_auth"),
+            options.stringListOption("protocols"),
+            options.stringListOption("ciphers")
+        );
+        List<FileStamp> files = key.files();
+        synchronized (lifecycle) {
+            CachedSslContext cached = sslContexts.get(key);
+            if (cached != null && cached.files().equals(files)) {
+                return cached.context();
+            }
+        }
+        // built without the lock: it reads files
+        SslContext context = sslContextBuilder(key, keyPassword).build();
+        synchronized (lifecycle) {
+            if (!closed) {
+                sslContexts.put(key, new CachedSslContext(files, context));
+            }
+        }
+        return context;
+    }
+
+    private static SslContextBuilder sslContextBuilder(TlsKey options, @Nullable String keyPassword) {
+        String certfile = options.certfile();
+        String keyfile = options.keyfile();
+        String cafile = options.cafile();
+        boolean trustAll = options.trustAll();
         SslContextBuilder builder;
-        if (server) {
+        if (options.server()) {
             if (StringUtils.isEmpty(certfile) || StringUtils.isEmpty(keyfile)) {
                 throw new IllegalArgumentException("Server TLS requires ssl['certfile'] and ssl['keyfile']");
             }
@@ -440,13 +606,18 @@ final class NettyPythonEventLoopSupport {
             if (StringUtils.isNotEmpty(certfile) && StringUtils.isNotEmpty(keyfile)) {
                 builder.keyManager(new File(certfile), new File(keyfile), keyPassword);
             }
+            if (!trustAll || StringUtils.isNotEmpty(cafile)) {
+                // Netty 4.2 verifies the host name of a client by default, unless a JVM-wide property
+                // (set for another library) turns that off: Python's TLS clients keep verifying it
+                builder.endpointIdentificationAlgorithm(HTTPS_ENDPOINT_IDENTIFICATION);
+            }
         }
         if (StringUtils.isNotEmpty(cafile)) {
             builder.trustManager(new File(cafile));
         } else if (trustAll) {
             builder.trustManager(InsecureTrustManagerFactory.INSTANCE);
         }
-        String clientAuth = options.stringOption("client_auth");
+        String clientAuth = options.clientAuth();
         if (clientAuth != null) {
             builder.clientAuth(switch (clientAuth.toLowerCase(Locale.ROOT)) {
                 case "need", "required", "require" -> ClientAuth.REQUIRE;
@@ -455,15 +626,40 @@ final class NettyPythonEventLoopSupport {
                 default -> throw new IllegalArgumentException("Unsupported TLS client_auth value: " + clientAuth);
             });
         }
-        List<String> protocols = options.stringListOption("protocols");
-        if (!protocols.isEmpty()) {
-            builder.protocols(protocols);
+        if (!options.protocols().isEmpty()) {
+            builder.protocols(options.protocols());
         }
-        List<String> ciphers = options.stringListOption("ciphers");
-        if (!ciphers.isEmpty()) {
-            builder.ciphers(ciphers);
+        if (!options.ciphers().isEmpty()) {
+            builder.ciphers(options.ciphers());
         }
         return builder;
+    }
+
+    private static String sha256(String value) {
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8)));
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 is not available", e);
+        }
+    }
+
+    private static Set<String> optionNames(Value options) {
+        Set<String> names = new LinkedHashSet<>();
+        if (options.hasHashEntries()) {
+            Value iterator = options.getHashKeysIterator();
+            while (iterator.hasIteratorNextElement()) {
+                names.add(iterator.getIteratorNextElement().asString());
+            }
+        } else if (options.hasMember("keys")) {
+            Value keys = options.invokeMember("keys");
+            if (keys.hasIterator()) {
+                Value iterator = keys.getIterator();
+                while (iterator.hasIteratorNextElement()) {
+                    names.add(iterator.getIteratorNextElement().asString());
+                }
+            }
+        }
+        return names;
     }
 
     /**
@@ -596,6 +792,8 @@ final class NettyPythonEventLoopSupport {
     }
 
     private interface TlsOptionAccessor {
+        Set<String> names();
+
         @Nullable
         String stringOption(String name);
 
@@ -612,6 +810,72 @@ final class NettyPythonEventLoopSupport {
                 throw new UnsupportedOperationException("Netty domain socket support not on classpath", e);
             }
         }
+    }
+
+    /**
+     * The options a TLS context is built from; the key password only as its digest.
+     *
+     * @param server Whether the context is for a server
+     * @param certfile The certificate chain file, or null
+     * @param keyfile The private key file, or null
+     * @param keyPasswordDigest The SHA-256 digest of the key password, or null
+     * @param cafile The trusted certificates file, or null
+     * @param trustAll Whether every certificate is trusted
+     * @param clientAuth The client authentication mode, or null
+     * @param protocols The enabled protocols, or empty for the defaults
+     * @param ciphers The enabled cipher suites, or empty for the defaults
+     */
+    private record TlsKey(boolean server,
+                          @Nullable String certfile,
+                          @Nullable String keyfile,
+                          @Nullable String keyPasswordDigest,
+                          @Nullable String cafile,
+                          boolean trustAll,
+                          @Nullable String clientAuth,
+                          List<String> protocols,
+                          List<String> ciphers) {
+
+        /** The files the context reads, as they are now, so a replaced certificate is picked up. */
+        List<FileStamp> files() {
+            List<FileStamp> stamps = new ArrayList<>(3);
+            for (String file : Arrays.asList(certfile, keyfile, cafile)) {
+                FileStamp stamp = FileStamp.NONE;
+                if (StringUtils.isNotEmpty(file)) {
+                    try {
+                        BasicFileAttributes attributes = Files.readAttributes(Path.of(file), BasicFileAttributes.class);
+                        stamp = new FileStamp(attributes.lastModifiedTime(), attributes.fileKey(), attributes.size());
+                    } catch (IOException | InvalidPathException e) {
+                        // a missing file is reported by the build of the context
+                        stamp = FileStamp.MISSING;
+                    }
+                }
+                stamps.add(stamp);
+            }
+            return stamps;
+        }
+    }
+
+    /**
+     * A file a TLS context reads, as it was when the context was built: its modification time at the
+     * precision of the file system, its identity where the file system has one (the inode, so a file
+     * replaced by a rename that keeps the time is told apart) and its size.
+     *
+     * @param modified The modification time, or null for no file
+     * @param identity The file key, or null
+     * @param size The size, or -1 for no file and -2 for a missing one
+     */
+    private record FileStamp(@Nullable FileTime modified, @Nullable Object identity, long size) {
+        static final FileStamp NONE = new FileStamp(null, null, -1);
+        static final FileStamp MISSING = new FileStamp(null, null, -2);
+    }
+
+    /**
+     * A built TLS context and the files it was built from.
+     *
+     * @param files The files, as {@link TlsKey#files()} gives them
+     * @param context The context
+     */
+    private record CachedSslContext(List<FileStamp> files, SslContext context) {
     }
 
     record TlsOptions(SslContext sslContext,

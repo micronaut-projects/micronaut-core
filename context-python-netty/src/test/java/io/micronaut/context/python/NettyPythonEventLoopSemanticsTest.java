@@ -977,6 +977,196 @@ final class NettyPythonEventLoopSemanticsTest {
             """, null));
     }
 
+    @Test
+    void timersAcceptInfiniteAndHugeDelays() throws Exception {
+        assertEquals("inf=scheduled,huge=scheduled,fired=False", runPython("""
+            import asyncio
+            async def run(_):
+                loop = asyncio.get_running_loop()
+                fired = []
+                # CPython accepts both: the timer is never due, and cancelling it is fine
+                never = loop.call_later(float("inf"), lambda: fired.append("inf"))
+                huge = loop.call_later(1e300, lambda: fired.append("huge"))
+                at = loop.call_at(float("inf"), lambda: fired.append("at"))
+                await asyncio.sleep(0.05)
+                never.cancel()
+                huge.cancel()
+                at.cancel()
+                return f"inf=scheduled,huge=scheduled,fired={bool(fired)}"
+            run
+            """, null));
+    }
+
+    @Test
+    void sockSendallCountsBytesOfWideItems() throws Exception {
+        assertEquals("400000:True", runPython("""
+            import array
+            import asyncio
+            import socket
+            async def run(_):
+                loop = asyncio.get_running_loop()
+                left, right = socket.socketpair()
+                left.setblocking(False)
+                right.setblocking(False)
+                data = array.array("i", range(100000))
+                try:
+                    received = bytearray()
+                    async def drain():
+                        while len(received) < 400000:
+                            chunk = await loop.sock_recv(right, 4096)
+                            if not chunk:
+                                break
+                            received.extend(chunk)
+                            # a slow reader: the sender's buffer fills, so sends are partial
+                            await asyncio.sleep(0)
+                    reader = asyncio.ensure_future(drain())
+                    await loop.sock_sendall(left, data)
+                    await asyncio.wait_for(reader, 10)
+                    return f"{len(received)}:{bytes(received) == data.tobytes()}"
+                finally:
+                    left.close()
+                    right.close()
+            run
+            """, null));
+    }
+
+    @Test
+    void unknownTlsOptionsAreRejected() throws Exception {
+        assertEquals("check_hostname=rejected,ca_file=rejected", runPython("""
+            import asyncio
+            class Proto(asyncio.Protocol):
+                pass
+            async def run(_):
+                loop = asyncio.get_running_loop()
+                results = []
+                for name in ("check_hostname", "ca_file"):
+                    try:
+                        await loop.create_connection(Proto, "127.0.0.1", 1, ssl={name: False})
+                        results.append(f"{name}=accepted")
+                    except Exception as e:
+                        results.append(f"{name}=rejected" if "Unsupported ssl option(s) [" + name + "]" in str(e) else f"{name}={e!r}")
+                return ",".join(results)
+            run
+            """, null));
+    }
+
+    @Test
+    void closeSendsTheBufferedDataAndReportsACleanClose() throws Exception {
+        assertEquals("received=4194304,lost=None", runPython("""
+            import asyncio
+            SIZE = 4 * 1024 * 1024
+            class Sink(asyncio.Protocol):
+                def __init__(self, loop, done):
+                    self.loop = loop
+                    self.done = done
+                    self.received = 0
+                def connection_made(self, transport):
+                    # the peer reads late: the client's data is still queued when it closes
+                    transport.pause_reading()
+                    self.loop.call_later(0.2, transport.resume_reading)
+                def data_received(self, data):
+                    self.received += len(data)
+                def connection_lost(self, exc):
+                    self.done.set_result(self.received)
+            class Client(asyncio.Protocol):
+                def __init__(self, lost):
+                    self.lost = lost
+                def connection_lost(self, exc):
+                    self.lost.set_result(exc)
+            async def run(_):
+                loop = asyncio.get_running_loop()
+                done = loop.create_future()
+                lost = loop.create_future()
+                server = await loop.create_server(lambda: Sink(loop, done), "127.0.0.1", 0)
+                try:
+                    transport, _ = await loop.create_connection(lambda: Client(lost), *server.sockets[0].getsockname())
+                    transport.write(b"x" * SIZE)
+                    transport.close()
+                    received = await asyncio.wait_for(done, 10)
+                    exc = await asyncio.wait_for(lost, 10)
+                    return f"received={received},lost={exc!r}"
+                finally:
+                    server.close()
+                    await server.wait_closed()
+            run
+            """, null));
+    }
+
+    @Test
+    void closeStopsDeliveringDataWhileTheBufferedDataDrains() throws Exception {
+        assertEquals("received=4194304,late=0,lost=None", runPython("""
+            import asyncio
+            SIZE = 4 * 1024 * 1024
+            class Sink(asyncio.Protocol):
+                def __init__(self, loop, done):
+                    self.loop = loop
+                    self.done = done
+                    self.received = 0
+                def connection_made(self, transport):
+                    # the peer reads late, so the client's close waits for its data to drain, and it
+                    # keeps sending meanwhile
+                    transport.pause_reading()
+                    for delay in (0.05, 0.1, 0.15):
+                        self.loop.call_later(delay, transport.write, b"late")
+                    self.loop.call_later(0.2, transport.resume_reading)
+                def data_received(self, data):
+                    self.received += len(data)
+                def connection_lost(self, exc):
+                    self.done.set_result(self.received)
+            class Client(asyncio.Protocol):
+                def __init__(self, lost):
+                    self.lost = lost
+                    self.late = 0
+                def connection_made(self, transport):
+                    self.transport = transport
+                def data_received(self, data):
+                    if self.transport.is_closing():
+                        # asyncio stops reading when close() is called
+                        self.late += len(data)
+                def connection_lost(self, exc):
+                    self.lost.set_result(exc)
+            async def run(_):
+                loop = asyncio.get_running_loop()
+                done = loop.create_future()
+                lost = loop.create_future()
+                server = await loop.create_server(lambda: Sink(loop, done), "127.0.0.1", 0)
+                try:
+                    transport, client = await loop.create_connection(lambda: Client(lost), *server.sockets[0].getsockname())
+                    transport.write(b"x" * SIZE)
+                    transport.close()
+                    received = await asyncio.wait_for(done, 10)
+                    exc = await asyncio.wait_for(lost, 10)
+                    return f"received={received},late={client.late},lost={exc!r}"
+                finally:
+                    server.close()
+                    await server.wait_closed()
+            run
+            """, null));
+    }
+
+    @Test
+    void writeBufferLimitsOfALargeLowWaterMarkDoNotOverflow() throws Exception {
+        assertEquals("(600000000, 2147483647)", runPython("""
+            import asyncio
+            class Proto(asyncio.Protocol):
+                pass
+            async def run(_):
+                loop = asyncio.get_running_loop()
+                server = await loop.create_server(Proto, "127.0.0.1", 0)
+                try:
+                    transport, _ = await loop.create_connection(Proto, *server.sockets[0].getsockname())
+                    try:
+                        transport.set_write_buffer_limits(low=600_000_000)
+                        return str(transport.get_write_buffer_limits())
+                    finally:
+                        transport.close()
+                finally:
+                    server.close()
+                    await server.wait_closed()
+            run
+            """, null));
+    }
+
     private static String runPython(String python, Object argument) throws Exception {
         return runPython(python, argument, new NettyPythonEventLoopProvider());
     }
