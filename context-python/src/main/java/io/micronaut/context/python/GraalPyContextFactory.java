@@ -731,6 +731,7 @@ public class GraalPyContextFactory implements BeanDestroyedEventListener<org.gra
             var ctx = event.getBean();
             if (ctx != null) {
                 PythonContextRegistry.forgetScopedProxies(ctx);
+                PythonContextRuntime.forgetPooledClassInstances(ctx);
             }
             return;
         }

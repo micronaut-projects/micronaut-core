@@ -481,6 +481,13 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
             // A tracked frame: a closing event-loop context refuses the call instead of being revived.
             return PythonContextRegistry.withTrackedExecutionFrame(eventLoopContext, () -> callback.apply(eventLoopContext));
         }
+        // a callback reached from guest code in a pooled context already holds it alone; borrowing a
+        // second one would wait forever once every context is held by such a caller. Any other context of
+        // the caller's frame (the shared primary one) is not the caller's alone: it borrows one
+        Context entered = PythonContextRegistry.currentContext();
+        if (entered != null && pooledContexts.contains(entered)) {
+            return callback.apply(entered);
+        }
         Context borrowed = borrow();
         try {
             return PythonContextRegistry.withExecutionFrame(borrowed, () -> callback.apply(borrowed));

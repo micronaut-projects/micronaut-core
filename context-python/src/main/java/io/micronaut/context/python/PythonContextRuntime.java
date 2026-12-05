@@ -38,6 +38,8 @@ import java.util.Arrays;
 import java.util.Optional;
 import java.util.Objects;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
@@ -79,6 +81,9 @@ public final class PythonContextRuntime {
     private static final String ENUM_MEMBER = "__micronaut_enum_member";
     private static final String NONE = "__micronaut_none";
     private static final String INSTANCE_MEMBER_PREFIX = "instance:";
+    private static final String POOLED_INSTANCE_KEY = "pooled-instance:";
+    /** Set on the worker a pooled call was offloaded to, which runs the call itself whatever thread it is. */
+    private static final ThreadLocal<Boolean> OFFLOADED = new ThreadLocal<>();
     private static final ClassValue<Optional<PythonClassReference>> PYTHON_CLASS_REFERENCES = new ClassValue<>() {
         @Override
         protected Optional<PythonClassReference> computeValue(Class<?> type) {
@@ -572,7 +577,7 @@ public final class PythonContextRuntime {
     public static Value findPooledClass(PythonClassReference classReference) {
         if (usePrimaryContext()) {
             // the primary context is shared: the load runs inside a frame of it
-            return withPrimaryContext(context -> findClass(classReference, context));
+            return withPrimaryContextValue(context -> pooledClassInstance(classReference, context));
         }
         Context entered = enteredContext();
         if (entered != null) {
@@ -601,7 +606,7 @@ public final class PythonContextRuntime {
         // the caller owns the context (a borrowed pooled context, its loop's context); the load is
         // still counted as an execution so a close waits for it
         return PythonContextRegistry.withExecutionFrame(context, () -> useGivenContext()
-            ? findClass(classReference, context)
+            ? pooledClassInstance(classReference, context)
             : getPythonPool().getClass(context, classReference));
     }
 
@@ -620,7 +625,7 @@ public final class PythonContextRuntime {
             return offloadPooledExecution(() -> withPooled(classReference, fn));
         }
         if (usePrimaryContext()) {
-            return withPrimaryContext(context -> fn.apply(findClass(classReference, context)));
+            return withPrimaryContextValue(context -> fn.apply(pooledClassInstance(classReference, context)));
         }
         Context entered = enteredContext();
         if (entered != null) {
@@ -779,7 +784,10 @@ public final class PythonContextRuntime {
     }
 
     static boolean shouldOffloadPooledExecution() {
-        if (!Thread.currentThread().isVirtual()) {
+        if (!Thread.currentThread().isVirtual() || PythonContextRegistry.inExecutionFrame() || OFFLOADED.get() != null) {
+            // a caller already running in a context is re-entrant: the call runs in that context, as
+            // every entry point does next, and another thread would wait for the context it holds. A
+            // worker the call was offloaded to runs it, though it is virtual too (a virtual I/O executor)
             return false;
         }
         BeanProvider<ExecutorService> provider = pooledExecutorServiceProvider();
@@ -794,7 +802,14 @@ public final class PythonContextRuntime {
             return action.get();
         }
         try {
-            return provider.get().submit(action::get).get();
+            return provider.get().submit(() -> {
+                OFFLOADED.set(Boolean.TRUE);
+                try {
+                    return action.get();
+                } finally {
+                    OFFLOADED.remove();
+                }
+            }).get();
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new IllegalStateException("Interrupted while offloading pooled Python execution", e);
@@ -943,20 +958,12 @@ public final class PythonContextRuntime {
         if (shouldOffloadPooledExecution()) {
             return offloadPooledExecution(() -> withPooledStage(classReference, fn));
         }
-        if (usePrimaryContext()) {
-            return withPrimaryContext(context -> fn.apply(findClass(classReference, context)));
-        }
-        Context entered = enteredContext();
-        if (entered != null) {
-            // no lease either: the context belongs to the caller's frame, as on the event-loop path
-            return fn.apply(getPythonPool().getClass(entered, classReference));
-        }
-        PythonEventLoop eventLoop = PythonAsyncioRuntime.currentEventLoopForContext();
-        if (eventLoop != null) {
-            // the loop's own context: the coroutine continues on the loop, no lease to keep
-            PythonPool pool = getPythonPool();
-            Context context = pool.getEventLoopContext(eventLoop);
-            return PythonContextRegistry.withTrackedExecutionFrame(context, () -> fn.apply(pool.getEventLoopClass(eventLoop, classReference)));
+        if (usePrimaryContext()
+            || PythonContextRegistry.inExecutionFrame()
+            || PythonAsyncioRuntime.currentEventLoopForContext() != null) {
+            // no lease to keep: the primary context, the context of the caller's frame or the loop's own
+            // context, where the coroutine continues; withPooled runs the call as for any other result
+            return withPooled(classReference, fn);
         }
         return getPythonPool().withClassUntilComplete(classReference, fn);
     }
@@ -1549,6 +1556,63 @@ public final class PythonContextRuntime {
     }
 
     /**
+     * The object pooled calls use in a context the pool does not manage: the primary context when no
+     * pool is registered or the context is reused, or a context the caller hands in. The pool creates
+     * an instance of an instantiable class in each of its contexts and calls its methods on that
+     * instance ({@code PythonPool.getOrCreateClass}); handing the class itself to those calls would
+     * run every method without {@code self}. The instance is created once per context and cached
+     * with the context's other pooled values.
+     *
+     * @param classReference The class
+     * @param context The context that owns the instance
+     * @return An instance of the class, or the class itself when it cannot be instantiated
+     */
+    static Value pooledClassInstance(PythonClassReference classReference, Context context) {
+        PythonContextRegistry.ContextState state = PythonContextRegistry.state(context);
+        String key = POOLED_INSTANCE_KEY + classCacheKey(classReference);
+        Value existing = state.helpers.get(key);
+        if (existing != null) {
+            return existing;
+        }
+        // the context may be shared (the primary one): one caller constructs, the others wait for it, so
+        // __init__ runs once. Not under a lock or in a compute function: callers would wait on guest code
+        // they cannot see, and a constructor resolving its own class would fail as a recursive update
+        PendingInstance mine = new PendingInstance(Thread.currentThread());
+        PendingInstance pending = state.pendingInstances.putIfAbsent(key, mine);
+        if (pending != null) {
+            return pending.await(classReference);
+        }
+        try {
+            Value created = state.helpers.get(key);
+            if (created == null) {
+                Value pythonClass = findClass(classReference, context);
+                created = pythonClass.canInstantiate() ? pythonClass.newInstance() : pythonClass;
+                state.helpers.put(key, created);
+            }
+            mine.instance.complete(created);
+            return created;
+        } catch (RuntimeException | Error e) {
+            mine.instance.completeExceptionally(e);
+            throw e;
+        } finally {
+            state.pendingInstances.remove(key, mine);
+        }
+    }
+
+    /**
+     * Forgets the instances {@link #pooledClassInstance} created in a context that outlives its
+     * application (a reused context): they are beans of that application, and the next one creates its own.
+     *
+     * @param context The context
+     */
+    static void forgetPooledClassInstances(Context context) {
+        PythonContextRegistry.ContextState state = PythonContextRegistry.existingState(context);
+        if (state != null) {
+            state.helpers.keySet().removeIf(key -> key.startsWith(POOLED_INSTANCE_KEY));
+        }
+    }
+
+    /**
      * The class in a given context, rather than in the current one.
      *
      * @param classReference The class
@@ -1882,6 +1946,18 @@ public final class PythonContextRuntime {
         helper(context, INSTALL_RUNTIME_MODULE_FINDER, INSTALL_RUNTIME_MODULE_FINDER_SOURCE).executeVoid(moduleName, source);
     }
 
+    /**
+     * {@link #withPrimaryContext(Function)} for a callback whose result is never {@code null}.
+     *
+     * @param callback The callback that receives the primary context
+     * @param <T> The callback result type
+     * @return The callback result
+     */
+    private static <T> T withPrimaryContextValue(Function<Context, T> callback) {
+        Context primary = getContext();
+        return PythonContextRegistry.withExecutionFrame(primary, () -> callback.apply(primary));
+    }
+
     static <T extends @Nullable Object> T withPrimaryContext(Function<Context, T> callback) {
         Context primary = getContext();
         return PythonContextRegistry.withExecutionFrame(primary, () -> callback.apply(primary));
@@ -1981,6 +2057,39 @@ public final class PythonContextRuntime {
         @UsedByGeneratedCode
         public Value instance() {
             return instance;
+        }
+    }
+
+    /**
+     * The construction of an instance for {@link #pooledClassInstance} in progress, which other callers wait for.
+     *
+     * @param constructor The thread constructing the instance
+     * @param instance Completes with the instance, or with the failure of its construction
+     */
+    record PendingInstance(Thread constructor, CompletableFuture<Value> instance) {
+
+        PendingInstance(Thread constructor) {
+            this(constructor, new CompletableFuture<>());
+        }
+
+        Value await(PythonClassReference classReference) {
+            if (constructor == Thread.currentThread()) {
+                throw new IllegalStateException("The constructor of the pooled Python class [" + classReference.displayName()
+                    + "] needs an instance of the class itself");
+            }
+            // a host wait: the thread holds no GIL, so the constructing thread runs __init__ meanwhile
+            try {
+                return instance.join();
+            } catch (CompletionException e) {
+                Throwable cause = e.getCause();
+                if (cause instanceof RuntimeException runtimeException) {
+                    throw runtimeException;
+                }
+                if (cause instanceof Error error) {
+                    throw error;
+                }
+                throw e;
+            }
         }
     }
 }

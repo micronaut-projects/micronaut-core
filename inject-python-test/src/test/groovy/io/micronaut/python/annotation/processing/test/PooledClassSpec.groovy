@@ -1,6 +1,7 @@
 package io.micronaut.python.annotation.processing.test
 
 import io.micronaut.context.ApplicationContext
+import io.micronaut.context.python.PythonContextRuntime
 import io.micronaut.http.client.HttpClient
 import io.micronaut.runtime.server.EmbeddedServer
 import io.micronaut.python.annotation.processing.test.AbstractPythonTypeElementSpec
@@ -95,6 +96,71 @@ class PoolController:
         } else {
             System.setProperty("micronaut.python.context-id.enabled", previousContextIdProperty)
         }
+    }
+
+    void "pooled class without constructor arguments is called on an instance when #mode"() {
+        given: "no pool to create an instance per context, so the primary context needs its own"
+        def python = '''
+from jakarta.inject import Singleton as S
+from micronaut.http.annotation import Controller, Get
+from micronaut.context.python.scope import ContextPooled
+
+@ContextPooled
+@S
+class Counter:
+    def __init__(self):
+        self.count = 0
+
+    def increment(self) -> int:
+        self.count += 1
+        return self.count
+
+    async def label(self) -> str:
+        return "counter"
+
+@Controller("/primarypool")
+class CounterController:
+    def __init__(self, counter: Counter):
+        self.counter = counter
+
+    @Get("/increment")
+    def increment(self) -> int:
+        return self.counter.increment()
+'''
+        ApplicationContext context = buildContext(python, true, properties)
+        if (reuse) {
+            PythonContextRuntime.setReuseContext(true)
+        }
+        def counterClass = context.classLoader.loadClass("python.Counter")
+        def counter = context.getBean(counterClass)
+        def server = context.getBean(EmbeddedServer)
+        server.start()
+        def client = context.createBean(HttpClient, server.URL)
+
+        when: "methods run on one instance, so its state carries from call to call"
+        def first = counter.increment()
+        def second = counter.increment()
+        def overHttp = client.toBlocking().retrieve("/primarypool/increment")
+        def label = counter.label().toCompletableFuture().get(5, TimeUnit.SECONDS)
+
+        then:
+        first == 1
+        second == 2
+        overHttp == "3"
+        label == "counter"
+
+        cleanup:
+        client?.close()
+        if (reuse) {
+            // before the close: this application created the context, and releases it only when not reused
+            PythonContextRuntime.setReuseContext(false)
+        }
+        context?.close()
+
+        where:
+        mode                    | properties                              | reuse
+        "the pool is disabled"  | ["micronaut.python.pool.enabled": false] | false
+        "the context is reused" | [:]                                     | true
     }
 
     void "pooled class with constructor arguments compiles"() {
