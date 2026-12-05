@@ -7,18 +7,25 @@ import spock.lang.Unroll
 class StaticResourceResolverRequestSpec extends Specification {
 
     @Unroll
-    void "the literal part of the mapping #mapping is #prefix"() {
+    void "the mapping #mapping is spelled #spelled in a URI"() {
         expect:
-        StaticResourceResolver.literalPrefix(mapping) == prefix
+        StaticResourceResolver.uriSpelling(mapping) == spelled
 
         where:
-        mapping                 | prefix
-        '/**'                   | '/'
-        '/intranet/**'          | '/intranet/'
-        '/intranet/docs/*.html' | '/intranet/docs/'
-        '/intranet/a?c/**'      | '/intranet/'
-        '/intranet/{x}/**'      | '/intranet/'
-        '/intranet/index.html'  | '/intranet/index.html'
+        mapping                  | spelled
+        '/**'                    | '/**'
+        '/intranet/**'           | '/intranet/**'
+        '/team files/**'         | '/team%20files/**'
+        '/100%/**'               | '/100%25/**'
+        '/équipe/*.html'         | '/%C3%A9quipe/*.html'
+        '/a?c/{name:[a-z ]+}/**' | '/a?c/{name:[a-z ]+}/**'
+    }
+
+    void "the escapes of a raw path are upper cased"() {
+        expect:
+        StaticResourceResolver.normalizeEscapes('/%c3%a9quipe/a%2fb') == '/%C3%A9quipe/a%2Fb'
+        StaticResourceResolver.normalizeEscapes('/plain') == '/plain'
+        StaticResourceResolver.normalizeEscapes('/trailing%2') == '/trailing%2'
     }
 
     @Unroll
@@ -68,7 +75,7 @@ class StaticResourceResolverRequestSpec extends Specification {
         StaticResourceResolver resolver = new StaticResourceResolver([]) {
             @Override
             Optional<URL> resolve(String resourcePath) {
-                return resourcePath == '/intranet/index.html' ? Optional.of(url) : Optional.empty()
+                return resourcePath.endsWith('/index.html') ? Optional.of(url) : Optional.empty()
             }
         }
 
@@ -76,6 +83,7 @@ class StaticResourceResolverRequestSpec extends Specification {
         resolver.resolveRequest('/intranet/index.html', '/intranet/index.html').get().url() == url
         !resolver.resolveRequest('/%69ntranet/index.html', '/intranet/index.html').isPresent()
         !resolver.resolveRequest('/intranet/other.html', '/intranet/other.html').isPresent()
+        !resolver.resolveRequest('/intranet/x/../index.html', '/intranet/x/../index.html').isPresent()
     }
 
     void "a subclass does not resolve a path spelled for a broader mapping to the resource of a narrower one"() {
@@ -124,6 +132,10 @@ class StaticResourceResolverRequestSpec extends Specification {
         '/intranet/**'    | 'classpath:public'         | '/intranet/x/../index.html'   | false
         '/intranet/**'    | 'classpath:public'         | '/intranet/x/%2e%2e/index.html' | false
         '/intranet/**'    | 'classpath:public'         | '/intranet/./index.html'      | false
+        '/100%/**'        | 'classpath:team files'     | '/100%25/index.html'          | true
+        '/*/team files/**' | 'classpath:nested'        | '/x/team%20files/index.html'  | true
+        '/*/team files/**' | 'classpath:nested'        | '/x/t%65am%20files/index.html' | false
+        '/*/team files/**' | 'classpath:nested'        | '/%78/team%20files/index.html' | true
     }
 
     void "a dot segment is a single or double dot"() {
