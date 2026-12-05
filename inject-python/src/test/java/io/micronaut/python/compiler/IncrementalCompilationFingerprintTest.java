@@ -1,0 +1,87 @@
+package io.micronaut.python.compiler;
+
+import org.junit.jupiter.api.Test;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+
+/**
+ * What of a Python source the optimistic mode of incremental compilation takes for the part other
+ * sources depend on: an edit outside it does not recompile the dependents.
+ */
+class IncrementalCompilationFingerprintTest {
+
+    private static final String BASE = """
+        class Base:
+            def __init__(self, raw: str):
+                self.alias = raw
+                super().__init__()
+                local = raw.strip()
+
+            def describe(self) -> str:
+                return self.alias
+        """;
+
+    @Test
+    void anAttributeTheInitializerAssignsIsPartOfTheClass() {
+        // the processor models self.alias as a property of the class
+        assertNotEquals(fingerprint(BASE), fingerprint(BASE.replace("self.alias = raw", "self.renamed = raw")));
+        assertNotEquals(fingerprint(BASE), fingerprint(BASE.replace("self.alias = raw", "self.alias: str = raw")));
+    }
+
+    @Test
+    void theArgumentsPassedToTheBaseInitializerArePartOfTheClass() {
+        assertNotEquals(fingerprint(BASE), fingerprint(BASE.replace("super().__init__()", "super().__init__(raw)")));
+    }
+
+    @Test
+    void anAttributeMovedUnderAConditionIsNoLongerPartOfTheClass() {
+        // the processor models only the direct assignments of the initializer
+        assertNotEquals(fingerprint(BASE), fingerprint(BASE.replace("        self.alias = raw", "        if raw:\n            self.alias = raw")));
+    }
+
+    @Test
+    void theArgumentsPassedToAnExplicitSuperInitializerArePartOfTheClass() {
+        String explicit = BASE.replace("super().__init__()", "super(Base, self).__init__()");
+        assertNotEquals(fingerprint(explicit), fingerprint(explicit.replace("super(Base, self).__init__()", "super(Base, self).__init__(raw)")));
+    }
+
+    @Test
+    void theRestOfABodyIsNot() {
+        assertEquals(fingerprint(BASE), fingerprint(BASE.replace("raw.strip()", "raw.upper()")));
+        assertEquals(fingerprint(BASE), fingerprint(BASE.replace("return self.alias", "return self.alias.upper()")));
+        // an attribute set to anything but a parameter is no property of the class: a body edit, which dev mode patches in place
+        assertEquals(fingerprint(BASE), fingerprint(BASE.replace("        local = raw.strip()", "        self.extra = 'x'\n        local = raw.strip()")));
+        assertEquals(fingerprint(BASE), fingerprint(BASE.replace("        local = raw.strip()", "        self.pages: int = 0\n        local = raw.strip()")));
+    }
+
+    @Test
+    void anAssignmentOnSelfOutsideTheInitializerIsNot() {
+        String source = """
+            class Counter:
+                def increment(self):
+                    self.count = 1
+
+                    def __init__(self):
+                        self.nested = 1
+            """;
+        assertEquals(fingerprint(source), fingerprint(source.replace("self.count = 1", "self.total = 1")));
+        assertEquals(fingerprint(source), fingerprint(source.replace("self.nested = 1", "self.other = 1")));
+    }
+
+    @Test
+    void theInitializerOfAClassDefinedInAFunctionIsNot() {
+        String source = """
+            def build():
+                class Local:
+                    def __init__(self):
+                        self.value = 1
+                return Local()
+            """;
+        assertEquals(fingerprint(source), fingerprint(source.replace("self.value = 1", "self.other = 1")));
+    }
+
+    private static String fingerprint(String source) {
+        return IncrementalCompilation.pythonSharedFingerprint(source);
+    }
+}

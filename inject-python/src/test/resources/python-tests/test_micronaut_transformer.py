@@ -154,6 +154,108 @@ class RuntimeTransformerTest(unittest.TestCase):
         self.assertNotIn("Dependency", code)
         self.assertIn("class Plain", code)
 
+    def _runtime_code(self, source):
+        transformed = MicronautRuntimeTransformer(no_class_element, no_class_elements).visit(ast.parse(source))
+        ast.fix_missing_locations(transformed)
+        code = unparse(transformed)
+        compile(transformed, "<test>", "exec")
+        return code
+
+    def test_build_calls_under_an_alias_or_through_the_module_are_removed(self):
+        code = self._runtime_code("from pyronaut.build import Dependency as Dep\nDep('org:artifact:1.0')\nx = 1\n")
+        self.assertNotIn("Dep(", code)
+        code = self._runtime_code("import pyronaut.build as pb\npb.MavenRepository('https://repo.example')\nx = 1\n")
+        self.assertNotIn("MavenRepository", code)
+
+    def test_a_build_name_imported_in_a_function_is_a_build_call_only_there(self):
+        source = (
+            "def setup():\n"
+            "    from pyronaut.build import Dependency as configure\n"
+            "    configure('org:artifact:1.0')\n"
+            "def other(registry):\n"
+            "    configure(registry)\n"
+        )
+        code = self._runtime_code(source)
+        self.assertNotIn("configure('org:artifact:1.0')", code)
+        self.assertIn("configure(registry)", code)
+
+    def test_a_build_name_rebound_by_the_module_is_no_longer_a_build_call(self):
+        source = (
+            "from pyronaut.build import Dependency as configure\n"
+            "configure('org:artifact:1.0')\n"
+            "configure = print\n"
+            "configure('assigned')\n"
+            "from pyronaut.build import AppConfig\n"
+            "def AppConfig(name):\n"
+            "    return name\n"
+            "AppConfig('defined')\n"
+        )
+        code = self._runtime_code(source)
+        self.assertNotIn("org:artifact", code)
+        self.assertIn("configure('assigned')", code)
+        self.assertIn("AppConfig('defined')", code)
+
+    def test_calls_of_the_same_name_not_bound_to_pyronaut_build_are_kept(self):
+        # the application's own AppConfig and Dependency are not the build tools'
+        source = (
+            "class Service:\n"
+            "    def configure(self, registry):\n"
+            "        registry.AppConfig('name')\n"
+            "        Dependency('mine')\n"
+        )
+        code = self._runtime_code(source)
+        self.assertIn("registry.AppConfig('name')", code)
+        self.assertIn("Dependency('mine')", code)
+
+    def test_a_parameter_of_a_build_name_is_the_function_s_own(self):
+        source = (
+            "from pyronaut.build import Dependency as configure\n"
+            "def apply(configure):\n"
+            "    configure('live')\n"
+            "def keyword(*, configure):\n"
+            "    configure('keyword')\n"
+        )
+        code = self._runtime_code(source)
+        self.assertIn("configure('live')", code)
+        self.assertIn("configure('keyword')", code)
+
+    def test_an_annotation_without_a_value_leaves_a_build_name_bound(self):
+        code = self._runtime_code("from pyronaut.build import Dependency as dep\ndep: object\ndep('org:artifact:1.0')\n")
+        self.assertNotIn("org:artifact", code)
+
+    def test_a_build_name_rebound_in_one_branch_is_still_a_build_name_in_the_other(self):
+        source = (
+            "from pyronaut.build import Dependency as configure\n"
+            "if flag:\n"
+            "    configure = print\n"
+            "    configure('assigned')\n"
+            "else:\n"
+            "    configure('org:artifact:1.0')\n"
+        )
+        code = self._runtime_code(source)
+        self.assertIn("configure('assigned')", code)
+        self.assertNotIn("org:artifact", code)
+
+    def test_a_relative_import_of_a_module_named_pyronaut_build_is_the_application_s(self):
+        code = self._runtime_code("from .pyronaut.build import Dependency\nDependency('mine')\n")
+        self.assertIn("from .pyronaut.build import Dependency", code)
+        self.assertIn("Dependency('mine')", code)
+
+    def test_a_module_import_of_pyronaut_build_is_removed_with_its_calls(self):
+        code = self._runtime_code(
+            "import pyronaut.build as pb, os\n"
+            "pb.Dependency('org:artifact:1.0')\n"
+            "@pb.CompileStatic\n"
+            "def double(value):\n"
+            "    return value * 2\n"
+            "result = double(2), os.sep\n"
+        )
+        self.assertNotIn("pyronaut.build", code)
+        self.assertNotIn("org:artifact", code)
+        namespace = {}
+        exec(compile(code, "<test>", "exec"), namespace)
+        self.assertEqual((4, os.sep), namespace["result"])
+
 
 class DecoratorFormTest(unittest.TestCase):
     """

@@ -90,6 +90,14 @@ final class IncrementalCompilation {
     private static final Pattern IMPORT_ALIAS = Pattern.compile("\\s+as\\s+");
     private static final Pattern PYTHON_STAR_IMPORT = Pattern.compile("(?m)^\\s*(?:[^\\n]*:\\s*)?from\\b[^\\n]*\\bimport\\s*\\*");
     private static final Pattern PYTHON_DECLARATION = Pattern.compile(PYTHON_IDENTIFIER + "\\s*(?::|=(?!=))");
+    // what an initializer declares about its class: the attributes it assigns on self (modelled as
+    // properties) and the arguments it passes to the base initializer
+    // what the processor models of an initializer: self.name = parameter (a property of the class), and the
+    // arguments of super().__init__ or super(Class, self).__init__
+    private static final Pattern PYTHON_SELF_ASSIGNMENT = Pattern.compile(
+        "self\\s*\\.\\s*" + PYTHON_IDENTIFIER + "\\s*=(?!=)\\s*" + PYTHON_IDENTIFIER + "\\s*(?:#.*)?");
+    private static final Pattern PYTHON_BASE_INITIALIZER_CALL = Pattern.compile("super\\s*\\([^()]*\\)\\s*\\.\\s*__init__\\s*\\(");
+    private static final Pattern PYTHON_INITIALIZER_HEADER = Pattern.compile("(?:async\\s+)?def\\s+__init__\\s*\\(");
     private static final Pattern DYNAMIC_PYTHON_REFERENCE = Pattern.compile(
         "\\b(?:__import__|import_module|globals|locals)\\s*\\(|@\\s*Mixin\\b"
     );
@@ -659,8 +667,9 @@ final class IncrementalCompilation {
     private static String logicalStatements(String content) {
         // one scan over the whole source, so a string literal spanning lines is one literal: its
         // contents are blanked (an import-looking line inside it is not an import), comments are
-        // dropped, and a top-level ';' ends a statement like a newline does
-        return new StatementScanner(content.replace("\\\r\n", " ").replace("\\\n", " ")).scan();
+        // dropped, a backslash ending a line of code joins the next one to it (one ending a comment
+        // does not: Python ignores it there), and a top-level ';' ends a statement like a newline does
+        return new StatementScanner(content).scan();
     }
 
     static Set<String> pythonImports(String content) {
@@ -855,11 +864,13 @@ final class IncrementalCompilation {
     private Map<String, ScannedSource> scanSources() {
         Map<String, ScannedSource> sources = new LinkedHashMap<>();
         if (javaRoot != null && Files.isDirectory(javaRoot)) {
-            scanRoot(javaRoot, JAVA_EXTENSION, Language.JAVA, sources);
+            scanRoot(javaRoot, JAVA_EXTENSION, Language.JAVA, sources, path -> true);
         }
         for (Path pythonRoot : pythonRoots) {
             if (Files.isDirectory(pythonRoot)) {
-                scanRoot(pythonRoot, ".py", Language.PYTHON, sources);
+                // a root nested in this one owns its sources, which are scanned once, relative to it
+                List<Path> nested = pythonRoots.stream().filter(other -> !other.equals(pythonRoot) && other.startsWith(pythonRoot)).toList();
+                scanRoot(pythonRoot, ".py", Language.PYTHON, sources, path -> nested.stream().noneMatch(path::startsWith));
             }
         }
         return sources;
@@ -868,9 +879,11 @@ final class IncrementalCompilation {
     private static void scanRoot(Path root,
                                  String extension,
                                  Language language,
-                                 Map<String, ScannedSource> sources) {
+                                 Map<String, ScannedSource> sources,
+                                 Predicate<Path> owned) {
         try (Stream<Path> paths = Files.walk(root)) {
             paths.filter(Files::isRegularFile)
+                .filter(owned)
                 .filter(path -> path.getFileName().toString().endsWith(extension))
                 .sorted()
                 .forEach(path -> {
@@ -1024,7 +1037,7 @@ final class IncrementalCompilation {
         return relativePath.substring(0, relativePath.length() - ".py".length()).replace('/', '.');
     }
 
-    private static String pythonSharedFingerprint(String content) {
+    static String pythonSharedFingerprint(String content) {
         MessageDigest digest = digest();
         ArrayDeque<PythonScope> scopes = new ArrayDeque<>();
         boolean continuation = false;
@@ -1041,7 +1054,12 @@ final class IncrementalCompilation {
                 boolean functionHeader = stripped.startsWith("def ") || stripped.startsWith("async def ");
                 boolean classHeader = stripped.startsWith("class ");
                 boolean insideFunction = scopes.stream().anyMatch(PythonScope::function);
-                boolean sharedInput = continuation || (!insideFunction && (
+                // the initializer of a class is a body, but what it assigns on self and passes to
+                // super().__init__ is part of the class others see
+                boolean initializerDeclaration = !scopes.isEmpty() && scopes.peek().initializer()
+                    && (PYTHON_SELF_ASSIGNMENT.matcher(stripped).matches()
+                        || PYTHON_BASE_INITIALIZER_CALL.matcher(stripped).lookingAt());
+                boolean sharedInput = continuation || initializerDeclaration || (!insideFunction && (
                     stripped.startsWith("@")
                         || classHeader
                         || functionHeader
@@ -1050,7 +1068,8 @@ final class IncrementalCompilation {
                         || PYTHON_DECLARATION.matcher(stripped).lookingAt()
                 ));
                 if (sharedInput) {
-                    update(digest, stripped);
+                    // how deep in the initializer: only its direct assignments are properties
+                    update(digest, initializerDeclaration ? (indentation - scopes.peek().indentation()) + ":" + stripped : stripped);
                     bracketDepth += bracketDelta(stripped);
                     continuation = bracketDepth > 0 || stripped.endsWith("\\");
                     if (!continuation) {
@@ -1058,7 +1077,10 @@ final class IncrementalCompilation {
                     }
                 }
                 if (classHeader || functionHeader) {
-                    scopes.addFirst(new PythonScope(indentation, functionHeader));
+                    // a class defined in a function is a body like any other, its initializer too
+                    boolean initializer = functionHeader && !insideFunction && !scopes.isEmpty() && !scopes.peek().function()
+                        && PYTHON_INITIALIZER_HEADER.matcher(stripped).lookingAt();
+                    scopes.addFirst(new PythonScope(indentation, functionHeader, initializer));
                 }
             }
         }
@@ -1809,8 +1831,12 @@ final class IncrementalCompilation {
      *
      * @param indentation The indentation of its header
      * @param function Whether the block is a function
+     * @param initializer Whether the block is the {@code __init__} of a class
      */
-    record PythonScope(int indentation, boolean function) {
+    record PythonScope(int indentation, boolean function, boolean initializer) {
+        PythonScope(int indentation, boolean function) {
+            this(indentation, function, false);
+        }
     }
 
     /**
@@ -1905,7 +1931,8 @@ final class IncrementalCompilation {
 
         private void insideString(char c) {
             if (c == '\\' && position < source.length()) {
-                position++;
+                // an escape, or a line continuation (CRLF counts as one line end)
+                position += source.startsWith("\r\n", position) ? 2 : 1;
             } else if (c == quote && (!triple || source.startsWith(String.valueOf(quote).repeat(3), position - 1))) {
                 if (triple) {
                     position += 2;
@@ -1944,7 +1971,23 @@ final class IncrementalCompilation {
                     statements.append(c);
                 }
                 case ';' -> statements.append(depth == 0 ? '\n' : c);
+                case '\\' -> continuation();
                 default -> statements.append(c);
+            }
+        }
+
+        /**
+         * A backslash in code: before a line end it joins the next line to this one.
+         */
+        private void continuation() {
+            if (source.startsWith("\n", position)) {
+                position++;
+                statements.append(' ');
+            } else if (source.startsWith("\r\n", position)) {
+                position += 2;
+                statements.append(' ');
+            } else {
+                statements.append('\\');
             }
         }
     }
