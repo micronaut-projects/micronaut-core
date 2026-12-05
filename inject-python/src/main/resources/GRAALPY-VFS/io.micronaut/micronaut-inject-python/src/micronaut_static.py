@@ -33,7 +33,7 @@ import java
 
 from micronaut_typecheck import (Bindings, CheckUnit, JavaReceiverRules, TypeFacts, PythonClasses, PythonClassModel, ScopeModes,
                                 ScopeResolver, SCOPE_CLASS, SCOPE_FUNCTION, SCOPE_MODE, class_key, function_node, TRANSPARENT_BASES)
-from micronaut_lowering import JAVA_RESERVED_NAMES, Lowering, stub_type_name, _child_nodes, _decorated_with, _LEAVES
+from micronaut_lowering import JAVA_RESERVED_NAMES, Lowering, python_implementer, stub_type_name, _child_nodes, _decorated_with, _LEAVES
 
 PythonDiagnostic = java.type("io.micronaut.python.processing.diagnostic.PythonDiagnostic")
 Decision = java.type("io.micronaut.python.processing.staticcompile.StaticCompilationDecision")
@@ -488,6 +488,11 @@ class StaticPlanner:
             classes = getattr(self.checker, "python_classes", None)
             by_qualified = classes.by_qualified if classes is not None else {}
             entry = lowering.python_entry or EventLoopSafety.pythonEntry(body, lambda name: name in by_qualified)
+            if entry is None and body.advised():
+                # the Java method runs the interceptor chain first, which a Python interceptor of the compilation may be in
+                interceptor = python_implementer(self.checker, "io.micronaut.aop.Interceptor")
+                if interceptor is not None:
+                    entry = f"runs the interceptor chain of the method, which the Python interceptor [{interceptor}] may be in"
             self._python_entries[id(node)] = (entry, list(lowering.callees), list(lowering.constructions))
         return body, lowering.reasons
 

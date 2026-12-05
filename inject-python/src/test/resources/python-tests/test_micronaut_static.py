@@ -2471,7 +2471,7 @@ class ScriptFacts(FakeFacts):
 
 SCRIPTED = '''
 from typing import Annotated
-from jakarta.inject import Singleton
+from jakarta.inject import Inject, Singleton
 from jakarta.validation.constraints import NotBlank
 from micronaut.context.annotation import Requires
 from micronaut.context.python.scope import ContextPooled
@@ -2504,6 +2504,13 @@ def peek(cart: Cart) -> str:
     return cart.owner
 
 
+current: Annotated[Cart, Inject]
+
+
+def current_owner() -> str:
+    return current.owner
+
+
 @Get("/plain/{{n}}")
 def plain(n: int) -> int:
     return n + 1
@@ -2533,6 +2540,17 @@ class ScriptTest(unittest.TestCase):
     def test_a_module_declaring_a_scope_reaches_python_objects(self):
         decisions, _ = plan(SCRIPTED.format(module='Controller("/c")\nSingleton()'), MODE_ALL, facts=ScriptFacts())
         self.assertEqual("COMPILED", decisions["peek"].outcome().name(), [(r.rule(), r.message()) for r in decisions["peek"].reasons()])
+
+    def test_a_plain_function_of_a_scoped_module_reads_no_injected_bean(self):
+        # a plain function is a static method of the generated class; the injected field is the bean's
+        decisions, _ = plan(SCRIPTED.format(module='Controller("/c")\nSingleton()'), MODE_ALL, facts=ScriptFacts())
+        decision = decisions["current_owner"]
+        self.assertEqual("SKIPPED", decision.outcome().name())
+        self.assertEqual(["unknown-type"], rules(decision))
+        self.assertIn("the injected [current] is held by the module's bean", decision.reasons()[0].message())
+        # a pooled module gives the reason of the pool
+        decisions, _ = plan(SCRIPTED.format(module=""), MODE_ALL, facts=ScriptFacts())
+        self.assertEqual(["pooled-module"], rules(decisions["current_owner"]))
 
     def test_an_advised_module_function_is_not_compiled(self):
         # the generated class of a module runs no compiled advice: validation and around bindings would be bypassed

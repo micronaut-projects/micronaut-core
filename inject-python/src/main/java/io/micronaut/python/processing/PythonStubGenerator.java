@@ -2771,7 +2771,7 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
         return withTypeAnnotations(interfaceTypeDef, anInterface);
     }
 
-    private static MethodElement resolvedInterfaceMethod(MethodElement rawMethod, List<MethodElement> resolvedMethods, int index) {
+    static MethodElement resolvedInterfaceMethod(MethodElement rawMethod, List<MethodElement> resolvedMethods, int index) {
         if (index < resolvedMethods.size() && resolvedMethods.get(index).getName().equals(rawMethod.getName())) {
             return resolvedMethods.get(index);
         }
@@ -5067,10 +5067,10 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
                 .addAnnotation(Override.class)
                 .addModifiers(Modifier.PUBLIC)
                 .returns(TypeDef.STRING)
-                .build((aThis, parameters) -> aThis.invoke(AS_POLYGLOT_VALUE, POLYGLOT_VALUE)
-                    .invoke(GET_MEMBER, POLYGLOT_VALUE, ExpressionDef.constant(VALUE_PARAMETER))
-                    .invoke(AS_STRING_METHOD, TypeDef.STRING)
-                    .returning()));
+                // the value of a member need not be a string (class Priority(Enum): LOW = 1, an IntEnum):
+                // rendered as the type converter renders it, not read as a string
+                .build((aThis, parameters) -> PYTHON_CONVERSION.invokeStatic(
+                    "enumStringValue", TypeDef.STRING, aThis.invoke(AS_POLYGLOT_VALUE, POLYGLOT_VALUE)).returning()));
         }
         return enumBuilder.build();
     }
@@ -5331,8 +5331,9 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
     }
 
     /**
-     * How a static method of a module's generated class reaches what it needs: the injected
-     * attributes of the module are static fields of the class; there is no instance.
+     * How a static method of a module's generated class reaches what it needs. There is no
+     * instance, and the injected attributes of the module are instance fields of the bean, so the
+     * lowering refuses a static body reading one.
      */
     private StaticBodyGenerator.SelfAccess staticScriptSelfAccess(VisitorContext context, ClassTypeDef thisType) {
         return scriptSelfAccess(context, thisType::getStaticField);
@@ -6412,7 +6413,15 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
                 if (isJunit5Test) {
                     return (StatementDef) invokedValue;
                 } else {
-                    if (effectiveReturnType.isVoid()) {
+                    boolean voidJavaMethod = effectiveReturnType.isVoid()
+                        || TypeDef.VOID.equals(methodSourceReturnType);
+                    if (voidJavaMethod && isAsyncMethod) {
+                        // an async def implementing a void Java method (Runnable.run, an event listener): calling it
+                        // only creates the coroutine, which is started here and runs to its end without the caller
+                        return PYTHON_ASYNCIO_RUNTIME.invokeStatic("runDetached", TypeDef.VOID,
+                            PYTHON_ASYNCIO_RUNTIME.invokeStatic("toCompletionStage", TypeDef.of(CompletionStage.class), invokedValue),
+                            ExpressionDef.constant(bridgeOwner.getName() + "." + methodElement.getName()));
+                    } else if (effectiveReturnType.isVoid()) {
                         return (StatementDef) invokedValue;
                     } else if (isAsyncGeneratorPythonMethod(methodElement)) {
                         return invokedValue.newLocal("pythonAsyncGenerator", pythonAsyncGenerator ->
