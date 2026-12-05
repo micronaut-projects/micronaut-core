@@ -477,7 +477,7 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
         PythonEventLoop eventLoop = PythonAsyncioRuntime.currentEventLoopForContext();
         if (eventLoop != null) {
             Context eventLoopContext = getEventLoopContext(eventLoop);
-            // the GraalPy GIL serialises guest execution; a Java monitor held across it can deadlock.
+            // no Java monitor around the call: the GIL already serialises guest execution.
             // A tracked frame: a closing event-loop context refuses the call instead of being revived.
             return PythonContextRegistry.withTrackedExecutionFrame(eventLoopContext, () -> callback.apply(eventLoopContext));
         }
@@ -1028,8 +1028,8 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
 
     /*
      * Guest code never runs inside a ConcurrentHashMap remapping function: the map holds a bin lock
-     * there, and Python code re-entering the runtime for the same key would fail with a recursive
-     * update, or wait for the bin while its thread owns the GIL that the loading thread waits for.
+     * there, so Python code re-entering the runtime for the same key would fail with a recursive
+     * update, and other threads would wait on the bin for as long as the guest code runs.
      * A duplicate load settles with putIfAbsent instead.
      */
     private Value getOrCreateClass(Context c, PythonContextRuntime.PythonClassReference classReference) {
