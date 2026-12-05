@@ -109,6 +109,82 @@ class PieceReadersTest {
     }
 
     @Test
+    void theFailureToDecodeAnElementIsMapped() {
+        Recorder<String> recorder = new Recorder<>();
+        PieceReaders.mapReaderFailures(PieceReaders.publisher(pieces("a\nboom\n"), new LineReader(new AtomicInteger())), Mapped::new)
+            .subscribe(recorder);
+
+        recorder.request(2);
+        assertEquals(List.of("a"), recorder.elements);
+        Mapped mapped = assertInstanceOf(Mapped.class, recorder.failure);
+        assertInstanceOf(CodecException.class, mapped.getCause());
+    }
+
+    @Test
+    void theFailureOfTheReaderToCompleteIsMapped() {
+        Recorder<String> recorder = new Recorder<>();
+        LineReader lines = new LineReader(new AtomicInteger());
+        PieceReader<String> incomplete = new PieceReader<>() {
+            @Override
+            public void read(ReadBuffer piece) {
+                lines.read(piece);
+            }
+
+            @Override
+            public void complete() {
+                throw new CodecException("The last element is incomplete");
+            }
+
+            @Override
+            public @Nullable String poll() {
+                return lines.poll();
+            }
+
+            @Override
+            public boolean isEmpty() {
+                return lines.isEmpty();
+            }
+
+            @Override
+            public void close() {
+                lines.close();
+            }
+        };
+        PieceReaders.mapReaderFailures(PieceReaders.publisher(pieces("a\nb"), incomplete), Mapped::new).subscribe(recorder);
+
+        recorder.request(2);
+        assertEquals(List.of("a"), recorder.elements);
+        Mapped mapped = assertInstanceOf(Mapped.class, recorder.failure);
+        assertInstanceOf(CodecException.class, mapped.getCause());
+    }
+
+    @Test
+    void theFailureOfTheInputIsNotMapped() {
+        IOException reset = new IOException("Connection reset");
+        Recorder<String> recorder = new Recorder<>();
+        PieceReaders.mapReaderFailures(PieceReaders.publisher(Flux.concat(pieces("a\n"), Flux.error(reset)), new LineReader(new AtomicInteger())), Mapped::new)
+            .subscribe(recorder);
+
+        recorder.request(2);
+        assertEquals(reset, recorder.failure);
+    }
+
+    @Test
+    void theFailuresOfAnotherPublisherAreMapped() {
+        Recorder<String> recorder = new Recorder<>();
+        PieceReaders.mapReaderFailures(Flux.<String>error(new CodecException("Cannot decode")), Mapped::new).subscribe(recorder);
+
+        recorder.request(1);
+        assertInstanceOf(Mapped.class, recorder.failure);
+    }
+
+    private static final class Mapped extends RuntimeException {
+        Mapped(Throwable cause) {
+            super(cause);
+        }
+    }
+
+    @Test
     void aReaderThatCannotTellItIsEmptyCompletesOnTheNextRequest() {
         AtomicInteger decoded = new AtomicInteger();
         Recorder<String> recorder = new Recorder<>();
