@@ -2,6 +2,7 @@ package io.micronaut.http.client.netty;
 
 import io.micronaut.context.ApplicationContext;
 import io.micronaut.context.annotation.Requires;
+import io.micronaut.context.env.PropertySource;
 import io.micronaut.http.HttpRequest;
 import io.micronaut.http.MediaType;
 import io.micronaut.http.annotation.Controller;
@@ -72,10 +73,37 @@ class ClientTimeoutsTest {
     }
 
     @Test
+    void theTimeoutsOfAMethodApplyToEveryCall() {
+        TimeoutsClient client = ctx.getBean(TimeoutsClient.class);
+        for (int i = 0; i < 2; i++) {
+            long start = System.nanoTime();
+            Assertions.assertThrows(ReadTimeoutException.class, () -> client.shorterRead(3000));
+            Duration timedOutAfter = Duration.ofNanos(System.nanoTime() - start);
+            Assertions.assertTrue(timedOutAfter.compareTo(Duration.ofMillis(900)) < 0, "Call " + i + " timed out after " + timedOutAfter);
+        }
+    }
+
+    @Test
+    void aTimeoutFromAPlaceholderFollowsTheProperties() {
+        try (ApplicationContext context = ApplicationContext.run(Map.of(
+            "spec.name", "ClientTimeoutsTest",
+            "micronaut.http.client.read-timeout", "1s",
+            "client-timeouts-test.read-timeout", "5s"
+        )); EmbeddedServer embeddedServer = context.getBean(EmbeddedServer.class).start()) {
+            TimeoutsClient client = context.getBean(TimeoutsClient.class);
+            Assertions.assertEquals("slow", client.slow(1500));
+            context.getEnvironment().addPropertySource(PropertySource.of("shorter", Map.of("client-timeouts-test.read-timeout", "200ms"), Integer.MAX_VALUE));
+            Assertions.assertThrows(ReadTimeoutException.class, () -> client.slow(1500));
+        }
+    }
+
+    @Test
     void anInvalidTimeoutFailsTheCall() {
         TimeoutsClient client = ctx.getBean(TimeoutsClient.class);
         IllegalArgumentException invalid = Assertions.assertThrows(IllegalArgumentException.class, () -> client.invalid(0));
         Assertions.assertTrue(invalid.getMessage().contains("soon"), invalid.getMessage());
+        // an invalid timeout is not kept by the method: it fails every call
+        Assertions.assertThrows(IllegalArgumentException.class, () -> client.invalid(0));
         Assertions.assertThrows(IllegalArgumentException.class, () -> client.zero(0));
         Assertions.assertThrows(IllegalArgumentException.class, () -> client.negative(0));
     }

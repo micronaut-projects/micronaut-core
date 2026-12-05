@@ -26,9 +26,11 @@ import io.micronaut.http.client.RequestTimeouts;
 import io.micronaut.http.client.annotation.ClientTimeouts;
 import io.micronaut.http.client.bind.AnnotatedClientRequestBinder;
 import io.micronaut.http.client.bind.ClientRequestUriContext;
+import io.micronaut.inject.ExecutableMethod;
 import org.jspecify.annotations.Nullable;
 
 import java.time.Duration;
+import java.util.function.Function;
 
 /**
  * An {@link AnnotatedClientRequestBinder} implementation for {@link ClientTimeouts}.
@@ -38,6 +40,7 @@ import java.time.Duration;
 @Experimental
 public class TimeoutsClientRequestBinder implements AnnotatedClientRequestBinder<ClientTimeouts> {
     private final ConversionService conversionService;
+    private final Function<ExecutableMethod<?, ?>, @Nullable MethodTimeouts> methodTimeouts = this::methodTimeouts;
 
     /**
      * @param conversionService The conversion service that reads the durations
@@ -50,17 +53,22 @@ public class TimeoutsClientRequestBinder implements AnnotatedClientRequestBinder
     public void bind(MethodInvocationContext<Object, Object> context,
                      ClientRequestUriContext uriContext,
                      MutableHttpRequest<?> request) {
-        AnnotationValue<ClientTimeouts> annotation = context.getAnnotation(ClientTimeouts.class);
+        MethodTimeouts timeouts = context.getCachedValue(MethodTimeouts.class, methodTimeouts);
+        if (timeouts != null) {
+            ClientAttributes.setTimeouts(request, timeouts.timeouts());
+        }
+    }
+
+    private @Nullable MethodTimeouts methodTimeouts(ExecutableMethod<?, ?> method) {
+        AnnotationValue<ClientTimeouts> annotation = method.getAnnotation(ClientTimeouts.class);
         if (annotation == null) {
-            return;
+            return null;
         }
         RequestTimeouts timeouts = RequestTimeouts.builder()
             .readTimeout(duration(annotation, "read"))
             .requestTimeout(duration(annotation, "request"))
             .build();
-        if (!timeouts.equals(RequestTimeouts.getDefault())) {
-            ClientAttributes.setTimeouts(request, timeouts);
-        }
+        return timeouts.equals(RequestTimeouts.getDefault()) ? null : new MethodTimeouts(timeouts);
     }
 
     private @Nullable Duration duration(AnnotationValue<ClientTimeouts> annotation, String member) {
@@ -75,5 +83,13 @@ public class TimeoutsClientRequestBinder implements AnnotatedClientRequestBinder
     @Override
     public Class<ClientTimeouts> getAnnotationType() {
         return ClientTimeouts.class;
+    }
+
+    /**
+     * The timeouts of a client method, the key under which the method keeps them.
+     *
+     * @param timeouts The timeouts
+     */
+    private record MethodTimeouts(RequestTimeouts timeouts) {
     }
 }
