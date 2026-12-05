@@ -172,32 +172,24 @@ public class ConfigurationMetadataWriterVisitor implements TypeElementVisitor<Co
                             Optional<? extends MemberElement> writeMemberElement = propertyElement.getWriteMember();
                             if (writeMemberElement.isPresent() && !propertyElement.getType().hasStereotype(ConfigurationProperties.class)) {
                                 MemberElement memberElement = writeMemberElement.get();
-                                String docs = getPropertyDocs(propertyElement);
-                                String defaultValue = propertyElement.getAnnotationMetadata().stringValue(Bindable.class, "defaultValue").orElse(null);
-                                Optional<String> explicitPath = (memberElement instanceof MethodElement methodElement)
+                                Optional<String> explicitPath = memberElement instanceof MethodElement methodElement
                                     ? methodElement.getMethodAnnotationMetadata().stringValue(Property.class, "name")
                                     : Optional.empty();
-                                PropertyMetadata metadata;
-                                if (explicitPath.isPresent()) {
-                                    metadata = metadataBuilder.visitProperty(
-                                        memberElement.getOwningType(),
-                                        memberElement.getDeclaringType(),
-                                        propertyElement.getGenericType(),
-                                        propertyElement.getName(),
-                                        explicitPath.get(),
-                                        docs,
-                                        defaultValue
-                                    );
-                                } else {
-                                    metadata = metadataBuilder.visitProperty(
-                                        memberElement.getOwningType(),
-                                        memberElement.getDeclaringType(),
-                                        propertyElement.getGenericType(),
-                                        propertyElement.getName(),
-                                        docs,
-                                        defaultValue
-                                    );
-                                }
+                                String path = explicitPath.orElseGet(() -> ConfigurationMetadataBuilder.calculatePath(
+                                    memberElement.getOwningType(),
+                                    memberElement.getDeclaringType(),
+                                    propertyElement.getGenericType(),
+                                    propertyElement.getName()
+                                ));
+                                PropertyMetadata metadata = metadataBuilder.visitProperty(
+                                    memberElement.getOwningType(),
+                                    memberElement.getDeclaringType(),
+                                    propertyElement.getGenericType(),
+                                    propertyElement.getName(),
+                                    path,
+                                    getPropertyDocs(propertyElement),
+                                    propertyElement.getAnnotationMetadata().stringValue(Bindable.class, "defaultValue").orElse(null)
+                                );
                                 if (memberElement instanceof MethodElement methodElement) {
                                     annotateProperty(methodElement, metadata.getPath());
                                 }
