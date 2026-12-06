@@ -93,12 +93,12 @@ final class IncrementalCompilation {
     // what the processor models of an initializer: self.name = parameter (a property of the class), and the
     // arguments of super().__init__ or super(Class, self).__init__; parentheses leave the parsed names as they are,
     // around self or the whole target: ((self).alias) = raw
-    private static final String PYTHON_SELF_TARGET = "(?:\\(\\s*)*self(?:\\s*\\))*\\s*\\.\\s*" + PYTHON_IDENTIFIER + "(?:\\s*\\))*\\s*=(?!=)\\s*";
+    private static final String PYTHON_SELF_TARGET = "[(\\s]*self[\\s)]*\\.\\s*" + PYTHON_IDENTIFIER + "[\\s)]*=(?!=)";
     private static final Pattern PYTHON_SELF_ASSIGNMENT = Pattern.compile(
-        PYTHON_SELF_TARGET + "(?:\\(\\s*)*" + PYTHON_IDENTIFIER + "(?:\\s*\\))*\\s*(?:#.*)?");
+        PYTHON_SELF_TARGET + "[(\\s]*" + PYTHON_IDENTIFIER + "[\\s)]*(?:#.*)?");
     // an assignment on self or the start of its target ((, (self, self.alias \, self.alias = () continued on later lines: hashed whole
-    private static final Pattern PYTHON_SELF_ASSIGNMENT_CONTINUED = Pattern.compile("(?:\\(\\s*)*(?:self(?:\\s*\\))*(?:\\s*\\.\\s*"
-        + PYTHON_IDENTIFIER + "(?:\\s*\\))*(?:\\s*=(?!=)(?:\\s*\\()*)?)?)?\\s*\\\\?\\s*(?:#.*)?");
+    private static final Pattern PYTHON_SELF_ASSIGNMENT_CONTINUED = Pattern.compile("[(\\s]*(?:self[\\s)]*(?:\\.\\s*"
+        + PYTHON_IDENTIFIER + "[\\s)]*(?:=(?!=)[\\s(]*)?)?)?(?:\\\\\\s*)?(?:#.*)?");
     private static final Pattern PYTHON_BASE_INITIALIZER_CALL = Pattern.compile("super\\s*\\([^()]*\\)\\s*\\.\\s*__init__\\s*\\(");
     private static final Pattern PYTHON_INITIALIZER_HEADER = Pattern.compile("(?:async\\s+)?def\\s+__init__\\s*\\(");
     private static final Pattern DYNAMIC_PYTHON_REFERENCE = Pattern.compile(
