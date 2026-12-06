@@ -96,8 +96,9 @@ final class IncrementalCompilation {
     private static final String PYTHON_SELF_TARGET = "(?:\\(\\s*)*self(?:\\s*\\))*\\s*\\.\\s*" + PYTHON_IDENTIFIER + "(?:\\s*\\))*\\s*=(?!=)\\s*";
     private static final Pattern PYTHON_SELF_ASSIGNMENT = Pattern.compile(
         PYTHON_SELF_TARGET + "(?:\\(\\s*)*" + PYTHON_IDENTIFIER + "(?:\\s*\\))*\\s*(?:#.*)?");
-    // an assignment on self whose value opens parentheses it closes on a later line: its lines are hashed whole
-    private static final Pattern PYTHON_SELF_ASSIGNMENT_OPEN = Pattern.compile(PYTHON_SELF_TARGET + "(?:\\(\\s*)+(?:#.*)?");
+    // an assignment on self or the start of its target ((, (self, self.alias \, self.alias = () continued on later lines: hashed whole
+    private static final Pattern PYTHON_SELF_ASSIGNMENT_CONTINUED = Pattern.compile("(?:\\(\\s*)*(?:self(?:\\s*\\))*(?:\\s*\\.\\s*"
+        + PYTHON_IDENTIFIER + "(?:\\s*\\))*(?:\\s*=(?!=)(?:\\s*\\()*)?)?)?\\s*\\\\?\\s*(?:#.*)?");
     private static final Pattern PYTHON_BASE_INITIALIZER_CALL = Pattern.compile("super\\s*\\([^()]*\\)\\s*\\.\\s*__init__\\s*\\(");
     private static final Pattern PYTHON_INITIALIZER_HEADER = Pattern.compile("(?:async\\s+)?def\\s+__init__\\s*\\(");
     private static final Pattern DYNAMIC_PYTHON_REFERENCE = Pattern.compile(
@@ -1061,7 +1062,7 @@ final class IncrementalCompilation {
                 // super().__init__ is part of the class others see
                 boolean initializerDeclaration = enclosing != null && enclosing.initializer()
                     && (PYTHON_SELF_ASSIGNMENT.matcher(stripped).matches()
-                        || PYTHON_SELF_ASSIGNMENT_OPEN.matcher(stripped).matches()
+                        || (PYTHON_SELF_ASSIGNMENT_CONTINUED.matcher(stripped).matches() && (bracketDelta(stripped) > 0 || stripped.endsWith("\\")))
                         || PYTHON_BASE_INITIALIZER_CALL.matcher(stripped).lookingAt());
                 boolean sharedInput = continuation || initializerDeclaration || (!insideFunction && (
                     stripped.startsWith("@")

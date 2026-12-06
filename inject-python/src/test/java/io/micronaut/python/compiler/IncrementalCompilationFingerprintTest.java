@@ -44,6 +44,21 @@ class IncrementalCompilationFingerprintTest {
         String spread = BASE.replace("self.alias = raw", "self.alias = (\n            raw\n        )");
         assertNotEquals(fingerprint(spread), fingerprint(spread.replace("self.alias = (", "self.other = (")));
         assertNotEquals(fingerprint(spread), fingerprint(spread.replace("            raw\n", "            other\n")));
+        // a target spread over lines, in parentheses or after a backslash
+        String spreadTarget = BASE.replace("self.alias = raw", "(\n            self.alias\n        ) = raw");
+        assertNotEquals(fingerprint(spreadTarget), fingerprint(spreadTarget.replace("self.alias\n", "self.other\n")));
+        String openSelf = BASE.replace("self.alias = raw", "(self\n            .alias) = raw");
+        assertNotEquals(fingerprint(openSelf), fingerprint(openSelf.replace(".alias)", ".other)")));
+        String backslash = BASE.replace("self.alias = raw", "self.alias \\\n            = raw");
+        assertNotEquals(fingerprint(backslash), fingerprint(backslash.replace("self.alias \\", "self.other \\")));
+        String backslashValue = BASE.replace("self.alias = raw", "self.alias = \\\n            raw");
+        assertNotEquals(fingerprint(backslashValue), fingerprint(backslashValue.replace("self.alias = \\", "self.other = \\")));
+    }
+
+    @Test
+    void aCallOnSelfSpreadOverLinesIsNot() {
+        String call = BASE.replace("        local = raw.strip()", "        self.configure(\n            raw)\n        local = raw.strip()");
+        assertEquals(fingerprint(call), fingerprint(call.replace("            raw)", "            raw.strip())")));
     }
 
     @Test
