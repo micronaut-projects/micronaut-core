@@ -37,8 +37,11 @@ import org.graalvm.polyglot.Context;
 import org.graalvm.polyglot.HostAccess;
 import org.graalvm.polyglot.Value;
 import org.graalvm.polyglot.proxy.ProxyObject;
+import org.reactivestreams.Publisher;
 import org.reactivestreams.Subscriber;
 import org.reactivestreams.Subscription;
+import reactor.core.publisher.Flux;
+import reactor.core.publisher.Mono;
 import org.junit.jupiter.api.AfterEach;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -872,6 +875,27 @@ class PythonConversionTest {
         assertEquals(3, ((Number) tuple.get(1)).intValue());
         assertEquals(java.util.LinkedHashSet.class, map.get("s").getClass());
         assertEquals(Set.of(4), map.get("s"));
+    }
+
+    @Test
+    void testConvertHttpResponseAdaptsAConvertedStreamedBodyToEachDeclaredPublisherType() {
+        AtomicInteger subscriptions = new AtomicInteger();
+        Publisher<Object> source = Flux.<Object>just("a")
+            .doOnSubscribe(ignored -> subscriptions.incrementAndGet());
+        HttpResponse<?> shared = HttpResponse.ok(source);
+
+        HttpResponse<Publisher> asPublisher = PythonHttpConversion.convertHttpResponse(shared, Publisher.class);
+        Publisher<?> streamed = asPublisher.body();
+        HttpResponse<Mono> asMono = PythonHttpConversion.convertHttpResponse(shared, Mono.class);
+
+        // the second caller declares a Mono: the converted body is adapted to it, its items not converted again
+        Mono<?> mono = asMono.body();
+        assertNotNull(mono);
+        assertEquals("a", mono.block());
+        HttpResponse<Publisher> again = PythonHttpConversion.convertHttpResponse(shared, Publisher.class);
+        assertSame(mono, again.body(), "a Mono is a Publisher: kept as it is");
+        assertNotNull(streamed);
+        assertEquals(1, subscriptions.get());
     }
 
     @Test

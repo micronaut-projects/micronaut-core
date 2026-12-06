@@ -260,7 +260,14 @@ public final class PythonHttpConversion {
         if (response instanceof MutableHttpResponse<?> mutableResponse) {
             boolean streamed = rawBody instanceof Publisher<?>;
             if (streamed && mutableResponse.getAttribute(CONVERTED_BODY_ATTRIBUTE).orElse(null) == rawBody) {
-                return (HttpResponse<T>) response;
+                // its items are converted already: it is only adapted to the publisher type this caller declares
+                if (!Publisher.class.isAssignableFrom(bodyType) || bodyType.isInstance(rawBody)) {
+                    return (HttpResponse<T>) response;
+                }
+                T adapted = convertReactive(rawBody, bodyType);
+                MutableHttpResponse<T> converted = mutableResponse.body(adapted);
+                converted.setAttribute(CONVERTED_BODY_ATTRIBUTE, adapted);
+                return converted;
             }
             T convertedBody = convertResponseBody(rawBody, bodyType);
             if (convertedBody == null) {
