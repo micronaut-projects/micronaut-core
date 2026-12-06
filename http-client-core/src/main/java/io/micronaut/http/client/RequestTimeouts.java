@@ -29,12 +29,15 @@ import java.util.Objects;
  * declare them on a declarative client with
  * {@link io.micronaut.http.client.annotation.ClientTimeouts}.
  * <p>A timeout that is {@code null} is taken from the client configuration. A timeout that is
- * set must be positive: a request cannot turn off a timeout of the client.
+ * set must be positive: a request cannot turn off a timeout of the client. It must also be at
+ * most {@link #MAX_TIMEOUT}, so that the client can schedule it.
  *
  * @author Adam Kobor
  */
 @Experimental
 public final class RequestTimeouts {
+    public static final Duration MAX_TIMEOUT = Duration.ofNanos(Long.MAX_VALUE).minusSeconds(1);
+
     private static final RequestTimeouts DEFAULT = builder().build();
 
     @Nullable
@@ -144,26 +147,22 @@ public final class RequestTimeouts {
         /**
          * @param readTimeout See {@link RequestTimeouts#getReadTimeout()}
          * @return This builder
-         * @throws IllegalArgumentException if the read timeout is zero or negative
+         * @throws IllegalArgumentException if the read timeout is zero, negative or longer than
+         *                                  {@link #MAX_TIMEOUT}
          */
         public Builder readTimeout(@Nullable Duration readTimeout) {
-            if (readTimeout != null && (readTimeout.isNegative() || readTimeout.isZero())) {
-                throw new IllegalArgumentException("The read timeout must be positive: " + readTimeout);
-            }
-            this.readTimeout = readTimeout;
+            this.readTimeout = validate(readTimeout, "read");
             return this;
         }
 
         /**
          * @param requestTimeout See {@link RequestTimeouts#getRequestTimeout()}
          * @return This builder
-         * @throws IllegalArgumentException if the request timeout is zero or negative
+         * @throws IllegalArgumentException if the request timeout is zero, negative or longer
+         *                                  than {@link #MAX_TIMEOUT}
          */
         public Builder requestTimeout(@Nullable Duration requestTimeout) {
-            if (requestTimeout != null && (requestTimeout.isNegative() || requestTimeout.isZero())) {
-                throw new IllegalArgumentException("The request timeout must be positive: " + requestTimeout);
-            }
-            this.requestTimeout = requestTimeout;
+            this.requestTimeout = validate(requestTimeout, "request");
             return this;
         }
 
@@ -172,6 +171,18 @@ public final class RequestTimeouts {
          */
         public RequestTimeouts build() {
             return new RequestTimeouts(this);
+        }
+
+        private static @Nullable Duration validate(@Nullable Duration timeout, String name) {
+            if (timeout != null) {
+                if (timeout.isNegative() || timeout.isZero()) {
+                    throw new IllegalArgumentException("The " + name + " timeout must be positive: " + timeout);
+                }
+                if (timeout.compareTo(MAX_TIMEOUT) > 0) {
+                    throw new IllegalArgumentException("The " + name + " timeout must be at most " + MAX_TIMEOUT + ": " + timeout);
+                }
+            }
+            return timeout;
         }
     }
 }

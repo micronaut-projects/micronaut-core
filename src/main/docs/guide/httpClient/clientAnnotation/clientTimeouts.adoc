@@ -18,4 +18,4 @@ public interface ReportClient {
 <1> The read timeout of every method, which can be a property placeholder
 <2> A timeout set on a method overrides the same timeout set on its client
 
-A method takes the timeouts it does not set from its client, and the timeouts set on neither come from the client configuration. A timeout must be positive: a zero or negative value such as `-1s` does not turn the timeout off, the call fails with an `IllegalArgumentException` instead.
+A method takes the timeouts it does not set from its client, and the timeouts set on neither come from the client configuration. A timeout must be positive: a zero or negative value such as `-1s` does not turn the timeout off, the call fails with an `IllegalArgumentException` instead. The call also fails when a timeout is longer than `RequestTimeouts.MAX_TIMEOUT`.

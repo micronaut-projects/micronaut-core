@@ -34,7 +34,8 @@ import static java.lang.annotation.RetentionPolicy.RUNTIME;
  * The values are durations, e.g. {@code 30s} or {@code 2m}, and can be property placeholders. A
  * timeout set on neither is taken from the client configuration. A timeout must be positive: a
  * zero or negative value, e.g. {@code -1s}, does not turn the timeout off, the call fails with an
- * {@link IllegalArgumentException} instead.
+ * {@link IllegalArgumentException} instead. The call also fails when a timeout is longer than
+ * {@link io.micronaut.http.client.RequestTimeouts#MAX_TIMEOUT}.
  *
  * @author Adam Kobor
  */

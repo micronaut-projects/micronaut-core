@@ -18,6 +18,21 @@ class RequestTimeoutsTest {
     }
 
     @Test
+    void theTimeoutsMustBeSchedulable() {
+        Assertions.assertThrows(IllegalArgumentException.class, () -> RequestTimeouts.builder().readTimeout(Duration.ofMillis(Long.MAX_VALUE)));
+        Assertions.assertThrows(IllegalArgumentException.class, () -> RequestTimeouts.builder().requestTimeout(Duration.ofMillis(Long.MAX_VALUE)));
+        Assertions.assertThrows(IllegalArgumentException.class, () -> RequestTimeouts.builder().readTimeout(RequestTimeouts.MAX_TIMEOUT.plusNanos(1)));
+
+        // the longest timeouts can be scheduled, including the overall limit derived from the read timeout
+        RequestTimeouts longest = RequestTimeouts.builder()
+            .readTimeout(RequestTimeouts.MAX_TIMEOUT)
+            .requestTimeout(RequestTimeouts.MAX_TIMEOUT)
+            .build();
+        Assertions.assertDoesNotThrow(() -> longest.getRequestTimeout().toNanos());
+        Assertions.assertDoesNotThrow(() -> longest.getReadTimeout().plusSeconds(1).toNanos());
+    }
+
+    @Test
     void theDefaultTakesEveryTimeoutFromTheConfiguration() {
         Assertions.assertNull(RequestTimeouts.getDefault().getReadTimeout());
         Assertions.assertNull(RequestTimeouts.getDefault().getRequestTimeout());
