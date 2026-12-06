@@ -139,7 +139,12 @@ class RequestTimeoutsTest {
              ServerUnderTest server = server("30s");
              HttpClient client = server.getApplicationContext().createBean(HttpClient.class, upstream.uri("/").toURL())) {
             MutableHttpRequest<?> request = HttpRequest.GET("/redirect");
-            ClientAttributes.setTimeouts(request, RequestTimeouts.builder().readTimeout(Duration.ofMillis(300)).build());
+            // the overall limit is longer than the wait of the test: only the read timeout of the
+            // redirected request can time it out
+            ClientAttributes.setTimeouts(request, RequestTimeouts.builder()
+                .readTimeout(Duration.ofMillis(300))
+                .requestTimeout(Duration.ofSeconds(TIMEOUT_SECONDS * 3))
+                .build());
             CompletableFuture<HttpResponse<String>> pending = Mono.from(client.exchange(request, String.class)).toFuture();
             awaitRequest(upstream).write("HTTP/1.1 302 Found\r\nLocation: " + upstream.uri("/silent") + "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
             awaitRequest(upstream);
