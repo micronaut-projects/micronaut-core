@@ -561,6 +561,12 @@ def _unused_prefix(tree: ast.AST, prefix: str) -> str:
     return prefix
 
 
+# the fields of a definition evaluated in the enclosing scope, in the order Python evaluates them (the annotations of the
+# parameters, in args, after the defaults)
+_ENCLOSING_SCOPE_FIELDS = ('decorator_list', 'type_params', 'bases', 'keywords', 'args', 'returns')
+_ARGUMENTS_EVALUATION_ORDER = ('defaults', 'kw_defaults', 'posonlyargs', 'args', 'vararg', 'kwonlyargs', 'kwarg')
+
+
 def _parameter_names(arguments: ast.arguments) -> set:
     """The names the parameters of a function or lambda bind in its body."""
     names = {argument.arg for argument in arguments.posonlyargs + arguments.args + arguments.kwonlyargs}
@@ -742,12 +748,10 @@ class MicronautTransformer(ast.NodeTransformer):
 
     def visit(self, node):
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
-            # a build name imported in a function or class body is bound there only
-            saved = (set(self.build_call_names), set(self.build_modules))
+            # generic_visit keeps the bindings of the body in it; the definition binds its name
             try:
                 return super().visit(node)
             finally:
-                self.build_call_names, self.build_modules = saved
                 if not isinstance(node, ast.Lambda):
                     self._forget_build_names({node.name})
         if isinstance(node, ast.If):
@@ -765,23 +769,36 @@ class MicronautTransformer(ast.NodeTransformer):
     def generic_visit(self, node):
         if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
             return super().generic_visit(node)
-        # the decorators, defaults, annotations and bases are evaluated in the enclosing scope, with its build names;
-        # the body in its own, where a parameter binds its name, and what the body binds stays in it
+        # what a definition evaluates in the enclosing scope is visited first, in the order Python evaluates it
+        # (decorators, bases and keywords, defaults, annotations), with the build names of that scope, and what it
+        # binds there (a walrus in a default) stays bound after it; the body is visited last, in a scope of its own
+        # where a parameter binds its name, and what the body binds stays in it
+        fields = [field for field in _ENCLOSING_SCOPE_FIELDS if field in node._fields]
+        fields += [field for field in node._fields if field not in _ENCLOSING_SCOPE_FIELDS and field != 'body']
+        for field in fields:
+            if field == 'args':
+                for argument_field in _ARGUMENTS_EVALUATION_ORDER:
+                    self._visit_field(node.args, argument_field)
+            else:
+                self._visit_field(node, field)
         enclosing = (set(self.build_call_names), set(self.build_modules))
-        for field, value in ast.iter_fields(node):
-            if field == 'body' and not isinstance(node, ast.ClassDef):
-                self._forget_build_names(_parameter_names(node.args))
-            if isinstance(value, list):
-                setattr(node, field, self._visit_statements(value))
-            elif isinstance(value, ast.AST):
-                visited = self.visit(value)
-                if visited is None:
-                    delattr(node, field)
-                else:
-                    setattr(node, field, visited)
-            if field == 'body':
-                self.build_call_names, self.build_modules = set(enclosing[0]), set(enclosing[1])
+        if not isinstance(node, ast.ClassDef):
+            self._forget_build_names(_parameter_names(node.args))
+        self._visit_field(node, 'body')
+        self.build_call_names, self.build_modules = enclosing
         return node
+
+    def _visit_field(self, node, field: str):
+        """Visits a field of a node as ast.NodeTransformer.generic_visit does."""
+        value = getattr(node, field, None)
+        if isinstance(value, list):
+            setattr(node, field, self._visit_statements(value))
+        elif isinstance(value, ast.AST):
+            visited = self.visit(value)
+            if visited is None:
+                delattr(node, field)
+            else:
+                setattr(node, field, visited)
 
     def _visit_branches(self, node: ast.If):
         """
@@ -802,6 +819,10 @@ class MicronautTransformer(ast.NodeTransformer):
         """The statements of a block as visiting each leaves them, as ast.NodeTransformer.generic_visit does."""
         visited = []
         for statement in statements:
+            if not isinstance(statement, ast.AST):
+                # the None of a keyword-only parameter without a default
+                visited.append(statement)
+                continue
             value = self.visit(statement)
             if value is None:
                 continue

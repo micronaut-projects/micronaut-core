@@ -401,6 +401,33 @@ class RuntimeTransformerTest(unittest.TestCase):
             exec(compile(code, "<test>", "exec"), namespace)
         self.assertEqual((3, 3, None), namespace["result"])
 
+    def test_a_binding_in_a_default_of_a_function_is_the_enclosing_scope_s(self):
+        # the default is evaluated before the annotations, in the enclosing scope: pyronaut is app from it on
+        code = self._runtime_code(
+            "import types\n"
+            "import pyronaut.build\n"
+            "app = types.SimpleNamespace(build=types.SimpleNamespace(Result='app result'))\n"
+            "def f(x=(pyronaut := app)) -> pyronaut.build.Result:\n"
+            "    return x\n"
+            "result = f.__annotations__['return'], f() is app, pyronaut.build.Result\n"
+        )
+        namespace = {}
+        exec(compile(code, "<test>", "exec"), namespace)
+        self.assertEqual(('app result', True, 'app result'), namespace["result"])
+        # a decorator is evaluated before the defaults
+        code = self._runtime_code(
+            "import types\n"
+            "import pyronaut.build\n"
+            "app = types.SimpleNamespace(build=types.SimpleNamespace(mark=lambda target: target, Default='app default'))\n"
+            "@(pyronaut := app).build.mark\n"
+            "def g(x=pyronaut.build.Default):\n"
+            "    return x\n"
+            "result = g()\n"
+        )
+        namespace = {}
+        exec(compile(code, "<test>", "exec"), namespace)
+        self.assertEqual('app default', namespace["result"])
+
     def test_the_decorators_and_defaults_of_a_function_read_pyronaut_build_in_the_enclosing_scope(self):
         # a parameter named pyronaut binds the name in the body only
         code = self._runtime_code(
