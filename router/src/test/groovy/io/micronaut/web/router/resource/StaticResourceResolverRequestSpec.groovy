@@ -18,7 +18,38 @@ class StaticResourceResolverRequestSpec extends Specification {
         '/team files/**'         | '/team%20files/**'
         '/100%/**'               | '/100%25/**'
         '/équipe/*.html'         | '/%C3%A9quipe/*.html'
-        '/a?c/{name:[a-z ]+}/**' | '/a?c/{name:[a-z ]+}/**'
+        '{docs}'                 | '%7Bdocs%7D'
+        'a?c'                    | 'a%3Fc'
+    }
+
+    @Unroll
+    void "the raw path #rawPath spells the mapping #mapping: #matches"() {
+        expect:
+        StaticResourceResolver.matchesRawPath(mapping, rawPath) == matches
+
+        where:
+        mapping           | rawPath                       | matches
+        '/intranet/**'    | '/intranet/a.txt'             | true
+        '/intranet/**'    | '/intranet/%61.txt'           | true
+        '/intranet/**'    | '/intranet'                   | true
+        '/intranet/**'    | '/%69ntranet/a.txt'           | false
+        '/intranet/**'    | '/%2Fintranet/a.txt'          | false
+        '/intranet/**'    | '/intranet%2Fa.txt'           | false
+        '/intranet/**'    | '/intranet/a%2F..%2Fb.txt'    | false
+        '/intranet/**'    | '/intranet/a%5Cb.txt'         | false
+        '/intranet/**'    | '/intranet/%20a.txt'          | false
+        '/intranet/**'    | '/intranet/%zz.txt'           | false
+        '/files/?.txt'    | '/files/%C3%A9.txt'           | true
+        '/files/?.txt'    | '/files/ab.txt'               | false
+        '/files/*.txt'    | '/files/%61%62.txt'           | true
+        '/files/*.txt'    | '/files/a%2Fb.txt'            | false
+        '/{docs}/**'      | '/%7Bdocs%7D/index.html'      | true
+        '/{docs}/**'      | '/%7bdocs%7d/index.html'      | true
+        '/{docs}/**'      | '/docs/index.html'            | false
+        '/team files/**'  | '/team%20files/index.html'    | true
+        '/team files/**'  | '/team+files/index.html'      | false
+        '/a/**/b/**'      | '/a/x/y/b/z'                  | true
+        '/a/**/b/**'      | '/a/x/y/%62/z'                | false
     }
 
     void "the escapes of a raw path are upper cased"() {
