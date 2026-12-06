@@ -744,10 +744,6 @@ class MicronautTransformer(ast.NodeTransformer):
             # a build name imported in a function or class body is bound there only
             saved = (set(self.build_call_names), set(self.build_modules))
             try:
-                if not isinstance(node, ast.ClassDef):
-                    # a parameter of the name binds it in the function: the decorators and defaults, evaluated
-                    # outside, hold no statement
-                    self._forget_build_names(_parameter_names(node.args))
                 return super().visit(node)
             finally:
                 self.build_call_names, self.build_modules = saved
@@ -764,6 +760,27 @@ class MicronautTransformer(ast.NodeTransformer):
             # another import of the same name rebinds it (visit_Import tracks the names of an import alias by alias)
             self._forget_build_names({alias.asname or alias.name for alias in node.names})
         return super().visit(node)
+
+    def generic_visit(self, node):
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+            return super().generic_visit(node)
+        # the decorators, defaults, annotations and bases are evaluated in the enclosing scope, with its build names;
+        # the body in its own, where a parameter binds its name, and what the body binds stays in it
+        enclosing = (set(self.build_call_names), set(self.build_modules))
+        for field, value in ast.iter_fields(node):
+            if field == 'body' and not isinstance(node, ast.ClassDef):
+                self._forget_build_names(_parameter_names(node.args))
+            if isinstance(value, list):
+                setattr(node, field, self._visit_statements(value))
+            elif isinstance(value, ast.AST):
+                visited = self.visit(value)
+                if visited is None:
+                    delattr(node, field)
+                else:
+                    setattr(node, field, visited)
+            if field == 'body':
+                self.build_call_names, self.build_modules = set(enclosing[0]), set(enclosing[1])
+        return node
 
     def _visit_branches(self, node: ast.If):
         """

@@ -373,6 +373,39 @@ class RuntimeTransformerTest(unittest.TestCase):
             with self.assertRaises(AttributeError):
                 exec(compile(code, "<test>", "exec"), {})
 
+    def test_the_decorators_and_defaults_of_a_function_read_pyronaut_build_in_the_enclosing_scope(self):
+        # a parameter named pyronaut binds the name in the body only
+        code = self._runtime_code(
+            "import pyronaut.build\n"
+            "@pyronaut.build.CompileStatic\n"
+            "def apply(pyronaut, switch=pyronaut.build.TypeChecked) -> pyronaut.build.TypeChecked:\n"
+            "    return pyronaut\n"
+            "result = apply(3), (lambda pyronaut, switch=pyronaut.build.CompileStatic: pyronaut)(4)\n"
+        )
+        self.assertNotIn("pyronaut.build", code)
+        namespace = {}
+        exec(compile(code, "<test>", "exec"), namespace)
+        self.assertEqual((3, 4), namespace["result"])
+
+    def test_an_import_of_pyronaut_build_in_a_body_leaves_the_decorators_to_the_enclosing_scope(self):
+        code = self._runtime_code(
+            "import types\n"
+            "marks = []\n"
+            "pyronaut = types.SimpleNamespace(build=types.SimpleNamespace(mark=lambda target: marks.append(target.__name__) or target))\n"
+            "@pyronaut.build.mark\n"
+            "def apply():\n"
+            "    import pyronaut.build\n"
+            "    return pyronaut.build.CompileStatic\n"
+            "@pyronaut.build.mark\n"
+            "class Holder:\n"
+            "    import pyronaut.build\n"
+        )
+        self.assertEqual(2, code.count("@pyronaut.build.mark"))
+        namespace = {}
+        exec(compile(code, "<test>", "exec"), namespace)
+        self.assertEqual(['apply', 'Holder'], namespace["marks"])
+        self.assertTrue(callable(namespace["apply"]()))
+
     def test_the_names_bound_for_pyronaut_build_never_shadow_the_application_s(self):
         code = self._runtime_code(
             "_pyronaut_build = 42\n"
