@@ -39,6 +39,7 @@ import java.util.concurrent.CompletionStage;
 import java.util.function.BiFunction;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
+import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
 
 import javax.lang.model.element.Modifier;
@@ -5890,7 +5891,8 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
 
     /**
      * The type with the type arguments a type name of the IR spells ({@code java.util.List<pkg.Greeting>}),
-     * each erased; the type itself when one does not resolve or their number differs.
+     * an argument with type arguments of its own resolved with them ({@code List<List<DayOfWeek>>}); the type
+     * itself when one does not resolve or their number differs.
      */
     private static ClassElement withTypeArgumentsOf(VisitorContext context, ClassElement type, String typeName) {
         List<String> names = typeArgumentNames(typeName);
@@ -5907,7 +5909,7 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
             if (argument.isEmpty()) {
                 return type;
             }
-            arguments.put(variable, argument.get());
+            arguments.put(variable, generic < 0 ? argument.get() : withTypeArgumentsOf(context, argument.get(), name));
         }
         try {
             return type.withTypeArguments(arguments);
@@ -7859,6 +7861,15 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
                                 generatedWrapperConverter(componentType)
                             ), returnType);
                         }
+                        if (componentType != null && hasTypedElements(componentType)) {
+                            yield uncheckedCast(PYTHON_CONVERSION.invokeStatic(
+                                "convertList",
+                                List.of(POLYGLOT_VALUE, POLYGLOT_VALUE_CONVERTER),
+                                ClassTypeDef.of(List.class),
+                                invokedValue,
+                                elementConverter(element -> handleReturnType(allClasses, componentType, element))
+                            ), returnType);
+                        }
                         ExpressionDef genericType = toClassExpression(componentType);
                         yield uncheckedCast(PYTHON_CONVERSION.invokeStatic("convertList", ClassTypeDef.of(List.class),
                                 invokedValue, genericType), returnType);
@@ -8479,6 +8490,17 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
                                 generatedWrapperConverter(componentType)
                             );
                         }
+                        if (componentType != null && hasTypedElements(componentType)) {
+                            // the inner containers of a List<List<DayOfWeek>> are converted at their own type
+                            // arguments, not as plain lists whose elements stay Python strings
+                            return uncheckedCast(PYTHON_CONVERSION.invokeStatic(
+                                "convertList",
+                                List.of(POLYGLOT_VALUE, POLYGLOT_VALUE_CONVERTER),
+                                ClassTypeDef.of(List.class),
+                                member,
+                                elementConverter(element -> convertValueForType(componentType, element))
+                            ), type);
+                        }
                         ExpressionDef genericType = toClassExpression(componentType);
                         return uncheckedCast(PYTHON_CONVERSION.invokeStatic("convertList", ClassTypeDef.of(List.class), member, genericType), type);
                     } else if (type.isAssignable(Map.class)) {
@@ -8501,6 +8523,38 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
                     }
             }
         }
+    }
+
+    /**
+     * Whether a container element type names the types of its own elements ({@code List<DayOfWeek>},
+     * {@code Map<String, Integer>}), which a conversion by its erased class would lose.
+     */
+    private static boolean hasTypedElements(ClassElement type) {
+        if (type instanceof GenericPlaceholderElement || type instanceof WildcardElement
+            || !isCollectionLike(type) && !type.isAssignable(java.util.Optional.class)) {
+            return false;
+        }
+        for (ClassElement argument : type.getTypeArguments().values()) {
+            if (!(argument instanceof GenericPlaceholderElement) && !(argument instanceof WildcardElement)
+                && !Object.class.getName().equals(argument.getName())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * A converter of each element of a container by the given conversion of a value of the element type.
+     */
+    private static ExpressionDef elementConverter(UnaryOperator<ExpressionDef> conversion) {
+        MethodDef convertMethod = MethodDef.builder(CONVERT_METHOD)
+            .addModifiers(Modifier.PUBLIC, Modifier.ABSTRACT)
+            .addParameter(ParameterDef.of("element", POLYGLOT_VALUE))
+            .returns(TypeDef.OBJECT)
+            .build();
+        MethodDef implementation = MethodDef.override(convertMethod)
+            .build((aThis, methodParameters) -> conversion.apply(methodParameters.get(0)).returning());
+        return new ExpressionDef.Lambda(POLYGLOT_VALUE_CONVERTER, convertMethod, implementation);
     }
 
     private static ExpressionDef generatedWrapperConverter(ClassElement componentType) {

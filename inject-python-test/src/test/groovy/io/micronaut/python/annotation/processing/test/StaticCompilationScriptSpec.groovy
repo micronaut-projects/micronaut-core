@@ -376,6 +376,98 @@ class RelayController:
         context?.close()
     }
 
+    void "a compiled route handing a nested list attribute to Java converts the inner elements at their type"() {
+        given:
+        PythonStatic.resetEntries()
+        ApplicationContext context = buildContext('''
+from typing import Any
+from java.time import DayOfWeek
+from jakarta.inject import Singleton
+from micronaut.http.annotation import Controller, Get
+from io.micronaut.python.annotation.processing.test import GreetingRelay
+
+@Singleton
+class DaySource:
+    week: list[list[DayOfWeek]]
+
+    def __init__(self):
+        names: Any = [["THURSDAY"]]
+        self.week = names
+
+    def days(self) -> list[list[DayOfWeek]]:
+        # the bare except keeps the method in Python: its list crosses to Java as a Python list
+        try:
+            names: Any = [["WEDNESDAY"]]
+        except:
+            names = []
+        return names
+
+class Week:
+    def __init__(self, days: list[list[DayOfWeek]]):
+        self.days = days
+
+    def first(self) -> str:
+        return GreetingRelay.firstDay(self.days)
+
+@Controller("/days")
+class DaysController:
+    days: list[list[DayOfWeek]]
+    week: Week
+
+    def __init__(self, source: DaySource):
+        names: Any = [["TUESDAY"]]
+        self.days = names
+        self.source = source
+        friday: Any = [["FRIDAY"]]
+        self.week = Week(friday)
+
+    @Get("/first")
+    def first(self) -> str:
+        return GreetingRelay.firstDay(self.days)
+
+    @Get("/sourced")
+    def sourced(self) -> str:
+        return GreetingRelay.firstDay(self.source.days())
+
+    @Get("/held")
+    def held(self) -> str:
+        return GreetingRelay.firstDay(self.source.week)
+
+    @Get("/weekly")
+    def weekly(self) -> str:
+        return self.week.first()
+''', true)
+        def server = context.getBean(EmbeddedServer)
+        server.start()
+        def client = context.createBean(HttpClient, server.URL)
+
+        expect:
+        ['DaysController.first', 'DaysController.sourced', 'DaysController.held', 'DaysController.weekly', 'Week.first'].every { name ->
+            def decision = decisions.find { it.qualifiedName() == name }
+            assert decision.outcome() == StaticCompilationDecision.Outcome.COMPILED : "$name: ${decision.reasons()*.message()}"
+            true
+        }
+        decisions.find { it.qualifiedName() == 'DaySource.days' }.outcome() != StaticCompilationDecision.Outcome.COMPILED
+
+        when: "the elements of the inner list are converted to the DayOfWeek the IR names, not left as Python strings"
+        def responses = ['first', 'sourced', 'held', 'weekly'].collectEntries { name ->
+            try {
+                [(name): client.toBlocking().retrieve("/days/$name")]
+            } catch (HttpClientResponseException e) {
+                [(name): e.status]
+            }
+        }
+
+        then: "a property of self, the result of a Python method, a property of another bean and an attribute the IR alone types"
+        responses == [first: "TUESDAY", sourced: "WEDNESDAY", held: "THURSDAY", weekly: "FRIDAY"]
+        ['first', 'sourced', 'held', 'weekly'].every { PythonStatic.entries("python.DaysController#$it") == 1 }
+        PythonStatic.entries('python.Week#first') == 1
+
+        cleanup:
+        client?.close()
+        context?.close()
+    }
+
     void "an advised module route is not compiled: its validation and its interceptors run"() {
         given:
         PythonStatic.resetEntries()
