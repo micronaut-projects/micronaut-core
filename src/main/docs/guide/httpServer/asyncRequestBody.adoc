@@ -50,7 +50,7 @@ Only what the method asks for is read: the next element is received once the con
 
 The limit `micronaut.server.max-request-buffer-size` applies to each element, not to the whole body: an element larger than the limit fails with `413`, while the body as a whole is only limited by `micronaut.server.max-request-size`. This holds even for a limit smaller than what the server receives before the method reads the elements, e.g. with the request headers.
 
-An element that cannot be decoded as the requested type fails its read with `400 Bad Request`, like a api:http.annotation.Body[] argument that cannot be decoded, whichever JSON mapper decodes it: a api:core.convert.exceptions.ConversionErrorException[] whose cause is the failure of the mapper. The elements read before it are not affected. The same holds for the elements of a reactive api:http.annotation.Body[] argument, such as a `Publisher<T>`.
+An element that cannot be decoded as the requested type fails its read, and the request is answered with `400 Bad Request`, like a api:http.annotation.Body[] argument that cannot be decoded. The exception the read fails with depends on the JSON mapper: a mapper that fails with a checked exception, such as Micronaut Serialization, fails it with a api:core.convert.exceptions.ConversionErrorException[] whose cause is that exception, while a mapper that fails with an unchecked exception, such as Jackson Databind, fails it with that exception, which its exception handler answers with `400` as well. The elements read before it are not affected. The same holds for the elements of a reactive api:http.annotation.Body[] argument, such as a `Publisher<T>`.
 
 A request of another media type fails the first read of the elements with `415 Unsupported Media Type`.
 

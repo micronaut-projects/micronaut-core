@@ -22,6 +22,7 @@ import io.micronaut.context.annotation.Value;
 import io.micronaut.core.annotation.AnnotationMetadata;
 import io.micronaut.core.annotation.Introspected;
 import io.micronaut.core.io.buffer.ReadBuffer;
+import io.micronaut.core.io.buffer.ReadBufferFactory;
 import io.micronaut.core.type.Argument;
 import io.micronaut.http.HttpResponse;
 import io.micronaut.http.MediaType;
@@ -29,13 +30,18 @@ import io.micronaut.http.annotation.Body;
 import io.micronaut.http.annotation.Controller;
 import io.micronaut.http.annotation.Post;
 import io.micronaut.http.body.AsyncRequestBody;
+import io.micronaut.http.body.PieceReader;
+import io.micronaut.http.codec.CodecException;
+import io.micronaut.http.simple.SimpleHttpHeaders;
 import io.micronaut.jackson.databind.JacksonDatabindMapper;
 import io.micronaut.json.JsonFeatures;
 import io.micronaut.json.JsonMapper;
 import io.micronaut.json.JsonStreamConfig;
 import io.micronaut.json.JsonValueBatchReader;
+import io.micronaut.json.body.JsonMessageHandler;
 import io.micronaut.json.tree.JsonNode;
 import io.micronaut.runtime.server.EmbeddedServer;
+import jakarta.inject.Inject;
 import jakarta.inject.Singleton;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -67,6 +73,8 @@ import java.util.concurrent.CompletionStage;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -114,8 +122,9 @@ class StreamedJsonElementDecodeFailureTest {
     @ParameterizedTest(name = "{0}")
     @ValueSource(strings = {MediaType.APPLICATION_JSON, MediaType.APPLICATION_JSON_STREAM})
     void anElementThatDoesNotDecodeInABatchIsABadRequest(String contentType) throws Exception {
-        // both values arrive in one piece, which the reader reads as one batch: the second value
-        // fails in the batch reader, not in a read of a single value
+        // both values are sent in one write, which the server usually reads as one piece and
+        // decodes as one batch; a piece split by the network is read value by value, which is a
+        // bad request too
         boolean array = contentType.equals(MediaType.APPLICATION_JSON);
         String body = array ? "[{\"name\":\"a\"},[1]]" : "{\"name\":\"a\"}\n[1]\n";
         try (ApplicationContext ctx = run(true)) {
@@ -123,8 +132,26 @@ class StreamedJsonElementDecodeFailureTest {
             for (String path : new String[]{"/decode/elements", "/decode/publisher", "/decode/flux"}) {
                 String response = postInOnePiece(server, path, body, contentType);
                 assertTrue(response.startsWith("HTTP/1.1 400 "), path + ": " + response);
-                assertTrue(response.contains(CheckedExceptionJsonMapper.BATCH_MESSAGE), path + ": " + response);
             }
+        }
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {MediaType.APPLICATION_JSON, MediaType.APPLICATION_JSON_STREAM})
+    void aBatchFailsWithTheCheckedExceptionOfTheMapper(String contentType) throws IOException {
+        // both values in one piece are decoded as one batch: the second value fails in the batch
+        // reader, with the checked exception of the mapper in a CodecException, which the server
+        // answers with 400
+        boolean array = contentType.equals(MediaType.APPLICATION_JSON);
+        String body = array ? "[{\"name\":\"a\"},[1]]" : "{\"name\":\"a\"}\n[1]\n";
+        JsonMessageHandler<Item> handler = new JsonMessageHandler<>(new CheckedExceptionJsonMapper(new JacksonDatabindMapper(), true));
+        try (PieceReader<Item> reader = handler.openPieceReader(Argument.of(Item.class), MediaType.of(contentType), new SimpleHttpHeaders(), Long.MAX_VALUE)) {
+            reader.read(ReadBufferFactory.getJdkFactory().adapt(body.getBytes(StandardCharsets.UTF_8)));
+            reader.complete();
+            assertEquals(new Item("a"), reader.poll());
+            CodecException failure = assertThrows(CodecException.class, reader::poll);
+            IOException checked = assertInstanceOf(IOException.class, failure.getCause());
+            assertTrue(checked.getMessage().startsWith(CheckedExceptionJsonMapper.BATCH_MESSAGE), checked.getMessage());
         }
     }
 
@@ -258,7 +285,7 @@ class StreamedJsonElementDecodeFailureTest {
             return body.elements(Item.class)
                 .forEach(item -> CompletableFuture.completedStage(null))
                 .thenApply(ignored -> {
-                    throw new io.micronaut.http.codec.CodecException("The route failed to encode something of its own");
+                    throw new CodecException("The route failed to encode something of its own");
                 });
         }
     }
@@ -278,11 +305,12 @@ class StreamedJsonElementDecodeFailureTest {
         private final JsonMapper delegate;
         private final boolean batch;
 
+        @Inject
         CheckedExceptionJsonMapper(ObjectMapper objectMapper, @Value("${checked-mapper.batch:false}") boolean batch) {
             this(new JacksonDatabindMapper(objectMapper), batch);
         }
 
-        private CheckedExceptionJsonMapper(JsonMapper delegate, boolean batch) {
+        CheckedExceptionJsonMapper(JsonMapper delegate, boolean batch) {
             this.delegate = delegate;
             this.batch = batch;
         }
