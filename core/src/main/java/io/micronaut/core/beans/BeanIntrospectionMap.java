@@ -143,10 +143,7 @@ final class BeanIntrospectionMap<T> implements BeanMap<T> {
     private void setPropertyValue(BeanProperty<T, Object> bp, @Nullable Object value) {
         final Class<Object> propertyType = bp.getType();
         if (value != null && !propertyType.isInstance(value)) {
-            Object converted = ConversionService.SHARED.convert(value, propertyType).orElse(null);
-            if (converted != null) {
-                bp.set(bean, converted);
-            }
+            ConversionService.SHARED.convert(value, propertyType).ifPresent(converted -> bp.set(bean, converted));
         } else {
             bp.set(bean, value);
         }

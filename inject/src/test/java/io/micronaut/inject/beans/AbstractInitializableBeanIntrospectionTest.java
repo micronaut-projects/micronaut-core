@@ -103,9 +103,9 @@ class AbstractInitializableBeanIntrospectionTest {
         PrimitiveTestBeanIntrospection introspection = new PrimitiveTestBeanIntrospection();
 
         assertSame(introspection.getBeanProperties(), introspection.getBeanReadProperties());
-        assertSame(introspection.getBeanProperties(), introspection.getBeanWriteProperties());
+        assertNotSame(introspection.getBeanProperties(), introspection.getBeanWriteProperties());
         assertSame(introspection.getProperty("value").orElseThrow(), introspection.getReadProperty("value").orElseThrow());
-        assertSame(introspection.getProperty("value").orElseThrow(), introspection.getWriteProperty("value").orElseThrow());
+        assertNotSame(introspection.getProperty("value").orElseThrow(), introspection.getWriteProperty("value").orElseThrow());
         assertTrue(introspection.getReadProperty((String) null).isEmpty());
         assertTrue(introspection.getWriteProperty((String) null).isEmpty());
         assertTrue(introspection.getReadProperty("missing").isEmpty());
@@ -160,16 +160,21 @@ class AbstractInitializableBeanIntrospectionTest {
     }
 
     @Test
-    void writePropertyWithValueAlwaysInvokesMutableSetterEvenForSameReference() {
+    void fullPropertySkipsMutableSetterForSameReferenceWhileWritePropertyAlwaysInvokesIt() {
         SideEffectBean bean = new SideEffectBean();
         String sameValue = "unchanged";
         bean.name = sameValue;
         SideEffectBeanIntrospection introspection = new SideEffectBeanIntrospection();
+        BeanProperty<SideEffectBean, Object> fullProp = introspection.getProperty("name").orElseThrow();
         BeanWriteProperty<SideEffectBean, Object> writeProp = introspection.getWriteProperty("name").orElseThrow();
+
+        assertSame(bean, fullProp.withValue(bean, sameValue));
+        assertEquals(0, introspection.setterCalls);
+        assertEquals(1, introspection.getterCalls);
 
         assertSame(bean, writeProp.withValue(bean, sameValue));
         assertEquals(1, introspection.setterCalls);
-        assertEquals(0, introspection.getterCalls);
+        assertEquals(1, introspection.getterCalls);
     }
 
     private static final class TestBean {

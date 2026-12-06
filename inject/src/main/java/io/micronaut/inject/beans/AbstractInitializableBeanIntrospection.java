@@ -96,7 +96,6 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
     private final List<BeanReadProperty<B, Object>> beanReadPropertiesList;
     private final List<BeanWriteProperty<B, Object>> beanWritePropertiesList;
     private final boolean sharedReadProperties;
-    private final boolean sharedWriteProperties;
     private final List<BeanMethod<B, Object>> beanMethodsList;
 
     // Built on first use and published without synchronization: ImmutableStringIntMap is filled in
@@ -167,7 +166,6 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
             @SuppressWarnings("unchecked")
             BeanProperty<B, Object>[] props = new BeanProperty[len];
             boolean allSharedRead = true;
-            boolean allSharedWrite = true;
             boolean hasAnyRead = false;
             boolean hasAnyWrite = false;
             for (int i = 0; i < len; i++) {
@@ -175,23 +173,17 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
                 props[i] = new BeanPropertyImpl<>(beanPropertyRef);
                 if (beanPropertyRef.readyOnly) {
                     hasAnyRead = true;
-                    allSharedWrite = false;
                     if (beanPropertyRef.readArgument != null && beanPropertyRef.readArgument != beanPropertyRef.argument) {
                         allSharedRead = false;
                     }
                 } else if (beanPropertyRef.writeOnly) {
                     hasAnyWrite = true;
                     allSharedRead = false;
-                    allSharedWrite = false;
                 } else {
                     hasAnyRead = true;
                     hasAnyWrite = true;
                     if (beanPropertyRef.readArgument != null && beanPropertyRef.readArgument != beanPropertyRef.argument) {
                         allSharedRead = false;
-                    }
-                    if (beanPropertyRef.withMethodIndex != -1 || beanPropertyRef.setMethodIndex == -1
-                        || (beanPropertyRef.writeArgument != null && beanPropertyRef.writeArgument != beanPropertyRef.argument)) {
-                        allSharedWrite = false;
                     }
                 }
             }
@@ -199,7 +191,6 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
             List<BeanProperty<B, Object>> propsList = Collections.unmodifiableList(Arrays.asList(props));
             this.beanPropertiesList = propsList;
             this.sharedReadProperties = allSharedRead;
-            this.sharedWriteProperties = allSharedWrite;
             if (allSharedRead) {
                 @SuppressWarnings("unchecked")
                 List<BeanReadProperty<B, Object>> sharedRead = (List<BeanReadProperty<B, Object>>) (List<?>) propsList;
@@ -207,13 +198,7 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
             } else {
                 this.beanReadPropertiesList = hasAnyRead ? buildReadPropertiesList(propertiesRefs, props) : Collections.emptyList();
             }
-            if (allSharedWrite) {
-                @SuppressWarnings("unchecked")
-                List<BeanWriteProperty<B, Object>> sharedWrite = (List<BeanWriteProperty<B, Object>>) (List<?>) propsList;
-                this.beanWritePropertiesList = sharedWrite;
-            } else {
-                this.beanWritePropertiesList = hasAnyWrite ? buildWritePropertiesList(propertiesRefs, props) : Collections.emptyList();
-            }
+            this.beanWritePropertiesList = hasAnyWrite ? buildWritePropertiesList(propertiesRefs) : Collections.emptyList();
         } else {
             @SuppressWarnings("unchecked")
             BeanProperty<B, Object>[] empty = EMPTY_PROPERTIES;
@@ -222,7 +207,6 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
             this.beanReadPropertiesList = Collections.emptyList();
             this.beanWritePropertiesList = Collections.emptyList();
             this.sharedReadProperties = true;
-            this.sharedWriteProperties = true;
         }
         if (methodsRefs != null && methodsRefs.length > 0) {
             @SuppressWarnings("unchecked")
@@ -252,18 +236,12 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
         return Collections.unmodifiableList(readList);
     }
 
-    private List<BeanWriteProperty<B, Object>> buildWritePropertiesList(BeanPropertyRef<Object>[] propertiesRefs,
-                                                                        BeanProperty<B, Object>[] props) {
+    private List<BeanWriteProperty<B, Object>> buildWritePropertiesList(BeanPropertyRef<Object>[] propertiesRefs) {
         List<BeanWriteProperty<B, Object>> writeList = new ArrayList<>(propertiesRefs.length);
-        for (int i = 0; i < propertiesRefs.length; i++) {
-            BeanPropertyRef<Object> beanPropertyRef = Objects.requireNonNull(propertiesRefs[i]);
+        for (BeanPropertyRef<Object> propertiesRef : propertiesRefs) {
+            BeanPropertyRef<Object> beanPropertyRef = Objects.requireNonNull(propertiesRef);
             if (!beanPropertyRef.readyOnly) {
-                if (beanPropertyRef.writeOnly || beanPropertyRef.withMethodIndex != -1 || beanPropertyRef.setMethodIndex == -1
-                    || (beanPropertyRef.writeArgument != null && beanPropertyRef.writeArgument != beanPropertyRef.argument)) {
-                    writeList.add(new BeanWritePropertyImpl<>(beanPropertyRef));
-                } else {
-                    writeList.add(props[i]);
-                }
+                writeList.add(new BeanWritePropertyImpl<>(beanPropertyRef));
             }
         }
         return Collections.unmodifiableList(writeList);
@@ -1102,14 +1080,7 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
 
     @Override
     public Optional<BeanWriteProperty<B, Object>> getWriteProperty(@Nullable String name) {
-        if (name == null) {
-            return Optional.empty();
-        }
-        if (sharedWriteProperties) {
-            int index = propertyIndexOf(name);
-            return index == -1 ? Optional.empty() : Optional.of(beanProperties[index]);
-        }
-        if (beanWritePropertiesList.isEmpty()) {
+        if (name == null || beanWritePropertiesList.isEmpty()) {
             return Optional.empty();
         }
         ImmutableStringIntMap index = beanWritePropertyIndex;
@@ -1790,10 +1761,6 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
 
         @Override
         public B withValueUnsafe(B bean, @Nullable P value) {
-            if (ref.withMethodIndex == -1 && !ref.readyOnly && ref.setMethodIndex != -1) {
-                dispatchOneVoid(ref.setMethodIndex, bean, value);
-                return bean;
-            }
             if (!ref.writeOnly && value == getUnsafe(bean)) {
                 return bean;
             } else if (ref.withMethodIndex == -1) {
@@ -2068,7 +2035,7 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
         private final int withMethodIndex;
 
         private BeanWritePropertyImpl(BeanPropertyRef<P> ref) {
-            this.argument = Objects.requireNonNull(ref.writeArgument);
+            this.argument = ref.writeArgument != null ? ref.writeArgument : ref.argument;
             Class<P> type = argument.getType();
             this.typeOrWrapperType = type.isPrimitive() ? ReflectionUtils.getWrapperType(type) : type;
             this.annotationMetadata = EvaluatedAnnotationMetadata.wrapIfNecessary(argument.getAnnotationMetadata());

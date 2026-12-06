@@ -192,6 +192,33 @@ class BeanIntrospectionOptimizationTest {
     }
 
     @Test
+    void defaultBeanWrapperGetRequiredPropertyDelegatesToCustomPropertyConversion() {
+        record CustomConverted(String raw) {
+        }
+        SimpleProperty<String> customProp = new SimpleProperty<>(
+            null,
+            Argument.of(String.class, "custom"),
+            b -> b.name,
+            (b, v) -> {}
+        ) {
+            @Override
+            @SuppressWarnings("unchecked")
+            public <T2> Optional<T2> get(SampleBean bean, ArgumentConversionContext<T2> conversionContext) {
+                if (conversionContext.getArgument().getType() == CustomConverted.class) {
+                    return Optional.of((T2) new CustomConverted("custom:" + bean.name));
+                }
+                return super.get(bean, conversionContext);
+            }
+        };
+        SampleIntrospection introspection = new SampleIntrospection(customProp);
+        SampleBean bean = new SampleBean("abc", 0, null, List.of());
+        BeanWrapper<SampleBean> wrapper = new DefaultBeanWrapper<>(bean, introspection);
+
+        assertEquals(new CustomConverted("custom:abc"), wrapper.getRequiredProperty("custom", CustomConverted.class));
+        assertEquals(new CustomConverted("custom:abc"), wrapper.getRequiredProperty("custom", Argument.of(CustomConverted.class)));
+    }
+
+    @Test
     void customBeanWrapperOverrideOfContextGetPropertyIsPreserved() {
         SampleBean bean = new SampleBean("real", 0, null, List.of());
         SampleIntrospection introspection = new SampleIntrospection();
@@ -411,7 +438,7 @@ class BeanIntrospectionOptimizationTest {
         }
     }
 
-    private static final class SimpleProperty<P> implements BeanProperty<SampleBean, Object> {
+    private static class SimpleProperty<P> implements BeanProperty<SampleBean, Object> {
         private final BeanIntrospection<SampleBean> introspection;
         private final Argument<P> argument;
         private final java.util.function.Function<SampleBean, @Nullable Object> getter;

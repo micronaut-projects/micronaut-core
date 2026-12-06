@@ -326,8 +326,16 @@ class DefaultBeanIntrospector implements ReloadableBeanIntrospector {
         }
         ResolvedIntrospections cache = this.introspectionCache;
         if (cache == null || cache.byName() != resolvedIntrospectionMap) {
-            cache = new ResolvedIntrospections(resolvedIntrospectionMap, new ConcurrentHashMap<>());
-            this.introspectionCache = cache;
+            synchronized (this) {
+                cache = this.introspectionCache;
+                if (this.introspectionMap == resolvedIntrospectionMap && (cache == null || cache.byName() != resolvedIntrospectionMap)) {
+                    cache = new ResolvedIntrospections(resolvedIntrospectionMap, new ConcurrentHashMap<>());
+                    this.introspectionCache = cache;
+                } else if (cache == null || cache.byName() != resolvedIntrospectionMap) {
+                    // invalidated concurrently: return a one-off view without publishing the retired map
+                    return new ResolvedIntrospections(resolvedIntrospectionMap, new ConcurrentHashMap<>());
+                }
+            }
         }
         return cache;
     }

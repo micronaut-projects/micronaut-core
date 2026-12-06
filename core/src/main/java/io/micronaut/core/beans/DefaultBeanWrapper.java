@@ -20,15 +20,12 @@ import io.micronaut.core.beans.exceptions.IntrospectionException;
 import io.micronaut.core.convert.ArgumentConversionContext;
 import io.micronaut.core.convert.ConversionContext;
 import io.micronaut.core.convert.ConversionError;
-import io.micronaut.core.convert.ConversionService;
 import io.micronaut.core.convert.exceptions.ConversionErrorException;
-import io.micronaut.core.reflect.ReflectionUtils;
 import io.micronaut.core.type.Argument;
 import io.micronaut.core.util.ArgumentUtils;
 import io.micronaut.core.util.ObjectUtils;
 import org.jspecify.annotations.Nullable;
 
-import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 
@@ -97,41 +94,28 @@ final class DefaultBeanWrapper<T> implements BeanWrapper<T> {
         ArgumentUtils.requireNonNull("type", type);
         BeanProperty<T, Object> property = introspection.getProperty(name)
             .orElseThrow(() -> new IntrospectionException("No property found for name: " + name));
-        Object value = property.get(bean);
-        if (value != null) {
-            Class<?> targetType = type.isPrimitive() ? ReflectionUtils.getWrapperType(type) : type;
-            if (targetType == Object.class || (targetType.isInstance(value) && !(value instanceof Iterable) && !(value instanceof Map))) {
-                //noinspection unchecked
-                return (P) value;
-            }
-        }
         Argument<P> argument = Argument.of(type);
         ArgumentConversionContext<P> context = ConversionContext.of(argument);
-        P converted = ConversionService.SHARED.convert(value, context).orElse(null);
-        if (converted != null) {
-            return converted;
-        }
-        ConversionError conversionError = context.getLastError().orElseGet(() -> new ConversionError() {
-            @Override
-            public Exception getCause() {
-                return new IntrospectionException("Property of type [" + property.getType() + "] cannot be converted to type: " + argument.getType());
-            }
+        return property.get(bean, context).orElseThrow(() -> {
+            ConversionError conversionError = context.getLastError().orElseGet(() -> new ConversionError() {
+                @Override
+                public Exception getCause() {
+                    return new IntrospectionException("Property of type [" + property.getType() + "] cannot be converted to type: " + argument.getType());
+                }
 
-            @Override
-            public Optional<Object> getOriginalValue() {
-                return Optional.ofNullable(value);
-            }
+                @Override
+                public Optional<Object> getOriginalValue() {
+                    return Optional.ofNullable(property.get(bean));
+                }
+            });
+            return new ConversionErrorException(argument, conversionError);
         });
-        throw new ConversionErrorException(argument, conversionError);
     }
 
     @Override
     public BeanWrapper<T> setProperty(String name, @Nullable Object value) {
         ArgumentUtils.requireNonNull("name", name);
-        BeanProperty<T, Object> property = introspection.getProperty(name).orElse(null);
-        if (property != null) {
-            property.convertAndSet(bean, value);
-        }
+        introspection.getProperty(name).ifPresent(property -> property.convertAndSet(bean, value));
         return this;
     }
 
