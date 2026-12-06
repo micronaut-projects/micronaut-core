@@ -36,7 +36,7 @@ class StaticResourceEncodedContextPathSpec extends Specification {
         path                         | expected
         '/intranet/index.html'       | 200
         '/intranet/'                 | 200
-        '/intranet/%69ndex.html'     | 200
+        '/intranet/%69ndex.html'     | 404
         '/%69ntranet/index.html'     | 404
         '/%69ntranet/'               | 404
         '/%2Fintranet/index.html'    | 404
@@ -51,7 +51,7 @@ class StaticResourceEncodedContextPathSpec extends Specification {
         expect:
         resolver.resolveRequest('/intranet/index.html', '/intranet/index.html').isPresent()
         resolver.resolveRequest('/intranet', '/intranet').isPresent()
-        resolver.resolveRequest('/intranet/%69ndex.html', '/intranet/index.html').isPresent()
+        !resolver.resolveRequest('/intranet/%69ndex.html', '/intranet/index.html').isPresent()
         !resolver.resolveRequest('/%69ntranet/index.html', '/intranet/index.html').isPresent()
         !resolver.resolveRequest('/%69ntranet', '/intranet').isPresent()
         // the decoded path alone still resolves, as before

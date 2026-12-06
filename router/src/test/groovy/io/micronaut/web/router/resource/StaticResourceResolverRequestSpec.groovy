@@ -30,7 +30,18 @@ class StaticResourceResolverRequestSpec extends Specification {
         where:
         mapping           | rawPath                       | matches
         '/intranet/**'    | '/intranet/a.txt'             | true
-        '/intranet/**'    | '/intranet/%61.txt'           | true
+        '/intranet/**'    | '/intranet/%61.txt'           | false
+        '/intranet/**'    | '/intranet/a.tx%74'           | false
+        '/intranet/**'    | '/intranet/%2E%2E/a.txt'      | false
+        '/intranet/**'    | '/intranet/a%7Eb.txt'         | false
+        '/intranet/**'    | '/intranet/a%2Bb.txt'         | true
+        '/intranet/**'    | '/intranet/a%40b.txt'         | true
+        '/intranet/**'    | '/intranet/'                  | true
+        '/assets/*'       | '/assets/'                    | true
+        '/assets/*'       | '/assets'                     | false
+        '/assets/*'       | '/assets/a.css'               | true
+        '/assets/*.css'   | '/assets/'                    | false
+        '/assets/*/x'     | '/assets/x/'                  | false
         '/intranet/**'    | '/intranet'                   | true
         '/intranet/**'    | '/%69ntranet/a.txt'           | false
         '/intranet/**'    | '/%2Fintranet/a.txt'          | false
@@ -41,7 +52,9 @@ class StaticResourceResolverRequestSpec extends Specification {
         '/intranet/**'    | '/intranet/%zz.txt'           | false
         '/files/?.txt'    | '/files/%C3%A9.txt'           | true
         '/files/?.txt'    | '/files/ab.txt'               | false
-        '/files/*.txt'    | '/files/%61%62.txt'           | true
+        '/files/*.txt'    | '/files/%61%62.txt'           | false
+        '/files/*.txt'    | '/files/a.tx%74'              | false
+        '/files/*.txt'    | '/files/%C3%A9.txt'           | true
         '/files/*.txt'    | '/files/a%2Fb.txt'            | false
         '/{docs}/**'      | '/%7Bdocs%7D/index.html'      | true
         '/{docs}/**'      | '/%7bdocs%7d/index.html'      | true
@@ -72,7 +85,7 @@ class StaticResourceResolverRequestSpec extends Specification {
         '/intranet/index.html'   | '/intranet/index.html' | true
         '/intranet/'             | '/intranet/'           | true
         '/intranet'              | '/intranet'            | true
-        '/intranet/%69ndex.html' | '/intranet/index.html' | true
+        '/intranet/%69ndex.html' | '/intranet/index.html' | false
         '/intranet/other'        | '/intranet/other'      | true
         '/%69ntranet/index.html' | '/intranet/index.html' | false
         '/%69ntranet'            | '/intranet'            | false
@@ -96,7 +109,7 @@ class StaticResourceResolverRequestSpec extends Specification {
         where:
         rawPath                  | decodedPath            | resolves
         '/intranet/index.html'   | '/intranet/index.html' | true
-        '/intranet/%69ndex.html' | '/intranet/index.html' | true
+        '/intranet/%69ndex.html' | '/intranet/index.html' | false
         '/%69ntranet/index.html' | '/intranet/index.html' | false
     }
 
@@ -115,6 +128,19 @@ class StaticResourceResolverRequestSpec extends Specification {
         !resolver.resolveRequest('/%69ntranet/index.html', '/intranet/index.html').isPresent()
         !resolver.resolveRequest('/intranet/other.html', '/intranet/other.html').isPresent()
         !resolver.resolveRequest('/intranet/x/../index.html', '/intranet/x/../index.html').isPresent()
+    }
+
+    void "a trailing single wildcard mapping resolves the index page of its directory"() {
+        given:
+        StaticResourceConfiguration assets = new StaticResourceConfiguration(new ResourceResolver(), null)
+        assets.setPaths(['classpath:public'])
+        assets.setMapping('/assets/*')
+        StaticResourceResolver resolver = new StaticResourceResolver([assets])
+
+        expect:
+        resolver.resolveRequest('/assets/', '/assets/').get().url().toString().endsWith('public/index.html')
+        resolver.resolveRequest('/assets/index.html', '/assets/index.html').isPresent()
+        !resolver.resolveRequest('/%61ssets/', '/assets/').isPresent()
     }
 
     void "a subclass does not resolve a path spelled for a broader mapping to the resource of a narrower one"() {
@@ -136,7 +162,7 @@ class StaticResourceResolverRequestSpec extends Specification {
         expect:
         resolver.resolveRequest('/intranet/index.html', '/intranet/index.html').get().url().toString().endsWith('public/index.html')
         !resolver.resolveRequest('/%69ntranet/index.html', '/intranet/index.html').isPresent()
-        resolver.resolveRequest('/%69ndex.html', '/index.html').get().url().toString().endsWith('other/index.html')
+        !resolver.resolveRequest('/%69ndex.html', '/index.html').isPresent()
     }
 
     @Unroll
@@ -166,7 +192,7 @@ class StaticResourceResolverRequestSpec extends Specification {
         '/100%/**'        | 'classpath:team files'     | '/100%25/index.html'          | true
         '/*/team files/**' | 'classpath:nested'        | '/x/team%20files/index.html'  | true
         '/*/team files/**' | 'classpath:nested'        | '/x/t%65am%20files/index.html' | false
-        '/*/team files/**' | 'classpath:nested'        | '/%78/team%20files/index.html' | true
+        '/*/team files/**' | 'classpath:nested'        | '/%78/team%20files/index.html' | false
     }
 
     void "a dot segment is a single or double dot"() {

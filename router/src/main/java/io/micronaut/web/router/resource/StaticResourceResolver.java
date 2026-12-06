@@ -160,8 +160,9 @@ public class StaticResourceResolver {
      * {@link #resolveResource(String)}. The literal segments of a mapping, e.g. the server context
      * path and the directories of the mapping, must be spelled out in the raw path of the request,
      * as the router requires of the literal segments of a route: the raw path must spell the
-     * mapping (see {@link #matchesRawPath(String, String)}), and only the segments that its
-     * wildcards match may be spelled percent-encoded. A request whose raw path
+     * mapping (see {@link #matchesRawPath(String, String)}), only the segments that its
+     * wildcards match may be spelled percent-encoded, and no segment may percent-encode a letter,
+     * a digit, or {@code -._~}. A request whose raw path
      * spells a literal segment of the mapping in another form, e.g. {@code /%69ntranet/a.txt} for
      * the mapping {@code /intranet/**}, resolves to no resource, so that the server does not serve
      * a resource on a path the filters and the security rules of the mapping do not see as that
@@ -331,9 +332,14 @@ public class StaticResourceResolver {
      * Whether the raw request path spells the mapping: segment by segment, a literal segment of
      * the mapping must be spelled as the mapping spells it, or as a URI spells it (see
      * {@link #uriSpelling(String)}), while a segment that a wildcard of the mapping matches may be
-     * percent-encoded, and the wildcard matches its decoded form. A raw segment that does not
-     * decode to a single segment, e.g. one with an encoded {@code /} or {@code \}, or that decodes
-     * to a segment with leading or trailing white space, matches no segment of a mapping.
+     * percent-encoded, and the wildcard matches its decoded form. A final wildcard segment that
+     * only has {@code *} also matches the empty segment after a trailing {@code /}, as the
+     * {@link AntPathMatcher} does. A raw segment that does not decode to a single segment, e.g. one
+     * with an encoded {@code /} or {@code \}, that decodes to a segment with leading or trailing
+     * white space, or that percent-encodes an unreserved character (a letter, a digit, {@code -},
+     * {@code .}, {@code _} or {@code ~}, which RFC 3986 normalizes to the character itself), matches
+     * no segment of a mapping: the filters and the security rules that match the raw path see the
+     * path in the spelling its resource is mapped to.
      *
      * @param mapping The mapping
      * @param rawPath The raw request path
@@ -358,13 +364,17 @@ public class StaticResourceResolver {
         // matches[p][s]: whether the patterns from p match the segments from s
         boolean[][] matches = new boolean[patterns.length + 1][segments + 1];
         matches[patterns.length][segments] = true;
+        if (patterns.length > 0 && rawPath.endsWith("/") && isStarsOnly(patterns[patterns.length - 1])) {
+            // the final wildcard matches the empty segment after the trailing slash
+            matches[patterns.length - 1][segments] = true;
+        }
         for (int p = patterns.length - 1; p >= 0; p--) {
             String pattern = patterns[p];
             for (int s = segments; s >= 0; s--) {
                 if (pattern.equals("**")) {
                     matches[p][s] = matches[p + 1][s] || (s < segments && matches[p][s + 1]);
                 } else {
-                    matches[p][s] = s < segments && matches[p + 1][s + 1]
+                    matches[p][s] = matches[p][s] || s < segments && matches[p + 1][s + 1]
                         && matchesSegment(pattern, rawSegments.get(s), decodedSegments.get(s));
                 }
             }
@@ -379,7 +389,18 @@ public class StaticResourceResolver {
         return PathMatcher.ANT.matches("/" + pattern, "/" + decodedSegment);
     }
 
+    private static boolean isStarsOnly(String pattern) {
+        return !pattern.equals("**") && pattern.chars().allMatch(c -> c == '*');
+    }
+
     private static @Nullable String decodeSegment(String rawSegment) {
+        int percent = rawSegment.indexOf('%');
+        while (percent >= 0) {
+            if (isUnreserved(hexValue(rawSegment, percent + 1))) {
+                return null;
+            }
+            percent = rawSegment.indexOf('%', percent + 1);
+        }
         String decoded;
         try {
             decoded = rawSegment.indexOf('%') < 0 ? rawSegment : URLDecoder.decode(rawSegment.replace("+", "%2B"), StandardCharsets.UTF_8);
@@ -390,6 +411,20 @@ public class StaticResourceResolver {
             return null;
         }
         return decoded;
+    }
+
+    private static int hexValue(String rawSegment, int index) {
+        if (index + 1 >= rawSegment.length()) {
+            return -1;
+        }
+        int high = Character.digit(rawSegment.charAt(index), 16);
+        int low = Character.digit(rawSegment.charAt(index + 1), 16);
+        return high < 0 || low < 0 ? -1 : (high << 4) | low;
+    }
+
+    private static boolean isUnreserved(int c) {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+            || c == '-' || c == '.' || c == '_' || c == '~';
     }
 
     /**
