@@ -15,15 +15,21 @@
  */
 package io.micronaut.python.annotation.processing.test
 
+import io.micronaut.aop.Interceptor
 import io.micronaut.context.ApplicationContext
+import io.micronaut.context.RuntimeBeanDefinition
 import io.micronaut.context.annotation.Value
 import io.micronaut.context.python.PythonInvocation
 import io.micronaut.core.annotation.Blocking
 import io.micronaut.inject.writer.BeanDefinitionWriter
+import io.micronaut.python.aop.PublishedAppender
+import io.micronaut.python.aop.RetriesWithFirstVarargReplacedInterceptor
 import io.micronaut.python.aop.TestAround
 import io.micronaut.python.annotation.processing.test.aop.DefaultMethodChildContract
+import reactor.core.publisher.Mono
 import spock.lang.Specification
 
+import java.time.Duration
 import java.util.concurrent.TimeUnit
 
 /**
@@ -1248,7 +1254,14 @@ def CatchesAndReads(func):
 def ReadsOnCompletion(func):
     return func
 
+@Around
+def SubscribesTwice(func):
+    return func
+
 MethodInterceptor = java.type("io.micronaut.aop.MethodInterceptor")
+RetriesWithFirstVarargReplaced = java.type("io.micronaut.python.aop.RetriesWithFirstVarargReplaced")
+Mono = java.type("reactor.core.publisher.Mono")
+PublishedAppender = java.type("io.micronaut.python.aop.PublishedAppender")
 
 @InterceptorBean(Passing)
 class PassingInterceptor(MethodInterceptor):
@@ -1282,6 +1295,16 @@ class ReadsOnCompletionInterceptor(MethodInterceptor):
     def intercept(self, context : MethodInvocationContext):
         stage = context.proceed()
         return stage.thenApply(lambda result: result + "/" + ",".join(context.getParameterValues()[0]))
+
+@InterceptorBean(SubscribesTwice)
+class SubscribesTwiceInterceptor(MethodInterceptor):
+    def intercept(self, context : MethodInvocationContext):
+        published = context.proceed()
+        items = context.getParameterValues()[0]
+        first = getattr(Mono, "from")(published).map(lambda result: result + "/" + ",".join(items)).block()
+        items.add("i")
+        second = getattr(Mono, "from")(published).block()
+        return Mono.just(first + "/" + second + "/" + ",".join(items))
 
 @Singleton
 class Advised:
@@ -1326,6 +1349,28 @@ class Advised:
         items.append("x")
         return "done"
 
+    @RetriesWithFirstVarargReplaced
+    @Executable
+    def fillsAndReads(self, *buffers: bytearray) -> str:
+        buffers[1][0] = 65
+        return bytes(buffers[0]).decode()
+
+    @KeepsRow
+    @Executable
+    def appendsAndReverses(self, rows: list[list[str]]) -> str:
+        rows[0].append("x")
+        rows.reverse()
+        return "done"
+
+@Singleton
+class AdvisedPublisher(PublishedAppender):
+    @SubscribesTwice
+    @Executable
+    async def appendsPublished(self, items: list[str]) -> str:
+        await asyncio.sleep(0)
+        items.append("x")
+        return "done"
+
 @Singleton
 class Caller:
     def __init__(self, advised: Advised):
@@ -1358,8 +1403,24 @@ class Caller:
         items = ["a"]
         result = await self.advised.appendsLater(items)
         return result + "|" + ",".join(items)
+
+    @Executable
+    def retriesAndReorders(self) -> str:
+        rows = [["a"], ["b"]]
+        return "|".join([
+            self.advised.fillsAndReads(bytearray(b"a"), bytearray(b"b")),
+            self.advised.appendsAndReverses(rows),
+            ";".join(",".join(row) for row in rows),
+        ])
 '''
         def context = buildContext(pythonCode)
+        // a Java interceptor: it retries with proceed(this), which needs the instance in the chain
+        context.registerBeanDefinition(
+                RuntimeBeanDefinition.builder(new RetriesWithFirstVarargReplacedInterceptor())
+                    .singleton(true)
+                    .exposedTypes(Interceptor.class, RetriesWithFirstVarargReplacedInterceptor.class)
+                    .build()
+        )
         def advised = getBean(context, "python.Advised")
         def caller = getBean(context, "python.Caller")
 
@@ -1368,6 +1429,12 @@ class Caller:
 
         and: "an interceptor reading the arguments when the operation of an async def completes sees what its body did"
         caller.runAsync().toCompletableFuture().get(10, TimeUnit.SECONDS) == "done/a,x|a,x"
+
+        and: "a retry passes the vararg an interceptor replaced, not the caller's, after the method changed another; a row the interceptor kept follows it after the method reordered the rows"
+        caller.retriesAndReorders() == "Z/Z|done/a,x|b;a,x"
+
+        and: "the arguments of an async def returning a publisher follow its body once, before the result reaches a subscriber, and a later subscription keeps what the interceptor changed since"
+        Mono.from(context.getBean(PublishedAppender).appendsPublished(["a"])).block(Duration.ofSeconds(10)) == "done/a,x/done/a,x,i"
 
         when: "a Java list reaches an Object parameter and the method only reads it"
         def names = new ArrayList<Object>(["a", "b"])

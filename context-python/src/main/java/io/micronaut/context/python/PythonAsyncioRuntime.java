@@ -114,14 +114,29 @@ public final class PythonAsyncioRuntime {
      * @return A publisher of the coroutine's result, empty when the coroutine returns {@code None}.
      */
     @UsedByGeneratedCode
-    @SuppressWarnings("unchecked")
     public static Publisher<Object> toPublisher(Value value) {
+        return toPublisher(value, UnaryOperator.identity());
+    }
+
+    /**
+     * As {@link #toPublisher(Value)}, with the operation of the coroutine passed through a function
+     * once, when the first subscription starts it: what the function attaches runs once for the
+     * computation every subscriber shares, and the subscribers receive the result of the future it
+     * returns, so an action that future waits for runs before any of them receives the result.
+     *
+     * @param value The Python coroutine or awaitable value.
+     * @param started Applied to the operation of the coroutine when it starts
+     * @return A publisher of the result of the future {@code started} returns, empty when it is {@code null}.
+     * @since 5.3.0
+     */
+    @SuppressWarnings("unchecked")
+    public static Publisher<Object> toPublisher(Value value, UnaryOperator<CompletableFuture<Object>> started) {
         if (value.isHostObject() && value.asHostObject() instanceof Publisher<?> publisher) {
             return (Publisher<Object>) publisher;
         }
         return PythonPublishers.deferred(reactiveContext -> {
             return reactiveContext.propagatedContext().propagate(
-                () -> toCompletionStage(value, reactiveContext).toCompletableFuture()
+                () -> started.apply(toCompletionStage(value, reactiveContext).toCompletableFuture())
             );
         });
     }

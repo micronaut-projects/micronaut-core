@@ -58,6 +58,7 @@ import java.lang.ref.WeakReference;
 import java.lang.reflect.Array;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.InvocationTargetException;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -684,7 +685,8 @@ public final class PythonProxyCreator implements RuntimeProxyCreator {
                     }
                     if (coroutineFunction
                         && Publisher.class.isAssignableFrom(executableMethod.getReturnType().getType())) {
-                        return PythonPublishers.doOnTerminate(PythonAsyncioRuntime.toPublisher(result), follow);
+                        // once, on the computation the subscriptions share, before any of them receives its result
+                        return PythonAsyncioRuntime.toPublisher(result, started -> followStage(started, follow));
                     }
                     if (asyncGeneratorFunction
                         && Publisher.class.isAssignableFrom(executableMethod.getReturnType().getType())) {
@@ -780,25 +782,51 @@ public final class PythonProxyCreator implements RuntimeProxyCreator {
      */
     private static @Nullable Object followOnCompletion(@Nullable Object result, Runnable follow) {
         if (result instanceof CompletionStage<?> stage) {
-            PythonAsyncioRuntime.PythonCompletableFuture followed = new PythonAsyncioRuntime.PythonCompletableFuture();
-            if (stage instanceof Future<?> future) {
-                followed.setCancelCallback(() -> future.cancel(true));
-            }
-            stage.whenComplete((value, failure) -> {
-                follow.run();
-                if (failure != null) {
-                    followed.completeExceptionally(failure);
-                } else {
-                    followed.complete(value);
-                }
-            });
-            return followed;
+            return followStage(stage, follow);
         }
         if (result instanceof Publisher<?> publisher) {
             return PythonPublishers.doOnTerminate(publisher, follow);
         }
         follow.run();
         return result;
+    }
+
+    /**
+     * A stage that completes as the given one does, once the copies of the arguments were brought up
+     * to date. When that fails, the stage fails with the failure, or, when the operation failed too,
+     * with the failure of the operation, the other suppressed in it.
+     *
+     * @param stage The operation of the coroutine
+     * @param follow Brings the copies of the arguments up to date
+     * @return The stage
+     */
+    @SuppressWarnings("java:S1181") // the stage must complete whatever the refresh throws
+    static PythonAsyncioRuntime.PythonCompletableFuture followStage(CompletionStage<?> stage, Runnable follow) {
+        PythonAsyncioRuntime.PythonCompletableFuture followed = new PythonAsyncioRuntime.PythonCompletableFuture();
+        if (stage instanceof Future<?> future) {
+            followed.setCancelCallback(() -> future.cancel(true));
+        }
+        stage.whenComplete((value, failure) -> {
+            try {
+                follow.run();
+            } catch (Throwable e) {
+                if (failure == null) {
+                    followed.completeExceptionally(e);
+                } else {
+                    if (failure != e) {
+                        failure.addSuppressed(e);
+                    }
+                    followed.completeExceptionally(failure);
+                }
+                return;
+            }
+            if (failure != null) {
+                followed.completeExceptionally(failure);
+            } else {
+                followed.complete(value);
+            }
+        });
+        return followed;
     }
 
     private <T> ProxyExecutable createProxiedPropertySetter(
@@ -1097,15 +1125,13 @@ public final class PythonProxyCreator implements RuntimeProxyCreator {
         if (packed && passed.length == pythonArgs.length) {
             BoxedValue boxedVarargs = boxedArgs[fixed];
             Argument<?> componentArgument = componentArgument(arguments[fixed]);
-            boolean followed = false;
             for (int i = fixed; i < pythonArgs.length; i++) {
                 BoxedValue element = boxedVarargs.nested(i - fixed);
                 if (element != null && passed[i] == pythonArgs[i] && follow(componentArgument, element, pythonArgs[i])) {
-                    followed = true;
+                    // only this element is snapshotted again: another may hold what an interceptor put there,
+                    // which a later proceed() must still pass rather than the caller's own value
+                    boxedVarargs.renewNested(i - fixed, pythonArgs[i]);
                 }
-            }
-            if (followed) {
-                boxedArgs[fixed] = BoxedValue.ofVarargs(boxedVarargs.value(), pythonArgs, fixed);
             }
         }
     }
@@ -1311,6 +1337,25 @@ public final class PythonProxyCreator implements RuntimeProxyCreator {
         }
 
         /**
+         * Snapshot an element that is a copy itself again, once it was brought up to date with its
+         * Python value: a later {@code proceed()} passes that value again, which now holds what the
+         * copy holds.
+         *
+         * @param index The index of the element
+         * @param source The Python value of the element
+         */
+        void renewNested(int index, Value source) {
+            @Nullable BoxedValue[] copies = nested;
+            if (copies == null || index >= copies.length) {
+                return;
+            }
+            BoxedValue inner = copies[index];
+            if (inner != null) {
+                copies[index] = of(inner.value, source);
+            }
+        }
+
+        /**
          * @return Whether boxing copied the value into a new Java collection or array
          */
         boolean isCopy() {
@@ -1319,8 +1364,9 @@ public final class PythonProxyCreator implements RuntimeProxyCreator {
 
         /**
          * Bring the copy up to date with what the Python value it was boxed from holds now, in place.
-         * An inner copy whose Python value is still the same object at the same position takes its
-         * changes in place as well and stays, so an interceptor holding it ({@code rows[0]}) sees them.
+         * An inner copy whose Python value is still an element, at any position, takes its changes in
+         * place as well and stays, so an interceptor holding it ({@code rows[0]}) sees them after the
+         * method appended to the row and reordered the rows.
          *
          * @param current The Python value boxed again
          * @param python The Python value
@@ -1356,12 +1402,23 @@ public final class PythonProxyCreator implements RuntimeProxyCreator {
             if (copies == null || !python.hasArrayElements() || python.getArraySize() != values.size()) {
                 return;
             }
-            for (int i = 0; i < Math.min(copies.length, values.size()); i++) {
-                BoxedValue inner = copies[i];
+            // by the Python object each was boxed from (identity), wherever the method moved it (rows.reverse())
+            Map<Value, ArrayDeque<BoxedValue>> bySource = new HashMap<>();
+            for (BoxedValue inner : copies) {
+                if (inner != null && inner.source != null) {
+                    bySource.computeIfAbsent(inner.source, ignored -> new ArrayDeque<>()).add(inner);
+                }
+            }
+            if (bySource.isEmpty()) {
+                return;
+            }
+            for (int i = 0; i < values.size(); i++) {
                 Object fresh = values.get(i);
-                if (inner != null && inner.source != null && fresh != null && fresh != inner.value) {
+                if (fresh != null && isCopyType(fresh)) {
                     Value element = python.getArrayElement(i);
-                    if (element.equals(inner.source) && inner.refresh(fresh, element)) {
+                    ArrayDeque<BoxedValue> candidates = bySource.get(element);
+                    BoxedValue inner = candidates == null ? null : candidates.poll();
+                    if (inner != null && fresh != inner.value && inner.refresh(fresh, element)) {
                         values.set(i, inner.value);
                     }
                 }
