@@ -8545,7 +8545,7 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
     /**
      * The converter of each element of a list whose element type names its own element types
      * ({@code List<DayOfWeek>} in a {@code List<List<DayOfWeek>>}), composed from the converters of
-     * {@link io.micronaut.context.python.PythonConversion}: the generated code declares no lambda of its own,
+     * {@code io.micronaut.context.python.PythonConversion}: the generated code declares no lambda of its own,
      * whose parameter could clash with a name of the enclosing method (a Python parameter is named as written).
      * A generated wrapper element keeps the converter of its class.
      */

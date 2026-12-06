@@ -672,7 +672,7 @@ public final class PythonConversion {
      * @param <T> the element type of the inner list
      * @return the converter
      */
-    @SuppressWarnings("NullAway") // a None element converts to null, which the nullable type argument admits
+    @SuppressWarnings({"NullAway", "DataFlowIssue"}) // a None element converts to null, which the nullable type argument admits
     public static <T> PolyglotValueConverter<@Nullable List<T>> listConverter(Class<T> elementType) {
         return value -> convertList(value, elementType);
     }
@@ -685,7 +685,7 @@ public final class PythonConversion {
      * @param <T> the element type of the inner list
      * @return the converter
      */
-    @SuppressWarnings("NullAway") // a None element converts to null, which the nullable type argument admits
+    @SuppressWarnings({"NullAway", "DataFlowIssue"}) // a None element converts to null, which the nullable type argument admits
     public static <T> PolyglotValueConverter<@Nullable List<T>> listConverter(PolyglotValueConverter<T> elementConverter) {
         return value -> convertNestedList(value, elementConverter);
     }
@@ -697,7 +697,7 @@ public final class PythonConversion {
      * @param <T> the element type of the inner set
      * @return the converter
      */
-    @SuppressWarnings("NullAway") // a None element converts to null, which the nullable type argument admits
+    @SuppressWarnings({"NullAway", "DataFlowIssue"}) // a None element converts to null, which the nullable type argument admits
     public static <T> PolyglotValueConverter<@Nullable Set<T>> setConverter(Class<T> elementType) {
         return value -> convertSet(value, elementType);
     }
@@ -711,7 +711,7 @@ public final class PythonConversion {
      * @param <V> the value type of the inner map
      * @return the converter
      */
-    @SuppressWarnings("NullAway") // a None element converts to null, which the nullable type argument admits
+    @SuppressWarnings({"NullAway", "DataFlowIssue"}) // a None element converts to null, which the nullable type argument admits
     public static <K, V> PolyglotValueConverter<@Nullable Map<K, V>> mapConverter(Class<K> keyType, Class<V> valueType) {
         return value -> convertMap(value, keyType, valueType);
     }
