@@ -1,0 +1,7 @@
+=== Releases and Release Notes
+
+Micronaut Framework releases and their change notes are published on GitHub:
+
+https://github.com/micronaut-projects/micronaut-core/releases[Micronaut Core releases]
+
+For application upgrade guidance, see <<upgrading, Upgrading your Micronaut Application>>. For snapshot builds, see <<usingsnapshots, Using Snapshots>>.
