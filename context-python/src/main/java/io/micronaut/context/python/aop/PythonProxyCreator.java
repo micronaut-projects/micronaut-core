@@ -58,7 +58,6 @@ import java.lang.ref.WeakReference;
 import java.lang.reflect.Array;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.InvocationTargetException;
-import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -1402,27 +1401,69 @@ public final class PythonProxyCreator implements RuntimeProxyCreator {
             if (copies == null || !python.hasArrayElements() || python.getArraySize() != values.size()) {
                 return;
             }
-            // by the Python object each was boxed from (identity), wherever the method moved it (rows.reverse())
-            Map<Value, ArrayDeque<BoxedValue>> bySource = new HashMap<>();
-            for (BoxedValue inner : copies) {
+            // the indexes of the copies by the Python object each was boxed from (identity), wherever the
+            // method moved it (rows.reverse()); one object may have been boxed into several copies ([row, row])
+            Map<Value, List<Integer>> bySource = new HashMap<>();
+            for (int c = 0; c < copies.length; c++) {
+                BoxedValue inner = copies[c];
                 if (inner != null && inner.source != null) {
-                    bySource.computeIfAbsent(inner.source, ignored -> new ArrayDeque<>()).add(inner);
+                    bySource.computeIfAbsent(inner.source, ignored -> new ArrayList<>()).add(c);
                 }
             }
             if (bySource.isEmpty()) {
                 return;
             }
+            boolean[] kept = new boolean[copies.length];
+            Map<Value, Object> current = new HashMap<>();
             for (int i = 0; i < values.size(); i++) {
                 Object fresh = values.get(i);
-                if (fresh != null && isCopyType(fresh)) {
-                    Value element = python.getArrayElement(i);
-                    ArrayDeque<BoxedValue> candidates = bySource.get(element);
-                    BoxedValue inner = candidates == null ? null : candidates.poll();
-                    if (inner != null && fresh != inner.value && inner.refresh(fresh, element)) {
-                        values.set(i, inner.value);
+                if (fresh == null || !isCopyType(fresh)) {
+                    continue;
+                }
+                Value element = python.getArrayElement(i);
+                List<Integer> candidates = bySource.get(element);
+                if (candidates != null) {
+                    // the copy boxed at this position when the object is still there, else another of it
+                    int chosen = candidates.contains(i) && !kept[i] ? i : -1;
+                    for (int c = 0; chosen < 0 && c < candidates.size(); c++) {
+                        chosen = kept[candidates.get(c)] ? -1 : candidates.get(c);
+                    }
+                    if (candidates.size() > 1) {
+                        // taken before the refresh, which may change it in place
+                        current.putIfAbsent(element, shallowCopy(fresh));
+                    }
+                    BoxedValue inner = chosen < 0 ? null : copies[chosen];
+                    if (inner != null) {
+                        kept[chosen] = true;
+                        if (fresh != inner.value && inner.refresh(fresh, element)) {
+                            values.set(i, inner.value);
+                        }
                     }
                 }
             }
+            // a copy of an object the method left in the sequence fewer times ([row, row] to [[], row]) is no
+            // longer an element, but an interceptor may hold it: it takes the object's changes too
+            for (Map.Entry<Value, List<Integer>> entry : bySource.entrySet()) {
+                Object fresh = current.get(entry.getKey());
+                for (int c : entry.getValue()) {
+                    BoxedValue inner = copies[c];
+                    if (fresh != null && !kept[c] && inner != null) {
+                        inner.refresh(shallowCopy(fresh), entry.getKey());
+                    }
+                }
+            }
+        }
+
+        /**
+         * A copy of a collection or array boxed again, for a refresh that changes it in place.
+         */
+        private static Object shallowCopy(Object value) {
+            if (value instanceof Collection<?> collection) {
+                return new ArrayList<>(collection);
+            }
+            Object copy = Array.newInstance(value.getClass().getComponentType(), Array.getLength(value));
+            System.arraycopy(value, 0, copy, 0, Array.getLength(value));
+            return copy;
         }
 
         /**

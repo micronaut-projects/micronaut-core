@@ -1258,9 +1258,14 @@ def ReadsOnCompletion(func):
 def SubscribesTwice(func):
     return func
 
+@Around
+def KeepsSecondRow(func):
+    return func
+
 MethodInterceptor = java.type("io.micronaut.aop.MethodInterceptor")
 RetriesWithFirstVarargReplaced = java.type("io.micronaut.python.aop.RetriesWithFirstVarargReplaced")
 Mono = java.type("reactor.core.publisher.Mono")
+Duration = java.type("java.time.Duration")
 PublishedAppender = java.type("io.micronaut.python.aop.PublishedAppender")
 
 @InterceptorBean(Passing)
@@ -1296,14 +1301,22 @@ class ReadsOnCompletionInterceptor(MethodInterceptor):
         stage = context.proceed()
         return stage.thenApply(lambda result: result + "/" + ",".join(context.getParameterValues()[0]))
 
+@InterceptorBean(KeepsSecondRow)
+class KeepsSecondRowInterceptor(MethodInterceptor):
+    def intercept(self, context : MethodInvocationContext):
+        row = context.getParameterValues()[0][1]
+        result = context.proceed()
+        return result + "/" + ",".join(row)
+
 @InterceptorBean(SubscribesTwice)
 class SubscribesTwiceInterceptor(MethodInterceptor):
     def intercept(self, context : MethodInvocationContext):
         published = context.proceed()
         items = context.getParameterValues()[0]
-        first = getattr(Mono, "from")(published).map(lambda result: result + "/" + ",".join(items)).block()
+        # bounded waits: a subscription that stalls fails here, not by hanging the spec
+        first = getattr(Mono, "from")(published).map(lambda result: result + "/" + ",".join(items)).block(Duration.ofSeconds(10))
         items.add("i")
-        second = getattr(Mono, "from")(published).block()
+        second = getattr(Mono, "from")(published).block(Duration.ofSeconds(10))
         return Mono.just(first + "/" + second + "/" + ",".join(items))
 
 @Singleton
@@ -1354,6 +1367,13 @@ class Advised:
     def fillsAndReads(self, *buffers: bytearray) -> str:
         buffers[1][0] = 65
         return bytes(buffers[0]).decode()
+
+    @KeepsSecondRow
+    @Executable
+    def replacesFirstAppendsSecond(self, rows: list[list[str]]) -> str:
+        rows[0] = []
+        rows[1].append("x")
+        return "done"
 
     @KeepsRow
     @Executable
@@ -1407,10 +1427,12 @@ class Caller:
     @Executable
     def retriesAndReorders(self) -> str:
         rows = [["a"], ["b"]]
+        row = ["a"]
         return "|".join([
             self.advised.fillsAndReads(bytearray(b"a"), bytearray(b"b")),
             self.advised.appendsAndReverses(rows),
             ";".join(",".join(row) for row in rows),
+            self.advised.replacesFirstAppendsSecond([row, row]),
         ])
 '''
         def context = buildContext(pythonCode)
@@ -1430,8 +1452,8 @@ class Caller:
         and: "an interceptor reading the arguments when the operation of an async def completes sees what its body did"
         caller.runAsync().toCompletableFuture().get(10, TimeUnit.SECONDS) == "done/a,x|a,x"
 
-        and: "a retry passes the vararg an interceptor replaced, not the caller's, after the method changed another; a row the interceptor kept follows it after the method reordered the rows"
-        caller.retriesAndReorders() == "Z/Z|done/a,x|b;a,x"
+        and: "a retry passes the vararg an interceptor replaced, not the caller's, after the method changed another; a row the interceptor kept follows it after the method reordered the rows, and the second copy of a row passed twice follows it after the method replaced the first"
+        caller.retriesAndReorders() == "Z/Z|done/a,x|b;a,x|done/a,x"
 
         and: "the arguments of an async def returning a publisher follow its body once, before the result reaches a subscriber, and a later subscription keeps what the interceptor changed since"
         Mono.from(context.getBean(PublishedAppender).appendsPublished(["a"])).block(Duration.ofSeconds(10)) == "done/a,x/done/a,x,i"
