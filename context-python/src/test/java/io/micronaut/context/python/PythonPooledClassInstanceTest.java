@@ -10,16 +10,21 @@ import org.junit.jupiter.api.io.TempDir;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Function;
 
 import static io.micronaut.context.python.PythonContextRuntime.PYTHON;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -35,6 +40,8 @@ final class PythonPooledClassInstanceTest {
         "Counted",
         "class-instance:example.counted.Counted"
     );
+    private static final PythonContextRuntime.PythonClassReference FIRST = mutual("First");
+    private static final PythonContextRuntime.PythonClassReference SECOND = mutual("Second");
 
     @TempDir
     Path root;
@@ -79,10 +86,12 @@ final class PythonPooledClassInstanceTest {
         writeModule();
         PythonContextRuntime.setReuseContext(true);
         Context primary = null;
+        PythonApplicationRuntime runtime = null;
         try {
             Value earlier;
             try (ApplicationContext applicationContext = ApplicationContext.run(Map.of("micronaut.python.pool.enabled", false))) {
                 primary = applicationContext.getBean(Context.class, Qualifiers.byName(PYTHON));
+                runtime = applicationContext.getBean(PythonApplicationRuntime.class);
                 Value module = importModule(primary);
                 module.putMember("entered", new Semaphore(0));
                 module.putMember("release", new CountDownLatch(0));
@@ -98,10 +107,145 @@ final class PythonPooledClassInstanceTest {
                 assertEquals(1, later.invokeMember("increment").asInt());
             }
         } finally {
-            PythonContextRuntime.setReuseContext(false);
-            if (primary != null) {
-                GraalPyContextFactory.closeContext(primary);
+            closeReused(runtime, primary);
+        }
+    }
+
+    @Test
+    void anApplicationEndingWhileAConstructorRunsGivesTheNextOneAnInstanceOfItsOwn() throws Exception {
+        writeModule();
+        PythonContextRuntime.setReuseContext(true);
+        Context primary = null;
+        PythonApplicationRuntime runtime = null;
+        Semaphore entered = new Semaphore(0);
+        CountDownLatch release = new CountDownLatch(1);
+        AtomicReference<Value> earlier = new AtomicReference<>();
+        AtomicReference<Value> later = new AtomicReference<>();
+        AtomicReference<Throwable> failure = new AtomicReference<>();
+        Thread first = null;
+        Thread second = null;
+        try {
+            Value module;
+            try (ApplicationContext applicationContext = ApplicationContext.run(Map.of("micronaut.python.pool.enabled", false))) {
+                primary = applicationContext.getBean(Context.class, Qualifiers.byName(PYTHON));
+                runtime = applicationContext.getBean(PythonApplicationRuntime.class);
+                module = importModule(primary);
+                module.putMember("entered", entered);
+                module.putMember("release", release);
+                first = daemon(resolver(primary, COUNTED, earlier, failure));
+                assertTrue(entered.tryAcquire(30, TimeUnit.SECONDS), "the first application's constructor did not start");
             }
+            // the first application ended while its constructor still runs
+            try (ApplicationContext ignored = ApplicationContext.run(Map.of("micronaut.python.pool.enabled", false))) {
+                second = daemon(resolver(primary, COUNTED, later, failure));
+                assertTrue(entered.tryAcquire(30, TimeUnit.SECONDS),
+                    "the next application must construct its own instance, not wait for the construction of the one before");
+                release.countDown();
+                first.join(TimeUnit.SECONDS.toMillis(30));
+                second.join(TimeUnit.SECONDS.toMillis(30));
+                assertFalse(first.isAlive() || second.isAlive(), "a caller did not finish");
+                assertNull(failure.get());
+
+                assertNotEquals(earlier.get(), later.get(), "the next application must not get the instance of the one before");
+                Context shared = primary;
+                Value again = PythonContextRuntime.withPrimaryContext(context -> PythonContextRuntime.pooledClassInstance(COUNTED, shared));
+                assertTrue(later.get().equals(again), "the instance the old constructor completed must not replace the next application's");
+                assertEquals(2, module.getMember("constructed").getArraySize());
+            }
+        } finally {
+            release.countDown();
+            join(first);
+            join(second);
+            closeReused(runtime, primary);
+        }
+    }
+
+    @Test
+    void constructorsThatNeedEachOtherOnTwoThreadsFailInsteadOfWaitingForever() throws Exception {
+        writeModule();
+        try (Context context = Context.newBuilder(PYTHON).allowAllAccess(true).build()) {
+            Value module = importModule(context, "example.mutual");
+            // both constructors start before either asks for the other
+            CyclicBarrier bothConstructing = new CyclicBarrier(2);
+            Runnable barrier = () -> {
+                try {
+                    bothConstructing.await(30, TimeUnit.SECONDS);
+                } catch (Exception e) {
+                    throw new IllegalStateException(e);
+                }
+            };
+            Function<String, Value> resolve = name -> PythonContextRuntime.pooledClassInstance(mutual(name), context);
+            module.putMember("barrier", barrier);
+            module.putMember("resolve", resolve);
+            List<Throwable> failures = new ArrayList<>();
+            AtomicReference<Throwable> firstFailure = new AtomicReference<>();
+            AtomicReference<Throwable> secondFailure = new AtomicReference<>();
+
+            Thread first = daemon(resolver(context, FIRST, new AtomicReference<>(), firstFailure));
+            Thread second = daemon(resolver(context, SECOND, new AtomicReference<>(), secondFailure));
+            first.join(TimeUnit.SECONDS.toMillis(30));
+            second.join(TimeUnit.SECONDS.toMillis(30));
+
+            assertFalse(first.isAlive() || second.isAlive(), "the constructors wait for each other forever");
+            assertNotNull(firstFailure.get(), "the first construction cannot complete");
+            assertNotNull(secondFailure.get(), "the second construction cannot complete");
+            failures.add(firstFailure.get());
+            failures.add(secondFailure.get());
+            assertTrue(failures.stream().anyMatch(PythonPooledClassInstanceTest::reportsTheCycle),
+                "a failure must name the constructors that need each other: " + failures);
+            assertEquals(0, module.getMember("constructed").getArraySize());
+        }
+    }
+
+    private static boolean reportsTheCycle(Throwable failure) {
+        for (Throwable t = failure; t != null; t = t.getCause()) {
+            String message = t.getMessage();
+            if (message != null && message.contains("need instances of each other")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static PythonContextRuntime.PythonClassReference mutual(String name) {
+        return new PythonContextRuntime.PythonClassReference("example.mutual", name, new String[0], name, "class-instance:example.mutual." + name);
+    }
+
+    private static Runnable resolver(Context context, PythonContextRuntime.PythonClassReference classReference,
+                                     AtomicReference<Value> result, AtomicReference<Throwable> failure) {
+        return () -> {
+            try {
+                result.set(PythonContextRegistry.withExecutionFrame(context, () -> PythonContextRuntime.pooledClassInstance(classReference, context)));
+            } catch (Throwable e) {
+                failure.set(e);
+            }
+        };
+    }
+
+    private static Thread daemon(Runnable runnable) {
+        Thread thread = new Thread(runnable);
+        thread.setDaemon(true);
+        thread.start();
+        return thread;
+    }
+
+    private static void join(Thread thread) throws InterruptedException {
+        if (thread != null) {
+            thread.join(TimeUnit.SECONDS.toMillis(30));
+        }
+    }
+
+    /**
+     * Ends the reuse this fixture turned on: uninstalls the runtime its first application installed, which a
+     * reused context keeps installed, so a later test cannot resolve it, and closes the context.
+     */
+    private static void closeReused(PythonApplicationRuntime runtime, Context primary) {
+        PythonContextRuntime.setReuseContext(false);
+        if (runtime != null) {
+            PythonApplicationRuntime.uninstall(runtime);
+        }
+        if (primary != null) {
+            GraalPyContextFactory.closeContext(primary);
         }
     }
 
@@ -114,9 +258,14 @@ final class PythonPooledClassInstanceTest {
     }
 
     private Value importModule(Context context) {
+        return importModule(context, "example.counted");
+    }
+
+    private Value importModule(Context context, String moduleName) {
         context.getBindings(PYTHON).putMember("root", root.toString());
         context.eval(PYTHON, "import sys\nif root not in sys.path: sys.path.insert(0, root)");
-        return context.eval(PYTHON, "import importlib\nimportlib.import_module('example.counted')");
+        context.getBindings(PYTHON).putMember("module_name", moduleName);
+        return context.eval(PYTHON, "import importlib\nimportlib.import_module(module_name)");
     }
 
     private void writeModule() throws IOException {
@@ -138,6 +287,25 @@ final class PythonPooledClassInstanceTest {
                 def increment(self):
                     self.count += 1
                     return self.count
+            """);
+        Path mutualPath = root.resolve("example").resolve("mutual");
+        Files.createDirectories(mutualPath);
+        Files.writeString(mutualPath.resolve("__init__.py"), """
+            constructed = []
+            barrier = None
+            resolve = None
+
+            class First:
+                def __init__(self):
+                    barrier.run()
+                    self.other = resolve.apply("Second")
+                    constructed.append(self)
+
+            class Second:
+                def __init__(self):
+                    barrier.run()
+                    self.other = resolve.apply("First")
+                    constructed.append(self)
             """);
     }
 }

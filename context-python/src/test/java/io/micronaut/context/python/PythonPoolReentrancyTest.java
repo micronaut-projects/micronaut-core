@@ -37,6 +37,29 @@ final class PythonPoolReentrancyTest {
     }
 
     @Test
+    void withContextBelowAFrameOfThePrimaryContextRunsInThePooledContextTheThreadHolds() {
+        // a withContext callback that calls a static method enters the primary context, and the method calls
+        // withContext again: with one context, borrowing would wait for the lease the thread itself holds
+        try (ApplicationContext applicationContext = ApplicationContext.run(Map.of(
+            "micronaut.python.pool.enabled", true,
+            "micronaut.python.pool.size", 1
+        ))) {
+            PythonPool pool = applicationContext.getBean(PythonPool.class);
+            pool.withContext(ctx -> ctx.eval(PYTHON, "0"));
+            Context primary = PythonContextRuntime.getContext();
+
+            Context[] seen = assertTimeoutPreemptively(Duration.ofSeconds(30), () -> pool.withContext(outer ->
+                PythonContextRuntime.withPrimaryContext(inPrimary ->
+                    pool.withContext(inner -> new Context[] {outer, inner, PythonContextRegistry.currentContext()}))));
+
+            assertNotSame(primary, seen[1], "the nested callback must not get the shared primary context");
+            assertSame(seen[0], seen[1], "the nested callback must get the pooled context the thread holds");
+            assertSame(seen[1], seen[2], "the held context must be the callback's current one");
+            assertEquals(pool.pooledContextCount(), pool.availableContextCount(), "the context must be back in the pool");
+        }
+    }
+
+    @Test
     void aCallerInAFrameOfThePrimaryContextGetsAPooledContextOfItsOwn() {
         try (ApplicationContext applicationContext = ApplicationContext.run(Map.of(
             "micronaut.python.pool.enabled", true,

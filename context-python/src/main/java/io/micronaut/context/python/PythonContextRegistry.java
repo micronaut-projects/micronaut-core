@@ -40,6 +40,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.atomic.LongAdder;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 /**
@@ -412,6 +413,29 @@ final class PythonContextRegistry {
         }
         List<Context> contexts = CURRENT_EXECUTION.get().contexts;
         return contexts.isEmpty() ? null : contexts.get(contexts.size() - 1);
+    }
+
+    /**
+     * The innermost context this thread is executing in that a predicate accepts, or {@code null}.
+     *
+     * <p>Unlike {@link #currentContext()}, this also finds a context entered below other frames: a
+     * thread that holds a pooled context and has since entered the primary one still holds the pooled one.
+     *
+     * @param accepted Whether a context qualifies
+     * @return The innermost accepted context, or {@code null} when no frame of this thread has one
+     */
+    static @Nullable Context innermostContext(Predicate<Context> accepted) {
+        if (!CURRENT_EXECUTION.isBound()) {
+            return null;
+        }
+        List<Context> contexts = CURRENT_EXECUTION.get().contexts;
+        for (int i = contexts.size() - 1; i >= 0; i--) {
+            Context context = contexts.get(i);
+            if (accepted.test(context)) {
+                return context;
+            }
+        }
+        return null;
     }
 
     private static <T, X extends Throwable> T runEnteredExecutionFrame(Context ctx, ContextState state, ExecutionFrame frame, CallableOp<T, X> operation) throws X {
@@ -1020,8 +1044,11 @@ final class PythonContextRegistry {
         final Set<PythonPooledInstance> pooledHolders = Collections.newSetFromMap(new WeakHashMap<>());
         /** Helper functions and cached pooled values, keyed by name or expression. */
         final Map<String, Value> helpers = new ConcurrentHashMap<>();
-        /** Instances of pooled classes being constructed for this context, which other callers wait for. */
-        final Map<String, PythonContextRuntime.PendingInstance> pendingInstances = new ConcurrentHashMap<>();
+        /**
+         * Instances of pooled classes for the application using this context, constructed or being
+         * constructed, keyed by class cache key; replaced as a whole when a reused context's application ends.
+         */
+        volatile Map<String, PythonContextRuntime.SharedInstance> pooledInstances = new ConcurrentHashMap<>(); // NOSONAR java:S3077 the map is concurrent; the field is only replaced
         /** The micronaut_runtime module imported into this context, once resolved. */
         final AtomicReference<@Nullable Value> runtimeModule = new AtomicReference<>();
         /** Python classes resolved in this context, keyed by their qualified name. */
@@ -1163,7 +1190,7 @@ final class PythonContextRegistry {
             preparedIntroductionClasses.clear();
             asyncFunctionKinds.clear();
             helpers.clear();
-            pendingInstances.clear();
+            pooledInstances = new ConcurrentHashMap<>();
             classes.clear();
             scopedProxies.clear();
             viewedValues.clear();

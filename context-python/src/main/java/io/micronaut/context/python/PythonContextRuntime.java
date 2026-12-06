@@ -81,9 +81,8 @@ public final class PythonContextRuntime {
     private static final String ENUM_MEMBER = "__micronaut_enum_member";
     private static final String NONE = "__micronaut_none";
     private static final String INSTANCE_MEMBER_PREFIX = "instance:";
-    private static final String POOLED_INSTANCE_KEY = "pooled-instance:";
     /** Set on the worker a pooled call was offloaded to, which runs the call itself whatever thread it is. */
-    private static final ThreadLocal<Boolean> OFFLOADED = new ThreadLocal<>();
+    private static final ThreadLocal<Boolean> OFFLOADED = ThreadLocal.withInitial(() -> false);
     private static final ClassValue<Optional<PythonClassReference>> PYTHON_CLASS_REFERENCES = new ClassValue<>() {
         @Override
         protected Optional<PythonClassReference> computeValue(Class<?> type) {
@@ -784,7 +783,7 @@ public final class PythonContextRuntime {
     }
 
     static boolean shouldOffloadPooledExecution() {
-        if (!Thread.currentThread().isVirtual() || PythonContextRegistry.inExecutionFrame() || OFFLOADED.get() != null) {
+        if (!Thread.currentThread().isVirtual() || PythonContextRegistry.inExecutionFrame() || OFFLOADED.get()) {
             // a caller already running in a context is re-entrant: the call runs in that context, as
             // every entry point does next, and another thread would wait for the context it holds. A
             // worker the call was offloaded to runs it, though it is virtual too (a virtual I/O executor)
@@ -803,7 +802,7 @@ public final class PythonContextRuntime {
         }
         try {
             return provider.get().submit(() -> {
-                OFFLOADED.set(Boolean.TRUE);
+                OFFLOADED.set(true);
                 try {
                     return action.get();
                 } finally {
@@ -1560,55 +1559,61 @@ public final class PythonContextRuntime {
      * pool is registered or the context is reused, or a context the caller hands in. The pool creates
      * an instance of an instantiable class in each of its contexts and calls its methods on that
      * instance ({@code PythonPool.getOrCreateClass}); handing the class itself to those calls would
-     * run every method without {@code self}. The instance is created once per context and cached
-     * with the context's other pooled values.
+     * run every method without {@code self}. The instance is created once per context and
+     * application, and cached in the context's state.
      *
      * @param classReference The class
      * @param context The context that owns the instance
      * @return An instance of the class, or the class itself when it cannot be instantiated
      */
     static Value pooledClassInstance(PythonClassReference classReference, Context context) {
-        PythonContextRegistry.ContextState state = PythonContextRegistry.state(context);
-        String key = POOLED_INSTANCE_KEY + classCacheKey(classReference);
-        Value existing = state.helpers.get(key);
+        // the instances of the application now using the context, pending and constructed alike: a reused
+        // context swaps the whole map when the application ends, so a constructor still running then
+        // publishes only into the map of its own application
+        Map<String, SharedInstance> instances = PythonContextRegistry.state(context).pooledInstances;
+        String key = classCacheKey(classReference);
+        SharedInstance existing = instances.get(key);
         if (existing != null) {
-            return existing;
+            return existing.await(classReference);
         }
         // the context may be shared (the primary one): one caller constructs, the others wait for it, so
         // __init__ runs once. Not under a lock or in a compute function: callers would wait on guest code
         // they cannot see, and a constructor resolving its own class would fail as a recursive update
-        PendingInstance mine = new PendingInstance(Thread.currentThread());
-        PendingInstance pending = state.pendingInstances.putIfAbsent(key, mine);
-        if (pending != null) {
-            return pending.await(classReference);
+        SharedInstance mine = new SharedInstance(Thread.currentThread());
+        existing = instances.putIfAbsent(key, mine);
+        if (existing != null) {
+            return existing.await(classReference);
         }
+        @Nullable RuntimeException failure = null;
         try {
-            Value created = state.helpers.get(key);
-            if (created == null) {
-                Value pythonClass = findClass(classReference, context);
-                created = pythonClass.canInstantiate() ? pythonClass.newInstance() : pythonClass;
-                state.helpers.put(key, created);
-            }
-            mine.instance.complete(created);
+            Value pythonClass = findClass(classReference, context);
+            Value created = pythonClass.canInstantiate() ? pythonClass.newInstance() : pythonClass;
+            mine.complete(created);
             return created;
-        } catch (RuntimeException | Error e) {
-            mine.instance.completeExceptionally(e);
+        } catch (RuntimeException e) {
+            failure = e;
             throw e;
         } finally {
-            state.pendingInstances.remove(key, mine);
+            if (!mine.instance.isDone()) {
+                // a failed construction is not cached: the next caller tries again
+                instances.remove(key, mine);
+                mine.fail(failure != null ? failure : new IllegalStateException(
+                    "The construction of the pooled Python class [" + classReference.displayName() + "] failed"));
+            }
         }
     }
 
     /**
      * Forgets the instances {@link #pooledClassInstance} created in a context that outlives its
      * application (a reused context): they are beans of that application, and the next one creates its own.
+     * Constructions still pending complete in the forgotten map, which the next application never reads.
      *
      * @param context The context
      */
     static void forgetPooledClassInstances(Context context) {
         PythonContextRegistry.ContextState state = PythonContextRegistry.existingState(context);
         if (state != null) {
-            state.helpers.keySet().removeIf(key -> key.startsWith(POOLED_INSTANCE_KEY));
+            state.pooledInstances = new ConcurrentHashMap<>();
         }
     }
 
@@ -2061,23 +2066,80 @@ public final class PythonContextRuntime {
     }
 
     /**
-     * The construction of an instance for {@link #pooledClassInstance} in progress, which other callers wait for.
-     *
-     * @param constructor The thread constructing the instance
-     * @param instance Completes with the instance, or with the failure of its construction
+     * An instance for {@link #pooledClassInstance}: constructed, or being constructed while other callers wait for it.
      */
-    record PendingInstance(Thread constructor, CompletableFuture<Value> instance) {
+    static final class SharedInstance {
 
-        PendingInstance(Thread constructor) {
-            this(constructor, new CompletableFuture<>());
+        /** The construction each waiting thread waits for, to find constructors that wait for each other. */
+        private static final Map<Thread, SharedInstance> WAITING = new ConcurrentHashMap<>();
+
+        /** Completes with the instance, or with the failure of its construction. */
+        final CompletableFuture<Value> instance = new CompletableFuture<>();
+        /** The thread constructing the instance, until the construction completes. */
+        private volatile @Nullable Thread constructor;
+
+        SharedInstance(Thread constructor) {
+            this.constructor = constructor;
+        }
+
+        void complete(Value value) {
+            instance.complete(value);
+            constructor = null;
+        }
+
+        void fail(RuntimeException failure) {
+            instance.completeExceptionally(failure);
+            constructor = null;
         }
 
         Value await(PythonClassReference classReference) {
-            if (constructor == Thread.currentThread()) {
+            if (instance.isDone()) {
+                return join();
+            }
+            Thread current = Thread.currentThread();
+            if (constructor == current) {
                 throw new IllegalStateException("The constructor of the pooled Python class [" + classReference.displayName()
                     + "] needs an instance of the class itself");
             }
-            // a host wait: the thread holds no GIL, so the constructing thread runs __init__ meanwhile
+            // recorded before the check: of two constructors that start waiting for each other at once, the
+            // later one to record its wait sees the other's
+            WAITING.put(current, this);
+            try {
+                if (waitsFor(current)) {
+                    throw new IllegalStateException("The constructors of pooled Python classes need instances of each other: "
+                        + "the construction of [" + classReference.displayName() + "] waits for one that waits for this thread");
+                }
+                // a host wait: the thread holds no GIL, so the constructing thread runs __init__ meanwhile
+                return join();
+            } finally {
+                WAITING.remove(current);
+            }
+        }
+
+        /**
+         * Whether this construction waits, through the constructions its constructor and theirs wait
+         * for, for a thread.
+         *
+         * @param thread The thread
+         * @return {@code true} when waiting for this construction would wait for the thread itself
+         */
+        private boolean waitsFor(Thread thread) {
+            @Nullable SharedInstance next = this;
+            // a chain longer than the waiting threads repeats without reaching this thread
+            for (int i = 0; next != null && i <= WAITING.size(); i++) {
+                Thread waitedFor = next.constructor;
+                if (waitedFor == null) {
+                    return false;
+                }
+                if (waitedFor == thread) {
+                    return true;
+                }
+                next = WAITING.get(waitedFor);
+            }
+            return false;
+        }
+
+        private Value join() {
             try {
                 return instance.join();
             } catch (CompletionException e) {
