@@ -30,6 +30,7 @@ import io.micronaut.http.annotation.Body;
 import io.micronaut.http.annotation.Controller;
 import io.micronaut.http.annotation.Post;
 import io.micronaut.http.body.AsyncRequestBody;
+import io.micronaut.http.body.ChunkedMessageBodyReader;
 import io.micronaut.http.body.PieceReader;
 import io.micronaut.http.codec.CodecException;
 import io.micronaut.http.simple.SimpleHttpHeaders;
@@ -39,6 +40,7 @@ import io.micronaut.json.JsonMapper;
 import io.micronaut.json.JsonStreamConfig;
 import io.micronaut.json.JsonValueBatchReader;
 import io.micronaut.json.body.JsonMessageHandler;
+import io.micronaut.json.body.JsonStreamMessageHandler;
 import io.micronaut.json.tree.JsonNode;
 import io.micronaut.runtime.server.EmbeddedServer;
 import jakarta.inject.Inject;
@@ -141,10 +143,11 @@ class StreamedJsonElementDecodeFailureTest {
     void aBatchFailsWithTheCheckedExceptionOfTheMapper(String contentType) throws IOException {
         // both values in one piece are decoded as one batch: the second value fails in the batch
         // reader, with the checked exception of the mapper in a CodecException, which the server
-        // answers with 400
+        // answers with 400. Each content type is read by the handler the server selects for it.
         boolean array = contentType.equals(MediaType.APPLICATION_JSON);
         String body = array ? "[{\"name\":\"a\"},[1]]" : "{\"name\":\"a\"}\n[1]\n";
-        JsonMessageHandler<Item> handler = new JsonMessageHandler<>(new CheckedExceptionJsonMapper(new JacksonDatabindMapper(), true));
+        JsonMapper mapper = new CheckedExceptionJsonMapper(new JacksonDatabindMapper(), true);
+        ChunkedMessageBodyReader<Item> handler = array ? new JsonMessageHandler<>(mapper) : new JsonStreamMessageHandler<>(mapper);
         try (PieceReader<Item> reader = handler.openPieceReader(Argument.of(Item.class), MediaType.of(contentType), new SimpleHttpHeaders(), Long.MAX_VALUE)) {
             reader.read(ReadBufferFactory.getJdkFactory().adapt(body.getBytes(StandardCharsets.UTF_8)));
             reader.complete();
