@@ -331,8 +331,9 @@ class Note:
 
 @Controller("/relay")
 class RelayController:
-    def __init__(self, greeting: PooledGreeting, note: Note):
+    def __init__(self, greeting: PooledGreeting, greetings: list[PooledGreeting], note: Note):
         self.greeting = greeting
+        self.greetings = greetings
         self.note = note
 
     @Get("/plain/{name}")
@@ -343,6 +344,14 @@ class RelayController:
     def helper(self, name: str) -> str:
         return GreetingRelay.relay(self.greeting, name)
 
+    @Get("/elements/{name}")
+    def elements(self, name: str) -> str:
+        return GreetingRelay.relayFirst(self.greetings, name)
+
+    @Get("/registered/{name}")
+    def registered(self, name: str) -> str:
+        return GreetingRelay.relayFirst(GreetingRelay.registered(), name)
+
     @Get("/constructed/{name}")
     def constructed(self, name: str) -> str:
         return GreetingRelay(self.note).text() + name
@@ -351,14 +360,16 @@ class RelayController:
         def definition = context.getBeanDefinition(controller)
         def safe = { String method -> definition.findMethod(method, String).get().hasAnnotation("io.micronaut.context.python.annotation.EventLoopSafe") }
 
-        expect: "a static helper takes the Java interface a Python bean of the compilation implements; a constructor may render the Python object"
-        ['plain', 'helper', 'constructed'].every { name ->
+        expect: "a static helper takes the Java interface a Python bean of the compilation implements, or a list of it, whatever the list comes from; a constructor may render the Python object"
+        ['plain', 'helper', 'elements', 'registered', 'constructed'].every { name ->
             def decision = decisions.find { it.qualifiedName() == "RelayController.$name" }
             assert decision.outcome() == StaticCompilationDecision.Outcome.COMPILED : "$name: ${decision.reasons()*.message()}"
             true
         }
         safe('plain')
         !safe('helper')
+        !safe('elements')
+        !safe('registered')
         !safe('constructed')
 
         cleanup:

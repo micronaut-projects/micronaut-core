@@ -3980,6 +3980,11 @@ class Origin:
         self.y = y
 
 
+class Holder:
+    def __init__(self, item: Item):
+        self.item = item
+
+
 class Leaf:
     def __init__(self, n: int, item: Item):
         self.n = n
@@ -4038,6 +4043,9 @@ class Leaf:
     def builds_origin(self) -> Origin:
         return Origin(0, 0)
 
+    def holds(self) -> Holder:
+        return Holder(self.item)
+
     def reads_left(self, pair: Pair) -> int:
         return pair.left
 
@@ -4094,12 +4102,12 @@ class EventLoopSafetyTest(unittest.TestCase):
 
     def setUp(self):
         import java
-        self.decisions, self.planner = plan(EVENT_LOOP, MODE_ALL, facts=FixedFacts(introspected=["pkg.Point", "pkg.Pair"]))
+        self.decisions, self.planner = plan(EVENT_LOOP, MODE_ALL, facts=FixedFacts(introspected=["pkg.Point", "pkg.Pair", "pkg.Holder"]))
         self.bodies = {(body.methodName() if body.moduleLevel() else body.className().rsplit(".", 1)[-1] + "." + body.methodName()): body
                        for body in self.planner.bodies}
         safety = java.type("io.micronaut.python.processing.staticcompile.EventLoopSafety")
-        # the stub generator tells which generated constructors only assign Java fields: here Point's
-        self.safe = set(safety.safeBodies(list(self.planner.bodies), lambda member: member in ("pkg.Point#2", "pkg.Pair.left")))
+        # the stub generator tells which generated constructors only assign Java fields: here Point's and Holder's
+        self.safe = set(safety.safeBodies(list(self.planner.bodies), lambda member: member in ("pkg.Point#2", "pkg.Holder#1", "pkg.Pair.left")))
 
     def _safe(self, name):
         decision = self.decisions[name]
@@ -4166,6 +4174,13 @@ class EventLoopSafetyTest(unittest.TestCase):
         self.assertTrue(self._safe("Leaf.builds_point"))
         # Origin is no introspected class: its generated constructor creates the Python object
         self.assertFalse(self._safe("Leaf.builds_origin"))
+
+    def test_handing_a_python_object_to_a_generated_constructor_is_the_planners_to_decide(self):
+        # Holder's generated constructor only assigns the Item it is handed to a Java field: unlike a Java
+        # constructor, it renders, compares and hashes nothing
+        self.assertEqual(["pkg.Holder#1"], list(self.bodies["Leaf.holds"].pythonEntries().constructions()))
+        self.assertIsNone(self.bodies["Leaf.holds"].pythonEntries().entry())
+        self.assertTrue(self._safe("Leaf.holds"))
 
     def test_an_accessor_of_an_introspected_class_is_safe_where_it_only_touches_its_field(self):
         # the stub generator tells which accessors read their Java field: here left's, not right's (a

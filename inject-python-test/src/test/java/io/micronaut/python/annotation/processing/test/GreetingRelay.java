@@ -15,10 +15,15 @@
  */
 package io.micronaut.python.annotation.processing.test;
 
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
+
 /**
- * Java code a compiled route hands a Python object to: a static helper and a constructor that call it back.
+ * Java code a compiled route hands a Python object to: static helpers and a constructor that call it back.
  */
 public final class GreetingRelay {
+
+    private static final List<PooledGreeting> REGISTERED = new CopyOnWriteArrayList<>();
 
     private final String text;
 
@@ -28,6 +33,17 @@ public final class GreetingRelay {
 
     public static String relay(PooledGreeting greeting, String name) {
         return greeting.greet(name);
+    }
+
+    public static String relayFirst(List<PooledGreeting> greetings, String name) {
+        return greetings.get(0).greet(name);
+    }
+
+    /**
+     * @return The greetings registered with the relay, which may be Python beans
+     */
+    public static List<PooledGreeting> registered() {
+        return REGISTERED;
     }
 
     public String text() {

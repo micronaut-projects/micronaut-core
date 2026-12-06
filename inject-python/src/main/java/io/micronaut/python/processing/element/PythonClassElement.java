@@ -755,6 +755,29 @@ public sealed class PythonClassElement extends AbstractPythonClassElement permit
         return false;
     }
 
+    /**
+     * Whether the interface comes from an {@code @Introduction} of the class alone: the class does not also
+     * declare it as a base, which makes it the class's own to implement.
+     *
+     * @param anInterface The interface
+     * @return Whether only the introduction contributes it
+     */
+    public boolean isIntroducedOnly(ClassElement anInterface) {
+        if (!isIntroductionInterface(anInterface)) {
+            return false;
+        }
+        for (TypeRef base : getNativeType().bases()) {
+            ClassElement baseElement = findPythonClass(base);
+            if (baseElement == null) {
+                baseElement = toJavaType(base).orElse(null);
+            }
+            if (baseElement != null && baseElement.getName().equals(anInterface.getName())) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     @Override
     public Collection<ClassElement> getInterfaces() {
         List<TypeRef> bases = getNativeType().bases();

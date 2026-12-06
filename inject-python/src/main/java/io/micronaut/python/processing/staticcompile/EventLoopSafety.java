@@ -194,10 +194,13 @@ public final class EventLoopSafety {
             case Ir.NewPythonException construction -> construction.lazy()
                 ? scan(construction.arguments(), pythonClass)
                 : "raises [" + construction.type() + "], which its Python class creates";
-            // a construction of a generated class is the planner's: its constructor may create the Python object
+            // a construction of a generated class is the planner's: its constructor may create the Python object,
+            // or only assign fields. A Java constructor may render, compare or hash an argument, or call its
+            // methods, as a method may
             case Ir.NewJava construction -> {
-                // a constructor may render, compare or hash an argument, or call its methods, as a method may
-                String handed = handsPythonObject(construction.type(), construction.arguments(), pythonClass);
+                String handed = pythonClass.test(erased(construction.type()))
+                    ? null
+                    : handsPythonObject(construction.type(), construction.arguments(), pythonClass);
                 yield handed != null ? handed : scan(construction.arguments(), pythonClass);
             }
             case Ir.StaticField field -> pythonClass.test(erased(field.owner()))
@@ -250,8 +253,8 @@ public final class EventLoopSafety {
     }
 
     /**
-     * Whether a Java type, or one of its type arguments or its element type, is a generated class, or
-     * {@code Object}, which may hold the object of one (a parameter hinted {@code object}, a mixed literal).
+     * What an argument handed to a Java method or constructor may run: a value whose type mentions a
+     * generated class or {@code Object}.
      */
     private static @Nullable String handsPythonObject(String callee, List<Ir.Expression> arguments, Predicate<String> pythonClass) {
         for (Ir.Expression argument : arguments) {
@@ -262,6 +265,10 @@ public final class EventLoopSafety {
         return null;
     }
 
+    /**
+     * Whether a Java type, or one of its type arguments or its element type, is a generated class, or
+     * {@code Object}, which may hold the object of one (a parameter hinted {@code object}, a mixed literal).
+     */
     private static boolean mentions(String type, Predicate<String> pythonClass) {
         for (String name : type.split("[<>,\\[\\]\\s]+")) {
             if (!name.isEmpty() && (pythonClass.test(name) || OBJECT.equals(name) || "?".equals(name))) {

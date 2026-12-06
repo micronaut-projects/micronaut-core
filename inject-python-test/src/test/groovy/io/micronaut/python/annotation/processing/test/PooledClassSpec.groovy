@@ -311,6 +311,83 @@ class PooledRunnableBean:
         context?.close()
     }
 
+    void "pooled class declaring Runnable and given it by introduction advice keeps its own run"() {
+        given:
+        def context = buildContext('''
+from java.lang import Runnable, System
+from micronaut.aop import InterceptorBean, Introduction, MethodInvocationContext
+from micronaut.context.python.scope import ContextPooled
+from jakarta.inject import Singleton
+import java
+
+MethodInterceptor = java.type("io.micronaut.aop.MethodInterceptor")
+
+@Introduction(interfaces="java.lang.Runnable")
+def RunnableAdvice(cls):
+    return cls
+
+@InterceptorBean(RunnableAdvice)
+@Singleton
+class RunnableAdviceInterceptor(MethodInterceptor):
+    def intercept(self, context: MethodInvocationContext):
+        return context.proceed()
+
+@RunnableAdvice
+@ContextPooled
+@Singleton
+class DeclaredRunnable(Runnable):
+    def run(self):
+        System.setProperty("python.pooled.declared.run", "ran")
+''', true, ["micronaut.python.pool.size": 2])
+        System.clearProperty("python.pooled.declared.run")
+        def bean = context.getBean(context.classLoader.loadClass("python.DeclaredRunnable"))
+
+        when: "the interface the class declares is its own, whatever the advice introduces"
+        ((Runnable) bean).run()
+
+        then:
+        System.getProperty("python.pooled.declared.run") == "ran"
+
+        cleanup:
+        System.clearProperty("python.pooled.declared.run")
+        context?.close()
+    }
+
+    void "pooled class implementing an interface and a parameterized one with covariant get returns the resolved type in either order"() {
+        given:
+        def context = buildContext('''
+from java.util.function import Supplier
+from jakarta.inject import Singleton
+from micronaut.context.python.scope import ContextPooled
+from io.micronaut.python.annotation.processing.test import ObjectSource
+
+@ContextPooled
+@Singleton
+class ObjectFirst(ObjectSource, Supplier[str]):
+    def get(self) -> str:
+        return "object first"
+
+@ContextPooled
+@Singleton
+class SupplierFirst(Supplier[str], ObjectSource):
+    def get(self) -> str:
+        return "supplier first"
+''', true, ["micronaut.python.pool.size": 2])
+        def objectFirst = context.getBean(context.classLoader.loadClass("python.ObjectFirst"))
+        def supplierFirst = context.getBean(context.classLoader.loadClass("python.SupplierFirst"))
+
+        expect: "the bridge returns the String the Supplier[str] resolves, which overrides ObjectSource's Object get()"
+        objectFirst.getClass().getMethod("get").returnType == String
+        supplierFirst.getClass().getMethod("get").returnType == String
+        ((java.util.function.Supplier) objectFirst).get() == "object first"
+        ((ObjectSource) objectFirst).get() == "object first"
+        ((java.util.function.Supplier) supplierFirst).get() == "supplier first"
+        ((ObjectSource) supplierFirst).get() == "supplier first"
+
+        cleanup:
+        context?.close()
+    }
+
     void "pooled class implementing two interfaces with covariant get returns the narrower type in either order"() {
         given:
         def context = buildContext('''

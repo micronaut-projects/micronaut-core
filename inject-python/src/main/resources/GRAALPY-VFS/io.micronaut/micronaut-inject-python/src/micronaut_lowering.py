@@ -213,6 +213,29 @@ def python_implementer(checker, java_type):
     return None
 
 
+def python_implementer_mentioned(checker, java_type):
+    """
+    The name of a Python class of the compilation implementing the Java type, one of its type arguments or its
+    element type (a List<Greeting>, a Greeting[]), or None: Java code handed such a value may reach its object.
+    """
+    name = java_type.strip()
+    for prefix in ("? extends ", "? super "):
+        if name.startswith(prefix):
+            name = name[len(prefix):].strip()
+    while name.endswith("[]"):
+        name = name[:-2].strip()
+    if not name or name == "?":
+        return None
+    implementer = python_implementer(checker, name)
+    if implementer is not None:
+        return implementer
+    for argument in _arguments(name):
+        implementer = python_implementer_mentioned(checker, argument)
+        if implementer is not None:
+            return implementer
+    return None
+
+
 def _descriptor_parameter_types(signature):
     """
     The parameter types a call of the Java method names in its descriptor: a parameter declared with a type
@@ -2763,7 +2786,7 @@ class Lowering:
             # Java code handed the object of a Python class of the compilation through a Java type the class
             # implements (a static helper or a constructor taking the interface) may call its methods, which run Python
             for argument in lowered_arguments:
-                implementer = python_implementer(self.checker, argument.type())
+                implementer = python_implementer_mentioned(self.checker, argument.type())
                 if implementer is not None:
                     callee = owner if kind == "constructor" else f"{owner}.{name}"
                     self.python_entry = f"hands a [{_erased(argument.type())}] to [{callee}], which the Python class [{implementer}] implements"

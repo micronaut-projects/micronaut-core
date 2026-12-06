@@ -5861,7 +5861,13 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
                 propertyType = context.getClassElement(erasedName);
             }
             if (propertyType.isPresent()) {
-                return convertValueForType(propertyType.get(), member);
+                if (typeName.indexOf('<') < 0) {
+                    return convertValueForType(propertyType.get(), member);
+                }
+                // the elements of a List<Greeting> are converted to Greeting; the value is the raw type the
+                // compiled body declares, which Java's invariant generics hand to a List<Greeting>
+                ExpressionDef converted = convertValueForType(withTypeArgumentsOf(context, propertyType.get(), typeName), member);
+                return PYTHON_CONVERSION.invokeStatic(AS_OBJECT_METHOD, TypeDef.OBJECT, converted).cast(type);
             }
         }
         if (type instanceof TypeDef.Primitive primitive) {
@@ -5880,6 +5886,49 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
             return convertNullableValue(member, member.invoke(AS_STRING_METHOD, TypeDef.STRING));
         }
         return PYTHON_CONVERSION.invokeStatic(AS_OBJECT_METHOD, TypeDef.OBJECT, member).cast(type);
+    }
+
+    /**
+     * The type with the type arguments a type name of the IR spells ({@code java.util.List<pkg.Greeting>}),
+     * each erased; the type itself when one does not resolve or their number differs.
+     */
+    private static ClassElement withTypeArgumentsOf(VisitorContext context, ClassElement type, String typeName) {
+        String inner = typeName.substring(typeName.indexOf('<') + 1, typeName.lastIndexOf('>'));
+        List<String> names = new ArrayList<>();
+        int depth = 0;
+        int start = 0;
+        for (int i = 0; i < inner.length(); i++) {
+            char c = inner.charAt(i);
+            if (c == '<') {
+                depth++;
+            } else if (c == '>') {
+                depth--;
+            } else if (c == ',' && depth == 0) {
+                names.add(inner.substring(start, i));
+                start = i + 1;
+            }
+        }
+        names.add(inner.substring(start));
+        Map<String, ClassElement> declared = type.getTypeArguments();
+        if (declared.size() != names.size()) {
+            return type;
+        }
+        Map<String, ClassElement> arguments = new LinkedHashMap<>();
+        int index = 0;
+        for (String variable : declared.keySet()) {
+            String name = names.get(index++).trim();
+            int generic = name.indexOf('<');
+            Optional<ClassElement> argument = context.getClassElement((generic < 0 ? name : name.substring(0, generic)).replace('$', '.'));
+            if (argument.isEmpty()) {
+                return type;
+            }
+            arguments.put(variable, argument.get());
+        }
+        try {
+            return type.withTypeArguments(arguments);
+        } catch (UnsupportedOperationException e) {
+            return type;
+        }
     }
 
     /**

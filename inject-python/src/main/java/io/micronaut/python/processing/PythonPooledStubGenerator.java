@@ -315,9 +315,20 @@ final class PythonPooledStubGenerator {
      * a bridge returning it overrides both.
      */
     private static boolean narrowerReturnType(MethodElement candidate, MethodElement existing) {
-        ClassElement candidateType = candidate.getReturnType();
-        ClassElement existingType = existing.getReturnType();
+        ClassElement candidateType = interfaceBridgeReturnType(candidate);
+        ClassElement existingType = interfaceBridgeReturnType(existing);
         return !candidateType.getName().equals(existingType.getName()) && candidateType.isAssignable(existingType);
+    }
+
+    /**
+     * The return type of the bridge of a method of a Java interface: its generic return type, with a type
+     * variable the interface's type arguments resolve (the T of a {@code Supplier[str]}) resolved.
+     */
+    private static ClassElement interfaceBridgeReturnType(MethodElement interfaceMethod) {
+        ClassElement genericReturnType = interfaceMethod.getGenericReturnType();
+        return genericReturnType instanceof GenericPlaceholderElement placeholder
+            ? placeholder.getResolved().orElse(genericReturnType)
+            : genericReturnType;
     }
 
     static ClassDef.ClassDefBuilder generatePooledClass(AbstractPythonClassElement element,
@@ -344,9 +355,12 @@ final class PythonPooledStubGenerator {
         // Two interfaces declaring one signature (Object get(), String get()) get one bridge, returning
         // the narrower type, which overrides both.
         Map<JavaSignature, InterfaceBridge> interfaceBridges = new LinkedHashMap<>();
+        Set<String> implementedInterfaces = new HashSet<>();
         for (ClassElement anInterface : element.getInterfaces()) {
-            if (element instanceof PythonClassElement pythonClass && pythonClass.isIntroductionInterface(anInterface)) {
-                // an interface of @Introduction advice is implemented by the proxy alone, as in Java
+            // an interface of @Introduction advice alone is implemented by the proxy alone, as in Java; one the
+            // class also declares as a base is the class's own, and listed once
+            if (element instanceof PythonClassElement pythonClass && pythonClass.isIntroducedOnly(anInterface)
+                || !implementedInterfaces.add(anInterface.getName())) {
                 continue;
             }
             builder.addSuperinterface(PythonStubGenerator.parameterizedTypeDef(anInterface));
@@ -356,21 +370,16 @@ final class PythonPooledStubGenerator {
                 MethodElement method = rawMethods.get(i);
                 // a static or private method of the interface is neither inherited nor implemented: a default
                 // method may use a private one
-                if (method.isStatic() || method.isPrivate()) {
-                    continue;
-                }
-                MethodElement python = pythonImplementation(element, method);
-                if (python == null) {
+                MethodElement python = method.isStatic() || method.isPrivate() ? null : pythonImplementation(element, method);
+                if (python != null) {
+                    MethodElement resolved = PythonStubGenerator.resolvedInterfaceMethod(method, resolvedMethods, i);
+                    interfaceBridges.merge(JavaSignature.of(resolved), new InterfaceBridge(python, resolved),
+                        (existing, candidate) -> narrowerReturnType(candidate.signature(), existing.signature()) ? candidate : existing);
+                } else if (method.isAbstract() && !isObjectMethod(method)) {
                     // a default method keeps its Java body; Comparator's equals(Object) is Object's
-                    if (method.isAbstract() && !isObjectMethod(method)) {
-                        throw new ProcessingException(element, "The pooled class [" + element.getSimpleName() + "] implements the Java interface ["
-                            + anInterface.getName() + "] but has no method [" + method.getName() + "] for it.");
-                    }
-                    continue;
+                    throw new ProcessingException(element, "The pooled class [" + element.getSimpleName() + "] implements the Java interface ["
+                        + anInterface.getName() + "] but has no method [" + method.getName() + "] for it.");
                 }
-                MethodElement resolved = PythonStubGenerator.resolvedInterfaceMethod(method, resolvedMethods, i);
-                interfaceBridges.merge(JavaSignature.of(resolved), new InterfaceBridge(python, resolved),
-                    (existing, candidate) -> narrowerReturnType(candidate.signature(), existing.signature()) ? candidate : existing);
             }
         }
         // The stub of a Python superclass is constructed from the Python object it wraps, or creates
@@ -699,11 +708,8 @@ final class PythonPooledStubGenerator {
         MethodElement javaMethod = implemented != null ? implemented : methodElement;
         // an async def implementing a void Java method (Runnable.run) returns nothing to Java either
         boolean voidJavaMethod = implemented != null && implemented.getReturnType().isVoid();
-        ClassElement genericReturnType = javaMethod.getGenericReturnType();
         // the T of a Supplier[str] resolved: the result is converted to the String the Java method returns
-        ClassElement bridgeReturnType = implemented != null && genericReturnType instanceof GenericPlaceholderElement placeholder
-            ? placeholder.getResolved().orElse(genericReturnType)
-            : genericReturnType;
+        ClassElement bridgeReturnType = implemented != null ? interfaceBridgeReturnType(implemented) : javaMethod.getGenericReturnType();
         TypeDef javaReturnType = implemented == null ? TypeDef.of(bridgeReturnType) : erasedType(bridgeReturnType);
         MethodDef.MethodDefBuilder methodBuilder = MethodDef.builder(pythonFunctionName)
             .addModifiers(Modifier.PUBLIC)
