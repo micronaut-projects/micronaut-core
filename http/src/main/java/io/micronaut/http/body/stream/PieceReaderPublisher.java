@@ -27,6 +27,7 @@ import reactor.core.CoreSubscriber;
 import reactor.core.publisher.Operators;
 import reactor.util.context.Context;
 
+import java.util.Objects;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -95,7 +96,7 @@ final class PieceReaderPublisher<I, T> implements Publisher<T>, Subscription, Co
      * Maps a failure of the reader before it is signalled, see
      * {@link PieceReaders#mapReaderFailures}: only read when the reader failed.
      */
-    private volatile Function<Throwable, Throwable> readerFailureMapper = Function.identity();
+    private final AtomicReference<Function<Throwable, Throwable>> readerFailureMapper = new AtomicReference<>(Function.identity());
     private boolean upstreamCancelRequested;
     private boolean upstreamCancelled;
 
@@ -139,8 +140,12 @@ final class PieceReaderPublisher<I, T> implements Publisher<T>, Subscription, Co
         if (subscribed.get()) {
             return false;
         }
-        readerFailureMapper = mapper;
+        readerFailureMapper.set(mapper);
         return true;
+    }
+
+    private Throwable mapReaderFailure(Throwable failure) {
+        return Objects.requireNonNull(readerFailureMapper.get()).apply(failure);
     }
 
     @Override
@@ -305,7 +310,7 @@ final class PieceReaderPublisher<I, T> implements Publisher<T>, Subscription, Co
                     } catch (Exception | Error e) {
                         // the element failed to decode
                         terminate(true);
-                        subscriber.onError(readerFailureMapper.apply(e));
+                        subscriber.onError(mapReaderFailure(e));
                         return;
                     }
                     if (element != null) {
@@ -341,7 +346,7 @@ final class PieceReaderPublisher<I, T> implements Publisher<T>, Subscription, Co
                     // a requested poll found no other element, or the reader is empty: the end
                     terminate(false);
                     if (readerFailure != null) {
-                        subscriber.onError(readerFailureMapper.apply(readerFailure));
+                        subscriber.onError(mapReaderFailure(readerFailure));
                     } else {
                         subscriber.onComplete();
                     }
