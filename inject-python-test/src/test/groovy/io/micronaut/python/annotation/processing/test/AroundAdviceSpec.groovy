@@ -24,6 +24,8 @@ import io.micronaut.python.aop.TestAround
 import io.micronaut.python.annotation.processing.test.aop.DefaultMethodChildContract
 import spock.lang.Specification
 
+import java.util.concurrent.TimeUnit
+
 /**
  * Tests for Python AOP Around advice.
  *
@@ -1212,6 +1214,177 @@ class Caller:
 
         and: "a Java caller too"
         advised.rows([["a"], ["b"]]) == "a,y;b"
+
+        cleanup:
+        context?.close()
+    }
+
+    void "test the interceptors see what an advised Python method did to its arguments however it finishes"() {
+        given:
+        def pythonCode = '''
+from jakarta.inject import Singleton
+from micronaut.aop import InterceptorBean, MethodInvocationContext, Around
+from micronaut.context.annotation import Executable
+import asyncio
+import java
+
+@Around
+def Passing(func):
+    return func
+
+@Around
+def KeepsRow(func):
+    return func
+
+@Around
+def ReadsBuffer(func):
+    return func
+
+@Around
+def CatchesAndReads(func):
+    return func
+
+@Around
+def ReadsOnCompletion(func):
+    return func
+
+MethodInterceptor = java.type("io.micronaut.aop.MethodInterceptor")
+
+@InterceptorBean(Passing)
+class PassingInterceptor(MethodInterceptor):
+    def intercept(self, context : MethodInvocationContext):
+        return context.proceed()
+
+@InterceptorBean(KeepsRow)
+class KeepsRowInterceptor(MethodInterceptor):
+    def intercept(self, context : MethodInvocationContext):
+        row = context.getParameterValues()[0][0]
+        result = context.proceed()
+        return result + "/" + ",".join(row)
+
+@InterceptorBean(ReadsBuffer)
+class ReadsBufferInterceptor(MethodInterceptor):
+    def intercept(self, context : MethodInvocationContext):
+        result = context.proceed()
+        buffers = context.getParameterValues()[0]
+        return result + "/" + str(buffers[0][0]) + "," + str(buffers[1][0])
+
+@InterceptorBean(CatchesAndReads)
+class CatchesAndReadsInterceptor(MethodInterceptor):
+    def intercept(self, context : MethodInvocationContext):
+        try:
+            return context.proceed()
+        except ValueError:
+            return "caught/" + ",".join(context.getParameterValues()[0])
+
+@InterceptorBean(ReadsOnCompletion)
+class ReadsOnCompletionInterceptor(MethodInterceptor):
+    def intercept(self, context : MethodInvocationContext):
+        stage = context.proceed()
+        return stage.thenApply(lambda result: result + "/" + ",".join(context.getParameterValues()[0]))
+
+@Singleton
+class Advised:
+    @Passing
+    @Executable
+    def size(self, value: object) -> int:
+        return len(value)
+
+    @Passing
+    @Executable
+    def echo(self, value: object) -> object:
+        return value
+
+    @KeepsRow
+    @Executable
+    def appendsToRow(self, rows: list[list[str]]) -> str:
+        rows[0].append("x")
+        return "done"
+
+    @ReadsBuffer
+    @Executable
+    def fills(self, *buffers: bytearray) -> str:
+        buffers[1][0] = 65
+        return "done"
+
+    @CatchesAndReads
+    @Executable
+    def appendsThenFails(self, items: list[str]) -> str:
+        items.append("x")
+        raise ValueError("failed after the append")
+
+    @Passing
+    @Executable
+    def appendsThenRaises(self, items: list[str]) -> str:
+        items.append("x")
+        raise ValueError("raised after the append")
+
+    @ReadsOnCompletion
+    @Executable
+    async def appendsLater(self, items: list[str]) -> str:
+        await asyncio.sleep(0)
+        items.append("x")
+        return "done"
+
+@Singleton
+class Caller:
+    def __init__(self, advised: Advised):
+        self.advised = advised
+
+    @Executable
+    def run(self) -> str:
+        rows = [["a"], ["b"]]
+        buffers = [bytearray(b"a"), bytearray(b"b")]
+        failing = ["a"]
+        raising = ["a"]
+        try:
+            self.advised.appendsThenRaises(raising)
+            raised = "not raised"
+        except ValueError as e:
+            raised = str(e)
+        return "|".join([
+            self.advised.appendsToRow(rows),
+            ";".join(",".join(row) for row in rows),
+            self.advised.fills(*buffers),
+            bytes(buffers[0]).decode() + bytes(buffers[1]).decode(),
+            self.advised.appendsThenFails(failing),
+            ",".join(failing),
+            raised,
+            ",".join(raising),
+        ])
+
+    @Executable
+    async def runAsync(self) -> str:
+        items = ["a"]
+        result = await self.advised.appendsLater(items)
+        return result + "|" + ",".join(items)
+'''
+        def context = buildContext(pythonCode)
+        def advised = getBean(context, "python.Advised")
+        def caller = getBean(context, "python.Caller")
+
+        expect: "a row the interceptor kept, a buffer passed as a vararg and a list the method changed before it raised follow the method, and the exception reaches the caller"
+        caller.run() == "done/a,x|a,x;b|done/97,65|aA|caught/a,x|a,x|raised after the append|a,x"
+
+        and: "an interceptor reading the arguments when the operation of an async def completes sees what its body did"
+        caller.runAsync().toCompletableFuture().get(10, TimeUnit.SECONDS) == "done/a,x|a,x"
+
+        when: "a Java list reaches an Object parameter and the method only reads it"
+        def names = new ArrayList<Object>(["a", "b"])
+
+        then: "the caller's list keeps its elements"
+        advised.size(names) == 2
+        names == ["a", "b"]
+
+        when: "a Java list holding itself is passed and returned"
+        def cyclic = new ArrayList<Object>()
+        cyclic.add("a")
+        cyclic.add(cyclic)
+
+        then:
+        advised.size(cyclic) == 2
+        advised.echo(cyclic).is(cyclic)
+        cyclic.size() == 2
 
         cleanup:
         context?.close()
