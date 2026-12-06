@@ -803,8 +803,31 @@ final class PythonHotPatchTest {
         assertEquals(1L, leafSlot.read(leaf, "rate", attributes, converter, false));
         assertEquals(1L, middleSlot.read(middle, "rate", attributes, converter, false));
         assertEquals(1L, baseSlot.read(base, "rate", attributes, converter, false));
+        // the classes are reconciled leaf first, the order in which stopping at Middle's own hooks kept
+        // Leaf's: the weak set of hooked classes would otherwise pick an order of its own
+        context.getBindings(PYTHON).putMember("hot_patch", patch);
         run("""
             assert '__setattr__' in m.Leaf.__dict__ and '__setattr__' in m.Middle.__dict__
+            runtime = hot_patch.__globals__
+
+            class LeafFirst:
+                def __init__(self, classes):
+                    self.classes = sorted(classes, key=lambda cls: -len(cls.__mro__))
+
+                def __iter__(self):
+                    return iter(list(self.classes))
+
+                def add(self, cls):
+                    if cls not in self.classes:
+                        self.classes.append(cls)
+
+                def discard(self, cls):
+                    if cls in self.classes:
+                        self.classes.remove(cls)
+
+            hooked = LeafFirst(runtime['_MICRONAUT_FIXED_HOOKED'])
+            assert hooked.classes.index(m.Leaf) < hooked.classes.index(m.Middle), hooked.classes
+            runtime['_MICRONAUT_FIXED_HOOKED'] = hooked
             edit('hot.fixedchain', '''
             class Base:
                 def __init__(self, rate):
@@ -822,7 +845,7 @@ final class PythonHotPatchTest {
             """);
         hotPatch("hot/fixedchain.py");
 
-        // whichever of Leaf and Middle gives up its hooks first, Leaf must not keep its own over the new setter
+        // Leaf must not keep its own hooks over the new setter
         assertEquals(1L, leafSlot.read(leaf, "rate", attributes, converter, false));
         run("leaf.rate = 2");
         run("assert leaf.rate == 20, leaf.rate");
