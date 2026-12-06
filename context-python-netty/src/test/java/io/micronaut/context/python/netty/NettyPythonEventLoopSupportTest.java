@@ -30,6 +30,7 @@ import java.net.SocketException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.FileTime;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -41,6 +42,7 @@ import java.util.concurrent.TimeUnit;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -203,6 +205,80 @@ final class NettyPythonEventLoopSupportTest {
     }
 
     @Test
+    void aFileWithoutAFileKeyReplacedWithTheSameSizeAndTimeIsToldApart() throws Exception {
+        Path directory = Files.createTempDirectory("tls-no-file-key");
+        try {
+            Path file = directory.resolve("cert.pem");
+            FileTime time = FileTime.fromMillis(1_700_000_000_000L);
+            Files.writeString(file, "first");
+            Files.setLastModifiedTime(file, time);
+            NettyPythonEventLoopSupport.FileStamp before = NettyPythonEventLoopSupport.fileStamp(file, withoutFileKey(file));
+            assertEquals(before, NettyPythonEventLoopSupport.fileStamp(file, withoutFileKey(file)));
+
+            // replaced in place, as on Windows, with contents of the same size and the same time
+            Files.writeString(file, "other");
+            Files.setLastModifiedTime(file, time);
+            BasicFileAttributes after = withoutFileKey(file);
+            assertEquals(time, after.lastModifiedTime());
+            assertEquals(5, after.size());
+            assertNotEquals(before, NettyPythonEventLoopSupport.fileStamp(file, after));
+        } finally {
+            deleteRecursively(directory);
+        }
+    }
+
+    /** The attributes of a file as a file system without file keys (Windows) reports them. */
+    private static BasicFileAttributes withoutFileKey(Path file) throws Exception {
+        BasicFileAttributes attributes = Files.readAttributes(file, BasicFileAttributes.class);
+        return new BasicFileAttributes() {
+            @Override
+            public FileTime lastModifiedTime() {
+                return attributes.lastModifiedTime();
+            }
+
+            @Override
+            public FileTime lastAccessTime() {
+                return attributes.lastAccessTime();
+            }
+
+            @Override
+            public FileTime creationTime() {
+                return attributes.creationTime();
+            }
+
+            @Override
+            public boolean isRegularFile() {
+                return attributes.isRegularFile();
+            }
+
+            @Override
+            public boolean isDirectory() {
+                return attributes.isDirectory();
+            }
+
+            @Override
+            public boolean isSymbolicLink() {
+                return attributes.isSymbolicLink();
+            }
+
+            @Override
+            public boolean isOther() {
+                return attributes.isOther();
+            }
+
+            @Override
+            public long size() {
+                return attributes.size();
+            }
+
+            @Override
+            public Object fileKey() {
+                return null;
+            }
+        };
+    }
+
+    @Test
     void tlsContextsOfRotatedPathsAreNotAllKept() throws Exception {
         SelfSignedCertificate certificate = new SelfSignedCertificate("localhost");
         Path directory = Files.createTempDirectory("tls-versions");
@@ -296,17 +372,25 @@ final class NettyPythonEventLoopSupportTest {
      */
     @Test
     void tlsClientsVerifyTheHostNameWhenNettysDefaultIsOff() throws Exception {
+        Path outputFile = Files.createTempFile("endpoint-identification", ".log");
         Process process = new ProcessBuilder(
             Path.of(System.getProperty("java.home"), "bin", "java").toString(),
             "-cp", System.getProperty("java.class.path"),
             "-Dio.netty.handler.ssl.defaultEndpointVerificationAlgorithm=NONE",
             NettyPythonEndpointIdentificationMain.class.getName()
-        ).redirectErrorStream(true).start();
-        String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-        assertTrue(process.waitFor(2, TimeUnit.MINUTES), output);
-        assertEquals(0, process.exitValue(), output);
-        // the plain builder shows the default is off in that JVM
-        assertTrue(output.contains("netty-default=null verified=HTTPS,HTTPS,HTTPS"), output);
+        ).redirectErrorStream(true).redirectOutput(outputFile.toFile()).start();
+        try {
+            // the output goes to a file: reading the pipe would wait for a stalled child to close it
+            boolean exited = process.waitFor(2, TimeUnit.MINUTES);
+            String output = Files.readString(outputFile, StandardCharsets.UTF_8);
+            assertTrue(exited, "the child JVM did not exit: " + output);
+            assertEquals(0, process.exitValue(), output);
+            // the plain builder shows the default is off in that JVM
+            assertTrue(output.contains("netty-default=null verified=HTTPS,HTTPS,HTTPS"), output);
+        } finally {
+            process.destroyForcibly();
+            Files.deleteIfExists(outputFile);
+        }
     }
 
     private static String endpointIdentification(NettyPythonEventLoopSupport support, EmbeddedChannel channel, Object ssl) throws Exception {

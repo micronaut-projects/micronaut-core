@@ -50,6 +50,7 @@ import org.jspecify.annotations.Nullable;
 import javax.net.ssl.SSLException;
 import java.io.File;
 import java.io.IOException;
+import java.io.Serial;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
@@ -114,6 +115,7 @@ final class NettyPythonEventLoopSupport {
      * Guarded by {@link #lifecycle}, so a context built after shutdown is never kept.
      */
     private final Map<TlsKey, CachedSslContext> sslContexts = new LinkedHashMap<>(16, 0.75f, true) {
+        @Serial
         private static final long serialVersionUID = 1L;
 
         @Override
@@ -636,11 +638,32 @@ final class NettyPythonEventLoopSupport {
     }
 
     private static String sha256(String value) {
+        return sha256(value.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static String sha256(byte[] value) {
         try {
-            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8)));
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(value));
         } catch (NoSuchAlgorithmException e) {
             throw new IllegalStateException("SHA-256 is not available", e);
         }
+    }
+
+    /**
+     * A file as a TLS context reads it. Where the file system has no file key (Windows), a file
+     * replaced by one of the same size and modification time is told apart by its contents.
+     *
+     * @param path The file
+     * @param attributes Its attributes
+     * @return The stamp
+     * @throws IOException If the file cannot be read
+     */
+    static FileStamp fileStamp(Path path, BasicFileAttributes attributes) throws IOException {
+        Object identity = attributes.fileKey();
+        if (identity == null) {
+            identity = sha256(Files.readAllBytes(path));
+        }
+        return new FileStamp(attributes.lastModifiedTime(), identity, attributes.size());
     }
 
     private static Set<String> optionNames(Value options) {
@@ -842,8 +865,8 @@ final class NettyPythonEventLoopSupport {
                 FileStamp stamp = FileStamp.NONE;
                 if (StringUtils.isNotEmpty(file)) {
                     try {
-                        BasicFileAttributes attributes = Files.readAttributes(Path.of(file), BasicFileAttributes.class);
-                        stamp = new FileStamp(attributes.lastModifiedTime(), attributes.fileKey(), attributes.size());
+                        Path path = Path.of(file);
+                        stamp = fileStamp(path, Files.readAttributes(path, BasicFileAttributes.class));
                     } catch (IOException | InvalidPathException e) {
                         // a missing file is reported by the build of the context
                         stamp = FileStamp.MISSING;
@@ -858,13 +881,14 @@ final class NettyPythonEventLoopSupport {
     /**
      * A file a TLS context reads, as it was when the context was built: its modification time at the
      * precision of the file system, its identity where the file system has one (the inode, so a file
-     * replaced by a rename that keeps the time is told apart) and its size.
+     * replaced by a rename that keeps the time is told apart, or else the digest of its contents) and
+     * its size.
      *
      * @param modified The modification time, or null for no file
-     * @param identity The file key, or null
+     * @param identity The file key, the SHA-256 digest of the contents where there is none, or null for no file
      * @param size The size, or -1 for no file and -2 for a missing one
      */
-    private record FileStamp(@Nullable FileTime modified, @Nullable Object identity, long size) {
+    record FileStamp(@Nullable FileTime modified, @Nullable Object identity, long size) {
         static final FileStamp NONE = new FileStamp(null, null, -1);
         static final FileStamp MISSING = new FileStamp(null, null, -2);
     }

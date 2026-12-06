@@ -1,7 +1,10 @@
 package io.micronaut.context.python;
 
+import io.micronaut.context.python.netty.HeldWrites;
 import io.micronaut.context.python.netty.NettyPythonEventLoopProvider;
+import io.micronaut.context.python.netty.uring.UnavailableTransportEventLoop;
 import io.netty.channel.EventLoop;
+import io.netty.channel.EventLoopGroup;
 import io.netty.channel.MultiThreadIoEventLoopGroup;
 import io.netty.channel.nio.NioIoHandler;
 import org.graalvm.polyglot.Context;
@@ -1094,21 +1097,14 @@ final class NettyPythonEventLoopSemanticsTest {
 
     @Test
     void closeStopsDeliveringDataWhileTheBufferedDataDrains() throws Exception {
-        assertEquals("received=4194304,late=0,lost=None", runPython("""
+        // the client's last write is held in its pipeline, so close() is still waiting for it when
+        // the peer's data arrives, however much the socket buffers would have taken
+        assertEquals("received=1028,late=0,lost=None", runPython("""
             import asyncio
-            SIZE = 4 * 1024 * 1024
             class Sink(asyncio.Protocol):
-                def __init__(self, loop, done):
-                    self.loop = loop
+                def __init__(self, done):
                     self.done = done
                     self.received = 0
-                def connection_made(self, transport):
-                    # the peer reads late, so the client's close waits for its data to drain, and it
-                    # keeps sending meanwhile
-                    transport.pause_reading()
-                    for delay in (0.05, 0.1, 0.15):
-                        self.loop.call_later(delay, transport.write, b"late")
-                    self.loop.call_later(0.2, transport.resume_reading)
                 def data_received(self, data):
                     self.received += len(data)
                 def connection_lost(self, exc):
@@ -1125,15 +1121,19 @@ final class NettyPythonEventLoopSemanticsTest {
                         self.late += len(data)
                 def connection_lost(self, exc):
                     self.lost.set_result(exc)
-            async def run(_):
+            async def run(held):
                 loop = asyncio.get_running_loop()
                 done = loop.create_future()
                 lost = loop.create_future()
-                server = await loop.create_server(lambda: Sink(loop, done), "127.0.0.1", 0)
+                server = await loop.create_server(lambda: Sink(done), "127.0.0.1", 0)
                 try:
                     transport, client = await loop.create_connection(lambda: Client(lost), *server.sockets[0].getsockname())
-                    transport.write(b"x" * SIZE)
+                    transport.write(b"x" * 1024)
+                    held.hold(transport._java)
+                    transport.write(b"last")
                     transport.close()
+                    held.read("late")
+                    held.release()
                     received = await asyncio.wait_for(done, 10)
                     exc = await asyncio.wait_for(lost, 10)
                     return f"received={received},late={client.late},lost={exc!r}"
@@ -1141,7 +1141,26 @@ final class NettyPythonEventLoopSemanticsTest {
                     server.close()
                     await server.wait_closed()
             run
-            """, null));
+            """, new HeldWrites()));
+    }
+
+    @Test
+    void aConnectWhoseChannelCannotBeCreatedFails() throws Exception {
+        // the channel factory throws: Netty fails the connect with a channel that was never registered
+        String result = runPython("""
+            import asyncio
+            async def run(_):
+                loop = asyncio.get_running_loop()
+                try:
+                    await asyncio.wait_for(loop.create_connection(asyncio.Protocol, "127.0.0.1", 1), 5)
+                    return "connected"
+                except asyncio.TimeoutError:
+                    return "pending"
+                except Exception as e:
+                    return "failed: " + str(e)
+            run
+            """, null, new NettyPythonEventLoopProvider(), () -> { }, false, new UnavailableTransportEventLoop());
+        assertTrue(result.startsWith("failed: "), result);
     }
 
     @Test
@@ -1190,7 +1209,15 @@ final class NettyPythonEventLoopSemanticsTest {
     }
 
     private static String runPython(String python, Object argument, NettyPythonEventLoopProvider provider, AfterRun afterRun, boolean javaObjectMembers) throws Exception {
-        MultiThreadIoEventLoopGroup group = new MultiThreadIoEventLoopGroup(1, NioIoHandler.newFactory());
+        return runPython(python, argument, provider, afterRun, javaObjectMembers, new MultiThreadIoEventLoopGroup(1, NioIoHandler.newFactory()));
+    }
+
+    private static String runPython(String python,
+                                    Object argument,
+                                    NettyPythonEventLoopProvider provider,
+                                    AfterRun afterRun,
+                                    boolean javaObjectMembers,
+                                    EventLoopGroup group) throws Exception {
         EventLoop eventLoop = group.next();
         ExecutorService executorService = Executors.newSingleThreadExecutor();
         Context context = Context.newBuilder(PYTHON).allowAllAccess(true).build();

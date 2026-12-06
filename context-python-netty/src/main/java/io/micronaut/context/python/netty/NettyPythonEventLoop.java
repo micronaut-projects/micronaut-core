@@ -788,8 +788,8 @@ public final class NettyPythonEventLoop implements PythonEventLoop {
             if (attempt.isSuccess()) {
                 return;
             }
-            attempt.channel().close().addListener(ChannelFutureListener.FIRE_EXCEPTION_ON_FAILURE);
             failures.add(attempt.cause());
+            closeFailedAttempt(attempt.channel());
             connectPairs(bootstrap, remote, locals, index + 1, failures, onFailure);
         });
     }
@@ -923,10 +923,21 @@ public final class NettyPythonEventLoop implements PythonEventLoop {
     private static ChannelFutureListener closeOnFailure(CompletableFuture<?> future) {
         return connectFuture -> {
             if (!connectFuture.isSuccess()) {
-                connectFuture.channel().close().addListener(ChannelFutureListener.FIRE_EXCEPTION_ON_FAILURE);
                 future.completeExceptionally(connectFuture.cause());
+                closeFailedAttempt(connectFuture.channel());
             }
         };
+    }
+
+    /**
+     * Close the channel of a connect that failed. A channel the factory could not create (Netty's
+     * {@code FailedChannel}) or that never registered was closed by the bootstrap and has no event
+     * loop to close it on: closing it again would throw from the listener.
+     */
+    private static void closeFailedAttempt(Channel channel) {
+        if (channel.isRegistered()) {
+            channel.close().addListener(ChannelFutureListener.FIRE_EXCEPTION_ON_FAILURE);
+        }
     }
 
     /**
