@@ -74,6 +74,26 @@ endpoints:
 
 In the above example the management endpoints are exposed only over port 8085.
 
+=== Cross-Origin Requests
+
+The endpoints are marked with ann:http.annotation.SameOrigin[]: a request to an endpoint from a page of another origin is answered with `403 Forbidden`, so that another site cannot make the browser of its visitor post to `/refresh` or `/loggers`. Clients that are not browsers, such as `curl` or a monitoring agent, do not send an `Origin` header and are not affected. The check applies whether or not Micronaut Security handles the sensitivity of the endpoints.
+
+To call the endpoints from a page of another origin, such as a dashboard, allow that origin by name in a CORS configuration; the browser needs one anyway to read the responses:
+
+[configuration]
+----
+micronaut:
+  server:
+    cors:
+      enabled: true
+      configurations:
+        dashboard:
+          allowed-origins:
+            - https://dashboard.example.com
+----
+
+See <<corsOriginCheck, Requests from Other Origins>> for how the origin is compared and how to turn the check off.
+
 === JMX
 
 The Micronaut framework provides functionality to register endpoints with JMX. See the section on <<jmx, JMX>> to get started.
