@@ -359,19 +359,47 @@ class RuntimeTransformerTest(unittest.TestCase):
             self.assertEqual(calls, namespace["calls"])
             self.assertEqual(4, namespace["double"](2))
 
-    def test_the_pyronaut_package_an_unaliased_import_of_pyronaut_build_binds_reads_through_to_the_package(self):
-        code = self._runtime_code("import pyronaut.build\nresult = pyronaut.version\n")
+    def test_an_unaliased_import_of_pyronaut_build_binds_pyronaut_to_the_package(self):
+        # as the import does: reads and writes reach the package, which pyronaut.build is set on when it has none
+        code = self._runtime_code(
+            "import pyronaut\n"
+            "import pyronaut.build\n"
+            "pyronaut.setting = 3\n"
+            "from pyronaut import setting\n"
+            "pyronaut.removed = 1\n"
+            "del pyronaut.removed\n"
+            "result = pyronaut.version, setting, pyronaut.build.Dependency('org:artifact:1.0')\n"
+        )
         package = types.ModuleType("pyronaut")
         package.version = "1.0"
         with mock.patch.dict(sys.modules, {"pyronaut": package}):
             namespace = {}
             exec(compile(code, "<test>", "exec"), namespace)
-        self.assertEqual("1.0", namespace["result"])
-        # pyronaut.build is still the run-time one, never set on the package
-        self.assertFalse(hasattr(package, "build"))
+        self.assertEqual(("1.0", 3, None), namespace["result"])
+        self.assertIs(package, namespace["pyronaut"])
+        self.assertEqual(3, package.setting)
+        self.assertFalse(hasattr(package, "removed"))
+        self.assertIsNone(package.build.Dependency("org:artifact:1.0"))
+        # a build the package has is its own
+        package = types.ModuleType("pyronaut")
+        package.build = build = types.SimpleNamespace()
+        with mock.patch.dict(sys.modules, {"pyronaut": package}):
+            exec(compile(self._runtime_code("import pyronaut.build\n"), "<test>", "exec"), {})
+        self.assertIs(build, package.build)
+
+    def test_an_unaliased_import_of_pyronaut_build_binds_pyronaut_where_there_is_no_package(self):
+        code = self._runtime_code(
+            "import pyronaut.build\n"
+            "pyronaut.setting = 3\n"
+            "@pyronaut.build.CompileStatic\n"
+            "def three():\n"
+            "    return 3\n"
+            "result = pyronaut.setting, three(), pyronaut.build.Dependency('org:artifact:1.0')\n"
+        )
         with mock.patch.dict(sys.modules, {"pyronaut": None}):
-            with self.assertRaises(AttributeError):
-                exec(compile(code, "<test>", "exec"), {})
+            namespace = {}
+            exec(compile(code, "<test>", "exec"), namespace)
+        self.assertEqual((3, 3, None), namespace["result"])
 
     def test_the_decorators_and_defaults_of_a_function_read_pyronaut_build_in_the_enclosing_scope(self):
         # a parameter named pyronaut binds the name in the body only

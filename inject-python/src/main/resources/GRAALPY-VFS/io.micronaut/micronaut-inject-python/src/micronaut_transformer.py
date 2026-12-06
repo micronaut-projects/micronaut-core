@@ -481,23 +481,24 @@ def {name}():
 {alias} = {name}()
 del {name}
 '''
-# ``import pyronaut.build``: besides the name the rewritten reads use, pyronaut is bound, as the import binds it, to a
-# package whose build is the switches and the build calls: a read left as written still runs (one if arm imports
-# pyronaut.build, the other assigns pyronaut). Its other names are read from the pyronaut package, when there is one.
+# ``import pyronaut.build``: besides the name the rewritten reads use, pyronaut is bound, as the import binds it, to the
+# pyronaut package, so a read left as written still runs (one if arm imports pyronaut.build, the other assigns pyronaut)
+# and a write reaches the package. As the import sets its submodule on the package, build is set to the switches and the
+# build calls where the package has none; with no package, pyronaut is a module of the build alone.
 PYRONAUT_BUILD_PACKAGE_RUNTIME_CODE = '''
 def {name}():
     import types
 {members}
     build = types.SimpleNamespace({arguments})
-
-    class package(types.SimpleNamespace):
-        def __getattr__(self, attribute):
-            import importlib
-            try:
-                return getattr(importlib.import_module('pyronaut'), attribute)
-            except ImportError:
-                raise AttributeError(attribute) from None
-    return build, package(build=build)
+    try:
+        import pyronaut as package
+    except ModuleNotFoundError as error:
+        if error.name != 'pyronaut':
+            raise
+        package = types.ModuleType('pyronaut')
+    if not hasattr(package, 'build'):
+        package.build = build
+    return build, package
 {alias}, pyronaut = {name}()
 del {name}
 '''
