@@ -30,6 +30,18 @@ class CorsLocalhostHostFormsSpec extends Specification {
             'micronaut.server.host-resolution.allow-xforwarded': true,
     ])
 
+    /**
+     * A server bound to the loopback interface, as in development mode: the default origin check accepts a request
+     * with an origin only from the origin of the request's host.
+     */
+    @Shared
+    @AutoCleanup
+    EmbeddedServer loopbackServer = ApplicationContext.run(EmbeddedServer, [
+            'spec.name'                   : 'CorsLocalhostHostFormsSpec',
+            'micronaut.server.host'       : '127.0.0.1',
+            'micronaut.server.cors.enabled': true,
+    ])
+
     void "a cross-origin simple request is denied for loopback Host #host"(String host, Map<String, String> extraHeaders) {
         given:
         AtomicInteger counter = server.applicationContext.getBean(StateController).counter
@@ -73,12 +85,37 @@ class CorsLocalhostHostFormsSpec extends Specification {
         "localhost:PORT"         | 'http://[::1]:3000'
     }
 
+    void "a server bound to loopback refuses another loopback origin for Host #host"(String host, String origin) {
+        expect: 'another port of the machine is another origin, and a configuration of any origin does not allow it'
+        post(loopbackServer, host, origin, [:]).contains(' 403 ')
+
+        where:
+        host                     | origin
+        "localhost:PORT"         | 'http://localhost:3000'
+        "[::1]:PORT"             | 'http://[::1]:3000'
+        "127.0.0.1:PORT"         | 'http://127.0.0.1:3000'
+    }
+
+    void "a server bound to loopback answers a rebound host with 421 before the origin check"() {
+        expect: 'a DNS-rebound name is not a local host, so the request does not reach CORS'
+        post(loopbackServer, "rebound.example:PORT", 'http://rebound.example:3000', [:]).contains(' 421 ')
+    }
+
+    void "a server bound to loopback accepts its own origin"() {
+        expect:
+        post(loopbackServer, "localhost:PORT", "http://localhost:${loopbackServer.port}", [:]).contains(' 200 ')
+    }
+
     void "a cross-origin request to a non-local Host is not denied"() {
         expect:
         post("public.example.com", 'http://evil.example', [:]).contains(' 200 ')
     }
 
     private String post(String host, String origin, Map<String, String> extraHeaders) {
+        return post(server, host, origin, extraHeaders)
+    }
+
+    private static String post(EmbeddedServer server, String host, String origin, Map<String, String> extraHeaders) {
         String body = 'x'
         StringBuilder request = new StringBuilder()
         request.append("POST /cors-host-forms/state HTTP/1.1\r\n")
