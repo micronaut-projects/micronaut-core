@@ -762,6 +762,7 @@ public sealed class PythonClassElement extends AbstractPythonClassElement permit
      * @param anInterface The interface
      * @return Whether only the introduction contributes it
      */
+    @Internal
     public boolean isIntroducedOnly(ClassElement anInterface) {
         if (!isIntroductionInterface(anInterface)) {
             return false;
