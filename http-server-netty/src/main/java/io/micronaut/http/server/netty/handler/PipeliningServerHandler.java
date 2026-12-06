@@ -1292,7 +1292,12 @@ public final class PipeliningServerHandler extends ChannelInboundHandlerAdapter 
                 try {
                     eventLoop.execute(() -> write(handler));
                 } catch (RejectedExecutionException e) {
-                    handler.discardOutbound();
+                    if (eventLoop.isTerminated()) {
+                        discardOnRemoval(handler);
+                        return;
+                    }
+                    handler.discardRefused();
+                    throw e;
                 }
                 return;
             }

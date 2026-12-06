@@ -18,6 +18,7 @@ package io.micronaut.http.server.netty;
 import io.micronaut.context.ApplicationContext;
 import io.micronaut.context.annotation.Requires;
 import io.micronaut.context.event.ApplicationEventListener;
+import io.micronaut.http.HttpRequest;
 import io.micronaut.http.MediaType;
 import io.micronaut.http.annotation.Controller;
 import io.micronaut.http.annotation.Get;
@@ -91,7 +92,10 @@ class TerminatedEventLoopResponseCleanupTest {
 
         @Get
         @Produces(MediaType.APPLICATION_OCTET_STREAM)
-        CompletableFuture<ByteBuf> late() {
+        CompletableFuture<ByteBuf> late(HttpRequest<?> request) {
+            ((NettyHttpRequest<?>) request).addDisposalResource(() -> {
+                throw new IllegalStateException("cleanup failed");
+            });
             CompletableFuture<ByteBuf> response = new CompletableFuture<>();
             RESPONSES.add(response);
             return response;
