@@ -90,12 +90,13 @@ final class IncrementalCompilation {
     private static final Pattern IMPORT_ALIAS = Pattern.compile("\\s+as\\s+");
     private static final Pattern PYTHON_STAR_IMPORT = Pattern.compile("(?m)^\\s*(?:[^\\n]*:\\s*)?from\\b[^\\n]*\\bimport\\s*\\*");
     private static final Pattern PYTHON_DECLARATION = Pattern.compile(PYTHON_IDENTIFIER + "\\s*(?::|=(?!=))");
-    // what an initializer declares about its class: the attributes it assigns on self (modelled as
-    // properties) and the arguments it passes to the base initializer
     // what the processor models of an initializer: self.name = parameter (a property of the class), and the
-    // arguments of super().__init__ or super(Class, self).__init__
+    // arguments of super().__init__ or super(Class, self).__init__; parentheses leave the parsed names as they are
+    private static final String PYTHON_SELF_TARGET = "(?:\\(\\s*)*self(?:\\s*\\))*\\s*\\.\\s*" + PYTHON_IDENTIFIER + "\\s*=(?!=)\\s*";
     private static final Pattern PYTHON_SELF_ASSIGNMENT = Pattern.compile(
-        "self\\s*\\.\\s*" + PYTHON_IDENTIFIER + "\\s*=(?!=)\\s*" + PYTHON_IDENTIFIER + "\\s*(?:#.*)?");
+        PYTHON_SELF_TARGET + "(?:\\(\\s*)*" + PYTHON_IDENTIFIER + "(?:\\s*\\))*\\s*(?:#.*)?");
+    // an assignment on self whose value opens parentheses it closes on a later line: its lines are hashed whole
+    private static final Pattern PYTHON_SELF_ASSIGNMENT_OPEN = Pattern.compile(PYTHON_SELF_TARGET + "(?:\\(\\s*)+(?:#.*)?");
     private static final Pattern PYTHON_BASE_INITIALIZER_CALL = Pattern.compile("super\\s*\\([^()]*\\)\\s*\\.\\s*__init__\\s*\\(");
     private static final Pattern PYTHON_INITIALIZER_HEADER = Pattern.compile("(?:async\\s+)?def\\s+__init__\\s*\\(");
     private static final Pattern DYNAMIC_PYTHON_REFERENCE = Pattern.compile(
@@ -1058,6 +1059,7 @@ final class IncrementalCompilation {
                 // super().__init__ is part of the class others see
                 boolean initializerDeclaration = !scopes.isEmpty() && scopes.peek().initializer()
                     && (PYTHON_SELF_ASSIGNMENT.matcher(stripped).matches()
+                        || PYTHON_SELF_ASSIGNMENT_OPEN.matcher(stripped).matches()
                         || PYTHON_BASE_INITIALIZER_CALL.matcher(stripped).lookingAt());
                 boolean sharedInput = continuation || initializerDeclaration || (!insideFunction && (
                     stripped.startsWith("@")

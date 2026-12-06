@@ -30,6 +30,18 @@ class IncrementalCompilationFingerprintTest {
     }
 
     @Test
+    void anAttributeAssignedAParenthesisedParameterIsPartOfTheClass() {
+        // the parser drops the parentheses: the processor sees the parameter as a name and models the property
+        String parenthesised = BASE.replace("self.alias = raw", "self.alias = (raw)");
+        assertNotEquals(fingerprint(parenthesised), fingerprint(parenthesised.replace("self.alias = (raw)", "self.other = (raw)")));
+        String nested = BASE.replace("self.alias = raw", "(self).alias = ( (raw) )  # kept");
+        assertNotEquals(fingerprint(nested), fingerprint(nested.replace("(self).alias", "(self).other")));
+        String spread = BASE.replace("self.alias = raw", "self.alias = (\n            raw\n        )");
+        assertNotEquals(fingerprint(spread), fingerprint(spread.replace("self.alias = (", "self.other = (")));
+        assertNotEquals(fingerprint(spread), fingerprint(spread.replace("            raw\n", "            other\n")));
+    }
+
+    @Test
     void theArgumentsPassedToTheBaseInitializerArePartOfTheClass() {
         assertNotEquals(fingerprint(BASE), fingerprint(BASE.replace("super().__init__()", "super().__init__(raw)")));
     }
