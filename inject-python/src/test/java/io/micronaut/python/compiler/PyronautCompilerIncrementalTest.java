@@ -1890,6 +1890,31 @@ final class PyronautCompilerIncrementalTest {
     }
 
     @Test
+    void optimisticModeReprocessesImportDependentsWhenAParenthesisedInitializerAttributeIsRenamed(@TempDir Path directory) throws Exception {
+        Path python = Files.createDirectories(directory.resolve("python"));
+        Path java = Files.createDirectories(directory.resolve("java"));
+        Path output = directory.resolve("classes");
+        Path cache = directory.resolve("incremental");
+        Path dependency = python.resolve("dependency.py");
+        // the processor models (self.alias) = raw as the property alias of the class
+        Files.writeString(dependency, "class Dependency:\n    def __init__(self, raw: str):\n        (self.alias) = raw\n");
+        Files.writeString(
+            python.resolve("consumer.py"),
+            "from dependency import Dependency\nclass Consumer:\n    value: Dependency\n"
+        );
+        compilePython(python, java, output, cache, PythonIncrementalMode.OPTIMISTIC);
+        Path consumerVfs = output.resolve(
+            "META-INF/GRAALPY-VFS/micronaut-application/src/consumer.py"
+        );
+        Files.setLastModifiedTime(consumerVfs, UNCHANGED_MARKER);
+
+        Files.writeString(dependency, "class Dependency:\n    def __init__(self, raw: str):\n        (self.other) = raw\n");
+        compilePython(python, java, output, cache, PythonIncrementalMode.OPTIMISTIC);
+
+        assertNotEquals(UNCHANGED_MARKER, Files.getLastModifiedTime(consumerVfs));
+    }
+
+    @Test
     void doesNotReprocessDynamicPythonSourcesForUnrelatedJavaChanges(@TempDir Path directory) throws Exception {
         Path python = Files.createDirectories(directory.resolve("python"));
         Path java = Files.createDirectories(directory.resolve("java"));

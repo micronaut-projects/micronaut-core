@@ -36,6 +36,11 @@ class IncrementalCompilationFingerprintTest {
         assertNotEquals(fingerprint(parenthesised), fingerprint(parenthesised.replace("self.alias = (raw)", "self.other = (raw)")));
         String nested = BASE.replace("self.alias = raw", "(self).alias = ( (raw) )  # kept");
         assertNotEquals(fingerprint(nested), fingerprint(nested.replace("(self).alias", "(self).other")));
+        // the parentheses enclose the whole target: (self.alias) = raw
+        String target = BASE.replace("self.alias = raw", "(self.alias) = raw");
+        assertNotEquals(fingerprint(target), fingerprint(target.replace("(self.alias)", "(self.other)")));
+        String nestedTarget = BASE.replace("self.alias = raw", "( (self).alias ) = (raw)");
+        assertNotEquals(fingerprint(nestedTarget), fingerprint(nestedTarget.replace("(self).alias", "(self).other")));
         String spread = BASE.replace("self.alias = raw", "self.alias = (\n            raw\n        )");
         assertNotEquals(fingerprint(spread), fingerprint(spread.replace("self.alias = (", "self.other = (")));
         assertNotEquals(fingerprint(spread), fingerprint(spread.replace("            raw\n", "            other\n")));

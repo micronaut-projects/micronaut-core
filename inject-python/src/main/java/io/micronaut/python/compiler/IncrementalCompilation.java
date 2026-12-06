@@ -91,8 +91,9 @@ final class IncrementalCompilation {
     private static final Pattern PYTHON_STAR_IMPORT = Pattern.compile("(?m)^\\s*(?:[^\\n]*:\\s*)?from\\b[^\\n]*\\bimport\\s*\\*");
     private static final Pattern PYTHON_DECLARATION = Pattern.compile(PYTHON_IDENTIFIER + "\\s*(?::|=(?!=))");
     // what the processor models of an initializer: self.name = parameter (a property of the class), and the
-    // arguments of super().__init__ or super(Class, self).__init__; parentheses leave the parsed names as they are
-    private static final String PYTHON_SELF_TARGET = "(?:\\(\\s*)*self(?:\\s*\\))*\\s*\\.\\s*" + PYTHON_IDENTIFIER + "\\s*=(?!=)\\s*";
+    // arguments of super().__init__ or super(Class, self).__init__; parentheses leave the parsed names as they are,
+    // around self or the whole target: ((self).alias) = raw
+    private static final String PYTHON_SELF_TARGET = "(?:\\(\\s*)*self(?:\\s*\\))*\\s*\\.\\s*" + PYTHON_IDENTIFIER + "(?:\\s*\\))*\\s*=(?!=)\\s*";
     private static final Pattern PYTHON_SELF_ASSIGNMENT = Pattern.compile(
         PYTHON_SELF_TARGET + "(?:\\(\\s*)*" + PYTHON_IDENTIFIER + "(?:\\s*\\))*\\s*(?:#.*)?");
     // an assignment on self whose value opens parentheses it closes on a later line: its lines are hashed whole
