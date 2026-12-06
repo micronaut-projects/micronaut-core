@@ -42,6 +42,13 @@ final class PythonPooledClassInstanceTest {
     );
     private static final PythonContextRuntime.PythonClassReference FIRST = mutual("First");
     private static final PythonContextRuntime.PythonClassReference SECOND = mutual("Second");
+    private static final PythonContextRuntime.PythonClassReference FAILING = new PythonContextRuntime.PythonClassReference(
+        "example.failing",
+        "Failing",
+        new String[0],
+        "Failing",
+        "class-instance:example.failing.Failing"
+    );
 
     @TempDir
     Path root;
@@ -197,6 +204,51 @@ final class PythonPooledClassInstanceTest {
         }
     }
 
+    @Test
+    void aCallerWaitingForAConstructionThatFailsGetsTheSameFailure() throws Exception {
+        writeModule();
+        try (Context context = Context.newBuilder(PYTHON).allowAllAccess(true).build()) {
+            Value module = importModule(context, "example.failing");
+            Semaphore entered = new Semaphore(0);
+            CountDownLatch release = new CountDownLatch(1);
+            module.putMember("entered", entered);
+            module.putMember("release", release);
+            // the Error reaches Java wrapped as a polyglot exception; either way the waiter gets what the constructor got
+            module.putMember("failure", (Runnable) () -> {
+                throw new AssertionError("the constructor failed");
+            });
+            AtomicReference<Throwable> constructorFailure = new AtomicReference<>();
+            AtomicReference<Throwable> waiterFailure = new AtomicReference<>();
+
+            Thread constructor = daemon(resolver(context, FAILING, new AtomicReference<>(), constructorFailure));
+            assertTrue(entered.tryAcquire(30, TimeUnit.SECONDS), "the constructor did not start");
+            Thread waiter = daemon(resolver(context, FAILING, new AtomicReference<>(), waiterFailure));
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+            while (waiter.getState() != Thread.State.WAITING && waiter.getState() != Thread.State.TIMED_WAITING && System.nanoTime() < deadline) {
+                Thread.onSpinWait();
+            }
+            release.countDown();
+            constructor.join(TimeUnit.SECONDS.toMillis(30));
+            waiter.join(TimeUnit.SECONDS.toMillis(30));
+
+            assertFalse(constructor.isAlive() || waiter.isAlive(), "a caller did not finish");
+            assertTrue(reports(constructorFailure.get(), "the constructor failed"), "constructor: " + constructorFailure.get());
+            assertTrue(reports(waiterFailure.get(), "the constructor failed"),
+                "the waiting caller must get the constructor's failure: " + waiterFailure.get());
+            assertEquals(1, module.getMember("constructed").getArraySize(), "the waiter must not construct again");
+        }
+    }
+
+    private static boolean reports(Throwable failure, String text) {
+        for (Throwable t = failure; t != null; t = t.getCause()) {
+            String message = t.getMessage();
+            if (message != null && message.contains(text)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private static boolean reportsTheCycle(Throwable failure) {
         for (Throwable t = failure; t != null; t = t.getCause()) {
             String message = t.getMessage();
@@ -287,6 +339,21 @@ final class PythonPooledClassInstanceTest {
                 def increment(self):
                     self.count += 1
                     return self.count
+            """);
+        Path failingPath = root.resolve("example").resolve("failing");
+        Files.createDirectories(failingPath);
+        Files.writeString(failingPath.resolve("__init__.py"), """
+            constructed = []
+            entered = None
+            release = None
+            failure = None
+
+            class Failing:
+                def __init__(self):
+                    constructed.append(1)
+                    entered.release()
+                    getattr(release, "await")()
+                    failure.run()
             """);
         Path mutualPath = root.resolve("example").resolve("mutual");
         Files.createDirectories(mutualPath);

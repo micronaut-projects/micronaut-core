@@ -4,8 +4,13 @@ import io.micronaut.context.ApplicationContext;
 import org.graalvm.polyglot.Context;
 import org.junit.jupiter.api.Test;
 
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
 import java.time.Duration;
 import java.util.Map;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.TimeUnit;
 
 import static io.micronaut.context.python.PythonContextRuntime.PYTHON;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -75,6 +80,64 @@ final class PythonPoolReentrancyTest {
 
             assertNotSame(primary, seen, "a caller in a frame of the primary context must not share it");
             assertEquals(pool.pooledContextCount(), pool.availableContextCount(), "the context must be back in the pool");
+        }
+    }
+
+    @Test
+    void threadsForkedInsideACallbackBorrowContextsOfTheirOwn() {
+        // subtasks of a structured task scope inherit the parent's execution frame binding, not its lease:
+        // each must borrow a context of its own rather than share the one the parent holds alone
+        try (ApplicationContext applicationContext = ApplicationContext.run(Map.of(
+            "micronaut.python.pool.enabled", true,
+            "micronaut.python.pool.size", 3
+        ))) {
+            PythonPool pool = applicationContext.getBean(PythonPool.class);
+            pool.withContext(ctx -> ctx.eval(PYTHON, "0"));
+
+            // the children hold their contexts at the same time, so neither can reuse the other's
+            CyclicBarrier bothHolding = new CyclicBarrier(2);
+            Context[] seen = assertTimeoutPreemptively(Duration.ofSeconds(30), () -> pool.withContext(outer ->
+                PythonContextRuntime.withPrimaryContext(inPrimary -> {
+                    Context[] children = forkTwice(() -> pool.withContext(inner -> {
+                        try {
+                            bothHolding.await(20, TimeUnit.SECONDS);
+                        } catch (Exception e) {
+                            throw new IllegalStateException(e);
+                        }
+                        return inner;
+                    }));
+                    return new Context[] {outer, children[0], children[1]};
+                })));
+
+            assertNotSame(seen[0], seen[1], "a forked thread must not get the context its parent holds");
+            assertNotSame(seen[0], seen[2], "a forked thread must not get the context its parent holds");
+            assertNotSame(seen[1], seen[2], "two forked threads must not share a context");
+            assertEquals(pool.pooledContextCount(), pool.availableContextCount(), "the contexts must be back in the pool");
+        }
+    }
+
+    /**
+     * Runs a task in two subtasks of a {@code StructuredTaskScope}, a preview API in this JDK: called
+     * reflectively, since the tests are compiled without preview features and run with them.
+     */
+    private static Context[] forkTwice(Callable<Context> task) {
+        try {
+            Class<?> scopeType = Class.forName("java.util.concurrent.StructuredTaskScope");
+            Method get = Class.forName("java.util.concurrent.StructuredTaskScope$Subtask").getMethod("get");
+            Object scope = scopeType.getMethod("open").invoke(null);
+            try {
+                Method fork = scopeType.getMethod("fork", Callable.class);
+                Object first = fork.invoke(scope, task);
+                Object second = fork.invoke(scope, task);
+                scopeType.getMethod("join").invoke(scope);
+                return new Context[] {(Context) get.invoke(first), (Context) get.invoke(second)};
+            } finally {
+                scopeType.getMethod("close").invoke(scope);
+            }
+        } catch (InvocationTargetException e) {
+            throw new IllegalStateException("A forked subtask failed", e.getCause());
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException(e);
         }
     }
 }

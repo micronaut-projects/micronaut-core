@@ -486,12 +486,13 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
         // pooled context of any frame of the thread, also below a frame of the primary context (a
         // withContext callback that called a static method). The primary context itself is not the
         // caller's alone: a caller in frames of it only borrows one
-        Context held = PythonContextRegistry.innermostContext(pooledContexts::contains);
-        if (held != null) {
+        Context entered = PythonContextRegistry.innermostContext(pooledContexts::contains);
+        if (entered != null && entered == PythonContextRegistry.currentContext()) {
+            return callback.apply(entered);
+        }
+        if (entered != null) {
             // below another frame, the held context is entered again so the callback sees it as current
-            return held == PythonContextRegistry.currentContext()
-                ? callback.apply(held)
-                : PythonContextRegistry.withExecutionFrame(held, () -> callback.apply(held));
+            return PythonContextRegistry.withExecutionFrame(entered, () -> callback.apply(entered));
         }
         Context borrowed = borrow();
         try {

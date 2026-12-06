@@ -1566,6 +1566,7 @@ public final class PythonContextRuntime {
      * @param context The context that owns the instance
      * @return An instance of the class, or the class itself when it cannot be instantiated
      */
+    @SuppressWarnings("java:S1181") // an Error is handed to the waiting callers and rethrown, not handled
     static Value pooledClassInstance(PythonClassReference classReference, Context context) {
         // the instances of the application now using the context, pending and constructed alike: a reused
         // context swaps the whole map when the application ends, so a constructor still running then
@@ -1584,21 +1585,23 @@ public final class PythonContextRuntime {
         if (existing != null) {
             return existing.await(classReference);
         }
-        @Nullable RuntimeException failure = null;
         try {
             Value pythonClass = findClass(classReference, context);
             Value created = pythonClass.canInstantiate() ? pythonClass.newInstance() : pythonClass;
             mine.complete(created);
             return created;
-        } catch (RuntimeException e) {
-            failure = e;
+        } catch (RuntimeException | Error e) {
+            // the waiters get the constructor's own failure, an Error too, and it is rethrown unchanged;
+            // the failed construction is then not cached, so the next caller tries again
+            mine.fail(e);
+            instances.remove(key, mine);
             throw e;
         } finally {
             if (!mine.instance.isDone()) {
-                // a failed construction is not cached: the next caller tries again
+                // a checked exception thrown undeclared: the waiters must not wait forever
+                mine.fail(new IllegalStateException("The construction of the pooled Python class ["
+                    + classReference.displayName() + "] failed"));
                 instances.remove(key, mine);
-                mine.fail(failure != null ? failure : new IllegalStateException(
-                    "The construction of the pooled Python class [" + classReference.displayName() + "] failed"));
             }
         }
     }
@@ -2087,7 +2090,7 @@ public final class PythonContextRuntime {
             constructor = null;
         }
 
-        void fail(RuntimeException failure) {
+        void fail(Throwable failure) {
             instance.completeExceptionally(failure);
             constructor = null;
         }

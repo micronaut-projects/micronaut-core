@@ -326,10 +326,26 @@ final class PythonContextRegistry {
      * @throws X When the operation throws
      */
     static <T, X extends Throwable> T withExecutionFrame(Context ctx, CallableOp<T, X> operation) throws X {
-        if (CURRENT_EXECUTION.isBound()) {
-            return runWithExecutionFrame(ctx, CURRENT_EXECUTION.get(), operation);
+        ExecutionFrame frame = ownFrame();
+        if (frame != null) {
+            return runWithExecutionFrame(ctx, frame, operation);
         }
         return ScopedValue.where(CURRENT_EXECUTION, new ExecutionFrame()).call(() -> runWithExecutionFrame(ctx, CURRENT_EXECUTION.get(), operation));
+    }
+
+    /**
+     * The execution frame of the calling thread, or {@code null}. A frame is the thread's own: a
+     * thread forked in a structured task scope inherits the binding of its parent's frame, but not the
+     * contexts the parent holds, so it gets a frame of its own.
+     *
+     * @return The frame bound by this thread, or {@code null}
+     */
+    private static @Nullable ExecutionFrame ownFrame() {
+        if (!CURRENT_EXECUTION.isBound()) {
+            return null;
+        }
+        ExecutionFrame frame = CURRENT_EXECUTION.get();
+        return frame.owner == Thread.currentThread() ? frame : null;
     }
 
     /**
@@ -356,7 +372,7 @@ final class PythonContextRegistry {
             });
             return true;
         };
-        if (CURRENT_EXECUTION.isBound()) {
+        if (ownFrame() != null) {
             return run.call();
         }
         return ScopedValue.where(CURRENT_EXECUTION, new ExecutionFrame()).call(run);
@@ -391,7 +407,7 @@ final class PythonContextRegistry {
             }
             return runEnteredExecutionFrame(ctx, state, frame, operation);
         };
-        if (CURRENT_EXECUTION.isBound()) {
+        if (ownFrame() != null) {
             return run.call();
         }
         return ScopedValue.where(CURRENT_EXECUTION, new ExecutionFrame()).call(run);
@@ -408,10 +424,11 @@ final class PythonContextRegistry {
      * @return The innermost entered context, or {@code null} when this thread is not in one
      */
     static @Nullable Context currentContext() {
-        if (!CURRENT_EXECUTION.isBound()) {
+        ExecutionFrame frame = ownFrame();
+        if (frame == null) {
             return null;
         }
-        List<Context> contexts = CURRENT_EXECUTION.get().contexts;
+        List<Context> contexts = frame.contexts;
         return contexts.isEmpty() ? null : contexts.get(contexts.size() - 1);
     }
 
@@ -425,10 +442,11 @@ final class PythonContextRegistry {
      * @return The innermost accepted context, or {@code null} when no frame of this thread has one
      */
     static @Nullable Context innermostContext(Predicate<Context> accepted) {
-        if (!CURRENT_EXECUTION.isBound()) {
+        ExecutionFrame frame = ownFrame();
+        if (frame == null) {
             return null;
         }
-        List<Context> contexts = CURRENT_EXECUTION.get().contexts;
+        List<Context> contexts = frame.contexts;
         for (int i = contexts.size() - 1; i >= 0; i--) {
             Context context = contexts.get(i);
             if (accepted.test(context)) {
@@ -672,7 +690,8 @@ final class PythonContextRegistry {
      * @return {@code true} when a frame with at least one context is bound
      */
     static boolean inExecutionFrame() {
-        return CURRENT_EXECUTION.isBound() && !CURRENT_EXECUTION.get().contexts.isEmpty();
+        ExecutionFrame frame = ownFrame();
+        return frame != null && !frame.contexts.isEmpty();
     }
 
     /**
@@ -790,8 +809,9 @@ final class PythonContextRegistry {
     }
 
     private static void onNoActiveExecutionsAfterCurrentFrame(Context context, Runnable listener, boolean closing) {
-        if (CURRENT_EXECUTION.isBound() && !CURRENT_EXECUTION.get().contexts.isEmpty()) {
-            CURRENT_EXECUTION.get().exitListeners.add(() -> onNoActiveExecutions(context, listener, closing));
+        ExecutionFrame frame = ownFrame();
+        if (frame != null && !frame.contexts.isEmpty()) {
+            frame.exitListeners.add(() -> onNoActiveExecutions(context, listener, closing));
             return;
         }
         onNoActiveExecutions(context, listener, closing);
@@ -1205,6 +1225,8 @@ final class PythonContextRegistry {
     }
 
     private static final class ExecutionFrame {
+        /** The thread that bound the frame; a forked thread that inherits the binding is not it. */
+        private final Thread owner = Thread.currentThread();
         private final List<Context> contexts = new ArrayList<>();
         private final List<Runnable> exitListeners = new ArrayList<>();
     }
