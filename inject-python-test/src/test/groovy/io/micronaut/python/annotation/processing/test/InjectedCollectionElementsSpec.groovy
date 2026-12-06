@@ -146,4 +146,28 @@ class Forwarder:
         cleanup:
         ctx?.close()
     }
+
+    void "a Java map of Python beans whose keys Python would merge keeps every entry"() {
+        given:
+        ApplicationContext ctx = buildContext(GREETERS + '''
+
+@Singleton
+class Counter:
+
+    @Executable
+    def count(self, greeters: dict[object, Greeter]) -> int:
+        return len(greeters)
+''', true)
+        def counter = getBean(ctx, 'python.Counter')
+        List<Greeter> greeters = new ArrayList<>(ctx.getBeansOfType(Greeter))
+        Map<Object, Greeter> byKey = new HashMap<>()
+        byKey.put(Integer.valueOf(1), greeters[0])
+        byKey.put(Long.valueOf(1), greeters[1])
+
+        expect: "Integer 1 and Long 1 are one key in a Python dict, so the map stays a Java map"
+        counter.count(byKey) == 2
+
+        cleanup:
+        ctx?.close()
+    }
 }

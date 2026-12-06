@@ -338,7 +338,11 @@ public final class PythonCoercion {
                     values[i++] = value;
                 }
                 if (pythonElements) {
-                    yield PythonContextRuntime.helper(context, PYTHON_DICT).execute(keys, values);
+                    Value dict = PythonContextRuntime.helper(context, PYTHON_DICT).execute(keys, values);
+                    if (dict.getHashSize() == keys.length) {
+                        yield dict;
+                    }
+                    // keys distinct in Java but equal in Python (Integer 1 and Long 1) would lose entries
                 }
                 Map<Object, Object> result = new HashMap<>();
                 for (int j = 0; j < keys.length; j++) {
