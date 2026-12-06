@@ -68,7 +68,7 @@ final class PythonAsyncioStreamsTest {
     @Test
     void demandAddedWhileTheDriverIsPublishedAfterTheIncrementReachesItOnce() {
         // the adder counts its demand, then the driver is published and drains it, then the adder
-        // reads the driver: the demand must not be passed on a second time
+        // sees the driver: the demand must not be passed on a second time
         assertDemandReachesTheDriverOnce(2);
     }
 
@@ -77,7 +77,8 @@ final class PythonAsyncioStreamsTest {
         List<Long> passed = new ArrayList<>();
         AtomicInteger reads = new AtomicInteger();
         // without a loop the creating thread publishes the driver concurrently with request(): this
-        // handoff publishes it at a chosen read of the adder, the exact interleaving of the race
+        // handoff publishes it at a chosen read of the adder, the exact interleaving of the race. The
+        // first read still sees no driver; a later read sees the one just published
         PythonAsyncioStreams.DemandHandoff<String> handoff = new PythonAsyncioStreams.DemandHandoff<>() {
             @Override
             String driver() {
@@ -87,6 +88,7 @@ final class PythonAsyncioStreamsTest {
                     if (pending > 0) {
                         passed.add(pending);
                     }
+                    return publishOnRead == 1 ? seen : super.driver();
                 }
                 return seen;
             }
