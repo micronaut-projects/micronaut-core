@@ -32,6 +32,7 @@ import java.util.Objects;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.ObjLongConsumer;
 
 /**
  * The Java half of Python-native streaming: a Reactive Streams {@link Publisher} consumed by a
@@ -303,6 +304,64 @@ public final class PythonAsyncioStreams {
     }
 
     /**
+     * The handoff of demand to a stream's driver, which is created after the subscriber may
+     * already have requested elements.
+     * <p>
+     * On the loop, only the loop thread touches it. Without a loop the GIL does not cover this
+     * Java code, and a subscriber may call {@code request} from another thread while the driver is
+     * created (Reactive Streams orders request and cancel with each other only). So the driver is
+     * published before the pending demand is drained, and demand added while the driver is
+     * absent is drained again by its adder once the driver is there: each unit is passed on once.
+     *
+     * @param <D> The driver type
+     */
+    static class DemandHandoff<D> {
+        private final AtomicReference<@Nullable D> driver = new AtomicReference<>();
+        private final AtomicLong pending = new AtomicLong();
+
+        /**
+         * Reads the driver. Tests override it to publish the driver at a chosen read.
+         *
+         * @return The driver, or {@code null} before it is published
+         */
+        @Nullable D driver() {
+            return driver.get();
+        }
+
+        /**
+         * Publish the driver and take the demand added before it.
+         *
+         * @param created The driver
+         * @return The demand the creator passes on to the driver
+         */
+        long publish(D created) {
+            driver.set(created);
+            return pending.getAndSet(0);
+        }
+
+        /**
+         * Add demand, passing it to the driver if there is one. Demand added before the driver is
+         * published waits for {@link #publish}, unless the driver appears while it is being added.
+         *
+         * @param n The positive demand
+         * @param pass Receives the driver and the demand to pass on to it
+         */
+        void add(long n, ObjLongConsumer<D> pass) {
+            D current = driver();
+            long total = n;
+            if (current == null) {
+                pending.accumulateAndGet(n, (waiting, added) -> waiting + added < 0 ? SATURATED : waiting + added);
+                current = driver();
+                // published meanwhile: what publish did not drain is this thread's to pass on
+                total = current == null ? 0 : pending.getAndSet(0);
+            }
+            if (current != null && total > 0) {
+                pass.accept(current, total);
+            }
+        }
+    }
+
+    /**
      * The subscription handed to a Java subscriber of a Python async iterator, and the facade the
      * Python driver signals through.
      * <p>
@@ -323,13 +382,7 @@ public final class PythonAsyncioStreams {
         private final AtomicBoolean terminated = new AtomicBoolean();
         private final AtomicBoolean released = new AtomicBoolean();
         private final AtomicBoolean executing = new AtomicBoolean();
-        // On the loop, driver and pendingDemand are only touched by the loop thread. Without a loop the
-        // GIL does not cover this Java code, and a subscriber may call request() from another thread
-        // while start() creates the driver (Reactive Streams orders request and cancel with each other
-        // only), so the driver is published before the demand is drained, and demand added while the
-        // driver is null is drained again by its adder once the driver is there: each unit is drained once.
-        private final AtomicReference<@Nullable Value> driver = new AtomicReference<>();
-        private final AtomicLong pendingDemand = new AtomicLong();
+        private final DemandHandoff<Value> demand = new DemandHandoff<>();
         private boolean startFailed;
 
         private GeneratorSubscription(Subscriber<? super Object> subscriber, Value start, @Nullable PythonEventLoop eventLoop, Context context) {
@@ -360,14 +413,13 @@ public final class PythonAsyncioStreams {
                 failWithoutPython(e);
                 return;
             }
-            driver.set(created);
+            long pending = demand.publish(created);
             if (cancelled.get()) {
                 created.invokeMember("cancel");
                 return;
             }
-            long demand = pendingDemand.getAndSet(0);
-            if (demand > 0) {
-                created.invokeMember("request", demand);
+            if (pending > 0) {
+                created.invokeMember("request", pending);
             }
         }
 
@@ -388,17 +440,7 @@ public final class PythonAsyncioStreams {
                 if (startFailed || terminated.get()) {
                     return;
                 }
-                Value current = driver.get();
-                long demand = n;
-                if (current == null) {
-                    pendingDemand.accumulateAndGet(n, (pending, added) -> pending + added < 0 ? SATURATED : pending + added);
-                    current = driver.get();
-                    // created meanwhile: what createDriver did not drain is this thread's to pass on
-                    demand = current == null ? 0 : pendingDemand.getAndSet(0);
-                }
-                if (current != null && demand > 0) {
-                    current.invokeMember("request", demand);
-                }
+                demand.add(n, (current, total) -> current.invokeMember("request", total));
             }, () -> failWithoutPython(new IllegalStateException("The Python context of the stream is closing")));
         }
 
@@ -416,7 +458,7 @@ public final class PythonAsyncioStreams {
         }
 
         private void cancelDriver() {
-            Value current = driver.get();
+            Value current = demand.driver();
             if (current != null) {
                 current.invokeMember("cancel");
             } else if (startFailed) {
