@@ -62,4 +62,42 @@ class AliasedClass:
         cleanup:
         context?.close()
     }
+
+    void "the switches of a module import of pyronaut.build, unaliased or aliased, run as decorators"() {
+        given:
+        ApplicationContext context = buildContext('''
+import os
+import pyronaut.build
+import pyronaut.build as pb, os as separators
+from jakarta.inject import Singleton
+
+pyronaut.build.Dependency("org.example:unused:1.0")
+pb.MavenRepository("https://repo.example")
+
+
+@Singleton
+class Qualified:
+    @pyronaut.build.CompileStatic
+    def plain(self, n: int) -> int:
+        return n + 1
+
+    @pb.TypeChecked(False)
+    def aliased(self, n: int) -> int:
+        return n + 2
+
+    def separator(self) -> str:
+        return separators.sep
+''')
+
+        when:
+        def qualified = getBean(context, 'python.Qualified')
+
+        then:
+        qualified.plain(1) == 2
+        qualified.aliased(1) == 3
+        qualified.separator() == File.separator
+
+        cleanup:
+        context?.close()
+    }
 }

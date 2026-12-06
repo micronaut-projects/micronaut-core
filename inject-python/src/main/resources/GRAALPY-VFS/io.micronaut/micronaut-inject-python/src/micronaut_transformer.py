@@ -462,30 +462,57 @@ def {name}(*arguments, **members):
         return arguments[0]
     return lambda target: target
 '''
-# ``import pyronaut.build as pb``: the alias is bound to the switches alone, so ``@pb.CompileStatic`` runs
+# a build name at run time: a call the statement removal kept, where another path binds the name to something else
+# (an if arm assigning it), does nothing
+PYRONAUT_BUILD_CALL_RUNTIME_CODE = '''
+def {name}(*arguments, **members):
+    return None
+'''
+# the name ``pyronaut.build`` is read through at run time after an unaliased ``import pyronaut.build``, which leaves
+# ``pyronaut`` to the other imports binding it (``import pyronaut.http``)
+PYRONAUT_BUILD_RUNTIME_NAME = '_pyronaut_build'
+# ``import pyronaut.build as pb``: the alias is bound to the switches and the build calls, so ``@pb.CompileStatic`` runs
 PYRONAUT_BUILD_MODULE_RUNTIME_CODE = '''
 def {name}():
     import types
-{switches}
-    return types.SimpleNamespace({members})
+{members}
+    return types.SimpleNamespace({arguments})
 {alias} = {name}()
 del {name}
 '''
 
 
+def _pyronaut_build_member_runtime_code(member: str, name: str) -> str:
+    """The definition binding a name to a member of ``pyronaut.build`` at run time."""
+    template = PYRONAUT_BUILD_SWITCH_RUNTIME_CODE if member in PYRONAUT_BUILD_SWITCHES else PYRONAUT_BUILD_CALL_RUNTIME_CODE
+    return template.format(name=name)
+
+
 def pyronaut_build_module_runtime_code(alias: str) -> str:
     """The statements binding an alias of ``import pyronaut.build`` at run time, where the module does not exist."""
-    switches = sorted(PYRONAUT_BUILD_SWITCHES)
+    members = sorted(PYRONAUT_BUILD_SWITCHES | PYRONAUT_BUILD_CALLS)
     definitions = ''.join(
-        ''.join('    ' + line + '\n' for line in PYRONAUT_BUILD_SWITCH_RUNTIME_CODE.format(name=switch).strip('\n').split('\n'))
-        for switch in switches
+        ''.join('    ' + line + '\n' for line in _pyronaut_build_member_runtime_code(member, member).strip('\n').split('\n'))
+        for member in members
     )
     return PYRONAUT_BUILD_MODULE_RUNTIME_CODE.format(
         name='__pyronaut_build_' + alias,
         alias=alias,
-        switches=definitions.rstrip('\n'),
-        members=', '.join(f'{switch}={switch}' for switch in switches),
+        members=definitions.rstrip('\n'),
+        arguments=', '.join(f'{member}={member}' for member in members),
     )
+
+
+def pyronaut_build_runtime_code(node: ast.ImportFrom) -> str:
+    """The definitions binding the names a ``from pyronaut.build import ...`` binds at run time, in their order."""
+    definitions = []
+    for alias in node.names:
+        if alias.name == '*':
+            definitions.extend(_pyronaut_build_member_runtime_code(member, member)
+                               for member in sorted(PYRONAUT_BUILD_SWITCHES | PYRONAUT_BUILD_CALLS))
+        elif alias.name in PYRONAUT_BUILD_SWITCHES or alias.name in PYRONAUT_BUILD_CALLS:
+            definitions.append(_pyronaut_build_member_runtime_code(alias.name, alias.asname or alias.name))
+    return ''.join(definitions)
 
 
 def pyronaut_build_switches(node: ast.ImportFrom) -> list:
@@ -493,19 +520,6 @@ def pyronaut_build_switches(node: ast.ImportFrom) -> list:
     if node.level != 0:
         return []
     return [alias for alias in node.names if alias.name in PYRONAUT_BUILD_SWITCHES]
-
-
-def pyronaut_build_call_names(node: ast.ImportFrom) -> set:
-    """The names a ``from pyronaut.build import ...`` binds to the calls the build tools read."""
-    if node.level != 0:
-        return set()
-    names = set()
-    for alias in node.names:
-        if alias.name == '*':
-            names.update(PYRONAUT_BUILD_CALLS)
-        elif alias.name in PYRONAUT_BUILD_CALLS:
-            names.add(alias.asname or alias.name)
-    return names
 
 
 def _parameter_names(arguments: ast.arguments) -> set:
@@ -637,7 +651,7 @@ class MicronautTransformer(ast.NodeTransformer):
 
         if node.module == PYRONAUT_BUILD_MODULE and node.level == 0:
             # the processor resolves the switches through the import; the build names are dropped
-            self.build_call_names.update(pyronaut_build_call_names(node))
+            self._track_build_import_from(node)
             switches = pyronaut_build_switches(node)
             return ast.copy_location(ast.ImportFrom(module=node.module, names=switches, level=0), node) if switches else None
 
@@ -708,10 +722,9 @@ class MicronautTransformer(ast.NodeTransformer):
                 # an annotation alone (dep: object) binds nothing
                 targets = node.targets if isinstance(node, ast.Assign) else [node.target]
                 self._forget_build_names({n.id for t in targets for n in ast.walk(t) if isinstance(n, ast.Name)})
-        elif isinstance(node, ast.Import) or (isinstance(node, ast.ImportFrom)
-                                              and (node.module != PYRONAUT_BUILD_MODULE or node.level != 0)):
-            # another import of the same name rebinds it
-            self._forget_build_names({(alias.asname or alias.name).split('.')[0] for alias in node.names})
+        elif isinstance(node, ast.ImportFrom) and (node.module != PYRONAUT_BUILD_MODULE or node.level != 0):
+            # another import of the same name rebinds it (visit_Import tracks the names of an import alias by alias)
+            self._forget_build_names({alias.asname or alias.name for alias in node.names})
         return super().visit(node)
 
     def _visit_branches(self, node: ast.If):
@@ -756,11 +769,31 @@ class MicronautTransformer(ast.NodeTransformer):
         return (isinstance(function, ast.Attribute) and function.attr in PYRONAUT_BUILD_CALLS
                 and _dotted_name(function.value) in self.build_modules)
 
-    def _record_build_module_import(self, node: ast.Import):
+    def _track_build_module_import(self, node: ast.Import):
+        """Tracks what an import binds to pyronaut.build, alias by alias: the last alias of a name owns it."""
         for alias in node.names:
+            if alias.asname:
+                self._forget_build_names({alias.asname})
+            else:
+                # import a.b binds a to the package a, through which pyronaut.build stays reachable
+                top = alias.name.split('.')[0]
+                self.build_call_names.discard(top)
+                self.build_modules.discard(top)
             if alias.name == PYRONAUT_BUILD_MODULE:
                 # import pyronaut.build -> pyronaut.build.Dependency(...); as pb -> pb.Dependency(...)
                 self.build_modules.add(alias.asname or alias.name)
+
+    def _track_build_import_from(self, node: ast.ImportFrom):
+        """Tracks the names a ``from pyronaut.build import ...`` binds, in their order."""
+        for alias in node.names:
+            if alias.name == '*':
+                bound = {member: member for member in PYRONAUT_BUILD_SWITCHES | PYRONAUT_BUILD_CALLS}
+            else:
+                bound = {alias.name: alias.asname or alias.name}
+            for member, name in bound.items():
+                self._forget_build_names({name})
+                if member in PYRONAUT_BUILD_CALLS:
+                    self.build_call_names.add(name)
 
     def visit_Expr(self, node: ast.Expr):
         if self._is_build_call(node):
@@ -778,7 +811,7 @@ class MicronautTransformer(ast.NodeTransformer):
         or @a.Executable can be recognized at runtime without requiring the module to exist.
         If any decorators are generated, remove the import from the AST.
         """
-        self._record_build_module_import(node)
+        self._track_build_module_import(node)
         self._current_statement = node
         for alias in node.names:
             java_module_name = self._to_java_import_module(alias.name)
@@ -2274,12 +2307,12 @@ class MicronautRuntimeTransformer(MicronautTransformer):
             return node
         if node.module == PYRONAUT_BUILD_MODULE and node.level == 0:
             self.modified = True
-            self.build_call_names.update(pyronaut_build_call_names(node))
-            # the switches are bound to decorators returning their target; the build names are dropped
+            self._track_build_import_from(node)
+            # the switches are bound to decorators returning their target, the build names to calls doing nothing
+            # (their statements are removed, but a name another path rebinds keeps its calls)
             definitions = [
                 ast.copy_location(statement, node)
-                for alias in pyronaut_build_switches(node)
-                for statement in ast.parse(PYRONAUT_BUILD_SWITCH_RUNTIME_CODE.format(name=alias.asname or alias.name)).body
+                for statement in ast.parse(pyronaut_build_runtime_code(node)).body
             ]
             return definitions or None
         if self._track_facade_import_from(node):
@@ -2324,21 +2357,36 @@ class MicronautRuntimeTransformer(MicronautTransformer):
         ``import io.micronaut.context.annotation as a`` (any Java ``io.*`` package) to the generated
         runtime package, which lives without the ``io.`` prefix.
         """
-        self._record_build_module_import(node)
-        if any(alias.name == PYRONAUT_BUILD_MODULE for alias in node.names):
-            # pyronaut.build does not exist at run time: its calls are removed, an alias is bound to its switches
-            self.modified = True
-            bindings = [
+        self._track_build_module_import(node)
+        if not any(alias.name == PYRONAUT_BUILD_MODULE for alias in node.names):
+            return self._visit_runtime_import(node)
+        # pyronaut.build does not exist at run time: its calls are removed, and its alias (or the name pyronaut.build is
+        # read through) is bound to its switches; the bindings keep the order of the aliases, so the last one owns a name
+        self.modified = True
+        statements = []
+        others = []
+        for alias in node.names:
+            if alias.name != PYRONAUT_BUILD_MODULE:
+                others.append(alias)
+                continue
+            if others:
+                statements.append(self._visit_runtime_import(ast.copy_location(ast.Import(names=others), node)))
+                others = []
+            statements.extend(
                 ast.copy_location(statement, node)
-                for alias in node.names if alias.name == PYRONAUT_BUILD_MODULE and alias.asname
-                for statement in ast.parse(pyronaut_build_module_runtime_code(alias.asname)).body
-            ]
-            others = [alias for alias in node.names if alias.name != PYRONAUT_BUILD_MODULE]
-            if not others:
-                return bindings or None
-            visited = self._visit_runtime_import(ast.copy_location(ast.Import(names=others), node))
-            return [visited] + bindings
-        return self._visit_runtime_import(node)
+                for statement in ast.parse(pyronaut_build_module_runtime_code(alias.asname or PYRONAUT_BUILD_RUNTIME_NAME)).body
+            )
+        if others:
+            statements.append(self._visit_runtime_import(ast.copy_location(ast.Import(names=others), node)))
+        return statements
+
+    def visit_Attribute(self, node: ast.Attribute):
+        if (isinstance(node.ctx, ast.Load) and PYRONAUT_BUILD_MODULE in self.build_modules
+                and _dotted_name(node) == PYRONAUT_BUILD_MODULE):
+            # @pyronaut.build.CompileStatic after an unaliased import: read through the name the import is bound to
+            self.modified = True
+            return ast.copy_location(ast.Name(id=PYRONAUT_BUILD_RUNTIME_NAME, ctx=ast.Load()), node)
+        return super().visit_Attribute(node)
 
     def _visit_runtime_import(self, node: ast.Import):
         for alias in node.names:

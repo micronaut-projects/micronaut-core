@@ -151,7 +151,8 @@ class RuntimeTransformerTest(unittest.TestCase):
         transformed = MicronautRuntimeTransformer(no_class_element, no_class_elements).visit(ast.parse(source))
         self.assertFalse(ast_equal(pristine, transformed))
         code = unparse(transformed)
-        self.assertNotIn("Dependency", code)
+        self.assertNotIn("Dependency('org:artifact:1.0')", code)
+        self.assertNotIn("pyronaut.build", code)
         self.assertIn("class Plain", code)
 
     def _runtime_code(self, source):
@@ -163,9 +164,9 @@ class RuntimeTransformerTest(unittest.TestCase):
 
     def test_build_calls_under_an_alias_or_through_the_module_are_removed(self):
         code = self._runtime_code("from pyronaut.build import Dependency as Dep\nDep('org:artifact:1.0')\nx = 1\n")
-        self.assertNotIn("Dep(", code)
+        self.assertNotIn("Dep('org:artifact:1.0')", code)
         code = self._runtime_code("import pyronaut.build as pb\npb.MavenRepository('https://repo.example')\nx = 1\n")
-        self.assertNotIn("MavenRepository", code)
+        self.assertNotIn("https://repo.example", code)
 
     def test_a_build_name_imported_in_a_function_is_a_build_call_only_there(self):
         source = (
@@ -255,6 +256,83 @@ class RuntimeTransformerTest(unittest.TestCase):
         namespace = {}
         exec(compile(code, "<test>", "exec"), namespace)
         self.assertEqual((4, os.sep), namespace["result"])
+
+    def test_a_build_name_one_branch_imports_and_the_other_assigns_runs_on_both_paths(self):
+        source = (
+            "calls = []\n"
+            "def callback(value):\n"
+            "    calls.append(value)\n"
+            "if flag:\n"
+            "    from pyronaut.build import Dependency as configure\n"
+            "else:\n"
+            "    configure = callback\n"
+            "configure('org:artifact:1.0')\n"
+        )
+        code = self._runtime_code(source)
+        # the call after the if is kept: on the build-import path it does nothing, on the other it calls back
+        self.assertIn("configure('org:artifact:1.0')", code)
+        for flag, calls in ((True, []), (False, ['org:artifact:1.0'])):
+            namespace = {"flag": flag}
+            exec(compile(code, "<test>", "exec"), namespace)
+            self.assertEqual(calls, namespace["calls"])
+
+    def test_an_unaliased_module_import_of_pyronaut_build_keeps_its_qualified_switches(self):
+        code = self._runtime_code(
+            "import pyronaut.build\n"
+            "import os\n"
+            "pyronaut.build.Dependency('org:artifact:1.0')\n"
+            "@pyronaut.build.CompileStatic\n"
+            "def double(value):\n"
+            "    return value * 2\n"
+            "class Service:\n"
+            "    @pyronaut.build.TypeChecked(False)\n"
+            "    def name(self):\n"
+            "        return 'service'\n"
+            "result = double(2), Service().name(), os.sep\n"
+        )
+        self.assertNotIn("pyronaut.build", code)
+        self.assertNotIn("org:artifact", code)
+        namespace = {}
+        exec(compile(code, "<test>", "exec"), namespace)
+        self.assertEqual((4, 'service', os.sep), namespace["result"])
+
+    def test_another_import_of_the_pyronaut_package_leaves_pyronaut_build_reachable(self):
+        # import pyronaut.http binds pyronaut to the same package: pyronaut.build is still read through it
+        transformer = MicronautRuntimeTransformer(no_class_element, no_class_elements)
+        transformed = transformer.visit(ast.parse(
+            "import pyronaut.build\n"
+            "import pyronaut.http\n"
+            "pyronaut.build.Dependency('org:artifact:1.0')\n"
+            "@pyronaut.build.CompileStatic\n"
+            "def double(value):\n"
+            "    return value * 2\n"
+        ))
+        ast.fix_missing_locations(transformed)
+        code = unparse(transformed)
+        self.assertNotIn("org:artifact", code)
+        self.assertNotIn("pyronaut.build", code)
+        self.assertIn("import pyronaut.http", code)
+
+    def test_the_last_alias_of_a_module_import_owns_its_name(self):
+        code = self._runtime_code("import pyronaut.build as pb, os as pb\nresult = pb.sep\n")
+        namespace = {}
+        exec(compile(code, "<test>", "exec"), namespace)
+        self.assertEqual(os.sep, namespace["result"])
+        # pb is os, so pb.Dependency is not a build call
+        code = self._runtime_code("import pyronaut.build as pb, os as pb\npb.Dependency('mine')\n")
+        self.assertIn("pb.Dependency('mine')", code)
+        code = self._runtime_code(
+            "import os as pb, pyronaut.build as pb\n"
+            "pb.Dependency('org:artifact:1.0')\n"
+            "@pb.CompileStatic\n"
+            "def three():\n"
+            "    return 3\n"
+            "result = three()\n"
+        )
+        self.assertNotIn("org:artifact", code)
+        namespace = {}
+        exec(compile(code, "<test>", "exec"), namespace)
+        self.assertEqual(3, namespace["result"])
 
 
 class DecoratorFormTest(unittest.TestCase):
