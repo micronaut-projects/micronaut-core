@@ -5893,22 +5893,7 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
      * each erased; the type itself when one does not resolve or their number differs.
      */
     private static ClassElement withTypeArgumentsOf(VisitorContext context, ClassElement type, String typeName) {
-        String inner = typeName.substring(typeName.indexOf('<') + 1, typeName.lastIndexOf('>'));
-        List<String> names = new ArrayList<>();
-        int depth = 0;
-        int start = 0;
-        for (int i = 0; i < inner.length(); i++) {
-            char c = inner.charAt(i);
-            if (c == '<') {
-                depth++;
-            } else if (c == '>') {
-                depth--;
-            } else if (c == ',' && depth == 0) {
-                names.add(inner.substring(start, i));
-                start = i + 1;
-            }
-        }
-        names.add(inner.substring(start));
+        List<String> names = typeArgumentNames(typeName);
         Map<String, ClassElement> declared = type.getTypeArguments();
         if (declared.size() != names.size()) {
             return type;
@@ -5929,6 +5914,31 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
         } catch (UnsupportedOperationException e) {
             return type;
         }
+    }
+
+    /**
+     * The top-level type argument names of a type name of the IR, split at the commas outside nested
+     * brackets: {@code java.util.Map<java.lang.String, java.util.List<pkg.Greeting>>} gives
+     * {@code java.lang.String} and {@code java.util.List<pkg.Greeting>}, untrimmed.
+     */
+    private static List<String> typeArgumentNames(String typeName) {
+        String inner = typeName.substring(typeName.indexOf('<') + 1, typeName.lastIndexOf('>'));
+        List<String> names = new ArrayList<>();
+        int depth = 0;
+        int start = 0;
+        for (int i = 0; i < inner.length(); i++) {
+            char c = inner.charAt(i);
+            if (c == '<') {
+                depth++;
+            } else if (c == '>') {
+                depth--;
+            } else if (c == ',' && depth == 0) {
+                names.add(inner.substring(start, i));
+                start = i + 1;
+            }
+        }
+        names.add(inner.substring(start));
+        return names;
     }
 
     /**
