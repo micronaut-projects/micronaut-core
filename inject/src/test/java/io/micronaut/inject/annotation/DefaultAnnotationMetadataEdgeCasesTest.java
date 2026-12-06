@@ -122,7 +122,7 @@ class DefaultAnnotationMetadataEdgeCasesTest {
                 futures.add(executor.submit(() -> {
                     started.countDown();
                     int lookupsAfterRegistration = 0;
-                    while (lookupsAfterRegistration < 1000) {
+                    while (lookupsAfterRegistration < 1000 && !Thread.currentThread().isInterrupted()) {
                         boolean done = registered.get();
                         int size = metadata.getAnnotationValuesByType(ConcurrentRepeatable.class).size();
                         if (done) {

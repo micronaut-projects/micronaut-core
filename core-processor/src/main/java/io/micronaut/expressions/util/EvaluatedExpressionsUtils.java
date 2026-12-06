@@ -122,9 +122,10 @@ public final class EvaluatedExpressionsUtils {
                 result.add(ref);
             } else if (value instanceof AnnotationValue<?> nested) {
                 result = collectEvaluatedExpressionReferences(nested, result);
-            } else if (value instanceof AnnotationValue<?>[] nestedArray) {
+            } else if (value instanceof @Nullable AnnotationValue<?>[] nestedArray) {
                 for (AnnotationValue<?> nested : nestedArray) {
                     // programmatic metadata can leave a slot of the array empty
+                    //noinspection ConstantValue
                     if (nested != null) {
                         result = collectEvaluatedExpressionReferences(nested, result);
                     }
