@@ -85,7 +85,8 @@ class JdkRequestReadTimeoutBodySpec extends Specification {
         pending.get(8, TimeUnit.SECONDS)
 
         then:
-        thrown(ExecutionException)
+        def e = thrown(ExecutionException)
+        e.cause instanceof ReadTimeoutException
 
         cleanup:
         client.close()
