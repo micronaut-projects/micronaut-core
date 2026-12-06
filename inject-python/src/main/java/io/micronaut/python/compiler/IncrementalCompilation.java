@@ -1055,9 +1055,10 @@ final class IncrementalCompilation {
                 boolean functionHeader = stripped.startsWith("def ") || stripped.startsWith("async def ");
                 boolean classHeader = stripped.startsWith("class ");
                 boolean insideFunction = scopes.stream().anyMatch(PythonScope::function);
+                PythonScope enclosing = scopes.peek();
                 // the initializer of a class is a body, but what it assigns on self and passes to
                 // super().__init__ is part of the class others see
-                boolean initializerDeclaration = !scopes.isEmpty() && scopes.peek().initializer()
+                boolean initializerDeclaration = enclosing != null && enclosing.initializer()
                     && (PYTHON_SELF_ASSIGNMENT.matcher(stripped).matches()
                         || PYTHON_SELF_ASSIGNMENT_OPEN.matcher(stripped).matches()
                         || PYTHON_BASE_INITIALIZER_CALL.matcher(stripped).lookingAt());
@@ -1071,7 +1072,7 @@ final class IncrementalCompilation {
                 ));
                 if (sharedInput) {
                     // how deep in the initializer: only its direct assignments are properties
-                    update(digest, initializerDeclaration ? (indentation - scopes.peek().indentation()) + ":" + stripped : stripped);
+                    update(digest, initializerDeclaration && enclosing != null ? (indentation - enclosing.indentation()) + ":" + stripped : stripped);
                     bracketDepth += bracketDelta(stripped);
                     continuation = bracketDepth > 0 || stripped.endsWith("\\");
                     if (!continuation) {
@@ -1080,7 +1081,7 @@ final class IncrementalCompilation {
                 }
                 if (classHeader || functionHeader) {
                     // a class defined in a function is a body like any other, its initializer too
-                    boolean initializer = functionHeader && !insideFunction && !scopes.isEmpty() && !scopes.peek().function()
+                    boolean initializer = functionHeader && !insideFunction && enclosing != null && !enclosing.function()
                         && PYTHON_INITIALIZER_HEADER.matcher(stripped).lookingAt();
                     scopes.addFirst(new PythonScope(indentation, functionHeader, initializer));
                 }
