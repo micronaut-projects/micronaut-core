@@ -1180,11 +1180,10 @@ abstract class MultiplexedServerHandler {
             /**
              * Report all data that the downstream has not consumed yet as consumed, and any data
              * that the downstream reports later as already consumed. For when the downstream will
-             * not consume the data it has been given, e.g. because the body failed.
+             * not consume the data it has been given, e.g. because the body failed. Must be
+             * called on the event loop of the connection.
              */
             void releaseUnacknowledged() {
-                assert connection.eventLoop().inEventLoop();
-
                 if (unacknowledged > 0) {
                     notifyDataConsumedLong(unacknowledged);
                 }
