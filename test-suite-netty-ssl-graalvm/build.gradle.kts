@@ -7,6 +7,8 @@ description = "Test suite for Bouncy Castle self signed certificate in native im
 
 tasks.withType<Test>().configureEach {
     useJUnitPlatform()
+    // not a test, and its methods refer to a class that is not on the runtime classpath (see OptionalDependencyTest)
+    exclude("example/micronaut/CacheManagerListener*")
     systemProperty("io.netty.leakDetection.level", "paranoid")
 }
 
@@ -16,6 +18,8 @@ dependencies {
     testImplementation(projects.micronautHttpClient)
     testImplementation(projects.micronautJacksonDatabind)
     testImplementation(libs.bcpkix)
+    // only on the compile classpath: the bean definitions that refer to it fail to initialize (see OptionalDependencyTest)
+    testCompileOnly(libs.jcache)
     testImplementation(libs.logback.classic)
     testImplementation(libs.micronaut.test.junit5) {
         exclude(group="io.micronaut")
