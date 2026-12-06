@@ -666,6 +666,90 @@ public final class PythonConversion {
     }
 
     /**
+     * The converter of an element that is itself a list, each of its elements converted to the element type.
+     *
+     * @param elementType the element type of the inner list
+     * @param <T> the element type of the inner list
+     * @return the converter
+     */
+    @SuppressWarnings("NullAway") // a None element converts to null, which the nullable type argument admits
+    public static <T> PolyglotValueConverter<@Nullable List<T>> listConverter(Class<T> elementType) {
+        return value -> convertList(value, elementType);
+    }
+
+    /**
+     * The converter of an element that is itself a list, each of its elements converted by a converter of
+     * their own ({@code List<DayOfWeek>} in a {@code List<List<List<DayOfWeek>>>}); a Java list is kept.
+     *
+     * @param elementConverter the converter of the elements of the inner list
+     * @param <T> the element type of the inner list
+     * @return the converter
+     */
+    @SuppressWarnings("NullAway") // a None element converts to null, which the nullable type argument admits
+    public static <T> PolyglotValueConverter<@Nullable List<T>> listConverter(PolyglotValueConverter<T> elementConverter) {
+        return value -> convertNestedList(value, elementConverter);
+    }
+
+    /**
+     * The converter of an element that is itself a set, each of its elements converted to the element type.
+     *
+     * @param elementType the element type of the inner set
+     * @param <T> the element type of the inner set
+     * @return the converter
+     */
+    @SuppressWarnings("NullAway") // a None element converts to null, which the nullable type argument admits
+    public static <T> PolyglotValueConverter<@Nullable Set<T>> setConverter(Class<T> elementType) {
+        return value -> convertSet(value, elementType);
+    }
+
+    /**
+     * The converter of an element that is itself a map, its keys and values converted to their types.
+     *
+     * @param keyType the key type of the inner map
+     * @param valueType the value type of the inner map
+     * @param <K> the key type of the inner map
+     * @param <V> the value type of the inner map
+     * @return the converter
+     */
+    @SuppressWarnings("NullAway") // a None element converts to null, which the nullable type argument admits
+    public static <K, V> PolyglotValueConverter<@Nullable Map<K, V>> mapConverter(Class<K> keyType, Class<V> valueType) {
+        return value -> convertMap(value, keyType, valueType);
+    }
+
+    /**
+     * The converter of an element that is itself an optional, its value converted to the element type.
+     *
+     * @param elementType the element type of the inner optional
+     * @param <T> the element type of the inner optional
+     * @return the converter
+     */
+    public static <T> PolyglotValueConverter<Optional<T>> optionalConverter(Class<T> elementType) {
+        return value -> convertOptional(value, elementType);
+    }
+
+    /**
+     * Convert a GraalPy Value representing a list whose elements have type arguments of their own
+     * ({@code List<List<DayOfWeek>>}), each element by a generated converter of the element type. A Java list
+     * that went through Python comes back as the same list, as {@link #convertList(Value, Class)} returns it:
+     * its elements are Java objects already.
+     *
+     * @param graalValue the GraalPy Value (should be a list-like object)
+     * @param converter the converter to apply to each element of a Python list
+     * @param <T> the expected list element type
+     * @return the Java list itself, or a Java List with converted elements
+     */
+    public static <T> @Nullable List<T> convertNestedList(Value graalValue, PolyglotValueConverter<T> converter) {
+        if (isNone(graalValue)) {
+            return null;
+        }
+        if (graalValue.isHostObject() && graalValue.asHostObject() instanceof List<?> list) {
+            @SuppressWarnings("unchecked") List<T> host = (List<T>) list;
+            return host;
+        }
+        return convertElements(graalValue, converter::convert);
+    }
+
+    /**
      * Convert the elements of a Python container in one pass: sequences through the array protocol,
      * iterables (sets, dict views, generators) through the interop iterator, and objects that only
      * implement the sequence protocol through {@code __len__} and {@code __getitem__}.

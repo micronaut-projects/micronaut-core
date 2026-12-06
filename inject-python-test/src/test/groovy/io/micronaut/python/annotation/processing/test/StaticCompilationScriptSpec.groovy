@@ -5,6 +5,7 @@ import io.micronaut.context.python.PythonStatic
 import io.micronaut.http.HttpStatus
 import io.micronaut.http.client.HttpClient
 import io.micronaut.http.client.exceptions.HttpClientResponseException
+import io.micronaut.python.annotation.processing.test.collections.RowsRegistry
 import io.micronaut.python.compiler.PyronautCompiler
 import io.micronaut.python.processing.staticcompile.StaticCompilationDecision
 import io.micronaut.python.processing.staticcompile.StaticCompilationMode
@@ -462,6 +463,37 @@ class DaysController:
         responses == [first: "TUESDAY", sourced: "WEDNESDAY", held: "THURSDAY", weekly: "FRIDAY"]
         ['first', 'sourced', 'held', 'weekly'].every { PythonStatic.entries("python.DaysController#$it") == 1 }
         PythonStatic.entries('python.Week#first') == 1
+
+        cleanup:
+        client?.close()
+        context?.close()
+    }
+
+    void "a compiled route handing back a Java list of lists that went through Python hands back the same list"() {
+        given:
+        RowsRegistry.rows().clear()
+        ApplicationContext context = buildContext('''
+from micronaut.http.annotation import Controller, Get
+from io.micronaut.python.annotation.processing.test.collections import RowsRegistry
+
+@Controller("/rows")
+class RowsController:
+    rows: list[list[str]]
+
+    def __init__(self):
+        self.rows = RowsRegistry.rows()
+
+    @Get("/same")
+    def same(self) -> str:
+        return RowsRegistry.describe(self.rows)
+''', true)
+        def server = context.getBean(EmbeddedServer)
+        server.start()
+        def client = context.createBean(HttpClient, server.URL)
+
+        expect:
+        decisions.find { it.qualifiedName() == 'RowsController.same' }.outcome() == StaticCompilationDecision.Outcome.COMPILED
+        client.toBlocking().retrieve("/rows/same") == "same"
 
         cleanup:
         client?.close()
