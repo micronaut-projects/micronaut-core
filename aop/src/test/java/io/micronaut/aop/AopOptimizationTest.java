@@ -16,15 +16,20 @@
 package io.micronaut.aop;
 
 import io.micronaut.aop.internal.InterceptorBindings;
+import io.micronaut.context.BeanContext;
+import io.micronaut.context.BeanResolutionContext;
 import io.micronaut.core.annotation.AnnotationClassValue;
 import io.micronaut.core.annotation.AnnotationMetadata;
 import io.micronaut.core.annotation.AnnotationUtil;
 import io.micronaut.core.annotation.AnnotationValue;
+import io.micronaut.inject.BeanType;
 import io.micronaut.inject.annotation.AnnotationMetadataHierarchy;
 import io.micronaut.inject.annotation.MutableAnnotationMetadata;
 import io.micronaut.inject.qualifiers.InterceptorBindingQualifier;
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 
+import java.io.InputStream;
 import java.util.Collection;
 import java.util.Map;
 
@@ -39,14 +44,18 @@ class AopOptimizationTest {
         assertTrue(InterceptorBindings.resolveInterceptorValues(AnnotationMetadata.EMPTY_METADATA, InterceptorKind.AROUND).isEmpty());
 
         MutableAnnotationMetadata single = new MutableAnnotationMetadata();
-        single.addAnnotation(AnnotationUtil.ANN_INTERCEPTOR_BINDING, Map.of("value", "com.example.AdviceA", "kind", InterceptorKind.AROUND));
+        single.addAnnotation(AnnotationUtil.ANN_INTERCEPTOR_BINDING, Map.of(
+            "value", "com.example.AdviceA",
+            "kind", InterceptorKind.AROUND,
+            "bindMembers", true
+        ));
         Collection<AnnotationValue<?>> matched = InterceptorBindings.resolveInterceptorValues(single, InterceptorKind.AROUND);
         assertEquals(1, matched.size());
         assertTrue(InterceptorBindings.resolveInterceptorValues(single, InterceptorKind.INTRODUCTION).isEmpty());
 
         MutableAnnotationMetadata parent = new MutableAnnotationMetadata();
         parent.addRepeatable(InterceptorBindingDefinitions.class.getName(),
-            AnnotationValue.builder(InterceptorBinding.class).value("com.example.AdviceA").member("kind", InterceptorKind.AROUND).build());
+            AnnotationValue.builder(InterceptorBinding.class).value("com.example.AdviceA").member("kind", InterceptorKind.AROUND).member("bindMembers", false).build());
         parent.addRepeatable(InterceptorBindingDefinitions.class.getName(),
             AnnotationValue.builder(InterceptorBinding.class).value("com.example.AdviceB").member("kind", InterceptorKind.AROUND).build());
 
@@ -56,10 +65,16 @@ class AopOptimizationTest {
         AnnotationMetadataHierarchy parentOnly = new AnnotationMetadataHierarchy(parent, AnnotationMetadata.EMPTY_METADATA);
         assertEquals(2, InterceptorBindings.resolveInterceptorValues(parentOnly, InterceptorKind.AROUND).size());
 
-        // Single declared binding for AdviceA overrides parent AdviceA, keeping parent AdviceB
+        // Single declared binding for AdviceA (bindMembers=true) overrides parent AdviceA (bindMembers=false), keeping parent AdviceB
         AnnotationMetadataHierarchy both = new AnnotationMetadataHierarchy(parent, single);
         Collection<AnnotationValue<?>> merged = InterceptorBindings.resolveInterceptorValues(both, InterceptorKind.AROUND);
         assertEquals(2, merged.size());
+        AnnotationValue<?> mergedA = merged.stream()
+            .filter(av -> "com.example.AdviceA".equals(av.stringValue().orElse(null)))
+            .findFirst()
+            .orElseThrow();
+        assertTrue(mergedA.booleanValue("bindMembers").orElse(false));
+        assertTrue(merged.stream().anyMatch(av -> "com.example.AdviceB".equals(av.stringValue().orElse(null))));
     }
 
     @Test
@@ -93,7 +108,81 @@ class AopOptimizationTest {
         assertFalse(emptyQualifier.matchesInterceptorType(new DummyInterceptor()));
     }
 
-    private static final class DummyInterceptor implements MethodInterceptor<Object, Object> {
+    @Test
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    void exactInterceptorBindingQualifierPreservesClassLoaderIdentityForResolvedTypes() throws Exception {
+        String binaryName = DummyInterceptor.class.getName();
+        String resourcePath = binaryName.replace('.', '/') + ".class";
+        byte[] bytecode;
+        try (InputStream is = DummyInterceptor.class.getClassLoader().getResourceAsStream(resourcePath)) {
+            assertTrue(is != null);
+            bytecode = is.readAllBytes();
+        }
+        ClassLoader isolatedLoader = new ClassLoader(DummyInterceptor.class.getClassLoader()) {
+            @Override
+            protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
+                if (binaryName.equals(name)) {
+                    Class<?> defined = defineClass(name, bytecode, 0, bytecode.length);
+                    if (resolve) {
+                        resolveClass(defined);
+                    }
+                    return defined;
+                }
+                return super.loadClass(name, resolve);
+            }
+        };
+        Class<?> otherLoaderClass = isolatedLoader.loadClass(binaryName);
+        Object otherLoaderInstance = otherLoaderClass.getDeclaredConstructor().newInstance();
+
+        BeanType<Interceptor> otherLoaderBeanType = new BeanType<>() {
+            @Override
+            public Class<Interceptor> getBeanType() {
+                return (Class<Interceptor>) otherLoaderClass;
+            }
+
+            @Override
+            public AnnotationMetadata getAnnotationMetadata() {
+                return AnnotationMetadata.EMPTY_METADATA;
+            }
+
+            @Override
+            public boolean isEnabled(BeanContext context, @Nullable BeanResolutionContext resolutionContext) {
+                return true;
+            }
+        };
+
+        // Resolved class binding must not match a same-named class from another ClassLoader
+        MutableAnnotationMetadata resolvedPoint = new MutableAnnotationMetadata();
+        resolvedPoint.addAnnotation(AnnotationUtil.ANN_INTERCEPTOR_BINDING, Map.of(
+            "value", "com.example.AdviceA",
+            "kind", InterceptorKind.AROUND,
+            InterceptorBindingQualifier.META_MEMBER_INTERCEPTOR_TYPE, new AnnotationClassValue<>(DummyInterceptor.class)
+        ));
+        ExactInterceptorBindingQualifier<Interceptor> resolvedQualifier =
+            ExactInterceptorBindingQualifier.of(resolvedPoint, InterceptorKind.AROUND);
+
+        assertTrue(resolvedQualifier.matchesInterceptorType(new DummyInterceptor()));
+        assertFalse(resolvedQualifier.matchesInterceptorType(otherLoaderInstance));
+        assertFalse(resolvedQualifier.doesQualify(Interceptor.class, otherLoaderBeanType));
+
+        // Unresolved class-name binding still falls back to name matching
+        MutableAnnotationMetadata unresolvedPoint = new MutableAnnotationMetadata();
+        unresolvedPoint.addAnnotation(AnnotationUtil.ANN_INTERCEPTOR_BINDING, Map.of(
+            "value", "com.example.AdviceA",
+            "kind", InterceptorKind.AROUND,
+            InterceptorBindingQualifier.META_MEMBER_INTERCEPTOR_TYPE, new AnnotationClassValue<>(binaryName)
+        ));
+        ExactInterceptorBindingQualifier<Interceptor> unresolvedQualifier =
+            ExactInterceptorBindingQualifier.of(unresolvedPoint, InterceptorKind.AROUND);
+
+        assertTrue(unresolvedQualifier.matchesInterceptorType(otherLoaderInstance));
+        assertTrue(unresolvedQualifier.doesQualify(Interceptor.class, otherLoaderBeanType));
+    }
+
+    public static final class DummyInterceptor implements MethodInterceptor<Object, Object> {
+        public DummyInterceptor() {
+        }
+
         @Override
         public Object intercept(MethodInvocationContext<Object, Object> context) {
             return context.proceed();

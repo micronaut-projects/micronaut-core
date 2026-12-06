@@ -35,6 +35,7 @@ import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -83,6 +84,10 @@ public final class ExactInterceptorBindingQualifier<T> extends FilteringQualifie
      * The interceptor types which resolve to a class, a bean of a subtype of which qualifies as well.
      */
     private final List<Class<?>> interceptorClasses;
+    /**
+     * The interceptor type names whose {@link AnnotationClassValue} has no resolved class.
+     */
+    private final Set<String> unresolvedInterceptorTypes;
 
     private ExactInterceptorBindingQualifier(InterceptorKind kind,
                                              Map<String, List<List<AnnotationValue<?>>>> pointOccurrences,
@@ -92,18 +97,27 @@ public final class ExactInterceptorBindingQualifier<T> extends FilteringQualifie
         if (interceptorTypes == null || interceptorTypes.isEmpty()) {
             this.interceptorTypes = Collections.emptySet();
             this.interceptorClasses = Collections.emptyList();
+            this.unresolvedInterceptorTypes = Collections.emptySet();
         } else {
             this.interceptorTypes = interceptorTypes.keySet();
             List<Class<?>> classes = null;
-            for (Class<?> type : interceptorTypes.values()) {
+            Set<String> unresolved = null;
+            for (Map.Entry<String, @Nullable Class<?>> entry : interceptorTypes.entrySet()) {
+                Class<?> type = entry.getValue();
                 if (type != null) {
                     if (classes == null) {
                         classes = new ArrayList<>(interceptorTypes.size());
                     }
                     classes.add(type);
+                } else {
+                    if (unresolved == null) {
+                        unresolved = new LinkedHashSet<>(2);
+                    }
+                    unresolved.add(entry.getKey());
                 }
             }
             this.interceptorClasses = classes != null ? classes : Collections.emptyList();
+            this.unresolvedInterceptorTypes = unresolved != null ? unresolved : Collections.emptySet();
         }
     }
 
@@ -187,13 +201,13 @@ public final class ExactInterceptorBindingQualifier<T> extends FilteringQualifie
     @Override
     public boolean doesQualify(Class<T> beanType, BeanType<T> candidate) {
         Class<T> candidateType = candidate.getBeanType();
-        if (!interceptorTypes.isEmpty() && interceptorTypes.contains(candidateType.getName())) {
-            return true;
-        }
         for (Class<?> interceptorClass : interceptorClasses) {
             if (interceptorClass.isAssignableFrom(candidateType)) {
                 return true;
             }
+        }
+        if (!unresolvedInterceptorTypes.isEmpty() && unresolvedInterceptorTypes.contains(candidateType.getName())) {
+            return true;
         }
         return matches(candidate.getAnnotationMetadata());
     }
@@ -214,7 +228,7 @@ public final class ExactInterceptorBindingQualifier<T> extends FilteringQualifie
                 return true;
             }
         }
-        return interceptorTypes.contains(bean.getClass().getName());
+        return !unresolvedInterceptorTypes.isEmpty() && unresolvedInterceptorTypes.contains(bean.getClass().getName());
     }
 
     /**

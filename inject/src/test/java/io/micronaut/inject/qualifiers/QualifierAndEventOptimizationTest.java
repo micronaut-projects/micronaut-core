@@ -104,10 +104,18 @@ class QualifierAndEventOptimizationTest {
     }
 
     @Test
-    void applicationEventPublisherFactoryReusesStaticMetadata() {
+    void applicationEventPublisherFactoryIsolatesIndexesArrayAndReusesExposedTypes() {
         io.micronaut.context.event.ApplicationEventPublisherFactory<Object> factory =
             new io.micronaut.context.event.ApplicationEventPublisherFactory<>();
-        assertSame(factory.getIndexes(), factory.getIndexes());
+        Class<?>[] indexes = factory.getIndexes();
+        assertEquals(1, indexes.length);
+        assertEquals(io.micronaut.context.event.ApplicationEventPublisher.class, indexes[0]);
+        indexes[0] = String.class;
+
+        Class<?>[] nextIndexes = factory.getIndexes();
+        assertEquals(1, nextIndexes.length);
+        assertEquals(io.micronaut.context.event.ApplicationEventPublisher.class, nextIndexes[0]);
+
         assertSame(factory.getExposedTypes(), factory.getExposedTypes());
         assertFalse(factory.getExposedTypes().isEmpty());
     }

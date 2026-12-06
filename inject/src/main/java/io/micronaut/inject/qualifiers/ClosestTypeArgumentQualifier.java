@@ -30,6 +30,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.Iterator;
 import java.util.List;
 import java.util.stream.Stream;
 
@@ -68,26 +69,33 @@ public final class ClosestTypeArgumentQualifier<T> implements Qualifier<T> {
 
     @Override
     public <B extends BeanType<T>> Stream<B> reduce(Class<T> beanType, Stream<B> candidates) {
-        return filterCandidates(beanType, candidates.toList()).stream();
+        return filterCandidates(beanType, candidates.iterator()).stream();
     }
 
     @Override
     public <B extends BeanType<T>> Collection<B> filter(Class<T> beanType, Collection<B> candidates) {
-        return filterCandidates(beanType, candidates);
+        if (candidates.isEmpty()) {
+            return Collections.emptyList();
+        }
+        return filterCandidates(beanType, candidates.iterator());
     }
 
     @Override
     public <B extends QualifiedBeanType<T>> Collection<B> filterQualified(Class<T> beanType, Collection<B> candidates) {
-        return filterCandidates(beanType, candidates);
+        if (candidates.isEmpty()) {
+            return Collections.emptyList();
+        }
+        return filterCandidates(beanType, candidates.iterator());
     }
 
-    private <B extends BeanType<T>> Collection<B> filterCandidates(Class<T> beanType, Collection<B> candidates) {
-        if (candidates.isEmpty()) {
+    private <B extends BeanType<T>> Collection<B> filterCandidates(Class<T> beanType, Iterator<B> candidates) {
+        if (!candidates.hasNext()) {
             return Collections.emptyList();
         }
         int bestScore = Integer.MAX_VALUE;
         List<B> best = null;
-        for (B candidate : candidates) {
+        while (candidates.hasNext()) {
+            B candidate = candidates.next();
             int score = scoreCandidate(beanType, candidate);
             if (score >= 0 && score <= bestScore) {
                 if (best == null) {

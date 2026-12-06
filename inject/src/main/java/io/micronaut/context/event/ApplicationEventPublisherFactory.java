@@ -65,7 +65,6 @@ public final class ApplicationEventPublisherFactory<T>
                    BeanDefinitionReference<ApplicationEventPublisher<T>> {
 
     private static final Argument<Object> TYPE_VARIABLE = Argument.ofTypeVariable(Object.class, "T");
-    private static final Class<?>[] INDEXES = {ApplicationEventPublisher.class};
     private static final Set<Class<?>> EXPOSED_TYPES = Set.of(ApplicationEventPublisher.class);
     @SuppressWarnings("rawtypes")
     private static final ApplicationEventListener[] EMPTY_LISTENERS = new ApplicationEventListener[0];
@@ -107,7 +106,7 @@ public final class ApplicationEventPublisherFactory<T>
 
     @Override
     public Class<?> [] getIndexes() {
-        return INDEXES;
+        return new Class<?>[]{ApplicationEventPublisher.class};
     }
 
     @Override
