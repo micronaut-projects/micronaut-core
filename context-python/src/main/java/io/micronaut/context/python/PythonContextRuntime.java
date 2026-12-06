@@ -1566,8 +1566,23 @@ public final class PythonContextRuntime {
      * @param context The context that owns the instance
      * @return An instance of the class, or the class itself when it cannot be instantiated
      */
-    @SuppressWarnings("java:S1181") // an Error is handed to the waiting callers and rethrown, not handled
     static Value pooledClassInstance(PythonClassReference classReference, Context context) {
+        return pooledClassInstance(classReference, context, () -> {
+            Value pythonClass = findClass(classReference, context);
+            return pythonClass.canInstantiate() ? pythonClass.newInstance() : pythonClass;
+        });
+    }
+
+    /**
+     * {@link #pooledClassInstance(PythonClassReference, Context)} with the construction given.
+     *
+     * @param classReference The class
+     * @param context The context that owns the instance
+     * @param construction Constructs the instance
+     * @return The instance
+     */
+    @SuppressWarnings("java:S1181") // an Error is handed to the waiting callers and rethrown, not handled
+    static Value pooledClassInstance(PythonClassReference classReference, Context context, Supplier<Value> construction) {
         // the instances of the application now using the context, pending and constructed alike: a reused
         // context swaps the whole map when the application ends, so a constructor still running then
         // publishes only into the map of its own application
@@ -1586,22 +1601,22 @@ public final class PythonContextRuntime {
             return existing.await(classReference);
         }
         try {
-            Value pythonClass = findClass(classReference, context);
-            Value created = pythonClass.canInstantiate() ? pythonClass.newInstance() : pythonClass;
+            Value created = construction.get();
             mine.complete(created);
             return created;
         } catch (RuntimeException | Error e) {
-            // the waiters get the constructor's own failure, an Error too, and it is rethrown unchanged;
-            // the failed construction is then not cached, so the next caller tries again
-            mine.fail(e);
+            // the failed construction is not cached: removed before the waiters wake, so one that tries
+            // again constructs again. The waiters hold it and get the constructor's own failure, an Error
+            // too, and it is rethrown unchanged
             instances.remove(key, mine);
+            mine.fail(e);
             throw e;
         } finally {
             if (!mine.instance.isDone()) {
                 // a checked exception thrown undeclared: the waiters must not wait forever
+                instances.remove(key, mine);
                 mine.fail(new IllegalStateException("The construction of the pooled Python class ["
                     + classReference.displayName() + "] failed"));
-                instances.remove(key, mine);
             }
         }
     }

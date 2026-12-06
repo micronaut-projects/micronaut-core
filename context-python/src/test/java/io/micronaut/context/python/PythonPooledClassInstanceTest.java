@@ -17,8 +17,10 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 import static io.micronaut.context.python.PythonContextRuntime.PYTHON;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -26,6 +28,8 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -213,7 +217,7 @@ final class PythonPooledClassInstanceTest {
             CountDownLatch release = new CountDownLatch(1);
             module.putMember("entered", entered);
             module.putMember("release", release);
-            // the Error reaches Java wrapped as a polyglot exception; either way the waiter gets what the constructor got
+            // the Error reaches Java wrapped as a polyglot exception: anErrorOfTheConstruction... throws one unwrapped
             module.putMember("failure", (Runnable) () -> {
                 throw new AssertionError("the constructor failed");
             });
@@ -237,6 +241,86 @@ final class PythonPooledClassInstanceTest {
                 "the waiting caller must get the constructor's failure: " + waiterFailure.get());
             assertEquals(1, module.getMember("constructed").getArraySize(), "the waiter must not construct again");
         }
+    }
+
+    @Test
+    void anErrorOfTheConstructionReachesTheConstructorAndTheWaiterUnchanged() throws Exception {
+        try (Context context = Context.newBuilder(PYTHON).allowAllAccess(true).build()) {
+            // thrown by the Java construction itself, not wrapped as a polyglot exception
+            AssertionError error = new AssertionError("the construction failed");
+            CountDownLatch started = new CountDownLatch(1);
+            CountDownLatch release = new CountDownLatch(1);
+            AtomicInteger constructions = new AtomicInteger();
+            Supplier<Value> construction = () -> {
+                constructions.incrementAndGet();
+                started.countDown();
+                try {
+                    release.await(30, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                throw error;
+            };
+            AtomicReference<Throwable> constructorFailure = new AtomicReference<>();
+            AtomicReference<Throwable> waiterFailure = new AtomicReference<>();
+
+            Thread constructor = daemon(constructing(context, construction, constructorFailure));
+            assertTrue(started.await(30, TimeUnit.SECONDS), "the construction did not start");
+            Thread waiter = daemon(constructing(context, construction, waiterFailure));
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+            while (waiter.getState() != Thread.State.WAITING && waiter.getState() != Thread.State.TIMED_WAITING && System.nanoTime() < deadline) {
+                Thread.onSpinWait();
+            }
+            release.countDown();
+            constructor.join(TimeUnit.SECONDS.toMillis(30));
+            waiter.join(TimeUnit.SECONDS.toMillis(30));
+
+            assertFalse(constructor.isAlive() || waiter.isAlive(), "a caller did not finish");
+            assertSame(error, constructorFailure.get(), "the constructor must get its own Error");
+            assertSame(error, waiterFailure.get(), "the waiting caller must get the constructor's Error");
+            assertEquals(1, constructions.get(), "the waiter must not construct again");
+        }
+    }
+
+    @Test
+    void aCallerTryingAgainAsSoonAsTheConstructionFailedConstructsAgain() {
+        try (Context context = Context.newBuilder(PYTHON).allowAllAccess(true).build()) {
+            IllegalStateException failure = new IllegalStateException("the first construction failed");
+            Value second = context.asValue("second");
+            AtomicInteger constructions = new AtomicInteger();
+            AtomicReference<Object> retried = new AtomicReference<>();
+            String key = PythonContextRuntime.classCacheKey(FAILING);
+            Supplier<Value> construction = () -> {
+                constructions.incrementAndGet();
+                // runs as the failure completes the construction, where a woken waiter would try again
+                PythonContextRegistry.state(context).pooledInstances.get(key).instance.whenComplete((value, ignored) -> {
+                    try {
+                        retried.set(PythonContextRuntime.pooledClassInstance(FAILING, context, () -> {
+                            constructions.incrementAndGet();
+                            return second;
+                        }));
+                    } catch (Throwable e) {
+                        retried.set(e);
+                    }
+                });
+                throw failure;
+            };
+
+            assertSame(failure, assertThrows(IllegalStateException.class,
+                () -> PythonContextRuntime.pooledClassInstance(FAILING, context, construction)));
+            assertSame(second, retried.get(), "trying again must construct again, not get the failure");
+            assertEquals(2, constructions.get());
+        }
+    }
+
+    private static Runnable constructing(Context context, Supplier<Value> construction, AtomicReference<Throwable> failure) {
+        return () -> {
+            try {
+                PythonContextRuntime.pooledClassInstance(FAILING, context, construction);
+            } catch (Throwable e) {
+                failure.set(e);
+            }
+        };
     }
 
     private static boolean reports(Throwable failure, String text) {
