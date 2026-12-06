@@ -469,6 +469,9 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
     }
 
     @Override
+    // resource: the pool owns its contexts and closes them, not a caller holding one;
+    // DataFlowIssue: T may be nullable, and the callback's null is the result
+    @SuppressWarnings({"resource", "DataFlowIssue"})
     public <T extends @Nullable Object> T withContext(Function<Context, T> callback) {
         Objects.requireNonNull(callback, "callback");
         if (PythonContextRuntime.isReuseContext() || targetSize <= 0) {
@@ -486,10 +489,8 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
         // pooled context of any frame of the thread, also below a frame of the primary context (a
         // withContext callback that called a static method). The primary context itself is not the
         // caller's alone: a caller in frames of it only borrows one
-        //noinspection resource the pool owns its contexts and closes them, not a caller holding one
         Context entered = PythonContextRegistry.innermostContext(pooledContexts::contains);
         if (entered != null && entered == PythonContextRegistry.currentContext()) {
-            //noinspection DataFlowIssue T may be nullable: the callback's null is the result
             return callback.apply(entered);
         }
         if (entered != null) {
