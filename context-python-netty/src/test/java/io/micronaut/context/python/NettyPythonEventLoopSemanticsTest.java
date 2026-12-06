@@ -1160,7 +1160,8 @@ final class NettyPythonEventLoopSemanticsTest {
                     return "failed: " + str(e)
             run
             """, null, new NettyPythonEventLoopProvider(), () -> { }, false, new UnavailableTransportEventLoop());
-        assertTrue(result.startsWith("failed: "), result);
+        // the failure is the factory's, not a refused connection or a resolver error
+        assertTrue(result.startsWith("failed: ") && result.contains("IoUringSocketChannel"), result);
     }
 
     @Test

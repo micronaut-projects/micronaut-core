@@ -50,6 +50,7 @@ import org.jspecify.annotations.Nullable;
 import javax.net.ssl.SSLException;
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.Serial;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -661,9 +662,30 @@ final class NettyPythonEventLoopSupport {
     static FileStamp fileStamp(Path path, BasicFileAttributes attributes) throws IOException {
         Object identity = attributes.fileKey();
         if (identity == null) {
-            identity = sha256(Files.readAllBytes(path));
+            identity = contentDigest(path);
         }
         return new FileStamp(attributes.lastModifiedTime(), identity, attributes.size());
+    }
+
+    /**
+     * The SHA-256 digest of a file's contents, read through a fixed-size buffer: a large CA bundle
+     * costs no allocation of its size on each lookup.
+     */
+    private static String contentDigest(Path path) throws IOException {
+        MessageDigest digest;
+        try {
+            digest = MessageDigest.getInstance("SHA-256");
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 is not available", e);
+        }
+        byte[] buffer = new byte[8192];
+        try (InputStream in = Files.newInputStream(path)) {
+            int read;
+            while ((read = in.read(buffer)) != -1) {
+                digest.update(buffer, 0, read);
+            }
+        }
+        return HexFormat.of().formatHex(digest.digest());
     }
 
     private static Set<String> optionNames(Value options) {
