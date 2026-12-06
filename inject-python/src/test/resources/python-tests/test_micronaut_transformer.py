@@ -3,7 +3,9 @@ Unit tests for micronaut_transformer.py, run inside GraalPy by PythonSourceUnitT
 """
 import ast
 import os
+import sys
 import tempfile
+import types
 import unittest
 from unittest import mock
 
@@ -333,6 +335,71 @@ class RuntimeTransformerTest(unittest.TestCase):
         namespace = {}
         exec(compile(code, "<test>", "exec"), namespace)
         self.assertEqual(3, namespace["result"])
+
+    def test_pyronaut_build_read_where_one_branch_imports_it_and_the_other_assigns_pyronaut_runs_on_both_paths(self):
+        source = (
+            "import types\n"
+            "calls = []\n"
+            "if flag:\n"
+            "    import pyronaut.build\n"
+            "else:\n"
+            "    build = types.SimpleNamespace(Dependency=calls.append, CompileStatic=lambda target: target)\n"
+            "    pyronaut = types.SimpleNamespace(build=build)\n"
+            "pyronaut.build.Dependency('org:artifact:1.0')\n"
+            "@pyronaut.build.CompileStatic\n"
+            "def double(value):\n"
+            "    return value * 2\n"
+        )
+        code = self._runtime_code(source)
+        # the reads after the if are kept: the import binds pyronaut to a package whose build does nothing
+        self.assertIn("pyronaut.build.Dependency('org:artifact:1.0')", code)
+        for flag, calls in ((True, []), (False, ['org:artifact:1.0'])):
+            namespace = {"flag": flag}
+            exec(compile(code, "<test>", "exec"), namespace)
+            self.assertEqual(calls, namespace["calls"])
+            self.assertEqual(4, namespace["double"](2))
+
+    def test_the_pyronaut_package_an_unaliased_import_of_pyronaut_build_binds_reads_through_to_the_package(self):
+        code = self._runtime_code("import pyronaut.build\nresult = pyronaut.version\n")
+        package = types.ModuleType("pyronaut")
+        package.version = "1.0"
+        with mock.patch.dict(sys.modules, {"pyronaut": package}):
+            namespace = {}
+            exec(compile(code, "<test>", "exec"), namespace)
+        self.assertEqual("1.0", namespace["result"])
+        # pyronaut.build is still the run-time one, never set on the package
+        self.assertFalse(hasattr(package, "build"))
+        with mock.patch.dict(sys.modules, {"pyronaut": None}):
+            with self.assertRaises(AttributeError):
+                exec(compile(code, "<test>", "exec"), {})
+
+    def test_the_names_bound_for_pyronaut_build_never_shadow_the_application_s(self):
+        code = self._runtime_code(
+            "_pyronaut_build = 42\n"
+            "import pyronaut.build\n"
+            "@pyronaut.build.CompileStatic\n"
+            "def three():\n"
+            "    return 3\n"
+            "result = _pyronaut_build, three()\n"
+        )
+        namespace = {}
+        exec(compile(code, "<test>", "exec"), namespace)
+        self.assertEqual((42, 3), namespace["result"])
+        # the definition building the alias of a module import is deleted after it: never one of the application
+        code = self._runtime_code(
+            "_pyronaut_build = 42\n"
+            "__pyronaut_build_pb = 'factory'\n"
+            "import pyronaut.build\n"
+            "import pyronaut.build as pb\n"
+            "@pyronaut.build.CompileStatic\n"
+            "@pb.TypeChecked(False)\n"
+            "def three():\n"
+            "    return 3\n"
+            "result = _pyronaut_build, __pyronaut_build_pb, three()\n"
+        )
+        namespace = {}
+        exec(compile(code, "<test>", "exec"), namespace)
+        self.assertEqual((42, 'factory', 3), namespace["result"])
 
 
 class DecoratorFormTest(unittest.TestCase):

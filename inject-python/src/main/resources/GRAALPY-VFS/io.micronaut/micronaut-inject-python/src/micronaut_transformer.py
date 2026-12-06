@@ -469,7 +469,8 @@ def {name}(*arguments, **members):
     return None
 '''
 # the name ``pyronaut.build`` is read through at run time after an unaliased ``import pyronaut.build``, which leaves
-# ``pyronaut`` to the other imports binding it (``import pyronaut.http``)
+# ``pyronaut`` to the other imports binding it (``import pyronaut.http``); the names generated for pyronaut.build start
+# with it, extended until no name of the module does (_unused_prefix), so none is one the application uses
 PYRONAUT_BUILD_RUNTIME_NAME = '_pyronaut_build'
 # ``import pyronaut.build as pb``: the alias is bound to the switches and the build calls, so ``@pb.CompileStatic`` runs
 PYRONAUT_BUILD_MODULE_RUNTIME_CODE = '''
@@ -480,6 +481,26 @@ def {name}():
 {alias} = {name}()
 del {name}
 '''
+# ``import pyronaut.build``: besides the name the rewritten reads use, pyronaut is bound, as the import binds it, to a
+# package whose build is the switches and the build calls: a read left as written still runs (one if arm imports
+# pyronaut.build, the other assigns pyronaut). Its other names are read from the pyronaut package, when there is one.
+PYRONAUT_BUILD_PACKAGE_RUNTIME_CODE = '''
+def {name}():
+    import types
+{members}
+    build = types.SimpleNamespace({arguments})
+
+    class package(types.SimpleNamespace):
+        def __getattr__(self, attribute):
+            import importlib
+            try:
+                return getattr(importlib.import_module('pyronaut'), attribute)
+            except ImportError:
+                raise AttributeError(attribute) from None
+    return build, package(build=build)
+{alias}, pyronaut = {name}()
+del {name}
+'''
 
 
 def _pyronaut_build_member_runtime_code(member: str, name: str) -> str:
@@ -488,16 +509,20 @@ def _pyronaut_build_member_runtime_code(member: str, name: str) -> str:
     return template.format(name=name)
 
 
-def pyronaut_build_module_runtime_code(alias: str) -> str:
-    """The statements binding an alias of ``import pyronaut.build`` at run time, where the module does not exist."""
+def pyronaut_build_module_runtime_code(alias: str | None, prefix: str = PYRONAUT_BUILD_RUNTIME_NAME) -> str:
+    """
+    The statements binding an alias of ``import pyronaut.build`` at run time, where the module does not exist: with no
+    alias, the name ``prefix`` and ``pyronaut``. ``prefix`` starts no name of the module (_unused_prefix).
+    """
     members = sorted(PYRONAUT_BUILD_SWITCHES | PYRONAUT_BUILD_CALLS)
     definitions = ''.join(
         ''.join('    ' + line + '\n' for line in _pyronaut_build_member_runtime_code(member, member).strip('\n').split('\n'))
         for member in members
     )
-    return PYRONAUT_BUILD_MODULE_RUNTIME_CODE.format(
-        name='__pyronaut_build_' + alias,
-        alias=alias,
+    template = PYRONAUT_BUILD_PACKAGE_RUNTIME_CODE if alias is None else PYRONAUT_BUILD_MODULE_RUNTIME_CODE
+    return template.format(
+        name=f'{prefix}_{alias or prefix}',
+        alias=alias or prefix,
         members=definitions.rstrip('\n'),
         arguments=', '.join(f'{member}={member}' for member in members),
     )
@@ -520,6 +545,19 @@ def pyronaut_build_switches(node: ast.ImportFrom) -> list:
     if node.level != 0:
         return []
     return [alias for alias in node.names if alias.name in PYRONAUT_BUILD_SWITCHES]
+
+
+def _unused_prefix(tree: ast.AST, prefix: str) -> str:
+    """``prefix``, extended with underscores until no name the tree binds, reads or imports starts with it."""
+    identifiers = set()
+    for node in ast.walk(tree):
+        for field, value in ast.iter_fields(node):
+            if field in ('id', 'name', 'arg', 'asname', 'attr', 'rest', 'names'):
+                values = value if isinstance(value, list) else [value]
+                identifiers.update(part for item in values if isinstance(item, str) for part in item.split('.'))
+    while any(identifier.startswith(prefix) for identifier in identifiers):
+        prefix += '_'
+    return prefix
 
 
 def _parameter_names(arguments: ast.arguments) -> set:
@@ -2251,10 +2289,13 @@ class MicronautRuntimeTransformer(MicronautTransformer):
         # The names bound by the statements following each star import (by the id of the import statement): as
         # in Python, a star import rebinds the names defined before it and is shadowed by those defined after it
         self.names_bound_after_star_import: dict = {}
+        # what the names generated for pyronaut.build start with: no name of the module does
+        self.build_runtime_name = PYRONAUT_BUILD_RUNTIME_NAME
 
     def visit_Module(self, node: ast.Module) -> ast.Module:
         if self._precomputed_annotation_functions is None:
             self.scan_annotation_functions(node)
+        self.build_runtime_name = _unused_prefix(node, PYRONAUT_BUILD_RUNTIME_NAME)
         bound_after: set = set()
         for statement in reversed(node.body):
             if isinstance(statement, ast.ImportFrom) and any(alias.name == '*' for alias in statement.names):
@@ -2374,7 +2415,7 @@ class MicronautRuntimeTransformer(MicronautTransformer):
                 others = []
             statements.extend(
                 ast.copy_location(statement, node)
-                for statement in ast.parse(pyronaut_build_module_runtime_code(alias.asname or PYRONAUT_BUILD_RUNTIME_NAME)).body
+                for statement in ast.parse(pyronaut_build_module_runtime_code(alias.asname, self.build_runtime_name)).body
             )
         if others:
             statements.append(self._visit_runtime_import(ast.copy_location(ast.Import(names=others), node)))
@@ -2385,7 +2426,7 @@ class MicronautRuntimeTransformer(MicronautTransformer):
                 and _dotted_name(node) == PYRONAUT_BUILD_MODULE):
             # @pyronaut.build.CompileStatic after an unaliased import: read through the name the import is bound to
             self.modified = True
-            return ast.copy_location(ast.Name(id=PYRONAUT_BUILD_RUNTIME_NAME, ctx=ast.Load()), node)
+            return ast.copy_location(ast.Name(id=self.build_runtime_name, ctx=ast.Load()), node)
         return super().visit_Attribute(node)
 
     def _visit_runtime_import(self, node: ast.Import):

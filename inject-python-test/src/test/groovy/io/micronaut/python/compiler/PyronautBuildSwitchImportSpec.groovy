@@ -100,4 +100,42 @@ class Qualified:
         cleanup:
         context?.close()
     }
+
+    void "pyronaut.build is read through pyronaut where one branch imports it, and by a method with a parameter named pyronaut"() {
+        given:
+        ApplicationContext context = buildContext('''
+import os
+import types
+import pyronaut.build
+from jakarta.inject import Singleton
+
+if os.sep:
+    import pyronaut.build
+else:
+    pyronaut = types.SimpleNamespace(build=None)
+
+pyronaut.build.Dependency("org.example:unused:1.0")
+_pyronaut_build = "the application's"
+
+
+@Singleton
+class Branches:
+    @pyronaut.build.CompileStatic
+    def apply(self, pyronaut: int) -> int:
+        return pyronaut + 1
+
+    def own(self) -> str:
+        return _pyronaut_build
+''')
+
+        when:
+        def branches = getBean(context, 'python.Branches')
+
+        then:
+        branches.apply(1) == 2
+        branches.own() == "the application's"
+
+        cleanup:
+        context?.close()
+    }
 }
