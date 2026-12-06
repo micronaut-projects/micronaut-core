@@ -140,10 +140,11 @@ public final class PythonAsyncioRuntime {
      * @param value The Python result value.
      * @param reactiveContext The reactive context the publishers awaited by the coroutine are
      *                        subscribed in, or {@code null} for the propagated context of the caller
-     * @return A stage that completes when the Python awaitable completes.
+     * @return A stage that completes when the Python awaitable completes, with {@code null} when it
+     *         returns {@code None}
      */
     @SuppressWarnings("FutureReturnValueIgnored")
-    static CompletionStage<Object> toCompletionStage(Value value, @Nullable PythonReactiveContext reactiveContext) {
+    static CompletionStage<@Nullable Object> toCompletionStage(Value value, @Nullable PythonReactiveContext reactiveContext) {
         RuntimeState runtimeState = state();
         if (!runtimeState.enabled()) {
             throw new IllegalStateException("Python asyncio support is disabled. Set micronaut.python.asyncio.enabled=true to enable async Python bridge methods.");
@@ -153,7 +154,7 @@ public final class PythonAsyncioRuntime {
             future.complete(null);
             return future;
         }
-        CompletionStage<Object> javaStage = javaStage(value);
+        CompletionStage<@Nullable Object> javaStage = javaStage(value);
         if (javaStage != null) {
             return javaStage;
         }
@@ -352,13 +353,13 @@ public final class PythonAsyncioRuntime {
      * bridge gets that stage back as it is, without a loop driving it on the calling thread.
      */
     @SuppressWarnings("unchecked")
-    private static @Nullable CompletionStage<Object> javaStage(Value value) {
+    private static @Nullable CompletionStage<@Nullable Object> javaStage(Value value) {
         if (!value.hasMember(JAVA_STAGE_MEMBER)) {
             return null;
         }
         Value member = value.getMember(JAVA_STAGE_MEMBER);
         if (member != null && member.isHostObject() && member.asHostObject() instanceof CompletionStage<?> stage) {
-            return (CompletionStage<Object>) stage;
+            return (CompletionStage<@Nullable Object>) stage;
         }
         return null;
     }
