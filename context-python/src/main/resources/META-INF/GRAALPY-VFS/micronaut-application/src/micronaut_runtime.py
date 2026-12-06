@@ -197,15 +197,16 @@ def _micronaut_fixed_changed(cls, name):
 
 
 def _micronaut_fixed_shadows(cls):
-    """Whether the hooks a class was given hide a __setattr__ or __delattr__ a base class now has of its own."""
+    """Whether the hooks a class was given hide a __setattr__ or __delattr__ a base class now has of its own.
+
+    A base class's own copy of the hooks is passed over: it hides nothing itself, and may be given up in
+    the same pass, so stopping at it would make the answer depend on the order the classes are visited."""
     for name, hook in (("__setattr__", _micronaut_fixed_setattr), ("__delattr__", _micronaut_fixed_delattr)):
         for klass in cls.__mro__[1:]:
             if klass is object:
                 break
-            if name in klass.__dict__:
-                if klass.__dict__[name] is not hook:
-                    return True
-                break
+            if name in klass.__dict__ and klass.__dict__[name] is not hook:
+                return True
     return False
 
 

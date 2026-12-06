@@ -95,8 +95,11 @@ public final class PythonPooledInstance {
      * <p>A {@link ConcurrentHashMap} rather than a synchronized map: this is the
      * read path of every call on a pooled bean that owns its instances, and it should not queue behind
      * a lock, least of all one shared with every other context.
+     *
+     * <p>Each entry is a {@link Publication} of its own rather than the value, so that removing one
+     * publication cannot remove a later one: a factory may hand out the same value again.
      */
-    private final Map<Context, Value> instances = new ConcurrentHashMap<>();
+    private final Map<Context, Publication> instances = new ConcurrentHashMap<>();
 
     /**
      * Builds this bean's value for a context, when the value is not a plain instance of the class.
@@ -226,9 +229,9 @@ public final class PythonPooledInstance {
      * @return The instance belonging to that context
      */
     public Value in(Context context) {
-        Value existing = instances.get(context);
+        Publication existing = instances.get(context);
         if (existing != null) {
-            return existing;
+            return existing.value;
         }
         if (valueFactory != null) {
             Value produced = valueFactory.apply(context);
@@ -262,13 +265,14 @@ public final class PythonPooledInstance {
      * @return The stored instance, which is an earlier one when two threads raced
      */
     private Value publish(Context context, Value instance) {
-        Value prior = instances.putIfAbsent(context, instance);
+        Publication publication = new Publication(instance);
+        Publication prior = instances.putIfAbsent(context, publication);
         if (prior != null) {
-            return prior;
+            return prior.value;
         }
         PythonContextRegistry.ContextState state = PythonContextRegistry.state(context);
         state.pooledHolders.add(this);
-        releaseIfDropped(state, context, instance);
+        releaseIfDropped(state, context, publication);
         return instance;
     }
 
@@ -277,18 +281,30 @@ public final class PythonPooledInstance {
      *
      * <p>The context was unregistered or reset after the state was looked up: its {@code clear()} ran or
      * took its snapshot before the instance registered, so nothing would tell this bean to forget it.
-     * Only that instance goes: once the state was cleared, another thread may already have published a
-     * replacement into the state created since, and that one stays.
+     * Only that publication goes: once the state was cleared, another thread may already have published a
+     * replacement into the state created since, and that one stays, even when it holds the same value.
      *
      * @param state The state the instance registered with
      * @param context The context
-     * @param instance The instance published
+     * @param publication The publication of the instance
      */
-    void releaseIfDropped(PythonContextRegistry.ContextState state, Context context, Value instance) {
+    void releaseIfDropped(PythonContextRegistry.ContextState state, Context context, Publication publication) {
         if (state.isDropped()) {
             state.pooledHolders.remove(this);
-            instances.remove(context, instance);
+            instances.remove(context, publication);
         }
+    }
+
+    /**
+     * The current publication for a context. For tests of a late publisher, which needs the
+     * publication it made rather than its value.
+     *
+     * @param context The context
+     * @return The publication, or {@code null} when the context has none
+     */
+    @Nullable
+    Publication publication(Context context) {
+        return instances.get(context);
     }
 
     /**
@@ -310,5 +326,17 @@ public final class PythonPooledInstance {
      */
     void forget(Context context) {
         instances.remove(context);
+    }
+
+    /**
+     * One publication of an instance for a context. Compared by identity, unlike the {@link Value} it
+     * holds, so that a late publisher removes its own entry and never a later one of the same value.
+     */
+    static final class Publication {
+        final Value value;
+
+        Publication(Value value) {
+            this.value = value;
+        }
     }
 }

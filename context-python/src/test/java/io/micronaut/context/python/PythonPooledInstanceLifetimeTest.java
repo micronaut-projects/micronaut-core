@@ -21,6 +21,7 @@ import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -85,7 +86,8 @@ class PythonPooledInstanceLifetimeTest {
             );
             // the old publisher stored its instance and registered with the state of the time
             PythonContextRegistry.ContextState dropped = PythonContextRegistry.state(context);
-            Value first = holder.in(context);
+            holder.in(context);
+            PythonPooledInstance.Publication first = holder.publication(context);
             // the context is reset before that publisher checks the state: clear() forgets the instance, and
             // another thread publishes a replacement into the state created since
             PythonContextRegistry.unregisterContext(context);
@@ -93,10 +95,38 @@ class PythonPooledInstanceLifetimeTest {
             assertEquals(2, constructed.get());
 
             // the old publisher resumes and sees its state dropped
-            holder.releaseIfDropped(dropped, context, first);
+            holder.releaseIfDropped(dropped, context, Objects.requireNonNull(first));
 
             assertEquals(replacement, holder.in(context), "the replacement was evicted");
             assertEquals(2, constructed.get(), "the bean was constructed again");
+            PythonContextRegistry.unregisterContext(context);
+            assertEquals(0, holder.contextCount());
+        }
+    }
+
+    @Test
+    void aLatePublisherOfADroppedStateLeavesAReplacementOfTheSameValueInPlace() {
+        try (Context context = Context.create()) {
+            AtomicInteger constructed = new AtomicInteger();
+            // a factory may hand out the same value again after a reset, such as one it caches
+            Value shared = context.asValue("instance");
+            PythonPooledInstance holder = PythonPooledInstance.producedBy(
+                "Test", ctx -> {
+                    constructed.incrementAndGet();
+                    return shared;
+                }
+            );
+            PythonContextRegistry.ContextState dropped = PythonContextRegistry.state(context);
+            holder.in(context);
+            PythonPooledInstance.Publication first = holder.publication(context);
+            PythonContextRegistry.unregisterContext(context);
+            holder.in(context);
+            assertEquals(2, constructed.get());
+
+            holder.releaseIfDropped(dropped, context, Objects.requireNonNull(first));
+
+            assertEquals(shared, holder.in(context));
+            assertEquals(2, constructed.get(), "the replacement was evicted and the bean constructed a third time");
             PythonContextRegistry.unregisterContext(context);
             assertEquals(0, holder.contextCount());
         }

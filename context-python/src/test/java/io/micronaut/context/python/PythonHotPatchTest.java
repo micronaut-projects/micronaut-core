@@ -774,6 +774,66 @@ final class PythonHotPatchTest {
     }
 
     @Test
+    void aSetattrAddedByAPatchToABaseClassIsNotShadowedByAnyWatchedSubclassInTheChain() {
+        run("""
+            m = define('hot.fixedchain', '''
+            class Base:
+                def __init__(self, rate):
+                    self.rate = rate
+
+            class Middle(Base):
+                pass
+
+            class Leaf(Middle):
+                pass
+            ''')
+            leaf = m.Leaf(1)
+            middle = m.Middle(1)
+            base = m.Base(1)
+            """);
+        Value leaf = context.getBindings(PYTHON).getMember("leaf");
+        Value middle = context.getBindings(PYTHON).getMember("middle");
+        Value base = context.getBindings(PYTHON).getMember("base");
+        PythonFixedAttributes attributes = new PythonFixedAttributes();
+        PythonFixedAttributes.Slot leafSlot = new PythonFixedAttributes.Slot();
+        PythonFixedAttributes.Slot middleSlot = new PythonFixedAttributes.Slot();
+        PythonFixedAttributes.Slot baseSlot = new PythonFixedAttributes.Slot();
+        PolyglotValueConverter<Object> converter = value -> value == null ? null : value.asLong();
+        // Leaf primed first, so that each class of the chain is given hooks of its own
+        assertEquals(1L, leafSlot.read(leaf, "rate", attributes, converter, false));
+        assertEquals(1L, middleSlot.read(middle, "rate", attributes, converter, false));
+        assertEquals(1L, baseSlot.read(base, "rate", attributes, converter, false));
+        run("""
+            assert '__setattr__' in m.Leaf.__dict__ and '__setattr__' in m.Middle.__dict__
+            edit('hot.fixedchain', '''
+            class Base:
+                def __init__(self, rate):
+                    self.rate = rate
+
+                def __setattr__(self, name, value):
+                    object.__setattr__(self, name, value * 10)
+
+            class Middle(Base):
+                pass
+
+            class Leaf(Middle):
+                pass
+            ''')
+            """);
+        hotPatch("hot/fixedchain.py");
+
+        // whichever of Leaf and Middle gives up its hooks first, Leaf must not keep its own over the new setter
+        assertEquals(1L, leafSlot.read(leaf, "rate", attributes, converter, false));
+        run("leaf.rate = 2");
+        run("assert leaf.rate == 20, leaf.rate");
+        assertEquals(20L, leafSlot.read(leaf, "rate", attributes, converter, false), "the base class's setter ran for leaf");
+        run("middle.rate = 2");
+        assertEquals(20L, middleSlot.read(middle, "rate", attributes, converter, false), "the base class's setter ran for middle");
+        run("base.rate = 3");
+        assertEquals(30L, baseSlot.read(base, "rate", attributes, converter, false), "the base class's setter ran for base");
+    }
+
+    @Test
     void aModuleTheContextNeverImportedIsLeftToItsFirstImport() {
         Value patched = hotPatch("hot/never.py");
         assertEquals(0, patched.getArraySize());
