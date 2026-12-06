@@ -668,12 +668,15 @@ public final class PythonProxyCreator implements RuntimeProxyCreator {
                     );
                     Runnable follow = () -> followPassedArguments(args, boxedArgs, parameterValues, executableMethod.getArguments(), passed);
                     Value result;
+                    boolean returned = false;
                     try {
                         result = executable.execute(passed);
-                    } catch (RuntimeException | Error e) {
-                        // the function may have changed the caller's objects before it raised
-                        follow.run();
-                        throw e;
+                        returned = true;
+                    } finally {
+                        if (!returned) {
+                            // the function may have changed the caller's objects before it raised
+                            follow.run();
+                        }
                     }
                     boolean deferred = coroutineFunction || asyncGeneratorFunction;
                     if (!deferred || executableMethod.getReturnType().getType() == void.class) {
@@ -765,7 +768,7 @@ public final class PythonProxyCreator implements RuntimeProxyCreator {
 
     @SuppressWarnings("unchecked")
     private static Publisher<Object> generatorPublisher(Value generator) {
-        return (Publisher<Object>) PythonAsyncioRuntime.generatorToPublisher(generator);
+        return PythonAsyncioRuntime.generatorToPublisher(generator);
     }
 
     /**
