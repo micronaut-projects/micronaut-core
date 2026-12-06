@@ -41,6 +41,11 @@ import reactor.core.publisher.Mono;
 public final class PythonHttpConversion {
 
     private static final boolean REACTOR_AVAILABLE = ClassUtils.isPresent("reactor.core.publisher.Mono", PythonHttpConversion.class.getClassLoader());
+    /**
+     * The attribute holding the streamed body a response was given by its conversion: a published response
+     * is emitted again on each subscription, and its converted body must not be wrapped once more.
+     */
+    private static final String CONVERTED_BODY_ATTRIBUTE = PythonHttpConversion.class.getName() + ".converted-body";
 
     private PythonHttpConversion() {
     }
@@ -253,11 +258,19 @@ public final class PythonHttpConversion {
             return (HttpResponse<T>) response;
         }
         if (response instanceof MutableHttpResponse<?> mutableResponse) {
+            boolean streamed = rawBody instanceof Publisher<?>;
+            if (streamed && mutableResponse.getAttribute(CONVERTED_BODY_ATTRIBUTE).orElse(null) == rawBody) {
+                return (HttpResponse<T>) response;
+            }
             T convertedBody = convertResponseBody(rawBody, bodyType);
             if (convertedBody == null) {
                 return (HttpResponse<T>) response;
             }
-            return mutableResponse.body(convertedBody);
+            MutableHttpResponse<T> converted = mutableResponse.body(convertedBody);
+            if (streamed && convertedBody != rawBody) {
+                converted.setAttribute(CONVERTED_BODY_ATTRIBUTE, convertedBody);
+            }
+            return converted;
         }
         return (HttpResponse<T>) response;
     }

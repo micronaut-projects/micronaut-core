@@ -634,8 +634,14 @@ class StreamedBodies:
         def response = reactor.core.publisher.Flux.from(controller.responses()).blockFirst()
         def single = controller.single().body()
         def singleItem = reactor.core.publisher.Flux.from(single).blockFirst()
-        def streamedResponse = reactor.core.publisher.Flux.from(controller.streamed_responses()).blockFirst()
-        def streamedItem = reactor.core.publisher.Flux.from(streamedResponse.body()).blockFirst()
+        def streamedResponses = controller.streamed_responses()
+        def streamedResponse = reactor.core.publisher.Flux.from(streamedResponses).blockFirst()
+        def streamedBody = streamedResponse.body()
+        def streamedItem = reactor.core.publisher.Flux.from(streamedBody).blockFirst()
+        // a second subscription emits the same response again: its converted body must not be wrapped again
+        def resubscribed = reactor.core.publisher.Flux.from(streamedResponses).blockFirst()
+        def resubscribedBody = resubscribed.body()
+        def resubscribedItem = reactor.core.publisher.Flux.from(resubscribedBody).blockFirst()
         def embeddedServer = context.getBean(EmbeddedServer)
         embeddedServer.start()
         def client = context.createBean(HttpClient, embeddedServer.URL)
@@ -659,6 +665,11 @@ class StreamedBodies:
         and: "a publisher body of a streamed response has its items copied"
         streamedItem.getClass() == LinkedHashMap
         streamedItem == [c: [3]]
+
+        and: "subscribing again to the published responses does not wrap the converted body again"
+        resubscribed.is(streamedResponse)
+        resubscribedBody.is(streamedBody)
+        resubscribedItem == [c: [3]]
 
         and: "they are served"
         client.toBlocking().retrieve("/streamed-bodies/dicts") == '[{"a":[1,{"b":2}]}]'
