@@ -86,6 +86,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.OptionalLong;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.RejectedExecutionException;
 
 /**
  * Netty handler that handles incoming {@link HttpRequest}s and forwards them to a
@@ -1288,7 +1289,11 @@ public final class PipeliningServerHandler extends ChannelInboundHandlerAdapter 
 
             EventLoop eventLoop = requiredCtx().channel().eventLoop();
             if (!eventLoop.inEventLoop()) {
-                eventLoop.execute(() -> write(handler));
+                try {
+                    eventLoop.execute(() -> write(handler));
+                } catch (RejectedExecutionException e) {
+                    handler.discardOutbound();
+                }
                 return;
             }
 
