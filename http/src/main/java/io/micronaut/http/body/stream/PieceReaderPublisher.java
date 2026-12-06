@@ -133,15 +133,13 @@ final class PieceReaderPublisher<I, T> implements Publisher<T>, Subscription, Co
      * Map the failures of the reader, e.g. of the decoding of an element, before they are
      * signalled. The failures of the input are signalled as they are.
      *
-     * @param mapper The mapper of a failure of the reader
-     * @return Whether the failures are mapped: {@code false} once the publisher was subscribed to
+     * @param mapper The mapper of a failure of the reader, ignored once the publisher was
+     *               subscribed to
      */
-    boolean mapReaderFailures(Function<Throwable, Throwable> mapper) {
-        if (subscribed.get()) {
-            return false;
+    void mapReaderFailures(Function<Throwable, Throwable> mapper) {
+        if (!subscribed.get()) {
+            readerFailureMapper.set(mapper);
         }
-        readerFailureMapper.set(mapper);
-        return true;
     }
 
     private Throwable mapReaderFailure(Throwable failure) {

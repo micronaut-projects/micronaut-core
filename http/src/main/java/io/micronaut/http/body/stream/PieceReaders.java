@@ -101,22 +101,22 @@ public final class PieceReaders {
     /**
      * Map the failures of the reader of elements, e.g. a failure to decode an element, before
      * they are signalled. The elements of a piece reader, see {@link #publisher} and
-     * {@link #publisherOfBuffers}, are mapped as the failure is signalled, without an operator on
-     * the path of the elements, and the failures of their input are signalled as they are. The
-     * elements of another publisher, which does not tell the failures of its reader from those of
-     * its input, have every failure mapped.
+     * {@link #publisherOfBuffers}, are mapped as the reader fails, without an operator on the
+     * path of the elements, and the failures of their input are signalled as they are. Another
+     * publisher does not tell the failures of its reader from those of its input: its failures
+     * are signalled as they are.
      *
      * @param elements The elements, not subscribed to yet
-     * @param mapper   The mapper of a failure
+     * @param mapper   The mapper of a failure of the reader
      * @param <T>      The type of an element
      * @return The elements with the failures of their reader mapped
      * @since 5.3.1
      */
     public static <T> Publisher<T> mapReaderFailures(Publisher<T> elements, Function<Throwable, Throwable> mapper) {
-        if (elements instanceof PieceReaderPublisher<?, T> pieces && pieces.mapReaderFailures(mapper)) {
-            return pieces;
+        if (elements instanceof PieceReaderPublisher<?, T> pieces) {
+            pieces.mapReaderFailures(mapper);
         }
-        return Flux.from(elements).onErrorMap(mapper);
+        return elements;
     }
 
     /**

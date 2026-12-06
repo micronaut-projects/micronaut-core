@@ -41,15 +41,19 @@ import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.reactivestreams.Publisher;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import tools.jackson.databind.ObjectMapper;
 
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.InetAddress;
+import java.net.Socket;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -107,6 +111,23 @@ class StreamedJsonElementDecodeFailureTest {
         }
     }
 
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {MediaType.APPLICATION_JSON, MediaType.APPLICATION_JSON_STREAM})
+    void anElementThatDoesNotDecodeInABatchIsABadRequest(String contentType) throws Exception {
+        // both values arrive in one piece, which the reader reads as one batch: the second value
+        // fails in the batch reader, not in a read of a single value
+        boolean array = contentType.equals(MediaType.APPLICATION_JSON);
+        String body = array ? "[{\"name\":\"a\"},[1]]" : "{\"name\":\"a\"}\n[1]\n";
+        try (ApplicationContext ctx = run(true)) {
+            EmbeddedServer server = ctx.getBean(EmbeddedServer.class).start();
+            for (String path : new String[]{"/decode/elements", "/decode/publisher", "/decode/flux"}) {
+                String response = postInOnePiece(server, path, body, contentType);
+                assertTrue(response.startsWith("HTTP/1.1 400 "), path + ": " + response);
+                assertTrue(response.contains(CheckedExceptionJsonMapper.BATCH_MESSAGE), path + ": " + response);
+            }
+        }
+    }
+
     @ParameterizedTest(name = "batch={0}, {1}, chunked={2}")
     @MethodSource("cases")
     void elementsThatDecodeAreRead(boolean batch, String contentType, boolean chunked) throws Exception {
@@ -150,6 +171,25 @@ class StreamedJsonElementDecodeFailureTest {
             EmbeddedServer server = ctx.getBean(EmbeddedServer.class).start();
             java.net.http.HttpResponse<String> response = post(server, "/decode/route-codec-failure", body, contentType, chunked);
             assertEquals(500, response.statusCode(), response.body());
+        }
+    }
+
+    /**
+     * Post the request, the headers and the whole body, in one write and read the response.
+     */
+    private static String postInOnePiece(EmbeddedServer server, String path, String body, String contentType) throws IOException {
+        byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+        try (Socket socket = new Socket(InetAddress.getLoopbackAddress(), server.getPort())) {
+            socket.setSoTimeout(10_000);
+            socket.setTcpNoDelay(true);
+            ByteArrayOutputStream request = new ByteArrayOutputStream();
+            request.write(("POST " + path + " HTTP/1.1\r\nHost: localhost\r\nContent-Type: " + contentType
+                + "\r\nConnection: close\r\nContent-Length: " + bytes.length + "\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
+            request.write(bytes);
+            OutputStream out = socket.getOutputStream();
+            out.write(request.toByteArray());
+            out.flush();
+            return new String(socket.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
         }
     }
 
@@ -233,6 +273,7 @@ class StreamedJsonElementDecodeFailureTest {
     static final class CheckedExceptionJsonMapper implements JsonMapper {
 
         static final String MESSAGE = "checked decoding failure";
+        static final String BATCH_MESSAGE = MESSAGE + " in a batch";
 
         private final JsonMapper delegate;
         private final boolean batch;
@@ -248,6 +289,10 @@ class StreamedJsonElementDecodeFailureTest {
 
         private static IOException checked(RuntimeException e) {
             return new IOException(MESSAGE + ": " + e.getMessage(), e);
+        }
+
+        private static IOException checkedInBatch(RuntimeException e) {
+            return new IOException(BATCH_MESSAGE + ": " + e.getMessage(), e);
         }
 
         @Override
@@ -328,7 +373,7 @@ class StreamedJsonElementDecodeFailureTest {
                     try {
                         return reader.next();
                     } catch (RuntimeException e) {
-                        throw checked(e);
+                        throw checkedInBatch(e);
                     }
                 }
 

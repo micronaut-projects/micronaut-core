@@ -170,12 +170,26 @@ class PieceReadersTest {
     }
 
     @Test
-    void theFailuresOfAnotherPublisherAreMapped() {
+    void aCodecExceptionOfTheInputIsNotMapped() {
+        // the exception a reader fails with, but from the input: not a failure of the reader
+        CodecException failure = new CodecException("The input failed");
         Recorder<String> recorder = new Recorder<>();
-        PieceReaders.mapReaderFailures(Flux.<String>error(new CodecException("Cannot decode")), Mapped::new).subscribe(recorder);
+        PieceReaders.mapReaderFailures(PieceReaders.publisher(Flux.error(failure), new LineReader(new AtomicInteger())), Mapped::new)
+            .subscribe(recorder);
 
         recorder.request(1);
-        assertInstanceOf(Mapped.class, recorder.failure);
+        assertEquals(failure, recorder.failure);
+    }
+
+    @Test
+    void theFailuresOfAnotherPublisherAreSignalledAsTheyAre() {
+        // a publisher that does not tell the failures of its reader from those of its input
+        CodecException failure = new CodecException("Cannot decode");
+        Recorder<String> recorder = new Recorder<>();
+        PieceReaders.mapReaderFailures(Flux.<String>error(failure), Mapped::new).subscribe(recorder);
+
+        recorder.request(1);
+        assertEquals(failure, recorder.failure);
     }
 
     private static final class Mapped extends RuntimeException {
