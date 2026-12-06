@@ -862,7 +862,7 @@ public final class PythonAsyncioRuntime {
      * CompletableFuture variant that can propagate Java cancellation to a Python task.
      */
     @Experimental
-    public static final class PythonCompletableFuture extends CompletableFuture<Object> {
+    public static final class PythonCompletableFuture extends CompletableFuture<@Nullable Object> {
         private static final Runnable CANCELLED = new CancelledCallback();
         /** Set once the future completed otherwise: the callback, and the Python task it holds, is dropped. */
         private static final Runnable COMPLETED = new CancelledCallback();
@@ -880,13 +880,17 @@ public final class PythonAsyncioRuntime {
                 }
                 return;
             }
-            if (isCancelled()) {
-                if (this.cancelCallback.compareAndSet(cancelCallback, CANCELLED)) {
-                    cancelCallback.run();
+            // done first: a cancel landing between the two reads would otherwise look like a completion
+            // and its callback would be dropped before cancel() takes it
+            if (isDone()) {
+                if (isCancelled()) {
+                    if (this.cancelCallback.compareAndSet(cancelCallback, CANCELLED)) {
+                        cancelCallback.run();
+                    }
+                } else {
+                    // completed before the callback was set: nothing will cancel the task, so it is not kept
+                    this.cancelCallback.compareAndSet(cancelCallback, COMPLETED);
                 }
-            } else if (isDone()) {
-                // completed before the callback was set: nothing will cancel the task, so it is not kept
-                this.cancelCallback.compareAndSet(cancelCallback, COMPLETED);
             }
         }
 

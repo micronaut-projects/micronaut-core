@@ -1551,10 +1551,15 @@ class _MicronautGeneratorDriver:
 
     def _advanced(self, task):
         # a task cancelled before its first step never ran _advance, which releases the stream itself
-        # otherwise: it opened no iterator either
-        if task.cancelled() and self._iterator is None:
-            self._advancing = None
+        # otherwise: the first one opened no iterator, a later one leaves the open iterator to close
+        if not task.cancelled():
+            return
+        self._advancing = None
+        if self._iterator is None:
             self._release()
+        else:
+            with _CurrentLoopForCall(self._loop):
+                self._loop.create_task(self._close_iterator(), context=self._context)
 
     async def _advance(self):
         if self._iterator is None:

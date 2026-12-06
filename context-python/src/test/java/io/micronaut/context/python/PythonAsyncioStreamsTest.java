@@ -940,6 +940,51 @@ final class PythonAsyncioStreamsTest {
         assertFalse(probe.completed.get());
     }
 
+    @Test
+    void cancellingAQueuedAdvanceAfterTheFirstItemClosesTheGeneratorAndReleasesTheStream() throws Exception {
+        Publisher<?> publisher = publisher("""
+            from micronaut_asyncio import as_publisher
+            events = []
+            async def two():
+                try:
+                    yield "first"
+                    events.append("advanced")
+                    yield "second"
+                finally:
+                    events.append("finally")
+            as_publisher(two)
+            """);
+        ProbeSubscriber probe = new ProbeSubscriber();
+        publisher.subscribe(probe);
+        probe.subscription.request(1);
+        probe.awaitItems(1);
+
+        // hold the loop so the second request and the cancel queue behind each other: the request
+        // creates the advance, and the cancel reaches it before its first step
+        CountDownLatch holding = new CountDownLatch(1);
+        CountDownLatch resume = new CountDownLatch(1);
+        eventLoop.execute(() -> {
+            holding.countDown();
+            try {
+                resume.await(10, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        assertTrue(holding.await(10, TimeUnit.SECONDS));
+        probe.subscription.request(1);
+        probe.subscription.cancel();
+        resume.countDown();
+
+        awaitEvent("finally");
+        awaitReleased();
+        assertEquals(List.of("first"), probe.items);
+        assertFalse(probe.completed.get());
+        assertNull(probe.error.get());
+        assertFalse(context.getBindings(PYTHON).getMember("events").toString().contains("advanced"),
+            "the cancelled advance stepped the generator");
+    }
+
     /**
      * A subscribed generator that produced one item and is suspended, holding its context's execution.
      *
