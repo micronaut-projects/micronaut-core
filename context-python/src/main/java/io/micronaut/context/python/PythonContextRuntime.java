@@ -783,7 +783,7 @@ public final class PythonContextRuntime {
     }
 
     static boolean shouldOffloadPooledExecution() {
-        if (!Thread.currentThread().isVirtual() || PythonContextRegistry.inExecutionFrame() || OFFLOADED.get()) {
+        if (!Thread.currentThread().isVirtual() || PythonContextRegistry.inExecutionFrame() || Boolean.TRUE.equals(OFFLOADED.get())) {
             // a caller already running in a context is re-entrant: the call runs in that context, as
             // every entry point does next, and another thread would wait for the context it holds. A
             // worker the call was offloaded to runs it, though it is virtual too (a virtual I/O executor)
@@ -2094,20 +2094,20 @@ public final class PythonContextRuntime {
         /** Completes with the instance, or with the failure of its construction. */
         final CompletableFuture<Value> instance = new CompletableFuture<>();
         /** The thread constructing the instance, until the construction completes. */
-        private volatile @Nullable Thread constructor;
+        private final AtomicReference<@Nullable Thread> constructor;
 
         SharedInstance(Thread constructor) {
-            this.constructor = constructor;
+            this.constructor = new AtomicReference<>(constructor);
         }
 
         void complete(Value value) {
             instance.complete(value);
-            constructor = null;
+            constructor.set(null);
         }
 
         void fail(Throwable failure) {
             instance.completeExceptionally(failure);
-            constructor = null;
+            constructor.set(null);
         }
 
         Value await(PythonClassReference classReference) {
@@ -2115,7 +2115,7 @@ public final class PythonContextRuntime {
                 return join();
             }
             Thread current = Thread.currentThread();
-            if (constructor == current) {
+            if (constructor.get() == current) {
                 throw new IllegalStateException("The constructor of the pooled Python class [" + classReference.displayName()
                     + "] needs an instance of the class itself");
             }
@@ -2145,7 +2145,7 @@ public final class PythonContextRuntime {
             @Nullable SharedInstance next = this;
             // a chain longer than the waiting threads repeats without reaching this thread
             for (int i = 0; next != null && i <= WAITING.size(); i++) {
-                Thread waitedFor = next.constructor;
+                Thread waitedFor = next.constructor.get();
                 if (waitedFor == null) {
                     return false;
                 }
