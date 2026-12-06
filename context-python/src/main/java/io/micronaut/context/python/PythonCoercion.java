@@ -301,22 +301,48 @@ public final class PythonCoercion {
         return isPlainCollection(collection) ? copyCollection(collection, context) : collection;
     }
 
+    /**
+     * Copies a plain Java collection with coerced elements. A list or map holding Python objects
+     * (Python beans injected at a Java interface they implement, for example) is copied into a native
+     * Python list or dict: Python sees a collection of its own objects, and Java code Python hands it
+     * to views it at the element type it declares, so each element is converted back to its generated
+     * Java class. A Java list of the polyglot values would reach that code as it is, and fail with a
+     * {@link ClassCastException} on the first element.
+     */
     private static Object copyCollection(Object collection, Context context) {
         return switch (collection) {
             case List<?> list -> {
-                List<@Nullable Object> result = new ArrayList<>(list.size());
+                Object[] items = new Object[list.size()];
+                boolean pythonElements = false;
+                int i = 0;
                 for (Object element : list) {
-                    result.add(coerceToContext(element, context));
+                    Object coerced = coerceToContext(element, context);
+                    pythonElements |= isGuestValue(coerced);
+                    items[i++] = coerced;
                 }
-                yield result;
+                if (pythonElements) {
+                    yield PythonContextRuntime.helper(context, PYTHON_LIST).execute((Object) items);
+                }
+                yield new ArrayList<>(Arrays.asList(items));
             }
             case Map<?, ?> map -> {
-                Map<Object, Object> result = new HashMap<>();
+                Object[] keys = new Object[map.size()];
+                Object[] values = new Object[map.size()];
+                boolean pythonElements = false;
+                int i = 0;
                 for (Map.Entry<?, ?> entry : map.entrySet()) {
-                    result.put(
-                        coerceToContext(entry.getKey(), context),
-                        coerceToContext(entry.getValue(), context)
-                    );
+                    Object key = coerceToContext(entry.getKey(), context);
+                    Object value = coerceToContext(entry.getValue(), context);
+                    pythonElements |= isGuestValue(key) || isGuestValue(value);
+                    keys[i] = key;
+                    values[i++] = value;
+                }
+                if (pythonElements) {
+                    yield PythonContextRuntime.helper(context, PYTHON_DICT).execute(keys, values);
+                }
+                Map<Object, Object> result = new HashMap<>();
+                for (int j = 0; j < keys.length; j++) {
+                    result.put(keys[j], values[j]);
                 }
                 yield result;
             }
@@ -329,6 +355,13 @@ public final class PythonCoercion {
             }
             default -> collection;
         };
+    }
+
+    /**
+     * Whether a coerced element is a Python object, rather than a Java object or a primitive.
+     */
+    private static boolean isGuestValue(@Nullable Object coerced) {
+        return coerced instanceof Value value && !value.isHostObject();
     }
 
     private static boolean isPlainCollection(Object collection) {
