@@ -139,6 +139,7 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
     private static final String GENERATED_PROPERTY_MEMBERS_CANONICAL = "io.micronaut.context.python.ValueCoercible.GeneratedPropertyMembers";
     private static final String MEMBER_PRE_DESTROY = "preDestroy";
     private static final String COMPILED_FROM = "Compiled from ";
+    private static final int MAX_TYPE_ARGUMENT_DEPTH = 32;
     private static final String PUT_MEMBER = "putMember";
     private static final String CLASS_FIELD = "class";
     public static final TypeDef POLYGLOT_CONTEXT = TypeDef.of(Context.class);
@@ -7867,7 +7868,7 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
                                 List.of(POLYGLOT_VALUE, POLYGLOT_VALUE_CONVERTER),
                                 ClassTypeDef.of(List.class),
                                 invokedValue,
-                                elementConverter(element -> handleReturnType(allClasses, componentType, element))
+                                elementConverter(componentType, element -> handleReturnType(allClasses, componentType, element))
                             ), returnType);
                         }
                         ExpressionDef genericType = toClassExpression(componentType);
@@ -8498,7 +8499,7 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
                                 List.of(POLYGLOT_VALUE, POLYGLOT_VALUE_CONVERTER),
                                 ClassTypeDef.of(List.class),
                                 member,
-                                elementConverter(element -> convertValueForType(componentType, element))
+                                elementConverter(componentType, element -> convertValueForType(componentType, element))
                             ), type);
                         }
                         ExpressionDef genericType = toClassExpression(componentType);
@@ -8544,17 +8545,35 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
     }
 
     /**
-     * A converter of each element of a container by the given conversion of a value of the element type.
+     * A converter of each element of a container by the given conversion of a value of the element type. The
+     * parameter is named after how deep the element type nests ({@code nestedElement2} for a
+     * {@code List<List<String>>}), so the converter of an inner element type, declared inside it, does not
+     * redeclare it.
      */
-    private static ExpressionDef elementConverter(UnaryOperator<ExpressionDef> conversion) {
+    private static ExpressionDef elementConverter(ClassElement elementType, UnaryOperator<ExpressionDef> conversion) {
         MethodDef convertMethod = MethodDef.builder(CONVERT_METHOD)
             .addModifiers(Modifier.PUBLIC, Modifier.ABSTRACT)
-            .addParameter(ParameterDef.of("element", POLYGLOT_VALUE))
+            .addParameter(ParameterDef.of("nestedElement" + typeArgumentDepth(elementType, 0), POLYGLOT_VALUE))
             .returns(TypeDef.OBJECT)
             .build();
         MethodDef implementation = MethodDef.override(convertMethod)
             .build((aThis, methodParameters) -> conversion.apply(methodParameters.get(0)).returning());
         return new ExpressionDef.Lambda(POLYGLOT_VALUE_CONVERTER, convertMethod, implementation);
+    }
+
+    /**
+     * How deep the type arguments of a type nest: 0 for {@code String}, 1 for {@code List<String>}, 2 for
+     * {@code List<List<String>>}. Type variables and wildcards are not followed, so a recursive bound ends.
+     */
+    private static int typeArgumentDepth(ClassElement type, int level) {
+        if (type instanceof GenericPlaceholderElement || type instanceof WildcardElement || level > MAX_TYPE_ARGUMENT_DEPTH) {
+            return 0;
+        }
+        int depth = 0;
+        for (ClassElement argument : type.getTypeArguments().values()) {
+            depth = Math.max(depth, 1 + typeArgumentDepth(argument, level + 1));
+        }
+        return depth;
     }
 
     private static ExpressionDef generatedWrapperConverter(ClassElement componentType) {
