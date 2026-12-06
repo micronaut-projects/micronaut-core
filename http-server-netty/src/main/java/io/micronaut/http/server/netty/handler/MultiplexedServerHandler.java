@@ -1183,7 +1183,7 @@ abstract class MultiplexedServerHandler {
              * not consume the data it has been given, e.g. because the body failed.
              */
             void releaseUnacknowledged() {
-                assert requiredCtx().channel().eventLoop().inEventLoop();
+                assert connection.eventLoop().inEventLoop();
 
                 if (unacknowledged > 0) {
                     notifyDataConsumedLong(unacknowledged);
