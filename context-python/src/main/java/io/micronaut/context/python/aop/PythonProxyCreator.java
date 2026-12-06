@@ -1461,9 +1461,9 @@ public final class PythonProxyCreator implements RuntimeProxyCreator {
             if (value instanceof Collection<?> collection) {
                 return new ArrayList<>(collection);
             }
-            Object copy = Array.newInstance(value.getClass().getComponentType(), Array.getLength(value));
-            System.arraycopy(value, 0, copy, 0, Array.getLength(value));
-            return copy;
+            // an array: cloned as its own type
+            Object copy = elementsOfCopy(value);
+            return copy != null ? copy : value;
         }
 
         /**
