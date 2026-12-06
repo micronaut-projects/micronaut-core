@@ -602,12 +602,17 @@ from micronaut.http.sse import Event
 
 Flux = java.type("reactor.core.publisher.Flux")
 Publisher = java.type("org.reactivestreams.Publisher")
+Publishers = java.type("io.micronaut.core.async.publisher.Publishers")
 
 @Controller("/streamed-bodies")
 class StreamedBodies:
     @Get("/dicts")
     def dicts(self) -> HttpResponse[Publisher[dict]]:
         return HttpResponse.ok(Flux.just({"a": [1, {"b": 2}]}))
+
+    @Get("/single")
+    def single(self) -> HttpResponse[Publisher[dict]]:
+        return HttpResponse.ok(Publishers.just({"a": [1, {"b": 2}]}))
 
     @Get(value="/events", produces=MediaType.TEXT_EVENT_STREAM)
     def events(self) -> HttpResponse[Publisher[Event]]:
@@ -617,12 +622,20 @@ class StreamedBodies:
     def responses(self) -> Publisher[HttpResponse]:
         return Flux.just(HttpResponse.ok({"a": [1]}))
 
+    @Get("/streamed-responses")
+    def streamed_responses(self) -> Publisher[HttpResponse]:
+        return Flux.just(HttpResponse.ok(Flux.just({"c": [3]})))
+
 ''', true)
 
         def controller = context.getBean(context.classLoader.loadClass("python.StreamedBodies"))
         def dict = reactor.core.publisher.Flux.from(controller.dicts().body()).blockFirst()
         def event = reactor.core.publisher.Flux.from(controller.events().body()).blockFirst()
         def response = reactor.core.publisher.Flux.from(controller.responses()).blockFirst()
+        def single = controller.single().body()
+        def singleItem = reactor.core.publisher.Flux.from(single).blockFirst()
+        def streamedResponse = reactor.core.publisher.Flux.from(controller.streamed_responses()).blockFirst()
+        def streamedItem = reactor.core.publisher.Flux.from(streamedResponse.body()).blockFirst()
         def embeddedServer = context.getBean(EmbeddedServer)
         embeddedServer.start()
         def client = context.createBean(HttpClient, embeddedServer.URL)
@@ -638,8 +651,18 @@ class StreamedBodies:
         response.body().getClass() == LinkedHashMap
         response.body() == [a: [1]]
 
+        and: "a single publisher body stays single and its item is copied"
+        io.micronaut.core.async.publisher.Publishers.isSingle(single.getClass())
+        singleItem.getClass() == LinkedHashMap
+        singleItem == [a: [1, [b: 2]]]
+
+        and: "a publisher body of a streamed response has its items copied"
+        streamedItem.getClass() == LinkedHashMap
+        streamedItem == [c: [3]]
+
         and: "they are served"
         client.toBlocking().retrieve("/streamed-bodies/dicts") == '[{"a":[1,{"b":2}]}]'
+        client.toBlocking().retrieve("/streamed-bodies/single") == '{"a":[1,{"b":2}]}'
         client.toBlocking().retrieve(HttpRequest.GET("/streamed-bodies/events").accept(MediaType.TEXT_EVENT_STREAM_TYPE), String)
             .contains('data: {"n":[1,2]}')
 

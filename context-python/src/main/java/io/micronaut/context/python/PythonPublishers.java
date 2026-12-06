@@ -53,7 +53,8 @@ public final class PythonPublishers {
      * Map the items of a publisher Python code returned. {@link Publishers#map(Publisher, Function)}
      * wraps the subscriber in a plain Reactive Streams subscriber, so a source such as
      * {@code Mono.deferContextual} or a {@code MANDATORY} transaction would see an empty Reactor
-     * context; here a {@code Mono} stays a {@code Mono} and the context of the subscriber is kept.
+     * context; here a {@code Mono} stays a {@code Mono}, any other single publisher (a
+     * {@code Publishers.just}) becomes one, and the context of the subscriber is kept.
      *
      * @param publisher The source publisher
      * @param mapper The item mapper
@@ -143,6 +144,10 @@ public final class PythonPublishers {
         static <T, R> Publisher<R> map(Publisher<T> publisher, Function<T, R> mapper) {
             if (publisher instanceof Mono<T> mono) {
                 return mono.map(mapper);
+            }
+            if (Publishers.isSingle(publisher.getClass())) {
+                // a Publishers.just: the server serves the item of a single publisher as it is, not as an array
+                return Mono.from(publisher).map(mapper);
             }
             return Flux.from(publisher).map(mapper);
         }

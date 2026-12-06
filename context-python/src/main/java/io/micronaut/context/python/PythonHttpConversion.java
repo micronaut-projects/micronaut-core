@@ -300,15 +300,16 @@ public final class PythonHttpConversion {
     }
 
     private static <T> @Nullable T convertResponseBody(Object rawBody, Class<T> bodyType) {
+        if (rawBody instanceof Publisher<?> publisher && (Object.class.equals(bodyType) || Publisher.class.isAssignableFrom(bodyType))) {
+            // a streamed body: its items reach the encoder as the elements of a publisher route do, and
+            // the item type the route declares is erased, so they are converted as items of Object; a
+            // body of Object is the body of a response a publisher emitted, found to be streamed only now
+            return convertReactive(convertPublisher(publisher, Object.class), bodyType);
+        }
         if (Object.class.equals(bodyType)) {
             @SuppressWarnings("unchecked")
             T converted = (T) PythonConversion.convertObjectResponseBody(rawBody);
             return converted;
-        }
-        if (rawBody instanceof Publisher<?> publisher && Publisher.class.isAssignableFrom(bodyType)) {
-            // a streamed body: its items reach the encoder as the elements of a publisher route do, and
-            // the item type the route declares is erased, so they are converted as items of Object
-            return convertReactive(convertPublisher(publisher, Object.class), bodyType);
         }
         if (PythonConversion.isGuestView(rawBody)) {
             // a dict passed to HttpResponse.ok is a view of the Python object; a copy is serialised
