@@ -353,6 +353,46 @@ class DeclaredRunnable(Runnable):
         context?.close()
     }
 
+    void "pooled class declaring Supplier[str] and given Supplier by introduction advice bridges get at String"() {
+        given:
+        def context = buildContext('''
+from java.util.function import Supplier
+from micronaut.aop import InterceptorBean, Introduction, MethodInvocationContext
+from micronaut.context.python.scope import ContextPooled
+from jakarta.inject import Singleton
+import java
+
+MethodInterceptor = java.type("io.micronaut.aop.MethodInterceptor")
+
+@Introduction(interfaces="java.util.function.Supplier")
+def SupplierAdvice(cls):
+    return cls
+
+@InterceptorBean(SupplierAdvice)
+@Singleton
+class SupplierAdviceInterceptor(MethodInterceptor):
+    def intercept(self, context: MethodInvocationContext):
+        return context.proceed()
+
+@SupplierAdvice
+@ContextPooled
+@Singleton
+class DeclaredSupplier(Supplier[str]):
+    def get(self) -> str:
+        return "declared"
+''', true, ["micronaut.python.pool.size": 2])
+        def type = context.classLoader.loadClass("python.DeclaredSupplier")
+        def bean = context.getBean(type)
+
+        expect: "the Supplier[str] the class declares wins over the raw Supplier the advice introduces"
+        type.getMethod("get").returnType == String
+        type.genericInterfaces*.typeName.contains("java.util.function.Supplier<java.lang.String>")
+        ((java.util.function.Supplier) bean).get() == "declared"
+
+        cleanup:
+        context?.close()
+    }
+
     void "pooled class implementing an interface and a parameterized one with covariant get returns the resolved type in either order"() {
         given:
         def context = buildContext('''
