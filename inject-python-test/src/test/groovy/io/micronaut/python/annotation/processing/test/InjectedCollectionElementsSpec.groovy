@@ -170,4 +170,27 @@ class Counter:
         cleanup:
         ctx?.close()
     }
+
+    void "a Java map of Python beans keyed by a list of Python beans stays a Java map"() {
+        given:
+        ApplicationContext ctx = buildContext(GREETERS + '''
+
+@Singleton
+class Counter:
+
+    @Executable
+    def count(self, greeters: dict[object, Greeter]) -> int:
+        return len(greeters)
+''', true)
+        def counter = getBean(ctx, 'python.Counter')
+        List<Greeter> greeters = new ArrayList<>(ctx.getBeansOfType(Greeter))
+        Map<Object, Greeter> byKey = new HashMap<>()
+        byKey.put(new ArrayList<>(greeters), greeters[0])
+
+        expect: "the key becomes a Python list, which a Python dict cannot hold"
+        counter.count(byKey) == 1
+
+        cleanup:
+        ctx?.close()
+    }
 }

@@ -76,6 +76,8 @@ public final class PythonCoercion {
 
     private static final String PYTHON_DICT = "__micronaut_python_dict";
 
+    private static final String PYTHON_DICT_OF_DISTINCT_KEYS = "__micronaut_python_dict_of_distinct_keys";
+
     private static final String ASYNC_MEMBER_VALUE = "__micronaut_async_member_value";
 
     private static final String TO_PYTHON_STANDARD_TYPE = "__micronaut_to_python_standard_type";
@@ -307,46 +309,46 @@ public final class PythonCoercion {
      * Python list or dict: Python sees a collection of its own objects, and Java code Python hands it
      * to views it at the element type it declares, so each element is converted back to its generated
      * Java class. A Java list of the polyglot values would reach that code as it is, and fail with a
-     * {@link ClassCastException} on the first element.
+     * {@link ClassCastException} on the first element. A map whose keys a Python dict cannot hold as
+     * they are (an unhashable key, or keys distinct in Java but equal in Python, such as Integer 1 and
+     * Long 1) stays a Java map. The elements are collected as they are visited, so a concurrent
+     * collection that changes size meanwhile is copied as one snapshot.
      */
     private static Object copyCollection(Object collection, Context context) {
         return switch (collection) {
             case List<?> list -> {
-                Object[] items = new Object[list.size()];
+                List<@Nullable Object> items = new ArrayList<>(list.size());
                 boolean pythonElements = false;
-                int i = 0;
                 for (Object element : list) {
                     Object coerced = coerceToContext(element, context);
                     pythonElements |= isGuestValue(coerced);
-                    items[i++] = coerced;
+                    items.add(coerced);
                 }
                 if (pythonElements) {
-                    yield PythonContextRuntime.helper(context, PYTHON_LIST).execute((Object) items);
+                    yield PythonContextRuntime.helper(context, PYTHON_LIST).execute((Object) items.toArray());
                 }
-                yield new ArrayList<>(Arrays.asList(items));
+                yield items;
             }
             case Map<?, ?> map -> {
-                Object[] keys = new Object[map.size()];
-                Object[] values = new Object[map.size()];
+                List<@Nullable Object> keys = new ArrayList<>(map.size());
+                List<@Nullable Object> values = new ArrayList<>(map.size());
                 boolean pythonElements = false;
-                int i = 0;
                 for (Map.Entry<?, ?> entry : map.entrySet()) {
                     Object key = coerceToContext(entry.getKey(), context);
                     Object value = coerceToContext(entry.getValue(), context);
                     pythonElements |= isGuestValue(key) || isGuestValue(value);
-                    keys[i] = key;
-                    values[i++] = value;
+                    keys.add(key);
+                    values.add(value);
                 }
                 if (pythonElements) {
-                    Value dict = PythonContextRuntime.helper(context, PYTHON_DICT).execute(keys, values);
-                    if (dict.getHashSize() == keys.length) {
+                    Value dict = PythonContextRuntime.helper(context, PYTHON_DICT_OF_DISTINCT_KEYS).execute(keys.toArray(), values.toArray());
+                    if (!dict.isNull()) {
                         yield dict;
                     }
-                    // keys distinct in Java but equal in Python (Integer 1 and Long 1) would lose entries
                 }
-                Map<Object, Object> result = new HashMap<>();
-                for (int j = 0; j < keys.length; j++) {
-                    result.put(keys[j], values[j]);
+                Map<@Nullable Object, @Nullable Object> result = new HashMap<>();
+                for (int i = 0; i < keys.size(); i++) {
+                    result.put(keys.get(i), values.get(i));
                 }
                 yield result;
             }
