@@ -185,6 +185,9 @@ _MICRONAUT_FIXED_EPOCHS = weakref.WeakKeyDictionary()
 # The classes given hooks of their own (_micronaut_fixed_hooks), whether or not a slot then watched them:
 # a hot patch may give a base class its own methods, which the hooks would then run in place of object's.
 _MICRONAUT_FIXED_HOOKED = weakref.WeakSet()
+# The hook functions themselves, known by identity: an attribute marking them would be copied onto an
+# application's setter by functools.wraps, which would then pass for a hook whose writes are reported
+_MICRONAUT_FIXED_HOOKS = weakref.WeakSet()
 # The descriptors type itself reads a class's MRO and namespace with: a metaclass may declare either name,
 # and the runtime runs none of an application's code to inspect a class
 _MICRONAUT_TYPE_MRO = type.__dict__["__mro__"]
@@ -212,8 +215,8 @@ def _micronaut_fixed_changed(cls, name):
 
 
 def _micronaut_fixed_is_hook(value):
-    """Whether a class's __setattr__ or __delattr__ is one of the hooks the runtime gives a class."""
-    return type(value) is _MICRONAUT_FUNCTION_TYPE and "_micronaut_fixed_hook" in value.__dict__
+    """Whether a class's __setattr__ or __delattr__ is one of the hooks the runtime gave a class."""
+    return type(value) is _MICRONAUT_FUNCTION_TYPE and value in _MICRONAUT_FIXED_HOOKS
 
 
 def _micronaut_fixed_shadows(cls):
@@ -288,8 +291,8 @@ def _micronaut_fixed_hooks(owner):
         super(owner, self).__delattr__(name)
         _micronaut_fixed_changed(type(self), name)
 
-    _micronaut_fixed_setattr._micronaut_fixed_hook = True
-    _micronaut_fixed_delattr._micronaut_fixed_hook = True
+    _MICRONAUT_FIXED_HOOKS.add(_micronaut_fixed_setattr)
+    _MICRONAUT_FIXED_HOOKS.add(_micronaut_fixed_delattr)
     return _micronaut_fixed_setattr, _micronaut_fixed_delattr
 
 

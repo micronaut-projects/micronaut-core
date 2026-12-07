@@ -964,6 +964,55 @@ final class PythonHotPatchTest {
     }
 
     @Test
+    void aSetterWrappingTheHookOfItsBaseIsNotTakenForTheHook() {
+        run("""
+            m = define('hot.fixedwrapsbase', '''
+            class Base:
+                def __init__(self, rate):
+                    self.rate = rate
+            ''')
+            base = m.Base(1)
+            """);
+        Value base = context.getBindings(PYTHON).getMember("base");
+        PythonFixedAttributes attributes = new PythonFixedAttributes();
+        PolyglotValueConverter<Object> converter = value -> value == null ? null : value.asLong();
+        // Base is given the hooks before the subclass is defined
+        assertEquals(1L, new PythonFixedAttributes.Slot().read(base, "rate", attributes, converter, false));
+        run("""
+            c = define('hot.fixedwraps', '''
+            import functools
+            from hot.fixedwrapsbase import Base
+
+            class Child(Base):
+                @functools.wraps(Base.__setattr__)
+                def __setattr__(self, name, value):
+                    object.__setattr__(self, name, value * 10)
+            ''')
+            u = define('hot.fixedwrapsunrelated', '''
+            def answer():
+                return 1
+            ''')
+            child = c.Child(1)
+            assert child.rate == 10, child.rate
+            """);
+        Value child = context.getBindings(PYTHON).getMember("child");
+        PythonFixedAttributes.Slot slot = new PythonFixedAttributes.Slot();
+        assertEquals(10L, slot.read(child, "rate", attributes, converter, false));
+        run("""
+            edit('hot.fixedwrapsunrelated', '''
+            def answer():
+                return 2
+            ''')
+            """);
+        hotPatch("hot/fixedwrapsunrelated.py");
+
+        assertEquals(10L, slot.read(child, "rate", attributes, converter, false));
+        run("child.rate = 2");
+        run("assert child.rate == 20, child.rate");
+        assertEquals(20L, slot.read(child, "rate", attributes, converter, false), "the subclass's own setter wrote past the hooks");
+    }
+
+    @Test
     void aPatchIsReportedAsAppliedWhenAWatchedClassCannotBeInspectedAfterwards() {
         run("""
             m = define('hot.opaque', '''
