@@ -52,6 +52,7 @@ import org.slf4j.LoggerFactory;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -294,13 +295,14 @@ public class FullNettyClientHttpResponse<B> implements HttpResponse<B>, NettyHtt
         if (mediaType == null) {
             return false;
         }
-        if ("text".equals(mediaType.getType())) {
+        String type = mediaType.getType();
+        if ("text".equalsIgnoreCase(type)) {
             return true;
         }
-        if (!"application".equals(mediaType.getType())) {
+        if (!"application".equalsIgnoreCase(type)) {
             return false;
         }
-        String subtype = mediaType.getSubtype();
+        String subtype = mediaType.getSubtype().toLowerCase(Locale.ROOT);
         return "json".equals(subtype) || "xml".equals(subtype)
                 || subtype.endsWith("+json") || subtype.endsWith("+xml");
     }

@@ -131,6 +131,9 @@ class FullNettyClientHttpResponseSpec extends Specification {
         buffers.get().size() == 1
         buffers.get().get(0) instanceof ByteBuf
         ((ByteBuf) buffers.get().get(0)).toString(Charset.defaultCharset()) == "hello"
+
+        cleanup:
+        source.release()
     }
 
     void "text fallback uses the response charset"() {
@@ -145,7 +148,7 @@ class FullNettyClientHttpResponseSpec extends Specification {
         Charset iso = Charset.forName("ISO-8859-1")
         FullHttpResponse source = new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.OK,
                 Unpooled.copiedBuffer("café", iso))
-        source.headers().set(HttpHeaderNames.CONTENT_TYPE, "text/html;charset=ISO-8859-1")
+        source.headers().set(HttpHeaderNames.CONTENT_TYPE, contentTypeHeader)
         def registry = Stub(MessageBodyHandlerRegistry)
         registry.findReader(_, _) >> Optional.empty()
         var response = new FullNettyClientHttpResponse(source, registry, null, false, conversions)
@@ -157,6 +160,16 @@ class FullNettyClientHttpResponseSpec extends Specification {
         captured.isPresent()
         captured.get().text == "café"
         captured.get().charset == iso
+
+        cleanup:
+        source.release()
+
+        where:
+        contentTypeHeader << [
+                "text/html;charset=ISO-8859-1",
+                "Text/HTML;charset=ISO-8859-1",
+                "Application/Vnd.Api+JSON;charset=ISO-8859-1",
+        ]
     }
 
     void "text fallback is limited to textual media types"() {
@@ -180,6 +193,9 @@ class FullNettyClientHttpResponseSpec extends Specification {
 
         then:
         !captured.isPresent()
+
+        cleanup:
+        source.release()
     }
 
     static class CapturedText {
