@@ -124,12 +124,12 @@ public non-sealed class PythonMethodElement extends AbstractPythonElement implem
         this(functionDef, environment, declaringType, owningType, metadataFactory, null);
     }
 
-    private PythonMethodElement(FunctionDef functionDef,
-                                PythonProcessingEnvironment environment,
-                                ClassElement declaringType,
-                                ClassElement owningType,
-                                ElementAnnotationMetadataFactory metadataFactory,
-                                @Nullable AnnotationMetadata presetAnnotationMetadata) {
+    protected PythonMethodElement(FunctionDef functionDef,
+                                  PythonProcessingEnvironment environment,
+                                  ClassElement declaringType,
+                                  ClassElement owningType,
+                                  ElementAnnotationMetadataFactory metadataFactory,
+                                  @Nullable AnnotationMetadata presetAnnotationMetadata) {
         super(Objects.requireNonNull(functionDef, "FunctionDef cannot be null").name(), functionDef, metadataFactory);
         this.environment = Objects.requireNonNull(environment, "PythonProcessingEnvironment cannot be null");
         this.declaringType = Objects.requireNonNull(declaringType, "Declaring type cannot be null");

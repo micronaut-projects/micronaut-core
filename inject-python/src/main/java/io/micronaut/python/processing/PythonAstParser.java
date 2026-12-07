@@ -198,16 +198,21 @@ public final class PythonAstParser {
             closeFileSystem(fileSystem);
             throw e;
         }
-        context.initialize(PYTHON);
-        context.eval(COMPILE_RUNTIME_AST_SOURCE);
-        Value bindings = context.getBindings(PYTHON);
-        // Dependency application sources are not mounted in the processor's Python environment.
-        bindings.putMember("callback_is_dependency_python_module", (Function<String, Boolean>) name -> {
-            String resource = "META-INF/" + PythonAnnotationProcessor.APPLICATION_SRC_PATH + name.replace('.', '/');
-            return effectiveClassLoader.getResource(resource + ".py") != null
-                || effectiveClassLoader.getResource(resource + "/__init__.py") != null;
-        });
-        runtimeAstCompiler = bindings.getMember("_mn_compile_runtime_ast");
+        try {
+            context.initialize(PYTHON);
+            context.eval(COMPILE_RUNTIME_AST_SOURCE);
+            Value bindings = context.getBindings(PYTHON);
+            // Dependency application sources are not mounted in the processor's Python environment.
+            bindings.putMember("callback_is_dependency_python_module", (Function<String, Boolean>) name -> {
+                String resource = "META-INF/" + PythonAnnotationProcessor.APPLICATION_SRC_PATH + name.replace('.', '/');
+                return effectiveClassLoader.getResource(resource + ".py") != null
+                    || effectiveClassLoader.getResource(resource + "/__init__.py") != null;
+            });
+            runtimeAstCompiler = bindings.getMember("_mn_compile_runtime_ast");
+        } catch (RuntimeException e) {
+            close();
+            throw e;
+        }
         PipelineTimings.stop(PipelineTimings.CONTEXT, started);
     }
 
@@ -753,7 +758,12 @@ public final class PythonAstParser {
      * @return The script definitions, in module order
      */
     public List<ScriptDef> staticScripts() {
-        Value scripts = context.getBindings(PYTHON).getMember("static_scripts");
+        Value bindings = context.getBindings(PYTHON);
+        Value planner = bindings.getMember("static_planner");
+        if (planner == null || planner.isNull()) {
+            return List.of();
+        }
+        Value scripts = bindings.getMember("static_scripts");
         if (scripts == null || scripts.isNull()) {
             return List.of();
         }
@@ -1230,7 +1240,7 @@ public final class PythonAstParser {
         TransformResult transformedCode = transform(visitorContext, sources);
 
         // Then process the transformed tree
-        return requireNoErrors(parse(sources, artifacts(transformedCode).tree(), packageName, null));
+        return requireNoErrors(parse(sources, artifacts(transformedCode).tree(), packageName, visitorContext));
     }
 
     private static @Language("python") String getSource() {
@@ -1332,6 +1342,43 @@ public final class PythonAstParser {
 
             CallCollector().visit(ast.parse(src))
             """;
+    }
+
+    void resetCompilationState() {
+        transformArtifacts.clear();
+        Value bindings = context.getBindings(PYTHON);
+        for (String name : List.of(
+            "type_checker",
+            "static_planner",
+            "static_decisions",
+            "static_bodies",
+            "static_diagnostics",
+            "static_scripts",
+            "diagnostics",
+            "java_instance_alias_types",
+            VISITOR_CONTEXT_MEMBER,
+            "callback_get_class_element",
+            "callback_get_class_elements",
+            "callback_get_facade",
+            "callback",
+            "src",
+            "parsed_tree",
+            "has_parsed_tree",
+            "runtime_tree",
+            "delegated",
+            "delegation_targets",
+            "file_name",
+            "package_name",
+            "source_path",
+            "source_root",
+            "src_root",
+            "_mn_transform_caches",
+            "_mn_processor_caches"
+        )) {
+            if (bindings.hasMember(name)) {
+                bindings.removeMember(name);
+            }
+        }
     }
 
     public void close() {

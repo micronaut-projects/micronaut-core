@@ -4,7 +4,7 @@ Unit tests for micronaut_facades.py, run inside GraalPy by PythonSourceUnitTest.
 import ast
 import unittest
 
-from micronaut_facades import Facade, FacadeMember, FacadeImportRewriter, FacadeRegistry
+from micronaut_facades import Facade, FacadeMember, FacadeImportRewriter, FacadeRegistry, import_of_type
 
 
 def http_facade():
@@ -96,6 +96,20 @@ class FacadeScopeTest(unittest.TestCase):
         self.assertIn("status=HttpStatus.CREATED", code)
         self.assertIn("ok: HttpResponse=None", code)
         self.assertTrue(code.endswith("return ok"), code)
+
+    def test_nested_type_import_preserves_intermediate_enclosing_types(self):
+        imp = import_of_type('com.example.Outer$Mid$Inner', 'Inner')
+        self.assertEqual("from com.example.Outer.Mid import Inner", ast.unparse(imp))
+
+    def test_pep695_type_params_are_rewritten(self):
+        code, _ = rewrite(
+            "from pyronaut import http\n"
+            "def f[T: http.HttpResponse](x: T) -> T:\n"
+            "    return x\n"
+            "class C[U: http.HttpResponse]:\n"
+            "    pass\n")
+        self.assertIn("def f[T: HttpResponse](x: T) -> T:", code)
+        self.assertIn("class C[U: HttpResponse]:", code)
 
 
 if __name__ == '__main__':

@@ -25,9 +25,12 @@ import java.net.URI;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.Collections;
+import java.util.Enumeration;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 final class JavaFileObjectClassLoaderTest {
 
@@ -52,5 +55,68 @@ final class JavaFileObjectClassLoaderTest {
         try (InputStream in = resources.getFirst().openStream()) {
             assertEquals("example.Impl\n", new String(in.readAllBytes(), StandardCharsets.UTF_8));
         }
+    }
+
+    @Test
+    void respectsPathBoundariesAndMergesParentResourcesAndCloses() throws Exception {
+        JavaFileObject decoyClass = inMemoryFile(
+            "mem:///CLASS_OUTPUT/example/OtherFoo.class",
+            new byte[] {1}
+        );
+        JavaFileObject decoyResource = inMemoryFile(
+            "mem:///CLASS_OUTPUT/otherconfig.txt",
+            "other".getBytes(StandardCharsets.UTF_8)
+        );
+        JavaFileObject nestedResource = inMemoryFile(
+            "mem:///CLASS_OUTPUT/nested/config.txt",
+            "nested".getBytes(StandardCharsets.UTF_8)
+        );
+        JavaFileObject localResource = inMemoryFile(
+            "mem:///CLASS_OUTPUT/config.txt",
+            "local".getBytes(StandardCharsets.UTF_8)
+        );
+        JavaFileObject serviceEntry = inMemoryFile(
+            "mem:///CLASS_OUTPUT/META-INF/micronaut/example.Service/example.Impl",
+            new byte[0]
+        );
+        JavaFileObject otherServiceEntry = inMemoryFile(
+            "mem:///CLASS_OUTPUT/META-INF/micronaut/example.ServiceOther/example.Other",
+            new byte[0]
+        );
+        URL parentUrl = URI.create("https://example.test/config.txt").toURL();
+        ClassLoader parent = new ClassLoader(null) {
+            @Override
+            public Enumeration<URL> getResources(String name) {
+                return "config.txt".equals(name)
+                    ? Collections.enumeration(List.of(parentUrl))
+                    : Collections.emptyEnumeration();
+            }
+        };
+
+        JavaFileObjectClassLoader classLoader = new JavaFileObjectClassLoader(
+            List.of(decoyClass, decoyResource, nestedResource, localResource, serviceEntry, otherServiceEntry),
+            parent
+        );
+        assertThrows(ClassNotFoundException.class, () -> classLoader.loadClass("example.Foo"));
+        List<URL> resources = Collections.list(classLoader.getResources("config.txt"));
+        assertEquals(2, resources.size());
+        assertEquals("mem:/CLASS_OUTPUT/config.txt", resources.getFirst().toString());
+        assertEquals(parentUrl, resources.get(1));
+
+        List<URL> serviceEntries = Collections.list(classLoader.getResources("META-INF/micronaut/example.Service"));
+        assertEquals(1, serviceEntries.size());
+        assertEquals("mem:/CLASS_OUTPUT/META-INF/micronaut/example.Service/example.Impl", serviceEntries.getFirst().toString());
+
+        classLoader.close();
+        assertNull(classLoader.getResource("config.txt"));
+    }
+
+    private static JavaFileObject inMemoryFile(String uri, byte[] bytes) {
+        return new SimpleJavaFileObject(URI.create(uri), JavaFileObject.Kind.OTHER) {
+            @Override
+            public InputStream openInputStream() {
+                return new ByteArrayInputStream(bytes);
+            }
+        };
     }
 }

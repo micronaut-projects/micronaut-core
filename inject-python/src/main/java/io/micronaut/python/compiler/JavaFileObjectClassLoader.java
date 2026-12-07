@@ -18,6 +18,7 @@ package io.micronaut.python.compiler;
 import org.jetbrains.annotations.Nullable;
 
 import java.io.ByteArrayInputStream;
+import java.io.Closeable;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.MalformedURLException;
@@ -27,11 +28,12 @@ import java.net.URLConnection;
 import java.net.URLStreamHandler;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
-import java.util.Collection;
 import java.util.Collections;
 import java.util.Enumeration;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 import javax.tools.JavaFileObject;
@@ -39,13 +41,14 @@ import javax.tools.JavaFileObject;
 /**
  * A custom classloader that loads from JavaFileObject instances.
  */
-final class JavaFileObjectClassLoader extends ClassLoader {
+final class JavaFileObjectClassLoader extends ClassLoader implements Closeable {
 
-    private static final String GRAALPY_APPLICATION_FILESLIST = "GRAALPY-VFS/micronaut-application/fileslist.txt";
+    private static final String CLASS_OUTPUT_SEGMENT = "/CLASS_OUTPUT/";
     private static final String META_INF_SERVICES_PREFIX = "META-INF/services/";
     private static final String META_INF_MICRONAUT_PREFIX = "META-INF/micronaut/";
 
-    private final Collection<JavaFileObject> files = new ArrayList<>();
+    private final List<JavaFileObject> files = new ArrayList<>();
+    private final Map<String, List<JavaFileObject>> indexedFiles = new LinkedHashMap<>();
 
     public JavaFileObjectClassLoader(Iterable<? extends JavaFileObject> files) {
         this(files, JavaFileObjectClassLoader.class.getClassLoader());
@@ -55,15 +58,17 @@ final class JavaFileObjectClassLoader extends ClassLoader {
         super(parent);
         for (JavaFileObject file : files) {
             this.files.add(file);
+            String normalized = normalizedRelativePath(file);
+            if (normalized != null) {
+                indexedFiles.computeIfAbsent(normalized, ignored -> new ArrayList<>()).add(file);
+            }
         }
     }
 
     @Override
     protected Class<?> findClass(String name) throws ClassNotFoundException {
         String fileName = name.replace('.', '/') + ".class";
-        JavaFileObject generated = files.stream()
-                .filter((JavaFileObject it) -> it.getName().endsWith(fileName))
-                .findFirst().orElse(null);
+        JavaFileObject generated = findMatchingFile(fileName);
         if (generated != null) {
             try (InputStream io = generated.openInputStream()) {
                 byte[] bytes = io.readAllBytes();
@@ -93,40 +98,39 @@ final class JavaFileObjectClassLoader extends ClassLoader {
     public Enumeration<URL> getResources(String name) throws IOException {
         Enumeration<URL> resources = findResources(name);
         List<URL> allResources = Collections.list(resources);
-        if (allResources.isEmpty()) {
-            return super.getResources(name);
-        }
-        if (isGraalPyApplicationFilesList(name) || name.startsWith(META_INF_SERVICES_PREFIX)) {
-            ClassLoader parent = getParent();
-            if (parent != null) {
-                allResources.addAll(Collections.list(parent.getResources(name)));
-            }
+        ClassLoader parent = getParent();
+        if (parent != null) {
+            allResources.addAll(Collections.list(parent.getResources(name)));
         }
         return Collections.enumeration(allResources);
     }
 
-    private static boolean isGraalPyApplicationFilesList(String name) {
-        return name.endsWith(GRAALPY_APPLICATION_FILESLIST);
+    @Override
+    public void close() {
+        files.clear();
+        indexedFiles.clear();
     }
 
     @Override
     protected Enumeration<URL> findResources(String name) throws IOException {
-        String expectedPath = "/CLASS_OUTPUT/" + name;
         List<JavaFileObject> generated = new ArrayList<>();
-        for (JavaFileObject file : files) {
-            String uriPath = file.toUri() != null ? file.toUri().getPath() : null;
-            String fileName = file.getName();
-            boolean matches = false;
-            if (uriPath != null) {
-                // Typical in-memory URIs look like: mem:///CLASS_OUTPUT/META-INF/...
-                matches = uriPath.endsWith("/" + name) || uriPath.equals(expectedPath) || uriPath.contains(expectedPath);
+        List<JavaFileObject> exactMatches = indexedFiles.get(name);
+        if (exactMatches != null) {
+            generated.addAll(exactMatches);
+        }
+        String serviceDirPrefix = serviceDirectoryPrefix(name);
+        if (serviceDirPrefix != null) {
+            for (Map.Entry<String, List<JavaFileObject>> entry : indexedFiles.entrySet()) {
+                if (entry.getKey().startsWith(serviceDirPrefix)) {
+                    generated.addAll(entry.getValue());
+                }
             }
-            if (!matches && fileName != null) {
-                // Fallback to name-based matching
-                matches = fileName.endsWith("/" + name) || fileName.contains(expectedPath);
-            }
-            if (matches) {
-                generated.add(file);
+        }
+        if (generated.isEmpty()) {
+            for (JavaFileObject file : files) {
+                if (matchesResourcePath(file, name)) {
+                    generated.add(file);
+                }
             }
         }
         List<URL> urls = new ArrayList<>();
@@ -157,10 +161,58 @@ final class JavaFileObjectClassLoader extends ClassLoader {
                 urls.add(synthesized);
             }
         }
-        if (urls.isEmpty()) {
-            return super.findResources(name);
-        }
         return Collections.enumeration(urls);
+    }
+
+    private @Nullable JavaFileObject findMatchingFile(String relativePath) {
+        List<JavaFileObject> exactMatches = indexedFiles.get(relativePath);
+        if (exactMatches != null && !exactMatches.isEmpty()) {
+            return exactMatches.getFirst();
+        }
+        for (JavaFileObject file : files) {
+            if (matchesResourcePath(file, relativePath)) {
+                return file;
+            }
+        }
+        return null;
+    }
+
+    private static @Nullable String normalizedRelativePath(JavaFileObject file) {
+        String path = rawPath(file);
+        if (path == null) {
+            return null;
+        }
+        int idx = path.indexOf(CLASS_OUTPUT_SEGMENT);
+        if (idx >= 0) {
+            return path.substring(idx + CLASS_OUTPUT_SEGMENT.length());
+        }
+        return path.startsWith("/") ? path.substring(1) : path;
+    }
+
+    private static @Nullable String serviceDirectoryPrefix(String name) {
+        if (!name.startsWith(META_INF_MICRONAUT_PREFIX)) {
+            return null;
+        }
+        return name.endsWith("/") ? name : name + "/";
+    }
+
+    private static boolean matchesResourcePath(JavaFileObject file, String expectedRelativePath) {
+        String path = rawPath(file);
+        if (path == null) {
+            return false;
+        }
+        int idx = path.indexOf(CLASS_OUTPUT_SEGMENT);
+        if (idx >= 0) {
+            String relative = path.substring(idx + CLASS_OUTPUT_SEGMENT.length());
+            String prefix = serviceDirectoryPrefix(expectedRelativePath);
+            return relative.equals(expectedRelativePath) || (prefix != null && relative.startsWith(prefix));
+        }
+        return path.equals(expectedRelativePath) || path.endsWith("/" + expectedRelativePath);
+    }
+
+    private static @Nullable String rawPath(JavaFileObject file) {
+        String uriPath = file.toUri() != null ? file.toUri().getPath() : null;
+        return uriPath != null ? uriPath : file.getName();
     }
 
     private @Nullable URL synthesizeMicronautServiceResource(String serviceType) {

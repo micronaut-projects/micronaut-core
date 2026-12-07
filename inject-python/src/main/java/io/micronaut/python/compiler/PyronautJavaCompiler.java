@@ -102,7 +102,7 @@ final class PyronautJavaCompiler {
     // package is initialised at build time in native images, so such a value would be baked in
     // from the image build host.
 
-    private final JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();
+    private final @Nullable JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();
     private Consumer<ClassElement> classElementCallback;
     private Consumer<PythonDiagnostic> pythonDiagnosticCallback;
     private Consumer<StaticCompilationDecision> staticCompilationDecisionCallback;
@@ -397,7 +397,7 @@ final class PyronautJavaCompiler {
                                              List<File> annotationProcessorPath,
                                              List<String> compilerOptions) {
         DiagnosticCollector<JavaFileObject> diagnosticCollector = new DiagnosticCollector<>();
-        try (StandardJavaFileManager fileManager = compiler.getStandardFileManager(diagnosticCollector, null, null)) {
+        try (StandardJavaFileManager fileManager = requireCompiler().getStandardFileManager(diagnosticCollector, null, null)) {
             InMemoryJavaFileManager inMemoryJavaFileManager = new InMemoryJavaFileManager(fileManager);
 
             compileJava(sources, classpath, bootclasspath, annotationProcessorPath, compilerOptions, inMemoryJavaFileManager, diagnosticCollector);
@@ -505,7 +505,7 @@ final class PyronautJavaCompiler {
         boolean success;
         boolean completed = false;
         try {
-            JavaCompiler.CompilationTask task = compiler.getTask(
+            JavaCompiler.CompilationTask task = requireCompiler().getTask(
                 null, // Writer for additional output
                 fileManager, // File manager
                 diagnosticCollector, // Diagnostic collector
@@ -516,25 +516,22 @@ final class PyronautJavaCompiler {
 
             JavaCompilationTracker compilationTracker = null;
             IncrementalProcessorTracker processorTracker = null;
-            if (task instanceof JavacTask javacTask) {
+            List<Processor> taskProcessors;
+            if (fileManager instanceof TrackingJavaFileManager trackingFileManager && task instanceof JavacTask javacTask) {
                 compilationTracker = new JavaCompilationTracker(javacTask);
                 compilationTracker.setProfiler(profiler);
                 javacTask.addTaskListener(compilationTracker);
-                if (fileManager instanceof TrackingJavaFileManager trackingFileManager) {
-                    trackingFileManager.setSourceResolver(
-                        compilationTracker::sourceKey,
-                        compilationTracker::isPythonGeneratedSource
-                    );
-                }
-            }
-            List<Processor> taskProcessors = processors;
-            if (compilationTracker != null
-                && fileManager instanceof TrackingJavaFileManager trackingFileManager) {
+                trackingFileManager.setSourceResolver(
+                    compilationTracker::sourceKey,
+                    compilationTracker::isPythonGeneratedSource
+                );
                 processorTracker = new IncrementalProcessorTracker(
                     compilationTracker,
                     trackingFileManager.targetDirectory()
                 );
                 taskProcessors = processorTracker.wrap(processors);
+            } else {
+                taskProcessors = processors;
             }
             if (!taskProcessors.isEmpty()) {
                 task.setProcessors(taskProcessors);
@@ -990,7 +987,7 @@ final class PyronautJavaCompiler {
                                               List<File> annotationProcessorPath,
                                               List<String> compilerOptions) {
         DiagnosticCollector<JavaFileObject> diagnosticCollector = new DiagnosticCollector<>();
-        try (StandardJavaFileManager fileManager = compiler.getStandardFileManager(diagnosticCollector, null, null)) {
+        try (StandardJavaFileManager fileManager = requireCompiler().getStandardFileManager(diagnosticCollector, null, null)) {
             TrackingJavaFileManager trackingFileManager = new TrackingJavaFileManager(
                 fileManager,
                 targetDir.toPath()
@@ -1016,6 +1013,13 @@ final class PyronautJavaCompiler {
         } catch (IOException e) {
             throw new UncheckedIOException("Failed to release the files of a compilation", e);
         }
+    }
+
+    private JavaCompiler requireCompiler() {
+        if (compiler == null) {
+            throw new IllegalStateException("No system Java compiler is available; ensure you are running on a JDK");
+        }
+        return compiler;
     }
 
     private List<String> buildCompilerOptions(List<File> classpath,

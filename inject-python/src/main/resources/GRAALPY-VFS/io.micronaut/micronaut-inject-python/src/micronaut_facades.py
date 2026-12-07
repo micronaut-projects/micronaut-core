@@ -100,8 +100,9 @@ def import_of_type(binary_name: str, local_name: str) -> ast.ImportFrom:
     package, _, simple_name = outer.rpartition('.')
     module = python_module_of(package)
     if nested:
-        module = f'{module}.{simple_name}'
-        simple_name = nested.split('$')[-1]
+        parts = nested.split('$')
+        module = f'{module}.{simple_name}' if not parts[:-1] else f"{module}.{simple_name}.{'.'.join(parts[:-1])}"
+        simple_name = parts[-1]
     return ast.ImportFrom(
         module=module,
         names=[ast.alias(name=simple_name, asname=None if local_name == simple_name else local_name)],
@@ -483,6 +484,8 @@ class _ReferencePass(ast.NodeTransformer):
 
     def _visit_function(self, node):
         node.decorator_list = self._visit_list(node.decorator_list)
+        if hasattr(node, 'type_params'):
+            node.type_params = self._visit_list(node.type_params)
         self._visit_arguments(node.args)
         if node.returns is not None:
             node.returns = self.visit(node.returns)
@@ -500,6 +503,8 @@ class _ReferencePass(ast.NodeTransformer):
 
     def visit_ClassDef(self, node: ast.ClassDef):
         node.decorator_list = self._visit_list(node.decorator_list)
+        if hasattr(node, 'type_params'):
+            node.type_params = self._visit_list(node.type_params)
         node.bases = self._visit_list(node.bases)
         node.keywords = self._visit_list(node.keywords)
         node.body = self._in_scope(True, scope_bindings(node.body), lambda: self._visit_list(node.body))
