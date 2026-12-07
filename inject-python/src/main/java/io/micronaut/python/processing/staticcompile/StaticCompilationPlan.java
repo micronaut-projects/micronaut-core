@@ -20,10 +20,13 @@ import io.micronaut.python.processing.diagnostic.PythonDiagnostic;
 
 import org.jspecify.annotations.Nullable;
 
+import java.util.AbstractMap;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * What the planner decided for a compilation: one decision per function, the bodies it lowered,
@@ -51,7 +54,7 @@ public record StaticCompilationPlan(List<StaticCompilationDecision> decisions,
         decisions = decisions == null ? List.of() : List.copyOf(decisions);
         // in the order the planner lowered the bodies: Map.copyOf iterates in an order salted per JVM, which
         // made the methods of a generated class change places from one build to the next
-        bodies = bodies == null ? Map.of() : Collections.unmodifiableMap(new LinkedHashMap<>(bodies));
+        bodies = bodies == null ? Map.of() : new IndexedBodiesMap(bodies);
         diagnostics = diagnostics == null ? List.of() : List.copyOf(diagnostics);
     }
 
@@ -110,6 +113,9 @@ public record StaticCompilationPlan(List<StaticCompilationDecision> decisions,
      * @return Whether any method of the class is compiled
      */
     public boolean compilesAnyMethodOf(String className) {
+        if (bodies instanceof IndexedBodiesMap indexed) {
+            return indexed.byClass.containsKey(className);
+        }
         String prefix = className + "#";
         for (String key : bodies.keySet()) {
             if (key.startsWith(prefix)) {
@@ -124,7 +130,10 @@ public record StaticCompilationPlan(List<StaticCompilationDecision> decisions,
      * @return The compiled bodies of the class
      */
     public List<Ir.CompiledBody> bodiesOf(String className) {
-        List<Ir.CompiledBody> result = new java.util.ArrayList<>();
+        if (bodies instanceof IndexedBodiesMap indexed) {
+            return indexed.byClass.getOrDefault(className, List.of());
+        }
+        List<Ir.CompiledBody> result = new ArrayList<>();
         for (Ir.CompiledBody body : bodies.values()) {
             if (body.className().equals(className)) {
                 result.add(body);
@@ -152,5 +161,41 @@ public record StaticCompilationPlan(List<StaticCompilationDecision> decisions,
      */
     public Ir.@Nullable CompiledBody body(String className, String methodName) {
         return bodies.get(Ir.CompiledBody.key(className, methodName));
+    }
+
+    private static final class IndexedBodiesMap extends AbstractMap<String, Ir.CompiledBody> {
+        private final Map<String, Ir.CompiledBody> ordered;
+        private final Map<String, List<Ir.CompiledBody>> byClass;
+
+        IndexedBodiesMap(Map<String, Ir.CompiledBody> source) {
+            Map<String, Ir.CompiledBody> orderedCopy = new LinkedHashMap<>(source);
+            this.ordered = Collections.unmodifiableMap(orderedCopy);
+            Map<String, List<Ir.CompiledBody>> grouped = new LinkedHashMap<>();
+            for (Ir.CompiledBody body : orderedCopy.values()) {
+                grouped.computeIfAbsent(body.className(), ignored -> new ArrayList<>()).add(body);
+            }
+            grouped.replaceAll((ignored, list) -> Collections.unmodifiableList(list));
+            this.byClass = Collections.unmodifiableMap(grouped);
+        }
+
+        @Override
+        public Set<Entry<String, Ir.CompiledBody>> entrySet() {
+            return ordered.entrySet();
+        }
+
+        @Override
+        public Ir.@Nullable CompiledBody get(Object key) {
+            return ordered.get(key);
+        }
+
+        @Override
+        public boolean containsKey(Object key) {
+            return ordered.containsKey(key);
+        }
+
+        @Override
+        public int size() {
+            return ordered.size();
+        }
     }
 }

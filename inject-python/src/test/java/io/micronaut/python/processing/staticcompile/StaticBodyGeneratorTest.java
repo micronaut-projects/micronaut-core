@@ -221,6 +221,31 @@ class StaticBodyGeneratorTest {
         assertEquals(List.of("a", "c"), callers);
     }
 
+    @Test
+    void objectCastsToNarrowPrimitivesAndBoxedNumbers() throws Exception {
+        Ir.Param value = new Ir.Param("v", "java.lang.Object", "java.lang.Object");
+
+        Generated asInt = generate(new Ir.Body(List.of(new Ir.Return(new Ir.Cast(value, "int")))),
+            "int", List.of("v"), List.of("java.lang.Object"));
+        assertEquals(42, asInt.run.invoke(null, 42L));
+
+        Generated asShort = generate(new Ir.Body(List.of(new Ir.Return(new Ir.Cast(value, "short")))),
+            "short", List.of("v"), List.of("java.lang.Object"));
+        assertEquals((short) 7, asShort.run.invoke(null, 7L));
+
+        Generated asByte = generate(new Ir.Body(List.of(new Ir.Return(new Ir.Cast(value, "byte")))),
+            "byte", List.of("v"), List.of("java.lang.Object"));
+        assertEquals((byte) 5, asByte.run.invoke(null, 5L));
+
+        Generated asFloat = generate(new Ir.Body(List.of(new Ir.Return(new Ir.Cast(value, "float")))),
+            "float", List.of("v"), List.of("java.lang.Object"));
+        assertEquals(2.5f, asFloat.run.invoke(null, 2.5d));
+
+        Generated asBoxedInt = generate(new Ir.Body(List.of(new Ir.Return(new Ir.Cast(value, "java.lang.Integer")))),
+            "java.lang.Integer", List.of("v"), List.of("java.lang.Object"));
+        assertEquals(99, asBoxedInt.run.invoke(null, 99L));
+    }
+
     private static Generated generate(Ir.Body body, String returnType, List<String> parameterNames, List<String> parameterTypes) throws Exception {
         Ir.CompiledBody compiled = new Ir.CompiledBody("generated.Body", "run", parameterNames, parameterTypes, returnType, body, null, Stats.NONE, false, false, false, false, Ir.ExceptionCrossing.UNTRANSLATED, List.of(), false, null);
         MethodDef.MethodDefBuilder method = MethodDef.builder("run").addModifiers(Modifier.PUBLIC).returns(StaticBodyGenerator.type(returnType));

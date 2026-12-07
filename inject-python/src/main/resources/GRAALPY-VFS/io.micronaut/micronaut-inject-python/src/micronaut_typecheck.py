@@ -209,6 +209,7 @@ class TypeChecker:
     def __init__(self, mode, annotation_names):
         self.scope = TypeCheckScope(mode, annotation_names)
         self._modules = {}
+        self._module_bindings = {}
         self.diagnostics = []
         self._java_alias_types = set()
 
@@ -274,6 +275,14 @@ class TypeChecker:
                     units.append(CheckUnit(module.source_path, qualified_name, function_def, function_node(node, function_def.name(), function_def), class_def, severity, module))
         return units
 
+    def module_bindings(self, module):
+        bindings = self._module_bindings.get(id(module))
+        if bindings is None:
+            unit = CheckUnit(module.source_path, "<module>", None, None, None, None, module)
+            bindings = Bindings(self, unit)
+            self._module_bindings[id(module)] = bindings
+        return bindings
+
     def check(self, visitor_context):
         """
         Run the checks over the checked definitions and return the diagnostics found, as Java
@@ -284,6 +293,7 @@ class TypeChecker:
         self.python_classes = PythonClasses(self)
         self.inference = {}
         self._annotation_views = {}
+        self._module_bindings = {}
         for unit in self.units():
             if unit.severity is None or unit.node is None:
                 continue
@@ -787,6 +797,8 @@ class Bindings:
 
     def _parameters(self):
         function_def = self.unit.function_def
+        if function_def is None:
+            return
         if self.unit.class_def is not None:
             if function_def.isStatic():
                 # a class method takes the class as its first parameter; a static method takes nothing implicit
@@ -1034,20 +1046,36 @@ class JavaReceiverRules:
                 self.statement(child)
             return
         if isinstance(node, (ast.Try, ast.TryStar)):
-            for handler in node.handlers:
-                caught = self.expression(handler.type) if handler.type is not None else None
-                if handler.name:
-                    if caught is not None and caught.kind == JAVA_REF:
-                        self.bindings.assign(handler.name, Typed(JAVA, caught.name))
-                    elif caught is not None and caught.kind == PY_REF and self._throwable_model(caught) is not None:
-                        self.bindings.assign(handler.name, Typed(PY, caught.name))
-                    else:
-                        self.bindings.forget(handler.name)
-            for child in node.body + node.orelse + node.finalbody:
+            for child in node.body + node.orelse:
                 self.statement(child)
             for handler in node.handlers:
-                for child in handler.body:
-                    self.statement(child)
+                caught = self.expression(handler.type) if handler.type is not None else None
+                saved = None
+                if handler.name:
+                    saved = (handler.name in self.bindings.locals, self.bindings.locals.get(handler.name), handler.name in self.bindings.unknown_locals)
+                    if caught is not None and caught.kind == JAVA_REF:
+                        self.bindings.locals[handler.name] = Typed(JAVA, caught.name)
+                        self.bindings.unknown_locals.discard(handler.name)
+                    elif caught is not None and caught.kind == PY_REF and self._throwable_model(caught) is not None:
+                        self.bindings.locals[handler.name] = Typed(PY, caught.name)
+                        self.bindings.unknown_locals.discard(handler.name)
+                    else:
+                        self.bindings.forget(handler.name)
+                try:
+                    for child in handler.body:
+                        self.statement(child)
+                finally:
+                    if saved is not None:
+                        was_local, prev_value, was_unknown = saved
+                        self.bindings.locals.pop(handler.name, None)
+                        if was_local:
+                            self.bindings.locals[handler.name] = prev_value
+                        if was_unknown:
+                            self.bindings.unknown_locals.add(handler.name)
+                        else:
+                            self.bindings.unknown_locals.discard(handler.name)
+            for child in node.finalbody:
+                self.statement(child)
             return
         if isinstance(node, ast.stmt):
             for field, value in ast.iter_fields(node):
@@ -1078,6 +1106,8 @@ class JavaReceiverRules:
         The names the statements give a type other than the one they hold before them: found by a probe walk that
         reports nothing and records nothing, after which the bindings are as they were.
         """
+        if self._probing:
+            return set()
         assigned = _assigned_names(statements)
         if not assigned:
             return set()
@@ -1103,6 +1133,11 @@ class JavaReceiverRules:
     def assignment(self, node):
         if isinstance(node, ast.AugAssign):
             self.expression(node.value)
+            if isinstance(node.target, ast.Attribute):
+                self.expression(node.target.value)
+            elif isinstance(node.target, ast.Subscript):
+                self.expression(node.target.value)
+                self.expression(node.target.slice)
             for name in _bound_names(node.target):
                 self.bindings.forget(name)
             return
@@ -1208,11 +1243,77 @@ class JavaReceiverRules:
             if or_else.name == "none" and or_else.kind == BUILTIN:
                 return then.as_nullable()
             return None
-        if isinstance(node, (ast.Lambda, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
-            return None  # its own scope; not checked here
+        if isinstance(node, ast.Lambda):
+            for default in node.args.defaults:
+                self.expression(default)
+            for default in node.args.kw_defaults:
+                if default is not None:
+                    self.expression(default)
+            params = [arg.arg for arg in node.args.posonlyargs + node.args.args + node.args.kwonlyargs]
+            if node.args.vararg is not None:
+                params.append(node.args.vararg.arg)
+            if node.args.kwarg is not None:
+                params.append(node.args.kwarg.arg)
+            self._with_scoped_names(params, (), lambda: self.expression(node.body))
+            return None
+        if isinstance(node, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+            return self._comprehension(node)
         for child in ast.iter_child_nodes(node):
             if isinstance(child, ast.expr):
                 self.expression(child)
+        return None
+
+    def _with_scoped_names(self, forgotten, assigned_pairs, action):
+        bindings = self.bindings
+        locals_before, unknown_before = dict(bindings.locals), set(bindings.unknown_locals)
+        try:
+            for name in forgotten:
+                bindings.forget(name)
+            for name, typed in assigned_pairs:
+                bindings.unknown_locals.discard(name)
+                bindings.locals[name] = typed
+            return action()
+        finally:
+            bindings.locals, bindings.unknown_locals = locals_before, unknown_before
+
+    def _comprehension(self, node):
+        generators = node.generators
+        first_iter = self.expression(generators[0].iter) if generators else None
+        forgotten = []
+        assigned = []
+        if generators:
+            first_element = self._element_type(generators[0].iter, first_iter)
+            if isinstance(generators[0].target, ast.Name) and first_element is not None:
+                assigned.append((generators[0].target.id, first_element))
+            else:
+                forgotten.extend(_bound_names(generators[0].target))
+
+        def walk_body():
+            for generator in generators[1:]:
+                gen_iter = self.expression(generator.iter)
+                gen_elem = self._element_type(generator.iter, gen_iter)
+                for name in _bound_names(generator.target):
+                    self.bindings.forget(name)
+                if isinstance(generator.target, ast.Name) and gen_elem is not None:
+                    self.bindings.assign(generator.target.id, gen_elem)
+                for condition in generator.ifs:
+                    self.expression(condition)
+            if generators:
+                for condition in generators[0].ifs:
+                    self.expression(condition)
+            if isinstance(node, ast.DictComp):
+                self.expression(node.key)
+                self.expression(node.value)
+            else:
+                self.expression(node.elt)
+
+        self._with_scoped_names(forgotten, assigned, walk_body)
+        if isinstance(node, ast.ListComp):
+            return Typed(BUILTIN, "list")
+        if isinstance(node, ast.SetComp):
+            return Typed(BUILTIN, "set")
+        if isinstance(node, ast.DictComp):
+            return Typed(BUILTIN, "dict")
         return None
 
     def attribute(self, node, calling=False):
@@ -2154,6 +2255,11 @@ class PythonReceiverMixin:
         model = self._python_model(receiver)
         return model if model is not None and model.is_throwable() else None
 
+    def _bindings_for(self, model):
+        if model is None or model.module is self.unit.module:
+            return self.bindings
+        return self.checker.module_bindings(model.module)
+
     def _python_member(self, receiver, name, node, calling):
         model = self._python_model(receiver)
         if model is None:
@@ -2172,23 +2278,25 @@ class PythonReceiverMixin:
         if kind == "class":
             nested = self.checker.python_classes.by_node.get(id(found[1]))
             return Typed(PY_REF, nested.class_def) if nested is not None else None
+        model_bindings = self._bindings_for(model)
         if kind == "property":
             getter = found[1].getter()
-            return self._hinted_return(getter) if getter is not None else None
+            return self._hinted_return(getter, model_bindings) if getter is not None else None
         if kind == "attribute":
-            return self.bindings.of_hint(found[1].typeName())
+            return model_bindings.of_hint(found[1].typeName())
         if kind == "instance":
-            return model.instance_attribute_type(name, self.bindings)
+            return model.instance_attribute_type(name, model_bindings)
         if kind == "java":
             description = found[1]
             # the base as the class extends it, with its type arguments
             return self._java_member(Typed(JAVA if receiver.kind == PY else JAVA_REF, description.name()), name, node, calling, description=description)
         return None
 
-    def _hinted_return(self, function_def):
+    def _hinted_return(self, function_def, bindings=None):
         return_def = function_def.returnType()
         type_ref = return_def.typeAnnotation() if return_def is not None else None
-        return self.bindings.of_hint(type_ref) if type_ref is not None else None
+        active = self.bindings if bindings is None else bindings
+        return active.of_hint(type_ref) if type_ref is not None else None
 
     def _python_call(self, receiver, name, node, argument_types, star_args, keyword_types):
         model = self._python_model(receiver)
@@ -2214,7 +2322,7 @@ class PythonReceiverMixin:
         adopted = self._adopted_return(model, name, function_def)
         if adopted is not None:
             return adopted
-        hinted = self._hinted_return(function_def)
+        hinted = self._hinted_return(function_def, self._bindings_for(model))
         if hinted is None and function_def.returnType() is not None and function_def.returnType().typeAnnotation() is None and function_def.hasReturnValue():
             # an unhinted method: the one type its body returns, when the checker infers one
             return self.checker.inferred_return(model, function_def, function_node)
@@ -2286,24 +2394,31 @@ class PythonReceiverMixin:
             self._report("python-arity", f"[{label}] is missing the arguments [{', '.join(missing)}]", call)
         # the argument types the checker knows against the hinted parameters
         hints = {argument.name(): argument.typeAnnotation() for argument in function_def.arguments().arguments()}
+        model_bindings = self._bindings_for(model)
         for index, argument in enumerate(argument_types[:len(signature.positional)]):
-            self._check_python_argument(label, signature.positional[index], hints, signature, argument, call.args[index])
+            self._check_python_argument(label, signature.positional[index], hints, signature, argument, call.args[index], model_bindings)
         for kw, typed in keywords:
             if signature.accepts_keyword(kw.arg):
-                self._check_python_argument(label, kw.arg, hints, signature, typed, kw.value)
+                self._check_python_argument(label, kw.arg, hints, signature, typed, kw.value, model_bindings)
 
-    def _parameter_type(self, parameter, hints, signature):
+    def _parameter_type(self, parameter, hints, signature, bindings=None):
         """The type a parameter's hint denotes: from the model, or from the AST for a keyword-only parameter the model omits."""
+        active = self.bindings if bindings is None else bindings
         hint = hints.get(parameter)
         if hint is not None:
-            return self.bindings.of_hint(hint)
+            return active.of_hint(hint)
         annotation = signature.annotations.get(parameter)
-        return self._hint_type(annotation) if annotation is not None else None
+        if annotation is None or active.visitor is None:
+            return None
+        try:
+            return active.of_hint(active.visitor._parse_type(annotation))
+        except Exception:
+            return None
 
-    def _check_python_argument(self, label, parameter, hints, signature, argument, node):
+    def _check_python_argument(self, label, parameter, hints, signature, argument, node, bindings=None):
         if argument is None:
             return
-        expected = self._parameter_type(parameter, hints, signature)
+        expected = self._parameter_type(parameter, hints, signature, bindings)
         if expected is None:
             return
         if not self._fits(argument, expected):

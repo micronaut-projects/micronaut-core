@@ -237,3 +237,90 @@ class FunctionNodeTest(unittest.TestCase):
         self.assertIs(getter, function_node(class_node, "owner"))
 
 
+class JavaReceiverRulesRegressionTest(unittest.TestCase):
+    def _run_module(self, source, path="app.py"):
+        checker = TypeChecker(MODE_WARN, NAMES)
+        visitor = MicronautAstVisitor(Callback(), "pkg", path, None, None, source_path=path, source_text=source, type_checker=checker)
+        visitor.visit(ast.parse(source))
+        return checker, checker.units()[0]
+
+    def test_lambda_and_comprehension_shadow_locals_and_check_expressions(self):
+        from micronaut_typecheck import JavaReceiverRules
+        source = '''
+def f(items: list[str], x: int) -> list:
+    fn = lambda x: x.upper() if False else 1
+    out = [x.lower() for x in items]
+    after = x + 1
+    return out
+'''
+        checker, unit = self._run_module(source)
+        checker._java_alias_types = set()
+        checker.facts = None
+        from micronaut_typecheck import PythonClasses
+        checker.python_classes = PythonClasses(checker)
+        rules = JavaReceiverRules(checker, unit)
+        rules.check()
+        # x outside comprehension/lambda stayed an int: x + 1 -> int
+        return_stmt = unit.node.body[-1]
+        self.assertEqual("list", rules.node_types[id(return_stmt.value)].name)
+
+    def test_try_except_variable_is_scoped_only_to_its_handler(self):
+        from micronaut_typecheck import JavaReceiverRules, Typed, BUILTIN
+        source = '''
+def f():
+    err = 1
+    try:
+        before = err + 1
+    except Exception as err:
+        pass
+    after = err + 1
+    return after
+'''
+        checker, unit = self._run_module(source)
+        checker._java_alias_types = set()
+        checker.facts = None
+        from micronaut_typecheck import PythonClasses
+        checker.python_classes = PythonClasses(checker)
+        rules = JavaReceiverRules(checker, unit)
+        rules.check()
+        after_assign = unit.node.body[-2]
+        self.assertEqual("int", rules.node_types[id(after_assign.value)].name)
+
+    def test_augassign_visits_target_attribute_value(self):
+        from micronaut_typecheck import JavaReceiverRules
+        source = '''
+def f(a):
+    (1 + 2).count += 1
+    (3 + 4)[0] += 1
+'''
+        checker, unit = self._run_module(source)
+        checker._java_alias_types = set()
+        checker.facts = None
+        from micronaut_typecheck import PythonClasses
+        checker.python_classes = PythonClasses(checker)
+        rules = JavaReceiverRules(checker, unit)
+        rules.check()
+        attr_add = unit.node.body[0].target.value
+        sub_add = unit.node.body[1].target.value
+        self.assertEqual("int", rules.node_types[id(attr_add)].name)
+        self.assertEqual("int", rules.node_types[id(sub_add)].name)
+
+    def test_deeply_nested_loops_do_not_blow_up_exponentially(self):
+        from micronaut_typecheck import JavaReceiverRules, PythonClasses
+        indent = "    "
+        lines = ["def f():", "    x = 0"]
+        for d in range(25):
+            lines.append(indent * (d + 1) + f"for i_{d} in range(2):")
+        lines.append(indent * 26 + "x = 'changed'")
+        lines.append(indent * 26 + "x = 1")
+        source = "\n".join(lines) + "\n"
+        checker, unit = self._run_module(source)
+        checker._java_alias_types = set()
+        checker.facts = None
+        checker.python_classes = PythonClasses(checker)
+        rules = JavaReceiverRules(checker, unit)
+        rules.check()
+        self.assertIn("x", rules.bindings.unknown_locals)
+
+
+

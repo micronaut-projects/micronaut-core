@@ -3,7 +3,10 @@ package io.micronaut.python.compiler;
 import io.micronaut.python.processing.diagnostic.PythonDiagnostic;
 import io.micronaut.python.processing.typecheck.TypeCheckMode;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -117,5 +120,41 @@ class PyronautCompilerTypeCheckTest {
         RuntimeException exception = assertThrows(RuntimeException.class, compiler::buildClassLoader);
 
         assertTrue(exception.getMessage().contains("Unknown value [strict] of the option micronaut.python.typecheck"), exception.getMessage());
+    }
+
+    @Test
+    void crossModuleCalleeReturnHintResolvesInCalleeModule(@TempDir Path directory) throws Exception {
+        Path python = Files.createDirectories(directory.resolve("python/demo"));
+        Path output = Files.createDirectories(directory.resolve("classes"));
+        Files.writeString(python.resolve("provider.py"), """
+            from java.util import ArrayList
+
+            class Provider:
+                def make(self) -> ArrayList:
+                    return ArrayList()
+            """);
+        Files.writeString(python.resolve("consumer.py"), """
+            from micronaut.context.python.annotation import TypeChecked
+            from demo.provider import Provider
+
+            @TypeChecked
+            class Consumer:
+                def check(self) -> int:
+                    items = Provider().make()
+                    items.noSuchMember()
+                    return items.size()
+            """);
+
+        List<PythonDiagnostic> diagnostics = new ArrayList<>();
+        PyronautCompiler compiler = PyronautCompiler.builder()
+            .pythonSrc(directory.resolve("python").toString())
+            .targetDir(output.toFile())
+            .typeCheck(TypeCheckMode.ERROR)
+            .pythonDiagnosticCallback(diagnostics::add)
+            .build();
+        assertThrows(RuntimeException.class, compiler::compile);
+
+        String messages = diagnostics.stream().map(PythonDiagnostic::message).toList().toString();
+        assertTrue(messages.contains("[noSuchMember]"), messages);
     }
 }

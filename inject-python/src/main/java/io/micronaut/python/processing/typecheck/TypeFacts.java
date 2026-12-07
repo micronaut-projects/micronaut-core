@@ -83,6 +83,8 @@ public final class TypeFacts {
     private final VisitorContext visitorContext;
     private final Map<String, Optional<AnnotationDescription>> annotations = new HashMap<>();
     private final Map<String, Optional<TypeDescription>> types = new HashMap<>();
+    private final Map<String, Optional<ClassElement>> resolvedClasses = new HashMap<>();
+    private final Map<String, Boolean> introspected = new HashMap<>();
     private final Map<String, Boolean> assignable = new HashMap<>();
     private final Map<String, Boolean> interfaces = new HashMap<>();
 
@@ -159,11 +161,13 @@ public final class TypeFacts {
      * @return Whether it is introspected; {@code true} for an unknown or incomplete type
      */
     public boolean isIntrospected(String qualifiedName) {
-        Boolean result = complete(() -> {
-            ClassElement element = resolveClass(qualifiedName);
-            return element == null || element.hasStereotype(INTROSPECTED);
+        return introspected.computeIfAbsent(qualifiedName, name -> {
+            Boolean result = complete(() -> {
+                ClassElement element = resolveClass(name);
+                return element == null || element.hasStereotype(INTROSPECTED);
+            });
+            return result == null || result;
         });
-        return result == null || result;
     }
 
     /**
@@ -201,23 +205,44 @@ public final class TypeFacts {
         if (from.equals(to) || OBJECT_TYPE.equals(to)) {
             return true;
         }
+        if ("void".equals(from) || "void".equals(to)) {
+            return from.equals(to);
+        }
         if (from.startsWith(PYTHON_TYPE_PREFIX)) {
             return pythonValueFits(from.substring(PYTHON_TYPE_PREFIX.length()), to);
         }
         if (to.endsWith("[]") || from.endsWith("[]")) {
-            return from.equals(to);
+            if (from.endsWith("[]") && to.endsWith("[]")) {
+                String fromComponent = from.substring(0, from.length() - 2);
+                String toComponent = to.substring(0, to.length() - 2);
+                if (PRIMITIVES.contains(fromComponent) || PRIMITIVES.contains(toComponent)) {
+                    return fromComponent.equals(toComponent);
+                }
+                return computeAssignable(fromComponent, toComponent);
+            }
+            if (from.endsWith("[]")) {
+                return "java.lang.Cloneable".equals(to) || "java.io.Serializable".equals(to);
+            }
+            return false;
         }
         ClassElement source = resolveClass(from);
         ClassElement target = resolveClass(to);
+        if (PRIMITIVES.contains(from) || PRIMITIVES.contains(to)) {
+            if (numericWidening(from, to)) {
+                return true;
+            }
+            if (PRIMITIVES.contains(from) && !PRIMITIVES.contains(to) && !PRIMITIVES.contains(unbox(to))) {
+                ClassElement boxedSource = resolveClass(box(from));
+                return boxedSource == null || target == null || boxedSource.isAssignable(target);
+            }
+            return false;
+        }
         if (source == null || target == null) {
             // an unknown side never causes a report
             return true;
         }
         if (PythonJavaTypes.isSameOrBoxedType(source, target)) {
             return true;
-        }
-        if (PRIMITIVES.contains(from) || PRIMITIVES.contains(to)) {
-            return numericWidening(from, to);
         }
         return source.isAssignable(target);
     }
@@ -228,10 +253,30 @@ public final class TypeFacts {
         if (f.equals(t)) {
             return true;
         }
+        if ("char".equals(f)) {
+            return "int".equals(t) || "long".equals(t) || FLOAT_TYPE.equals(t) || DOUBLE_TYPE.equals(t);
+        }
+        if ("char".equals(t)) {
+            return false;
+        }
         List<String> order = List.of("byte", SHORT_TYPE, "int", "long", FLOAT_TYPE, DOUBLE_TYPE);
         int fi = order.indexOf(f);
         int ti = order.indexOf(t);
         return fi >= 0 && ti >= 0 && fi <= ti;
+    }
+
+    private static String box(String name) {
+        return switch (name) {
+            case "int" -> "java.lang.Integer";
+            case "long" -> "java.lang.Long";
+            case SHORT_TYPE -> "java.lang.Short";
+            case "byte" -> "java.lang.Byte";
+            case DOUBLE_TYPE -> "java.lang.Double";
+            case FLOAT_TYPE -> "java.lang.Float";
+            case BOOLEAN_TYPE -> "java.lang.Boolean";
+            case "char" -> "java.lang.Character";
+            default -> name;
+        };
     }
 
     private static String unbox(String name) {
@@ -512,15 +557,19 @@ public final class TypeFacts {
      * ({@code a.b.Outer$Nested}) when the dotted name resolves to nothing.
      */
     private @Nullable ClassElement resolveClass(String qualifiedName) {
+        return resolvedClasses.computeIfAbsent(qualifiedName, this::loadClass).orElse(null);
+    }
+
+    private Optional<ClassElement> loadClass(String qualifiedName) {
         String candidate = qualifiedName;
         while (true) {
             Optional<ClassElement> element = visitorContext.getClassElement(candidate);
             if (element.isPresent()) {
-                return element.get();
+                return element;
             }
             int lastDot = candidate.lastIndexOf('.');
             if (lastDot <= 0) {
-                return null;
+                return Optional.empty();
             }
             candidate = candidate.substring(0, lastDot) + '$' + candidate.substring(lastDot + 1);
         }

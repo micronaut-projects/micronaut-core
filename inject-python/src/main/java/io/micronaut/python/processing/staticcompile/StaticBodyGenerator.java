@@ -849,6 +849,21 @@ public final class StaticBodyGenerator {
                 case Ir.LONG -> PYTHON_STATIC.invokeStatic("toLong", List.of(TypeDef.OBJECT), LONG, value);
                 case Ir.DOUBLE -> PYTHON_STATIC.invokeStatic("toDouble", List.of(TypeDef.OBJECT), DOUBLE, value);
                 case Ir.BOOLEAN -> value.cast(ClassTypeDef.of(Boolean.class));
+                case "int", SHORT, "byte" -> cast(PYTHON_STATIC.invokeStatic("toLong", List.of(TypeDef.OBJECT), LONG, value), Ir.LONG, to);
+                case FLOAT -> PYTHON_STATIC.invokeStatic("toDouble", List.of(TypeDef.OBJECT), DOUBLE, value).cast(TypeDef.Primitive.FLOAT);
+                case "char" -> value.cast(ClassTypeDef.of(Character.class));
+                case "java.lang.Long" -> ClassTypeDef.of(Long.class).invokeStatic(VALUE_OF, List.of(LONG), ClassTypeDef.of(Long.class),
+                    PYTHON_STATIC.invokeStatic("toLong", List.of(TypeDef.OBJECT), LONG, value));
+                case "java.lang.Double" -> ClassTypeDef.of(Double.class).invokeStatic(VALUE_OF, List.of(DOUBLE), ClassTypeDef.of(Double.class),
+                    PYTHON_STATIC.invokeStatic("toDouble", List.of(TypeDef.OBJECT), DOUBLE, value));
+                case "java.lang.Integer" -> ClassTypeDef.of(Integer.class).invokeStatic(VALUE_OF, List.of(TypeDef.Primitive.INT), ClassTypeDef.of(Integer.class),
+                    cast(PYTHON_STATIC.invokeStatic("toLong", List.of(TypeDef.OBJECT), LONG, value), Ir.LONG, "int"));
+                case "java.lang.Short" -> ClassTypeDef.of(Short.class).invokeStatic(VALUE_OF, List.of(TypeDef.Primitive.SHORT), ClassTypeDef.of(Short.class),
+                    cast(PYTHON_STATIC.invokeStatic("toLong", List.of(TypeDef.OBJECT), LONG, value), Ir.LONG, SHORT));
+                case "java.lang.Byte" -> ClassTypeDef.of(Byte.class).invokeStatic(VALUE_OF, List.of(TypeDef.Primitive.BYTE), ClassTypeDef.of(Byte.class),
+                    cast(PYTHON_STATIC.invokeStatic("toLong", List.of(TypeDef.OBJECT), LONG, value), Ir.LONG, "byte"));
+                case "java.lang.Float" -> ClassTypeDef.of(Float.class).invokeStatic(VALUE_OF, List.of(TypeDef.Primitive.FLOAT), ClassTypeDef.of(Float.class),
+                    PYTHON_STATIC.invokeStatic("toDouble", List.of(TypeDef.OBJECT), DOUBLE, value).cast(TypeDef.Primitive.FLOAT));
                 default -> value.cast(type(to));
             };
         }
