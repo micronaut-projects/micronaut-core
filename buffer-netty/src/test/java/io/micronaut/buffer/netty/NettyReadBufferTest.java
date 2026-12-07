@@ -43,12 +43,52 @@ public class NettyReadBufferTest extends AbstractReadBufferTest {
                 expected.release();
             }
             NettyByteBuffer buffer = new NettyByteBuffer(Unpooled.buffer());
-            buffer.write(value, StandardCharsets.UTF_8);
             ByteBuf viaWrite = Unpooled.buffer();
-            viaWrite.writeCharSequence(value, StandardCharsets.UTF_8);
-            assertArrayEquals(ByteBufUtil.getBytes(viaWrite), buffer.toByteArray(), value);
-            viaWrite.release();
-            buffer.asNativeBuffer().release();
+            try {
+                buffer.write(value, StandardCharsets.UTF_8);
+                viaWrite.writeCharSequence(value, StandardCharsets.UTF_8);
+                assertArrayEquals(ByteBufUtil.getBytes(viaWrite), buffer.toByteArray(), value);
+            } finally {
+                viaWrite.release();
+                buffer.asNativeBuffer().release();
+            }
+        }
+    }
+
+    @Test
+    void copyOfStringReleasesBufferWhenWriteFails() {
+        FailingAllocator allocator = new FailingAllocator();
+        NettyReadBufferFactory factory = NettyReadBufferFactory.of(allocator);
+        assertThrows(IndexOutOfBoundsException.class, () -> factory.copyOf("foo", StandardCharsets.UTF_8));
+        assertEquals(1, allocator.allocated.size());
+        assertEquals(0, allocator.allocated.get(0).refCnt());
+    }
+
+    /**
+     * Hands out buffers that cannot grow, so that any write into them fails.
+     */
+    static final class FailingAllocator extends AbstractByteBufAllocator {
+        final List<ByteBuf> allocated = new ArrayList<>();
+
+        FailingAllocator() {
+            super(false);
+        }
+
+        @Override
+        protected ByteBuf newHeapBuffer(int initialCapacity, int maxCapacity) {
+            ByteBuf byteBuf = UnpooledByteBufAllocator.DEFAULT.heapBuffer(1, 1);
+            allocated.add(byteBuf);
+            return byteBuf;
+        }
+
+        @Override
+        protected ByteBuf newDirectBuffer(int initialCapacity, int maxCapacity) {
+            return newHeapBuffer(initialCapacity, maxCapacity);
+        }
+
+        @Override
+        public boolean isDirectBufferPooled() {
+            return false;
         }
     }
 

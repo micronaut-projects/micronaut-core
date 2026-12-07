@@ -110,7 +110,14 @@ public class WebSocketMessageEncoder {
             // ByteBufUtil.utf8Bytes and writeUtf8 loop over charAt, which slows down several times once
             // any non-Latin-1 String went through charAt (JDK-8364043)
             byte[] bytes = message.toString().getBytes(StandardCharsets.UTF_8);
-            return new TextWebSocketFrame(allocator.buffer(bytes.length).writeBytes(bytes));
+            ByteBuf buf = allocator.buffer(bytes.length);
+            try {
+                buf.writeBytes(bytes);
+            } catch (Throwable e) {
+                buf.release();
+                throw e;
+            }
+            return new TextWebSocketFrame(buf);
         } else if (message instanceof ByteBuf buf) {
             return new BinaryWebSocketFrame(buf.slice());
         } else if (message instanceof ByteBuffer buffer) {
