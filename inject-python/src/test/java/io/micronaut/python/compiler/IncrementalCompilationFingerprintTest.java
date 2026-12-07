@@ -1,6 +1,13 @@
 package io.micronaut.python.compiler;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.util.HexFormat;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -111,6 +118,16 @@ class IncrementalCompilationFingerprintTest {
                 return Local()
             """;
         assertEquals(fingerprint(source), fingerprint(source.replace("self.value = 1", "self.other = 1")));
+    }
+
+    @Test
+    void streamingSha256HexMatchesStandardDigestAcrossMultipleBuffers(@TempDir Path dir) throws Exception {
+        byte[] content = "0123456789abcdef".repeat(1_200).getBytes(StandardCharsets.UTF_8);
+        Path file = dir.resolve("sample.jar");
+        Files.write(file, content);
+
+        String expected = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(content));
+        assertEquals(expected, IncrementalFileDigests.sha256Hex(file));
     }
 
     private static String fingerprint(String source) {

@@ -37,6 +37,7 @@ SuperArgumentDef = java.type("io.micronaut.python.processing.model.SuperArgument
 _AnnotationTypes = java.type("io.micronaut.python.processing.util.PythonAnnotationTypes")
 _JavaTypes = java.type("io.micronaut.python.processing.util.PythonJavaTypes")
 ElementQuery = java.type("io.micronaut.inject.ast.ElementQuery")
+TypeVar = java.type("io.micronaut.python.processing.model.TypeVar")
 
 
 _JAVA_INT_MIN = -2 ** 31
@@ -498,8 +499,7 @@ class MicronautAstVisitor(ast.NodeVisitor):
             return
 
         try:
-            with open(module_file, "r", encoding="utf-8") as source_file:
-                tree = ast.parse(source_file.read(), filename=module_file)
+            tree = _parsed_module_ast(self, module_file)
         except (OSError, SyntaxError, ValueError):
             return
 
@@ -536,10 +536,10 @@ class MicronautAstVisitor(ast.NodeVisitor):
                         member_types = extract_arg_types(self, node)
                         # Filter out micronaut_annotation decorators as they are internal helpers
                         stereotypes = [
-                            decorator_to_function(self, d)
+                            dec
                             for d in node.decorator_list
-                            if (decorator_to_function(self, d) is not None and
-                                not is_micronaut_annotation_decorator(d))
+                            if not is_micronaut_annotation_decorator(d)
+                            and (dec := decorator_to_function(self, d)) is not None
                         ]
                         annotation_name = qualify_local_annotation_name(
                             self,
@@ -572,9 +572,9 @@ class MicronautAstVisitor(ast.NodeVisitor):
                         return node
                     else:
                         decorators = [
-                            decorator_to_function(self, d)
+                            dec
                             for d in node.decorator_list
-                            if decorator_to_function(self, d) is not None
+                            if (dec := decorator_to_function(self, d)) is not None
                         ]
 
                         # Parse function arguments and return type
@@ -1599,9 +1599,9 @@ class MicronautAstVisitor(ast.NodeVisitor):
             return False
 
         decorators = [
-            decorator_to_function(self, d)
+            dec
             for d in node.decorator_list
-            if decorator_to_function(self, d) is not None
+            if (dec := decorator_to_function(self, d)) is not None
         ]
         if not decorators:
             return False
@@ -1646,37 +1646,41 @@ class MicronautAstVisitor(ast.NodeVisitor):
         self.current_script_decorators.append(decorator.withSpan(self._span(node)))
 
 
+    _ENUM_BASE_NAMES = frozenset({'Enum', 'IntEnum', 'StrEnum', 'Flag', 'IntFlag', 'ReprEnum'})
+
     def _is_enum_class(self, node):
         """
         Determine if the given ClassDef node represents an enum class.
-        An enum class typically inherits from enum.Enum.
+        Supports enum.Enum, IntEnum, StrEnum, Flag, IntFlag, ReprEnum and aliases.
         """
         for base in node.bases:
-            if isinstance(base, ast.Name) and base.id == 'Enum':
-                return True
-            elif isinstance(base, ast.Attribute):
-                # Handle enum.Enum
-                if (isinstance(base.value, ast.Name) and base.value.id == 'enum' and
-                    base.attr == 'Enum'):
+            if isinstance(base, ast.Name):
+                imported = self.imported_types.get(base.id, base.id)
+                simple = imported.rsplit('.', 1)[-1]
+                if simple in self._ENUM_BASE_NAMES and (imported == simple or imported.startswith('enum.')):
+                    return True
+            elif isinstance(base, ast.Attribute) and base.attr in self._ENUM_BASE_NAMES and isinstance(base.value, ast.Name):
+                module = self.imported_types.get(base.value.id, base.value.id)
+                if module == 'enum':
                     return True
         return False
 
     def _extract_enum_values(self, node):
         """
         Extract enum values from the class body.
-        Enum values are typically uppercase assignments to names.
+        Supports both regular assignments and annotated assignments (``NAME: T = value``).
         """
         enum_values = []
         for item in node.body:
-            if isinstance(item, ast.Assign):
-                # Check if this is a simple assignment to a name
-                if (len(item.targets) == 1 and isinstance(item.targets[0], ast.Name)):
-                    name = item.targets[0].id
-                    # Skip special/private attributes
-                    if not name.startswith('_') and not name.startswith('__'):
-                        # For enums, values are typically uppercase or specific patterns
-                        # For now, collect all non-private assignments as potential enum values
-                        enum_values.append(name)
+            target = None
+            if isinstance(item, ast.Assign) and len(item.targets) == 1:
+                target = item.targets[0]
+            elif isinstance(item, ast.AnnAssign) and item.value is not None:
+                target = item.target
+            if isinstance(target, ast.Name):
+                name = target.id
+                if not name.startswith('_'):
+                    enum_values.append(name)
         return enum_values
 
     def _is_annotated_name(self, node):
@@ -2141,10 +2145,10 @@ class MicronautAstVisitor(ast.NodeVisitor):
         func_doc = self._extract_docstring(func_node)
 
         decorators = [
-            decorator_to_function(self, d)
+            dec
             for d in func_node.decorator_list
             if not self._is_python_property_decorator(d, func_node.name)
-            and decorator_to_function(self, d) is not None
+            and (dec := decorator_to_function(self, d)) is not None
         ]
 
         is_abstract = is_abstract_method(func_node)
@@ -2169,7 +2173,6 @@ class MicronautAstVisitor(ast.NodeVisitor):
         Handles both Python 3.12+ type_params and Generic[T] syntax.
         """
         type_params = []
-        TypeVar = java.type("io.micronaut.python.processing.model.TypeVar")
 
         def add_type_var(name):
             if any(existing.name() == name for existing in type_params):
@@ -2237,7 +2240,6 @@ class MicronautAstVisitor(ast.NodeVisitor):
         Handles Python 3.12+ type_params syntax and older syntax by parsing from type annotations.
         """
         type_params = []
-        TypeVar = java.type("io.micronaut.python.processing.model.TypeVar")
 
         # Check if the function node has type_params (Python 3.12+)
         if hasattr(func_node, 'type_params') and func_node.type_params:
@@ -2318,7 +2320,7 @@ class MicronautAstVisitor(ast.NodeVisitor):
                     # Create TypeVar objects for each parameter name
                     if param_name and param_name not in seen:
                         seen.add(param_name)
-                        type_params.append(self.type_vars.get(param_name) or java.type("io.micronaut.python.processing.model.TypeVar")(param_name, None, []))
+                        type_params.append(self.type_vars.get(param_name) or TypeVar(param_name, None, []))
 
         return type_params
 
@@ -2329,8 +2331,6 @@ class MicronautAstVisitor(ast.NodeVisitor):
         """
         if not (isinstance(call_node, ast.Call) and isinstance(call_node.func, ast.Name) and call_node.func.id == 'TypeVar'):
             return None
-
-        TypeVar = java.type("io.micronaut.python.processing.model.TypeVar")
 
         # Extract arguments
         args = call_node.args
@@ -2709,8 +2709,6 @@ def decorator_to_function(visitor, node):
 
 
 def _resolve_decorator(visitor, node):
-    DecoratorDef = java.type("io.micronaut.python.processing.model.DecoratorDef")
-
     match node:
         # when only a decorator is specified it is represented as ast.Name with an ID
         case ast.Name():
@@ -3391,24 +3389,38 @@ def local_decorator_targets_annotation_type(decorator, visitor=None):
 
     return decorator.annotationName() in local_annotation_definitions(visitor, source_file, decorator.annotationName())
 
+def _parsed_module_ast(visitor, source_file):
+    caches = getattr(visitor, "_caches", None)
+    ast_cache = caches.setdefault("parsed_module_asts", {}) if isinstance(caches, dict) else None
+    key = os.path.realpath(source_file)
+    if ast_cache is not None and key in ast_cache:
+        return ast_cache[key]
+    with open(source_file, "r", encoding="utf-8") as source:
+        tree = ast.parse(source.read(), filename=source_file)
+    if ast_cache is not None:
+        ast_cache[key] = tree
+    return tree
+
+
 def local_annotation_definitions(visitor, source_file, annotation_name):
     """
     The annotation names the decorators of an imported module define, parsed once per module. Every decorator
     imported from a module belongs to that module's package, so any one of their names gives the package the
     nested visitor qualifies the definitions it finds with.
     """
-    cache = getattr(visitor, "local_annotation_definition_cache", {})
-    cached = cache.get(source_file)
+    caches = getattr(visitor, "_caches", None)
+    cache = caches.setdefault("local_annotation_definitions", {}) if isinstance(caches, dict) else getattr(visitor, "local_annotation_definition_cache", {})
+    key = os.path.realpath(source_file)
+    cached = cache.get(key)
     if cached is not None:
         return cached
 
     loading = getattr(visitor, "local_annotation_source_loading", set())
-    if source_file in loading:
+    if key in loading:
         return frozenset()
-    loading.add(source_file)
+    loading.add(key)
     try:
-        with open(source_file, "r", encoding="utf-8") as source:
-            tree = ast.parse(source.read(), filename=source_file)
+        tree = _parsed_module_ast(visitor, source_file)
 
         package_name = annotation_name.rsplit(".", 1)[0] if "." in annotation_name else ""
         class NoOpCallback:
@@ -3420,7 +3432,8 @@ def local_annotation_definitions(visitor, source_file, annotation_name):
             package_name,
             os.path.basename(source_file),
             visitor.visitor_context,
-            visitor.source_root
+            visitor.source_root,
+            caches=caches
         )
         nested_visitor.local_annotation_definition_cache = cache
         nested_visitor.local_annotation_source_loading = loading
@@ -3429,14 +3442,14 @@ def local_annotation_definitions(visitor, source_file, annotation_name):
             definition.annotationName()
             for definition in nested_visitor.known_decorators.values()
         )
-        cache[source_file] = definitions
+        cache[key] = definitions
         return definitions
     except (OSError, SyntaxError, ValueError):
         # The imported module cannot be read or parsed: it defines no decorators the compiler can see.
-        cache[source_file] = frozenset()
+        cache[key] = frozenset()
         return frozenset()
     finally:
-        loading.discard(source_file)
+        loading.discard(key)
 
 def annotation_targets_annotation_type(annotation_name, visitor=None):
     """

@@ -1,0 +1,133 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.python.processing;
+
+import io.micronaut.inject.ast.ElementQuery;
+import io.micronaut.inject.ast.MethodElement;
+import io.micronaut.python.compiler.PyronautCompiler;
+import io.micronaut.python.processing.model.ClassDef;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * Tests for {@code StrEnum}, {@code IntEnum}, {@code Flag}, annotated enum members,
+ * {@code typing.Final}, and {@code collections.abc} type resolution.
+ */
+final class PythonEnumAndCollectionTypesTest {
+
+    @Test
+    void parsesStrEnumIntEnumFlagAndAnnotatedEnumMembers() {
+        PythonAstParser parser = new PythonAstParser();
+        try (PythonEnvironment environment = parser.parse("""
+            import enum
+            from enum import StrEnum, IntEnum, Flag as PyFlag
+
+            class Color(StrEnum):
+                RED: str = "red"
+                BLUE = "blue"
+
+            class Code(IntEnum):
+                OK: int = 200
+                FAIL = 500
+
+            class Mode(PyFlag):
+                READ = 1
+                WRITE: int = 2
+
+            class Plain(enum.IntFlag):
+                NONE = 0
+                ALL = 1
+            """)) {
+            ClassDef color = environment.classes().get("Color");
+            ClassDef code = environment.classes().get("Code");
+            ClassDef mode = environment.classes().get("Mode");
+            ClassDef plain = environment.classes().get("Plain");
+
+            assertNotNull(color);
+            assertTrue(color.isEnum());
+            assertEquals(List.of("RED", "BLUE"), color.values());
+
+            assertNotNull(code);
+            assertTrue(code.isEnum());
+            assertEquals(List.of("OK", "FAIL"), code.values());
+
+            assertNotNull(mode);
+            assertTrue(mode.isEnum());
+            assertEquals(List.of("READ", "WRITE"), mode.values());
+
+            assertNotNull(plain);
+            assertTrue(plain.isEnum());
+            assertEquals(List.of("NONE", "ALL"), plain.values());
+        } finally {
+            parser.close();
+        }
+    }
+
+    @Test
+    void resolvesTypingFinalAndCollectionsAbcTypes(@TempDir Path tempDir) throws Exception {
+        AtomicBoolean verified = new AtomicBoolean(false);
+        Path classesDir = Files.createDirectories(tempDir.resolve("classes"));
+        PyronautCompiler.builder()
+            .pythonCode("""
+                from typing import Final
+                from collections.abc import Sequence, Mapping, Iterable, Iterator, Collection, MutableSet
+
+                class Service:
+                    def accept(
+                        self,
+                        seq: Sequence[str],
+                        mapping: Mapping[str, int],
+                        items: Iterable[int],
+                        cursor: Iterator[str],
+                        coll: Collection[bool],
+                        tags: MutableSet[str],
+                        flag: Final[int],
+                    ) -> Final[str]:
+                        return "ok"
+                """)
+            .targetDir(classesDir.toFile())
+            .classElementCallback(element -> {
+                if (!"Service".equals(element.getSimpleName())) {
+                    return;
+                }
+                MethodElement accept = element.getEnclosedElement(ElementQuery.ALL_METHODS.named("accept")).orElse(null);
+                assertNotNull(accept);
+                assertEquals("java.lang.String", accept.getReturnType().getName());
+                assertEquals("java.util.List", accept.getParameters()[0].getType().getName());
+                assertEquals("java.lang.String", accept.getParameters()[0].getType().getFirstTypeArgument().orElseThrow().getName());
+                assertEquals("java.util.Map", accept.getParameters()[1].getType().getName());
+                assertEquals("java.lang.Iterable", accept.getParameters()[2].getType().getName());
+                assertEquals("java.util.Iterator", accept.getParameters()[3].getType().getName());
+                assertEquals("java.util.Collection", accept.getParameters()[4].getType().getName());
+                assertEquals("java.util.Set", accept.getParameters()[5].getType().getName());
+                assertEquals("int", accept.getParameters()[6].getType().getName());
+                verified.set(true);
+            })
+            .build()
+            .compile();
+
+        assertTrue(verified.get());
+    }
+}
