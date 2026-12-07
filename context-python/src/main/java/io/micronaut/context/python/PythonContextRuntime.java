@@ -81,8 +81,8 @@ public final class PythonContextRuntime {
     private static final String ENUM_MEMBER = "__micronaut_enum_member";
     private static final String NONE = "__micronaut_none";
     private static final String INSTANCE_MEMBER_PREFIX = "instance:";
-    /** Set on the worker a pooled call was offloaded to, which runs the call itself whatever thread it is. */
-    private static final ThreadLocal<Boolean> OFFLOADED = ThreadLocal.withInitial(() -> false);
+    /** Set (to TRUE) on the worker a pooled call was offloaded to, which runs the call itself whatever thread it is. */
+    private static final ThreadLocal<Boolean> OFFLOADED = new ThreadLocal<>();
     private static final ClassValue<Optional<PythonClassReference>> PYTHON_CLASS_REFERENCES = new ClassValue<>() {
         @Override
         protected Optional<PythonClassReference> computeValue(Class<?> type) {
@@ -783,7 +783,7 @@ public final class PythonContextRuntime {
     }
 
     static boolean shouldOffloadPooledExecution() {
-        if (!Thread.currentThread().isVirtual() || PythonContextRegistry.inExecutionFrame() || Boolean.TRUE.equals(OFFLOADED.get())) {
+        if (!Thread.currentThread().isVirtual() || PythonContextRegistry.inExecutionFrame() || OFFLOADED.get() != null) {
             // a caller already running in a context is re-entrant: the call runs in that context, as
             // every entry point does next, and another thread would wait for the context it holds. A
             // worker the call was offloaded to runs it, though it is virtual too (a virtual I/O executor)
@@ -802,7 +802,7 @@ public final class PythonContextRuntime {
         }
         try {
             return provider.get().submit(() -> {
-                OFFLOADED.set(true);
+                OFFLOADED.set(Boolean.TRUE);
                 try {
                     return action.get();
                 } finally {
