@@ -55,6 +55,7 @@ Implementation map:
 """
 
 import asyncio
+import collections
 import math
 import contextvars
 import errno
@@ -256,9 +257,10 @@ def _is_java_throwable(value):
 def _micronaut_raisable(failure):
     """The exception to raise for a stored failure: the Java throwable behind a generic Java failure.
 
-    A generic Java failure is raised as the Java exception, which ``except JavaType`` matches as it
-    does when a blocking Java call throws (and which ``except Exception`` does not catch, as for a
-    blocking call). Networking failures keep the ``OSError`` subclasses asyncio code expects.
+    A generic Java failure is raised as the Java exception, which ``except JavaType`` or
+    ``except Exception`` matches when the throwable is a Java ``Exception`` (while Java ``Error``
+    stays ``BaseException``). Networking failures keep the ``OSError`` subclasses asyncio code
+    expects.
     """
     if type(failure) is MicronautJavaException:
         return failure.java_exception
@@ -565,6 +567,9 @@ class _MicronautAsyncioEventLoop(asyncio.AbstractEventLoop):
         self._closed = False
         self._debug = False
         self._exception_handler = None
+        self._ready = collections.deque()
+        self._drain_scheduled = False
+        self._schedule_lock = threading.Lock()
 
     def _run_handle(self, handle):
         old_loop = events._get_running_loop()
@@ -573,6 +578,30 @@ class _MicronautAsyncioEventLoop(asyncio.AbstractEventLoop):
             handle._run()
         except BaseException as exc:
             self.call_exception_handler({"message": "Exception in Micronaut asyncio callback", "exception": exc, "handle": handle})
+        finally:
+            events._set_running_loop(old_loop)
+
+    def _drain_ready(self):
+        with self._schedule_lock:
+            ntodo = len(self._ready)
+            if ntodo == 0:
+                self._drain_scheduled = False
+                return
+            batch = [self._ready.popleft() for _ in range(ntodo)]
+            reschedule = bool(self._ready)
+            self._drain_scheduled = reschedule
+        if reschedule:
+            self._java_loop.executeCallback(self._drain_ready)
+        old_loop = events._get_running_loop()
+        events._set_running_loop(self)
+        try:
+            for handle in batch:
+                if handle._cancelled:
+                    continue
+                try:
+                    handle._run()
+                except BaseException as exc:
+                    self.call_exception_handler({"message": "Exception in Micronaut asyncio callback", "exception": exc, "handle": handle})
         finally:
             events._set_running_loop(old_loop)
 
@@ -601,20 +630,33 @@ class _MicronautAsyncioEventLoop(asyncio.AbstractEventLoop):
     def call_soon(self, callback, *args, context=None):
         self._check_closed()
         handle = _MicronautAsyncioHandle(callback, args, context)
-        # executeCallback runs the Python callable inside an execution frame of this context
-        self._java_loop.executeCallback(lambda: self._run_handle(handle))
+        with self._schedule_lock:
+            self._ready.append(handle)
+            schedule = not self._drain_scheduled
+            if schedule:
+                self._drain_scheduled = True
+        if schedule:
+            # executeCallback runs the Python callable inside an execution frame of this context
+            try:
+                self._java_loop.executeCallback(self._drain_ready)
+            except BaseException:
+                with self._schedule_lock:
+                    self._drain_scheduled = False
+                raise
         return handle
 
     def call_soon_threadsafe(self, callback, *args, context=None):
         return self.call_soon(callback, *args, context=context)
 
     def call_later(self, delay, callback, *args, context=None):
-        return self.call_at(self.time() + delay, callback, *args, context=context)
+        return self._schedule_timer(self.time() + delay, max(0.0, delay), callback, *args, context=context)
 
     def call_at(self, when, callback, *args, context=None):
+        return self._schedule_timer(when, max(0.0, when - self.time()), callback, *args, context=context)
+
+    def _schedule_timer(self, when, delay, callback, *args, context=None):
         self._check_closed()
         handle = _MicronautAsyncioTimerHandle(when, callback, args, context)
-        delay = max(0.0, when - self.time())
         handle._scheduled_future = self._java_loop.scheduleCallback(lambda: self._run_handle(handle), int(delay * 1000000000), self._time_unit)
         return handle
 
@@ -1573,41 +1615,48 @@ class _MicronautGeneratorDriver:
                 self._java.error(exc)
                 self._release()
                 return
-        try:
-            item = await self._iterator.__anext__()
-        except StopAsyncIteration:
-            self._advancing = None
-            self._finish()
-            self._java.complete()
-            self._release()
-            return
-        except asyncio.CancelledError:
-            self._advancing = None
-            await self._close_iterator()
-            return
-        except BaseException as exc:
-            self._advancing = None
-            self._finish()
-            self._java.error(exc)
-            self._release()
-            return
+        while self._demand > 0 and not self._done and not self._cancelled:
+            try:
+                item = await self._iterator.__anext__()
+            except StopAsyncIteration:
+                self._advancing = None
+                self._finish()
+                self._java.complete()
+                self._release()
+                return
+            except asyncio.CancelledError:
+                self._advancing = None
+                await self._close_iterator()
+                return
+            except BaseException as exc:
+                self._advancing = None
+                self._finish()
+                self._java.error(exc)
+                self._release()
+                return
+            if self._cancelled or self._done:
+                self._advancing = None
+                await self._close_iterator()
+                return
+            if item is None:
+                self._advancing = None
+                self._finish()
+                await self._close_iterator(release=False)
+                self._java.error(TypeError(
+                    "as_publisher: the async iterator yielded None, which Reactive Streams does not allow; "
+                    "yield an explicit envelope object when an empty payload is part of the protocol"))
+                self._release()
+                return
+            self._demand -= 1
+            self._java.next(item)
+            if self._java.isDone():
+                # the subscriber cancelled from onNext, or refused the element
+                self._advancing = None
+                self._finish()
+                await self._close_iterator()
+                return
         self._advancing = None
-        if self._cancelled or self._done:
-            await self._close_iterator()
-            return
-        if item is None:
-            self._finish()
-            await self._close_iterator(release=False)
-            self._java.error(TypeError(
-                "as_publisher: the async iterator yielded None, which Reactive Streams does not allow; "
-                "yield an explicit envelope object when an empty payload is part of the protocol"))
-            self._release()
-            return
-        self._demand -= 1
-        self._java.next(item)
-        if self._java.isDone():
-            # the subscriber cancelled from onNext, or refused the element
-            self._finish()
+        if self._cancelled and self._iterator is not None:
             await self._close_iterator()
             return
         self._drain()

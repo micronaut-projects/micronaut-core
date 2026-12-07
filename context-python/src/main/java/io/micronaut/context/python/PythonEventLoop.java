@@ -88,4 +88,14 @@ public interface PythonEventLoop {
      * @return Event-loop time in seconds.
      */
     double time();
+
+    /**
+     * Register a listener to be invoked when this event loop terminates so
+     * caches keyed by loop identity can release their entries.
+     *
+     * @param listener The termination listener.
+     * @since 5.3.1
+     */
+    default void onTermination(Runnable listener) {
+    }
 }
