@@ -131,6 +131,17 @@ public final class NpmPackages {
                 }
                 pending.addAll(needed);
             }
+            // a package that one asked for has installed below it, and that has no copy at the top, is imported by its
+            // name at the top as well: npm may leave it below the package that needs it where it could have put it at
+            // the top, and a module that works with the package asked for, as Micronaut's do with Vitest, imports it
+            for (String name : packages) {
+                Map<String, String> below = read.scopes.getOrDefault(ROOT + name + "/", Map.of());
+                below.forEach((specifier, path) -> {
+                    if (!Files.isDirectory(nodeModules.resolve(packageNamed(specifier)))) {
+                        read.importPaths.putIfAbsent(specifier, path);
+                    }
+                });
+            }
             // once every package is known, since a file may require one
             for (Map.Entry<CommonJsModules, Collection<Path>> entries : read.commonJs.entrySet()) {
                 read.converted.putAll(entries.getKey().convert(entries.getValue(), read.importPaths, read.scope(entries.getKey().base()), read.warnings));
@@ -399,6 +410,15 @@ public final class NpmPackages {
             }
         }
         return written.append(source, copied, source.length()).toString();
+    }
+
+    // The name of the package a specifier imports from: its first part, or its first two where it names a scope
+    static String packageNamed(String specifier) {
+        int slash = specifier.indexOf('/');
+        if (specifier.startsWith("@") && slash >= 0) {
+            slash = specifier.indexOf('/', slash + 1);
+        }
+        return slash < 0 ? specifier : specifier.substring(0, slash);
     }
 
     // The names of the packages of a node_modules directory, those of a scope included

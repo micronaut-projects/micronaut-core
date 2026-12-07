@@ -190,8 +190,9 @@ class NpmPackagesTest {
 
         NpmPackages packages = NpmPackages.read(nodeModules, List.of("runner"));
 
-        // what is imported at the top, and the paths written into the modules of the packages that are given others
-        assertEquals(Map.of("runner", "/node_modules/runner/index.js"), packages.imports());
+        // what is imported at the top, the one installed below runner alone among it, and the paths written into the
+        // modules of the packages that are given others
+        assertEquals(Map.of("runner", "/node_modules/runner/index.js", "@marks/pad", "/node_modules/runner/node_modules/@marks/pad/pad.js"), packages.imports());
         assertEquals("import joiner from '/node_modules/runner/node_modules/joiner/two.js';\nexport * from \"/node_modules/runner/node_modules/@marks/pad/pad.js\";\n"
             + "const other = import(\"other\");", packages.converted().get("/node_modules/runner/index.js"));
         assertEquals("import \"/node_modules/runner/node_modules/joiner/two.js\";", packages.converted().get("/node_modules/runner/node_modules/@marks/pad/pad.js"));
@@ -320,6 +321,46 @@ class NpmPackagesTest {
     }
 
     @Test
+    void aPackageThatNpmLeftBelowAPackageAskedForIsImportedByItsNameAtTheTopWhereNoCopyIsThere() throws IOException {
+        Path nodeModules = directory.resolve("node_modules");
+        // as npm 11.19 installs Vitest: its mocker below it, and the spy the mocker depends on at the top
+        write(nodeModules, "vitest/package.json", """
+            {"name": "vitest", "type": "module", "exports": "./index.js", "dependencies": {"@vitest/mocker": "5.1.0", "shared": "^2.0.0"}}""");
+        write(nodeModules, "vitest/index.js", "import '@vitest/mocker';\nimport 'shared';");
+        write(nodeModules, "vitest/node_modules/@vitest/mocker/package.json", """
+            {"name": "@vitest/mocker", "type": "module", "exports": {".": "./index.js", "./node": "./node.js"}, "dependencies": {"@vitest/spy": "5.1.0"}}""");
+        write(nodeModules, "vitest/node_modules/@vitest/mocker/index.js", "import '@vitest/spy';");
+        write(nodeModules, "vitest/node_modules/@vitest/mocker/node.js", "export {};");
+        write(nodeModules, "vitest/node_modules/shared/package.json", "{\"name\": \"shared\", \"version\": \"2.0.0\", \"type\": \"module\", \"exports\": \"./two.js\"}");
+        write(nodeModules, "vitest/node_modules/shared/two.js", "export {};");
+        write(nodeModules, "@vitest/spy/package.json", "{\"name\": \"@vitest/spy\", \"type\": \"module\", \"exports\": \"./spy.js\"}");
+        write(nodeModules, "@vitest/spy/spy.js", "export {};");
+        // a version of shared that another package needs, at the top
+        write(nodeModules, "shared/package.json", "{\"name\": \"shared\", \"version\": \"1.0.0\", \"type\": \"module\", \"exports\": \"./one.js\"}");
+        write(nodeModules, "shared/one.js", "export {};");
+
+        NpmPackages packages = NpmPackages.read(nodeModules, List.of("vitest"));
+
+        // the mocker is found by its name wherever it is imported from, and the copy of shared at the top stays its own
+        assertEquals(Map.of(
+            "vitest", "/node_modules/vitest/index.js",
+            "@vitest/mocker", "/node_modules/vitest/node_modules/@vitest/mocker/index.js",
+            "@vitest/mocker/node", "/node_modules/vitest/node_modules/@vitest/mocker/node.js",
+            "@vitest/spy", "/node_modules/@vitest/spy/spy.js"), packages.imports());
+        assertEquals("import '/node_modules/vitest/node_modules/@vitest/mocker/index.js';\nimport '/node_modules/vitest/node_modules/shared/two.js';",
+            packages.converted().get("/node_modules/vitest/index.js"));
+        assertEquals(List.of(), packages.leftOut());
+    }
+
+    @Test
+    void theNameOfThePackageASpecifierImportsFromHasItsScope() {
+        assertEquals("plain", NpmPackages.packageNamed("plain"));
+        assertEquals("plain", NpmPackages.packageNamed("plain/deep/file.js"));
+        assertEquals("@scope/name", NpmPackages.packageNamed("@scope/name"));
+        assertEquals("@scope/name", NpmPackages.packageNamed("@scope/name/node"));
+    }
+
+    @Test
     void aPackageInstalledBelowAnotherIsGivenThePackagesInstalledBesideIt() throws IOException {
         Path nodeModules = directory.resolve("node_modules");
         write(nodeModules, "runner/package.json", """
@@ -342,7 +383,9 @@ class NpmPackagesTest {
 
         NpmPackages packages = NpmPackages.read(nodeModules, List.of("runner", "second"));
 
-        assertEquals(Map.of("runner", "/node_modules/runner/index.js", "second", "/node_modules/second/one.js"), packages.imports());
+        // second has its own copy at the top; first and plain are only below runner
+        assertEquals(Map.of("runner", "/node_modules/runner/index.js", "second", "/node_modules/second/one.js",
+            "first", "/node_modules/runner/node_modules/first/first.js", "plain", "/node_modules/runner/node_modules/plain/plain.js"), packages.imports());
         assertEquals("import '/node_modules/runner/node_modules/second/two.js';", packages.converted().get("/node_modules/runner/node_modules/plain/plain.js"));
         assertEquals("import '/node_modules/runner/node_modules/second/two.js';\nimport '/node_modules/runner/node_modules/first/node_modules/third/third.js';",
             packages.converted().get("/node_modules/runner/node_modules/first/first.js"));
