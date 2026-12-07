@@ -401,6 +401,29 @@ class RuntimeTransformerTest(unittest.TestCase):
             exec(compile(code, "<test>", "exec"), namespace)
         self.assertEqual((3, 3, None), namespace["result"])
 
+    def test_an_assignment_to_pyronaut_reads_pyronaut_build_in_its_value_before_binding_the_name(self):
+        # the value is evaluated before the target is bound, and an attribute target binds no name
+        code = self._runtime_code(
+            "import pyronaut.build\n"
+            "pyronaut.build.marker = 'marked'\n"
+            "@pyronaut.build.CompileStatic\n"
+            "def three():\n"
+            "    return 3\n"
+            "pyronaut = pyronaut.build.TypeChecked\n"
+            "@pyronaut\n"
+            "def four():\n"
+            "    return 4\n"
+            "result = three(), four()\n"
+        )
+        self.assertNotIn("pyronaut.build", code)
+        # a build the package has is its own, and has no switches: they are read through the import's name
+        package = types.ModuleType("pyronaut")
+        package.build = types.SimpleNamespace()
+        with mock.patch.dict(sys.modules, {"pyronaut": package}):
+            namespace = {}
+            exec(compile(code, "<test>", "exec"), namespace)
+        self.assertEqual((3, 4), namespace["result"])
+
     def test_a_binding_in_a_default_of_a_function_is_the_enclosing_scope_s(self):
         # the default is evaluated before the annotations, in the enclosing scope: pyronaut is app from it on
         code = self._runtime_code(

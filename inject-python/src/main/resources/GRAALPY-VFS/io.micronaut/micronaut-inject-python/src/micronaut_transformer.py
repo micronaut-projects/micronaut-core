@@ -757,11 +757,16 @@ class MicronautTransformer(ast.NodeTransformer):
         if isinstance(node, ast.If):
             return self._visit_branches(node)
         if isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign, ast.NamedExpr)):
+            # the value is evaluated before the targets are bound: pyronaut = pyronaut.build.X reads the build
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            visited = super().visit(node)
             if not (isinstance(node, ast.AnnAssign) and node.value is None):
-                # an annotation alone (dep: object) binds nothing
-                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-                self._forget_build_names({n.id for t in targets for n in ast.walk(t) if isinstance(n, ast.Name)})
-        elif isinstance(node, ast.ImportFrom) and (node.module != PYRONAUT_BUILD_MODULE or node.level != 0):
+                # an annotation alone (dep: object) binds nothing, nor does a target that is an attribute or a
+                # subscript (pyronaut.build.marker = ...): only the names stored to
+                self._forget_build_names({n.id for t in targets for n in ast.walk(t)
+                                          if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)})
+            return visited
+        if isinstance(node, ast.ImportFrom) and (node.module != PYRONAUT_BUILD_MODULE or node.level != 0):
             # another import of the same name rebinds it (visit_Import tracks the names of an import alias by alias)
             self._forget_build_names({alias.asname or alias.name for alias in node.names})
         return super().visit(node)
