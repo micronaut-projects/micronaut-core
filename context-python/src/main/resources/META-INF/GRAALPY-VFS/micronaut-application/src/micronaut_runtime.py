@@ -182,9 +182,24 @@ def __micronaut_bind_compiled(instance, owner, delegate):
 # side reads the attribute again. A write of any other attribute reports nothing. Held weakly by the
 # class: a class created at run time goes with its objects.
 _MICRONAUT_FIXED_EPOCHS = weakref.WeakKeyDictionary()
-# The classes given _micronaut_fixed_setattr and _micronaut_fixed_delattr as their own, whether or not a
-# slot then watched them: a hot patch may give a base class its own methods, which the hooks would shadow.
+# The classes given hooks of their own (_micronaut_fixed_hooks), whether or not a slot then watched them:
+# a hot patch may give a base class its own methods, which the hooks would then run in place of object's.
 _MICRONAUT_FIXED_HOOKED = weakref.WeakSet()
+# The descriptors type itself reads a class's MRO and namespace with: a metaclass may declare either name,
+# and the runtime runs none of an application's code to inspect a class
+_MICRONAUT_TYPE_MRO = type.__dict__["__mro__"]
+_MICRONAUT_TYPE_DICT = type.__dict__["__dict__"]
+
+
+def _micronaut_mro(cls):
+    return _MICRONAUT_TYPE_MRO.__get__(cls, type)
+
+
+def _micronaut_own(cls):
+    return _MICRONAUT_TYPE_DICT.__get__(cls, type)
+
+
+_MICRONAUT_FUNCTION_TYPE = type(_micronaut_mro)
 
 
 def _micronaut_fixed_changed(cls, name):
@@ -196,16 +211,24 @@ def _micronaut_fixed_changed(cls, name):
                 epoch.changed()
 
 
-def _micronaut_fixed_shadows(cls):
-    """Whether the hooks a class was given hide a __setattr__ or __delattr__ a base class now has of its own.
+def _micronaut_fixed_is_hook(value):
+    """Whether a class's __setattr__ or __delattr__ is one of the hooks the runtime gives a class."""
+    return type(value) is _MICRONAUT_FUNCTION_TYPE and "_micronaut_fixed_hook" in value.__dict__
 
-    A base class's own copy of the hooks is passed over: it hides nothing itself, and may be given up in
-    the same pass, so stopping at it would make the answer depend on the order the classes are visited."""
-    for name, hook in (("__setattr__", _micronaut_fixed_setattr), ("__delattr__", _micronaut_fixed_delattr)):
-        for klass in cls.__mro__[1:]:
-            if klass is object:
-                break
-            if name in klass.__dict__ and klass.__dict__[name] is not hook:
+
+def _micronaut_fixed_shadows(cls):
+    """Whether a base class of a class given hooks now has a __setattr__ or __delattr__ of its own.
+
+    The hooks continue to it as super() would, but a class whose writes no longer end in object's gives
+    them up, and inherits as it would have. A base class's own copy of the hooks is passed over: it hides
+    nothing itself, and may be given up in the same pass, so stopping at it would make the answer depend on
+    the order the classes are visited."""
+    for klass in _micronaut_mro(cls)[1:]:
+        if klass is object:
+            break
+        own = _micronaut_own(klass)
+        for name in ("__setattr__", "__delattr__"):
+            if name in own and not _micronaut_fixed_is_hook(own[name]):
                 return True
     return False
 
@@ -214,16 +237,20 @@ def _micronaut_fixed_patched():
     """Moves every epoch on after a hot patch: the patch may have given a class its own __setattr__ or
     __delattr__ (or a base class one), which writes past the hooks that report changes, or a class
     attribute of a name a slot holds, so every slot asks __micronaut_fixed_member again. A class whose
-    hooks would hide a base class's new methods gives them up, and inherits them as it would have."""
+    hooks now continue to a base class's new methods gives them up, and inherits them as it would have.
+
+    Runs after the edit was applied, so it fails at nothing: a class it cannot inspect or change keeps its
+    hooks, which run the methods of the classes after it all the same."""
     for cls in list(_MICRONAUT_FIXED_HOOKED):
-        if _micronaut_fixed_shadows(cls):
-            for name, hook in (("__setattr__", _micronaut_fixed_setattr), ("__delattr__", _micronaut_fixed_delattr)):
-                if cls.__dict__.get(name) is hook:
-                    try:
+        try:
+            if _micronaut_fixed_shadows(cls):
+                own = _micronaut_own(cls)
+                for name in ("__setattr__", "__delattr__"):
+                    if _micronaut_fixed_is_hook(own.get(name)):
                         type.__delattr__(cls, name)
-                    except (TypeError, AttributeError):
-                        pass
-            _MICRONAUT_FIXED_HOOKED.discard(cls)
+                _MICRONAUT_FIXED_HOOKED.discard(cls)
+        except Exception:
+            pass
     epochs = {}
     for watched in list(_MICRONAUT_FIXED_EPOCHS.values()):
         for by_id in list(watched.values()):
@@ -237,24 +264,46 @@ def _micronaut_fixed_watched(cls, name):
     return watched is not None and name in watched
 
 
-def _micronaut_fixed_setattr(self, name, value):
-    """The __setattr__ of a class whose attributes a stub holds in Java fields: object's, reporting a change of an attribute a stub holds that the object has."""
-    if not _micronaut_fixed_watched(type(self), name):
-        object.__setattr__(self, name, value)
-        return
-    try:
-        present = name in object.__getattribute__(self, "__dict__")
-    except AttributeError:
-        present = False
-    object.__setattr__(self, name, value)
-    if present:
+def _micronaut_fixed_hooks(owner):
+    """The __setattr__ and __delattr__ given to a class whose attributes a stub holds in Java fields,
+    reporting a change of an attribute a stub holds that the object has.
+
+    Each continues as super() would from the class it is given to, by the MRO of the object written: a class
+    after it there, such as a sibling base of a subclass, runs its own method as if the class had none."""
+
+    def _micronaut_fixed_setattr(self, name, value):
+        cls = type(self)
+        if not _micronaut_fixed_watched(cls, name):
+            super(owner, self).__setattr__(name, value)
+            return
+        try:
+            present = name in object.__getattribute__(self, "__dict__")
+        except AttributeError:
+            present = False
+        super(owner, self).__setattr__(name, value)
+        if present:
+            _micronaut_fixed_changed(cls, name)
+
+    def _micronaut_fixed_delattr(self, name):
+        super(owner, self).__delattr__(name)
         _micronaut_fixed_changed(type(self), name)
 
+    _micronaut_fixed_setattr._micronaut_fixed_hook = True
+    _micronaut_fixed_delattr._micronaut_fixed_hook = True
+    return _micronaut_fixed_setattr, _micronaut_fixed_delattr
 
-def _micronaut_fixed_delattr(self, name):
-    """The __delattr__ of a class whose attributes a stub holds in Java fields: object's, reporting a change of an attribute a stub holds."""
-    object.__delattr__(self, name)
-    _micronaut_fixed_changed(type(self), name)
+
+def _micronaut_fixed_plain(cls):
+    """Whether no class of the MRO writes or deletes attributes itself: each has object's methods, the
+    runtime's hooks, or none of its own."""
+    for klass in _micronaut_mro(cls):
+        if klass is object:
+            break
+        own = _micronaut_own(klass)
+        for name, plain in (("__setattr__", object.__setattr__), ("__delattr__", object.__delattr__)):
+            if name in own and own[name] is not plain and not _micronaut_fixed_is_hook(own[name]):
+                return False
+    return True
 
 
 def __micronaut_fixed_member(instance, name, epoch, epoch_id):
@@ -262,30 +311,38 @@ def __micronaut_fixed_member(instance, name, epoch, epoch_id):
     The attribute of an object a stub keeps in a Java field (PythonFixedAttributes.Slot), as a
     1-tuple: the entry of the object's __dict__, which is what reading the attribute gives while the
     class leaves the attribute protocol to object and declares nothing of the name, nor does any
-    class of its MRO. The class's __setattr__ and __delattr__ are made to report every change of the
-    attributes slots hold, by name, that an object has from then on (a first assignment cannot change
+    class of its MRO. The class is given a __setattr__ and __delattr__ of its own that report every change
+    of the attributes slots hold, by name, that an object has from then on (a first assignment cannot change
     a value read before; a write of any other attribute is object's, reporting nothing), so the epoch
-    moves on and the stub reads the attribute again. None when the object has no such
-    attribute (yet); False when its class serves its attributes itself, so the stub reads the
-    attribute every time.
+    moves on and the stub reads the attribute again; a class that declares object's methods itself keeps
+    them, and is read every time. None when the object has no such attribute (yet); False when its class
+    serves its attributes itself, so the stub reads the attribute every time.
     """
     cls = type(instance)
     if cls.__getattribute__ is not object.__getattribute__:
         return False
-    if cls.__setattr__ is not _micronaut_fixed_setattr or cls.__delattr__ is not _micronaut_fixed_delattr:
+    if not _micronaut_fixed_plain(cls):
+        return False
+    if not _micronaut_fixed_is_hook(cls.__setattr__) or not _micronaut_fixed_is_hook(cls.__delattr__):
         if cls.__setattr__ is not object.__setattr__ or cls.__delattr__ is not object.__delattr__:
             return False
+        own = _micronaut_own(cls)
+        if "__setattr__" in own or "__delattr__" in own:
+            # the class declares object's methods itself, perhaps over a base class's: hooks would take the
+            # declaration's place, and a hot patch giving them up would leave the base class's
+            return False
+        hooks = _micronaut_fixed_hooks(cls)
         try:
             # recorded first: a class the hooks were given is one a hot patch may have to take them from
             _MICRONAUT_FIXED_HOOKED.add(cls)
-            type.__setattr__(cls, "__setattr__", _micronaut_fixed_setattr)
-            type.__setattr__(cls, "__delattr__", _micronaut_fixed_delattr)
+            type.__setattr__(cls, "__setattr__", hooks[0])
+            type.__setattr__(cls, "__delattr__", hooks[1])
         except (TypeError, AttributeError):
             return False
-        if cls.__setattr__ is not _micronaut_fixed_setattr or cls.__delattr__ is not _micronaut_fixed_delattr:
+        if cls.__setattr__ is not hooks[0] or cls.__delattr__ is not hooks[1]:
             return False
-    for klass in cls.__mro__:
-        if name in klass.__dict__:
+    for klass in _micronaut_mro(cls):
+        if name in _micronaut_own(klass):
             return False
     try:
         attributes = object.__getattribute__(instance, "__dict__")
@@ -1612,9 +1669,8 @@ class _MicronautModulePatch:
                 old_value = old_members[name]
                 if old_value is new_value:
                     continue
-                if old_value is _micronaut_fixed_setattr or old_value is _micronaut_fixed_delattr:
-                    # the runtime's hook, which every watched class shares: the class's own method takes its
-                    # place, and the hook stays as it is for the others
+                if _micronaut_fixed_is_hook(old_value):
+                    # the runtime's hook, which the class was given: the class's own method takes its place
                     self.actions.append(lambda n=name, v=new_value: setattr(old, n, self.adopt(v, old)))
                     continue
                 bound = self.plan_value(old_value, new_value, member)
@@ -1847,10 +1903,16 @@ def _micronaut_hot_patch(relative_paths):
         raise
     for patch in patches:
         patch.apply()
+    # the edit is live from here on: what follows refreshes caches and fails at nothing, so that the result
+    # reports what was applied
     if patches:
         _micronaut_fixed_patched()
     for patch in patches:
-        _micronaut_imports_took_effect(patch.module)
+        try:
+            _micronaut_imports_took_effect(patch.module)
+        except Exception:
+            # the imports are read again when next asked for
+            pass
     # parameter layouts are cached by function, and a patched function may lay out its defaults differently
     _micronaut_positional_layouts.clear()
     return [patch.module.__name__ for patch in patches]

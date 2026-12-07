@@ -13,6 +13,7 @@ import java.util.Set;
 import static io.micronaut.context.python.PythonContextRuntime.PYTHON;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -854,6 +855,158 @@ final class PythonHotPatchTest {
         assertEquals(20L, middleSlot.read(middle, "rate", attributes, converter, false), "the base class's setter ran for middle");
         run("base.rate = 3");
         assertEquals(30L, baseSlot.read(base, "rate", attributes, converter, false), "the base class's setter ran for base");
+    }
+
+    @Test
+    void aSetattrAddedByAPatchToASiblingBaseIsNotBypassedByTheHooksOfAnotherBase() {
+        run("""
+            m = define('hot.fixedsibling', '''
+            class Left:
+                pass
+
+            class Right:
+                pass
+
+            class Leaf(Left, Right):
+                def __init__(self, rate):
+                    self.rate = rate
+            ''')
+            left = m.Left()
+            left.rate = 1
+            leaf = m.Leaf(1)
+            """);
+        Value left = context.getBindings(PYTHON).getMember("left");
+        Value leaf = context.getBindings(PYTHON).getMember("leaf");
+        PythonFixedAttributes attributes = new PythonFixedAttributes();
+        PythonFixedAttributes.Slot leftSlot = new PythonFixedAttributes.Slot();
+        PythonFixedAttributes.Slot leafSlot = new PythonFixedAttributes.Slot();
+        PolyglotValueConverter<Object> converter = value -> value == null ? null : value.asLong();
+        // Left primed first: Leaf inherits Left's hooks rather than being given its own
+        assertEquals(1L, leftSlot.read(left, "rate", attributes, converter, false));
+        assertEquals(1L, leafSlot.read(leaf, "rate", attributes, converter, false));
+        run("""
+            assert '__setattr__' in m.Left.__dict__ and '__setattr__' not in m.Leaf.__dict__
+            edit('hot.fixedsibling', '''
+            class Left:
+                pass
+
+            class Right:
+                def __setattr__(self, name, value):
+                    object.__setattr__(self, name, value * 10)
+
+            class Leaf(Left, Right):
+                def __init__(self, rate):
+                    self.rate = rate
+            ''')
+            """);
+        hotPatch("hot/fixedsibling.py");
+
+        // the hooks Leaf finds first in its MRO are Left's, whose own MRO never reaches Right
+        assertEquals(1L, leafSlot.read(leaf, "rate", attributes, converter, false));
+        run("leaf.rate = 2");
+        run("assert leaf.rate == 20, leaf.rate");
+        assertEquals(20L, leafSlot.read(leaf, "rate", attributes, converter, false), "the sibling base's setter ran");
+        run("leaf.rate = 3");
+        assertEquals(30L, leafSlot.read(leaf, "rate", attributes, converter, false), "a second write is read");
+        run("left.rate = 4");
+        run("assert left.rate == 4, left.rate");
+        assertEquals(4L, leftSlot.read(left, "rate", attributes, converter, false), "Left still writes its own way");
+    }
+
+    @Test
+    void anExplicitObjectSetattrOfASubclassSurvivesAnUnrelatedPatch() {
+        run("""
+            m = define('hot.fixedexplicit', '''
+            class Parent:
+                def __setattr__(self, name, value):
+                    object.__setattr__(self, name, value * 10)
+
+                def __delattr__(self, name):
+                    object.__setattr__(self, name, 0)
+
+            class Child(Parent):
+                __setattr__ = object.__setattr__
+                __delattr__ = object.__delattr__
+
+                def __init__(self, rate):
+                    self.rate = rate
+            ''')
+            u = define('hot.unrelated', '''
+            def answer():
+                return 1
+            ''')
+            child = m.Child(1)
+            """);
+        Value child = context.getBindings(PYTHON).getMember("child");
+        PythonFixedAttributes attributes = new PythonFixedAttributes();
+        PythonFixedAttributes.Slot slot = new PythonFixedAttributes.Slot();
+        PolyglotValueConverter<Object> converter = value -> value == null ? null : value.asLong();
+        assertEquals(1L, slot.read(child, "rate", attributes, converter, false));
+        run("""
+            child.rate = 2
+            assert child.rate == 2, child.rate
+            edit('hot.unrelated', '''
+            def answer():
+                return 2
+            ''')
+            """);
+        hotPatch("hot/unrelated.py");
+
+        run("assert u.answer() == 2");
+        run("assert m.Child.__dict__['__setattr__'] is object.__setattr__, m.Child.__dict__.get('__setattr__')");
+        run("assert m.Child.__dict__['__delattr__'] is object.__delattr__, m.Child.__dict__.get('__delattr__')");
+        run("child.rate = 3");
+        run("assert child.rate == 3, child.rate");
+        assertEquals(3L, slot.read(child, "rate", attributes, converter, false), "the subclass still writes as object does");
+        run("del child.rate");
+        run("assert not hasattr(child, 'rate'), child.rate");
+        assertNull(slot.read(child, "rate", attributes, converter, false), "the subclass still deletes as object does");
+    }
+
+    @Test
+    void aPatchIsReportedAsAppliedWhenAWatchedClassCannotBeInspectedAfterwards() {
+        run("""
+            m = define('hot.opaque', '''
+            class Opaque(type):
+                armed = False
+
+                @property
+                def __mro__(cls):
+                    if Opaque.armed:
+                        raise RuntimeError("opaque MRO")
+                    return type.__dict__["__mro__"].__get__(cls, type)
+
+            class Service(metaclass=Opaque):
+                def __init__(self, rate):
+                    self.rate = rate
+            ''')
+            u = define('hot.opaqueunrelated', '''
+            def answer():
+                return 1
+            ''')
+            service = m.Service(1)
+            """);
+        Value service = context.getBindings(PYTHON).getMember("service");
+        PythonFixedAttributes attributes = new PythonFixedAttributes();
+        PythonFixedAttributes.Slot slot = new PythonFixedAttributes.Slot();
+        PolyglotValueConverter<Object> converter = value -> value == null ? null : value.asLong();
+        assertEquals(1L, slot.read(service, "rate", attributes, converter, false));
+        run("""
+            m.Opaque.armed = True
+            edit('hot.opaqueunrelated', '''
+            def answer():
+                return 2
+            ''')
+            """);
+        Value result = patch.execute((Object) new String[] {"hot/opaqueunrelated.py"});
+        boolean answeredNew = context.eval(PYTHON, "u.answer() == 2").asBoolean();
+        run("m.Opaque.armed = False");
+
+        assertTrue(answeredNew, "the edit is live");
+        assertTrue(result.getArrayElement(1).isNull(), () -> "an applied edit was reported as failed: " + result.getArrayElement(1));
+        assertEquals(List.of("hot.opaqueunrelated"), result.getArrayElement(0).as(List.class));
+        run("service.rate = 2");
+        assertEquals(2L, slot.read(service, "rate", attributes, converter, false), "the class still reports its writes");
     }
 
     @Test
