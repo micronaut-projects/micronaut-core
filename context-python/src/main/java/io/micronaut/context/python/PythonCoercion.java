@@ -311,8 +311,10 @@ public final class PythonCoercion {
      * Java class. A Java list of the polyglot values would reach that code as it is, and fail with a
      * {@link ClassCastException} on the first element. A map whose keys a Python dict cannot hold as
      * they are (an unhashable key, or keys distinct in Java but equal in Python, such as Integer 1 and
-     * Long 1) stays a Java map. The elements are collected as they are visited, so a concurrent
-     * collection that changes size meanwhile is copied as one snapshot.
+     * Long 1) stays a Java map. The copy holds exactly the elements or entries its iterator visits,
+     * collected as they are visited: a concurrent collection that changes size meanwhile cannot leave
+     * the copy short or padded with nulls, though a weakly consistent iterator, such as that of a
+     * {@code ConcurrentHashMap}, may or may not reflect updates made during the copy.
      */
     private static Object copyCollection(Object collection, Context context) {
         return switch (collection) {
