@@ -17,32 +17,16 @@ There are other labels that are useful for changelog generation:
 
 Issues with the above labels will show up in their own section in the changelog.
 
-The issue-type workflow (`.github/workflows/issue-type.yml`) sets the `type:` label of each new issue, and again when
+The Cliponaut GitHub app sets the `type:` label of each new issue, and again when
 its title or description is edited, with TypeSafe's Jev and the `[issues]` rules of `.github/risk-tiers.global.toml`.
 It sets a label only when Jev is at least 60% sure, never sets `type: breaking`, and keeps a `type:` label that a person
-added: to correct the type, relabel the issue. Bots' issues are skipped. To label issues that were opened before the
-workflow existed, run it by hand from the Actions tab: it classifies the newest open issues without a `type:` label,
-`limit` at a time, as a dry run unless you untick it, and asks Jev the type only, so nobody is assigned. Its summary
-gives the `after` value that continues past the last issue it looked at.
+added: to correct the type, relabel the issue. Bots' issues are skipped. To label older issues, run
+`.github/scripts/risk-tier.py backfill`: it classifies the newest open issues without a `type:` label, `--limit` at a
+time, and its summary gives the `--after` value that continues past the last issue it looked at.
 
-For an issue opened by someone who is not a maintainer (an owner, organisation member or collaborator), the same Jev
-request asks whether the issue is safe for the agents to work on: a genuine report, rather than text that instructs an
-AI, asks to run scripts or downloads, or asks for secrets. A safe issue is assigned to the repository's lead
-maintainers, listed as `[issues] lead_maintainers` in the repository's `.github/risk-tiers.toml`, else the owners of
-`*` in CODEOWNERS. Agents start work on such an issue only once a maintainer adds `status: acknowledged`. Nobody is
-assigned to an unsafe issue, and people triage it as before. Maintainers' issues need no acknowledgement.
-
-Your queue of safe issues waiting for `status: acknowledged` is a search: open issues assigned to you, with a `type:`
-the agents work on, that neither you opened nor anyone has started on. Across the organisation, for reading:
-
-```
-org:micronaut-projects is:issue is:open created:>=2026-11-30 assignee:@me -author:@me label:"type: bug","type: regression","type: docs","type: task","type: dependency-upgrade" -label:"status: acknowledged" -label:"status: awaiting feedback" -label:"status: validated" -label:"status: in progress"
-```
-
-To acknowledge in bulk, run the same search without `org:` in a repository's Issues tab, select the issues, and add
-the label from the Label menu. The workflow assigns lead maintainers only after a successful safety check, and
-`created:>=2026-11-30` leaves out issues opened before it existed, which were never checked. Still read each issue
-before you tick it: one that someone assigned by hand, for example after the workflow failed, matches the search too.
+Nobody is assigned automatically: people triage issues as before. The agents start work on an issue opened by someone
+who is not a maintainer (an owner, organisation member or collaborator) only once a maintainer adds
+`status: acknowledged`. Maintainers' issues need no acknowledgement.
 
 Sometimes, before accepting bugs, we need to ask more information to the requester, or need to validate ourselves that it
 is actually a bug. There are some labels to help with these situations:
@@ -139,7 +123,7 @@ A row that still lists several options, or is missing, counts as not declared.
   * `T2`: public API, a change of default behaviour, or anything labelled `type: breaking`, plus the sensitive areas
     each repository names in its own rules, such as dependency injection and HTTP in micronaut-core.
 
-  The "Risk tier" workflow (`.github/workflows/risk-tier.yml`) classifies every pull request with
+  The Cliponaut GitHub app classifies every pull request, from webhooks, with
   [TypeSafe's Jev model](https://docs.typesafe.ai) and sets a `risk-tier: T0`, `risk-tier: T1` or `risk-tier: T2`
   label. Jev gets the title, description, labels, changed file names with their line counts, the changed lines of
   main source files (T2 paths first, up to about 15k tokens; tests, docs and build files are left out) and the T2
@@ -149,18 +133,18 @@ A row that still lists several options, or is missing, counts as not declared.
   makes the pull request T2, and these answers never lower a tier. They are an early warning: the build's binary
   compatibility check stays the definitive test for binary breaks. The `risk-tier` check fails when the declared tier
   is lower than the classified one, and when Jev cannot be reached, the `TYPESAFE_API_KEY` organisation secret is
-  missing or the rules are invalid: it never guesses a tier. The workflow summary names the model version and the rule
+  missing or the rules are invalid: it never guesses a tier. The check's summary names the model version and the rule
   files, and the tier that path rules alone give.
 
-  Draft pull requests are not classified: the workflow skips them and runs when a pull request is marked ready for
+  Draft pull requests are not classified: the app skips them and runs when a pull request is marked ready for
   review. Bots are never sent to Jev. A Renovate pull request gets the tier of the update it makes, read from the update
   table in its description: patch, digest and pin updates are T0, minor T1 and major T2, and a grouped pull request
   takes the highest of its updates (`[bots.renovate] update_tiers`). Any other bot, such as micronaut-build's files
   sync or a GitHub App, gets the tier of the path rules alone. Jev is asked once per run, with all its questions in one
   request, and not again while the title, the description and the set of changed files stay the same: its last answer
-  is kept in a workflow artifact for 30 days, so a push that only edits files the pull request already changed reuses it. After a
-  push the workflow waits `debounce_seconds` (3 minutes by default, 0 turns it off) before asking Jev, and a newer push
-  cancels the waiting run, so a burst of pushes costs one call. The check stays pending during the wait.
+  is kept by the app, so a push that only edits files the pull request already changed reuses it. After a
+  push the app waits `debounce_seconds` (3 minutes by default, 0 turns it off) before asking Jev, and a newer push
+  cancels the wait, so a burst of pushes costs one call. The check stays pending during the wait.
 
   The rules are in two TOML files with the same format:
 
@@ -188,7 +172,7 @@ A row that still lists several options, or is missing, counts as not declared.
   `.github/workflows/risk-tier.yml`), and what CI, releases and the build run (`.github/workflows/**`,
   `.github/actions/**`, `.github/scripts/**`, `CODEOWNERS` in any of its three places, `buildSrc/**`, `gradle/wrapper/**`, `gradlew*`,
   `settings.gradle*`). No rules file can remove them, and a pull request's own copies of these files never classify
-  it: the workflow runs the base branch's script and the template's global rules. Renovate updates to GitHub Actions
+  it: the app runs the template's script, at a commit it pins, and the template's global rules. Renovate updates to GitHub Actions
   or the Gradle wrapper are therefore T2.
 
   Jev can raise the tier the path rules give, but not lower it: main sources stay at least T1 whatever it answers.
@@ -220,15 +204,15 @@ T0 (see below); T1 and T2 still need a maintainer.
 
 ### Review policy
 
-The `review-policy` check says whether a pull request has the reviews its tier needs. It runs in `risk-tier.yml` after
-the labels are set, and again in `review-policy.yml` on every submitted or dismissed review:
+The `review-policy` check says whether a pull request has the reviews its tier needs. The Cliponaut app reports it after
+the labels are set, and again on every review, push and finished check:
 
 * T0: no person's review. The AI reviewer's approval is enough, and in the repos of the T0 auto-merge pilot the pull
   request merges itself (see below). When the AI reviewer only comments or asks for changes, a maintainer's approval
   takes its place.
 * T1: one approval from a maintainer.
-* T2: one approval from a maintainer and, for each changed file that the repo's `CODEOWNERS` assigns, an approval from
-  one of its owners. Repos without `CODEOWNERS` need any maintainer.
+* T2: one approval from a maintainer and, for each changed file that the repo's owners assign (see below), an approval
+  from one of its owners. Repos without owners need any maintainer.
 
 Every tier also waits for the AI review: a review by one of `[review] ai_reviewers` on the latest commit, with
 any verdict. Its last approval or change request counts, so its replies in review threads do not take it back. A review
@@ -251,36 +235,56 @@ Pull requests by the accounts in `[review] skip_authors` (micronaut-build) need 
 requests it opens carry changes that were reviewed in the template. The check passes for them and requests nobody,
 whatever their tier, unless a maintainer has requested changes. Their tier label is still set.
 
-A maintainer is anyone in `[review] maintainers`, or anyone with write access to the repo. The list is in the global
-rules, and a repo's own rules can replace it. A change
-request from a maintainer blocks every tier until it is dismissed or followed by an approval. People are asked last. Once the AI
-review of the latest commit is in without a change request (on the AI reviewer's own pull requests, once its check
-passed), and nobody has been asked yet, the check requests the `[review] team` (micronaut-projects/maintainers) on T1
-and T2 pull requests. The team's GitHub auto-assignment then picks one member by load, never the author. T0 asks nobody.
-GitHub requests code owners by itself when a pull request is ready, so a T2 pull request in a repo with `CODEOWNERS`
-goes to its owners, and the team is not asked on top. On pull requests from forks the review event's token is read-only,
-so the AI reviewer requests the team there.
+Pull requests labelled with one of `[review] skip_ai_labels` (`type: merge-up`) skip the AI review: Cliponaut's routes
+exclude the label, and the check does not wait for its pass. They still need the people's reviews their tier asks for.
+Add the label when you open a merge-up, so the AI reviewer never starts on it.
 
-Only T2 areas go in `CODEOWNERS`, so that the team spreads the rest. Its owners are people, not teams: the
-workflow's token cannot read team membership, so any maintainer's approval covers a team's files. On a T2 pull request,
-the check notes changed files under the repo's T2 paths that `CODEOWNERS` leaves without an owner.
+A maintainer is anyone with write access to the repo, as GitHub reports it; when GitHub cannot say, the approval does
+not count. A change
+request from a maintainer blocks every tier until it is dismissed or followed by an approval.
+
+People are asked last, so that nobody is notified about a pull request that is not ready for them. The review-policy
+check asks once every check on the head commit has passed (CI, Sonar's quality gate and the CLA included; the
+`review-policy` check aside), the checks the branch requires have reported, and, on pull requests from branches of the
+repo, the checks in `[review] wait_for_checks` (Sonar, which reports after CI) have too, and the AI review of that
+commit is in without a change request (on the AI reviewer's own pull requests, once its check passed). The check runs
+on pull request events and reviews, so a pull request whose last check passes after those is asked on its next event.
+T0 asks nobody. On a T2 pull
+request whose changed files have owners, it asks every owner of each file group that has not approved yet, unless one
+of them has been asked or has reviewed already; the author is never asked, and files the author owns alone need any
+maintainer. Otherwise, when no maintainer has been asked or has reviewed, it
+asks the `[review] team` (micronaut-projects/reviewers), whose GitHub auto-assignment picks one member by load, never
+the author. A new push that breaks a check does not take a request back.
+
+The owners of a repo's T2 areas are listed in its `.github/risk-tiers.toml`, in the order CODEOWNERS would use (the last
+matching entry wins):
+
+```toml
+[[review.owners]]
+paths = ["inject/src/main/**", "core-processor/src/main/**"]
+owners = ["graemerocher", "dstepanov"]
+```
+
+Do not use `CODEOWNERS` for this: GitHub asks code owners as soon as a pull request opens or leaves draft, before CI or
+the AI review. A repo with no `[[review.owners]]` still reads its `CODEOWNERS`, while it moves. Only T2 areas get owners,
+so that the team spreads the rest, and owners are people, not teams. On a T2 pull request, the check notes changed
+files under the repo's T2 paths that have no owner.
 
 A repo enforces the policy by setting `enforce = true` under `[review]` in its `.github/risk-tiers.toml`. Until then the
 check only reports what it would need, passes, and requests no one. Setting it in the global rules enforces it everywhere.
 
-An approval stays valid after later pushes, as with GitHub's own review rules. Like every required check that GitHub
-Actions reports, a pull request that adds a workflow with a job of the same name can report a pass of its own, so a
-maintainer who merges still reads the diff. Pull requests opened before the ruleset sync get the check on their next
-push, edit or label change.
+An approval stays valid after later pushes, as with GitHub's own review rules. The rulesets require the check from the
+Cliponaut app, so a workflow job of the same name in a pull request does not count. Pull requests opened before the
+move get the check on their next push, review or finished check.
 
 External contributors do not have to fill in the declaration. If it is left empty, the AI reviewer asks once and sets the
 tier itself, and the pull request is not blocked on the AI use field.
 
 #### T0 auto-merge
 
-Every half hour, `t0-automerge.yml` in the template repo merges the open T0 pull requests of the repos listed under
+When a pull request's checks finish, the Cliponaut app merges it if it is a T0 pull request of the repos listed under
 `[automerge] repositories` in `.github/risk-tiers.global.toml`: core, data, security and serialization for now. Only
-the template's list counts, so a repo cannot add itself. A pull request merges, squashed, as micronaut-build, when:
+the template's list counts, so a repo cannot add itself. A pull request merges, squashed, when:
 
 * its only tier label is `risk-tier: T0`, added by the risk-tier check or by a maintainer other than the author, and
   it is not a draft;
@@ -291,15 +295,14 @@ the template's list counts, so a repo cannot add itself. A pull request merges, 
 * the AI reviewer's last verdict, by one of `[review] ai_reviewers`, approves its head commit, or an earlier commit
   with exactly the same changes. A comment is not an approval, and a push after the approval waits for a new one. On
   the AI reviewer's own pull requests, its `[review] ai_checks` check run on the head commit succeeded instead;
-* `risk-tier` and `review-policy` succeeded (skipped or neutral is not enough), the checks that the branch's rulesets or
+* `risk-tier` and `review-policy` from the Cliponaut app succeeded (skipped or neutral is not enough), the checks that the branch's rulesets or
   classic protection require passed, each from the app they name, and every other check and commit status on the head
   commit passed. The checks are read again just before merging.
 
-It reads the pull request and its reviews again just before merging, and waits for the next run if anything changed.
-When it cannot read a permission or a check, it leaves the pull request open. Anything else waits for the next run or
-stays open for a maintainer, and the job summary says why. To stop it in a
-repo, remove the repo from the list, or have a maintainer relabel the pull request. Run the workflow by hand with
-`dry_run` to see what it would merge.
+It reads the pull request and its reviews again just before merging, and waits for the next event if anything changed.
+When it cannot read a permission or a check, it leaves the pull request open. To stop it in a repo, remove the repo
+from the list, or have a maintainer relabel the pull request. `.github/scripts/risk-tier.py automerge --dry-run` shows
+what it would merge.
 
 #### KPI 2
 
@@ -385,11 +388,10 @@ not start with `micronaut-`. The files propagated are:
   `MAINTAINING.md`, `config/HEADER` and `config/spotless.license.java`.
 * Checkstyle's `config/checkstyle/checkstyle.xml` and `config/checkstyle/suppressions.xml`.
 
-The sync opens an "Update common files" pull request in each repo. Every hour, `sync-automerge.yml` in the template repo
-squash-merges each one that targets the default branch and whose checks passed, whatever its risk tier: the required
+The sync opens an "Update common files" pull request in each repo. The Cliponaut app squash-merges each one whose
+checks passed, whatever its risk tier and whichever branch it targets: the required
 checks when the branch has any, all checks otherwise. Pull requests with failing checks, or that a branch rule refuses
-(for example one requiring an approving review that micronaut-build cannot bypass), stay open for a maintainer, and the
-run's summary lists them.
+(for example one requiring an approving review that micronaut-build cannot bypass), stay open for a maintainer.
 
 Regarding the Gradle wrapper, the template repo checks every week if there is a new Gradle version. If there is, it will
 upgrade the wrapper in the template repo itself, and via the files sync workflow this gets propagated to all repos. This
@@ -439,8 +441,9 @@ rulesets:
   the last job of the synced `gradle.yml`, and fails when any other Java CI job fails, so changing the JDK matrix never
   breaks the rule. The ruleset is only applied once the repo's `gradle.yml` has that job, so a repo whose sync pull
   request is not merged, or that keeps its own `gradle.yml`, is not blocked.
-* "Micronaut review policy" requires the `review-policy` check (see "Review policy") on the default branch, once the
-  repo's `risk-tier.yml` has that job. The check passes in repos that do not enforce the policy.
+* "Micronaut review policy" requires the `review-policy` check (see "Review policy") from the Cliponaut app on the
+  default branch, once the repo's `gradle.yml` has the `Java CI passed` job. The check passes in repos that do not
+  enforce the policy.
 
 Organisation and repository admins can bypass all three. These are the only branch rules: the sync deletes every other
 ruleset of a repo and every classic branch protection rule, so a rule added by hand in one repo is gone the next
