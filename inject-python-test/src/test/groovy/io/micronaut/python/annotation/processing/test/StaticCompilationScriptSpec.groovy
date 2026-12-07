@@ -561,4 +561,48 @@ def logged(name: str) -> str:
         client?.close()
         context?.close()
     }
+
+    void "a compiled route whose parameter is named value or element calls Python methods with it"() {
+        given:
+        ApplicationContext context = buildContext('''
+from micronaut.http.annotation import Controller, Get
+
+
+class Shouter:
+    def shout(self, text: str) -> str:
+        return text + "!"
+
+
+@Controller("/named")
+class NamedController:
+    shouter: Shouter
+
+    def __init__(self):
+        self.shouter = Shouter()
+
+    def suffix(self, text: str) -> str:
+        return text + "?"
+
+    @Get("/value/{value}")
+    def value(self, value: str) -> str:
+        return self.suffix(value) + self.shouter.shout(value)
+
+    @Get("/element/{element}")
+    def element(self, element: str) -> str:
+        return self.suffix(element) + self.shouter.shout(element)
+''', true)
+        def server = context.getBean(EmbeddedServer)
+        server.start()
+        def client = context.createBean(HttpClient, server.URL)
+
+        expect: "the converter of the Python call's result names its parameter as no Python parameter can be named"
+        decisions.find { it.qualifiedName() == 'NamedController.value' }.outcome() == StaticCompilationDecision.Outcome.COMPILED
+        decisions.find { it.qualifiedName() == 'NamedController.element' }.outcome() == StaticCompilationDecision.Outcome.COMPILED
+        client.toBlocking().retrieve("/named/value/a") == "a?a!"
+        client.toBlocking().retrieve("/named/element/b") == "b?b!"
+
+        cleanup:
+        client?.close()
+        context?.close()
+    }
 }

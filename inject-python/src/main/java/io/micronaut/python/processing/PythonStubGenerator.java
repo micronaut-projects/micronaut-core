@@ -177,6 +177,11 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
     private static final String TO_STRING_METHOD_KEY = TO_STRING_METHOD + "()";
     private static final String AS_STRING_METHOD = "asString";
     private static final String VALUE_PARAMETER = "value";
+    /**
+     * The parameter of a generated converter lambda, which the generated code places in methods whose parameters
+     * and locals are named as the Python code names them: reserved like {@link #COMPILED_SELF}, so it is none of them.
+     */
+    private static final String CONVERTER_PARAMETER = "__mnValue";
     private static final String NEW_INSTANCE = "newInstance";
     private static final String NEW_INTRODUCTION = "newIntroduction";
     private static final String NEW_INSTANCE_OMITTING_DEFAULTED_NULLS = "newInstanceOmittingDefaultedNulls";
@@ -5568,7 +5573,7 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
         // the value converted as a read of the attribute through the Python object converts it, boxed
         MethodDef convertMethod = MethodDef.builder(CONVERT_METHOD)
             .addModifiers(Modifier.PUBLIC, Modifier.ABSTRACT)
-            .addParameter(ParameterDef.of(VALUE_PARAMETER, POLYGLOT_VALUE))
+            .addParameter(ParameterDef.of(CONVERTER_PARAMETER, POLYGLOT_VALUE))
             .returns(TypeDef.OBJECT)
             .build();
         Optional<PropertyElement> element = propertyElement(model, property);
@@ -5791,7 +5796,7 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
         // result is handed to a converter, so the method is invoked once
         MethodDef convertMethod = MethodDef.builder(CONVERT_METHOD)
             .addModifiers(Modifier.PUBLIC, Modifier.ABSTRACT)
-            .addParameter(ParameterDef.of(VALUE_PARAMETER, POLYGLOT_VALUE))
+            .addParameter(ParameterDef.of(CONVERTER_PARAMETER, POLYGLOT_VALUE))
             .returns(TypeDef.OBJECT)
             .build();
         MethodDef implementation = MethodDef.override(convertMethod)
@@ -8064,7 +8069,7 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
     private static ExpressionDef valueConstructorReference(ClassTypeDef thisType) {
         MethodDef convertMethod = MethodDef.builder(CONVERT_METHOD)
             .addModifiers(Modifier.PUBLIC, Modifier.ABSTRACT)
-            .addParameter(ParameterDef.of("element", POLYGLOT_VALUE))
+            .addParameter(ParameterDef.of(CONVERTER_PARAMETER, POLYGLOT_VALUE))
             .returns(TypeDef.OBJECT)
             .build();
         MethodDef implementation = MethodDef.override(convertMethod)
@@ -8573,7 +8578,7 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
     private static ExpressionDef generatedWrapperConverter(ClassElement componentType) {
         MethodDef convertMethod = MethodDef.builder(CONVERT_METHOD)
             .addModifiers(Modifier.PUBLIC, Modifier.ABSTRACT)
-            .addParameter(ParameterDef.of("element", POLYGLOT_VALUE))
+            .addParameter(ParameterDef.of(CONVERTER_PARAMETER, POLYGLOT_VALUE))
             .returns(TypeDef.OBJECT)
             .build();
         MethodDef implementation = MethodDef.override(convertMethod)
