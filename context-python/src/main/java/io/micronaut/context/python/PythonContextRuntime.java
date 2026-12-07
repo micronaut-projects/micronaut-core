@@ -82,7 +82,7 @@ public final class PythonContextRuntime {
     private static final String NONE = "__micronaut_none";
     private static final String INSTANCE_MEMBER_PREFIX = "instance:";
     /** Set (to TRUE) on the worker a pooled call was offloaded to, which runs the call itself whatever thread it is. */
-    private static final ThreadLocal<Boolean> OFFLOADED = new ThreadLocal<>();
+    private static final ThreadLocal<@Nullable Boolean> OFFLOADED = new ThreadLocal<>();
     private static final ClassValue<Optional<PythonClassReference>> PYTHON_CLASS_REFERENCES = new ClassValue<>() {
         @Override
         protected Optional<PythonClassReference> computeValue(Class<?> type) {
