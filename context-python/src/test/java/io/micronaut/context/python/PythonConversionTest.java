@@ -1144,4 +1144,20 @@ class PythonConversionTest {
             return Optional.ofNullable(rows.get(id));
         }
     }
+
+    @Test
+    void convertValueFastPathsAndNestedTemporalCoercionPreserveValues() {
+        assertEquals("hello", PythonConversion.convertValue(context.eval("python", "'hello'"), String.class));
+        assertEquals(42, PythonConversion.convertValue(context.eval("python", "42"), int.class));
+        assertEquals(42L, PythonConversion.convertValue(context.eval("python", "42"), Long.class));
+        assertEquals(List.of(1, 2), PythonConversion.convertValue(context.eval("python", "[1, 2]"), List.class));
+
+        LocalDate today = LocalDate.of(2026, 12, 7);
+        Duration span = Duration.ofSeconds(30);
+        Object coerced = PythonCoercion.coerceToContext(List.of(today, span, List.of("a", 1)), context, List.class);
+        assertNotNull(coerced);
+        assertEquals("[datetime.date(2026, 12, 7), datetime.timedelta(seconds=30), [a, 1]]", coerced.toString());
+        Value pyCheck = context.eval("python", "lambda x: [type(x[0]).__name__, x[0].year, int(x[1].total_seconds()), list(x[2])]");
+        assertEquals(List.of("date", 2026, 30, List.of("a", 1)), PythonConversion.convertValue(pyCheck.execute(coerced), List.class));
+    }
 }

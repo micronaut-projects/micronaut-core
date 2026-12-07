@@ -47,7 +47,8 @@ import java.util.function.Supplier;
 @Experimental
 @Internal
 public final class StaticAdvice<T> {
-    private final Map<String, List<RuntimeProxyDefinition.InterceptedMethod<T>>> interceptedByName = new LinkedHashMap<>();
+    private final Map<String, List<PreparedInterceptedMethod<T>>> interceptedByName = new LinkedHashMap<>();
+    private final Map<String, List<PreparedExecutableMethod<T>>> executableByName = new LinkedHashMap<>();
     private final RuntimeProxyDefinition<T> proxyDefinition;
     private final Supplier<T> target;
     private final boolean introduction;
@@ -67,13 +68,21 @@ public final class StaticAdvice<T> {
      * @param introduction       Whether the target is the introduction proxy itself, which only its
      *                           introduction interceptors answer
      */
+    @SuppressWarnings("unchecked")
     private StaticAdvice(RuntimeProxyDefinition<T> proxyDefinition, List<RuntimeProxyDefinition.InterceptedMethod<T>> interceptedMethods, Supplier<T> target, boolean introduction) {
         this.proxyDefinition = proxyDefinition;
         this.target = target;
         this.introduction = introduction;
         for (RuntimeProxyDefinition.InterceptedMethod<T> interceptedMethod : interceptedMethods) {
-            interceptedByName.computeIfAbsent(interceptedMethod.executableMethod().getMethodName(), ignored -> new ArrayList<>())
-                .add(interceptedMethod);
+            ExecutableMethod<T, Object> executableMethod = interceptedMethod.executableMethod();
+            String[] declaredTypes = normalizedParameterTypes(executableMethod.getArguments());
+            interceptedByName.computeIfAbsent(executableMethod.getMethodName(), ignored -> new ArrayList<>())
+                .add(new PreparedInterceptedMethod<>(executableMethod, declaredTypes, interceptedMethod.interceptors()));
+        }
+        for (ExecutableMethod<T, ?> executableMethod : proxyDefinition.proxyBeanDefinition().getExecutableMethods()) {
+            ExecutableMethod<T, Object> typedMethod = (ExecutableMethod<T, Object>) executableMethod;
+            executableByName.computeIfAbsent(executableMethod.getMethodName(), ignored -> new ArrayList<>())
+                .add(new PreparedExecutableMethod<>(typedMethod, normalizedParameterTypes(typedMethod.getArguments())));
         }
     }
 
@@ -104,7 +113,7 @@ public final class StaticAdvice<T> {
     @SuppressWarnings("unchecked")
     public @Nullable Object proceed(String methodName, String[] parameterTypes, Object[] arguments) {
         T targetBean = target.get();
-        RuntimeProxyDefinition.InterceptedMethod<T> intercepted = select(interceptedByName.get(methodName), methodName, parameterTypes);
+        PreparedInterceptedMethod<T> intercepted = select(interceptedByName.get(methodName), methodName, parameterTypes);
         if (intercepted == null) {
             if (introduction) {
                 throw selfCall(methodName, "no introduction interceptor answers it");
@@ -113,22 +122,8 @@ public final class StaticAdvice<T> {
             ExecutableMethod<T, Object> executableMethod = executableMethod(methodName, parameterTypes);
             return executableMethod.invoke(targetBean, arguments);
         }
-        ExecutableMethod<T, Object> executableMethod = intercepted.executableMethod();
-        Interceptor<T, Object>[] interceptors = intercepted.interceptors();
-        if (executableMethod.isAbstract()) {
-            // an introduced method: the introduction answers the call, nothing runs after the interceptors
-            if (executableMethod.hasStereotype(Adapter.class) && interceptors.length > 1) {
-                // as the Python proxy: the adapter introduction alone, the around interceptors advise the target method
-                interceptors = Arrays.copyOfRange(interceptors, interceptors.length - 1, interceptors.length);
-            }
-            return new MethodInterceptorChain<>(interceptors, targetBean, executableMethod, arguments).proceed();
-        }
-        if (introduction) {
-            throw selfCall(methodName, "it is not abstract, so its chain would end on the proxy");
-        }
-        Interceptor<T, Object>[] chain = Arrays.copyOf(interceptors, interceptors.length + 1, Interceptor[].class);
-        chain[interceptors.length] = context -> executableMethod.invoke(targetBean, context.getParameterValues());
-        return new MethodInterceptorChain<>(chain, targetBean, executableMethod, arguments).proceed();
+        PreparedChain<T> prepared = intercepted.preparedChain(introduction, this::selfCall);
+        return new MethodInterceptorChain<>(prepared.chain(), targetBean, intercepted.method(), arguments).proceed();
     }
 
     /**
@@ -241,21 +236,18 @@ public final class StaticAdvice<T> {
     }
 
     private ExecutableMethod<T, Object> executableMethod(String methodName, String[] parameterTypes) {
-        List<ExecutableMethod<T, Object>> candidates = new ArrayList<>();
-        for (ExecutableMethod<T, ?> executableMethod : proxyDefinition.proxyBeanDefinition().getExecutableMethods()) {
-            if (executableMethod.getMethodName().equals(methodName)) {
-                candidates.add((ExecutableMethod<T, Object>) executableMethod);
-            }
-        }
-        ExecutableMethod<T, Object> match = selectBy(candidates, ExecutableMethod::getArguments, methodName, parameterTypes);
+        List<PreparedExecutableMethod<T>> candidates = executableByName.get(methodName);
+        PreparedExecutableMethod<T> match = candidates == null
+            ? null
+            : selectBy(candidates, PreparedExecutableMethod::declaredParameterTypes, methodName, parameterTypes);
         if (match == null) {
             throw new IllegalStateException("No executable method [" + methodName + "] with parameters " + Arrays.toString(parameterTypes) + " on " + proxyDefinition.proxyBeanDefinition().getBeanType().getName());
         }
-        return match;
+        return match.method();
     }
 
-    private static <T> RuntimeProxyDefinition.@Nullable InterceptedMethod<T> select(@Nullable List<RuntimeProxyDefinition.InterceptedMethod<T>> candidates, String methodName, String[] parameterTypes) {
-        return candidates == null ? null : selectBy(candidates, method -> method.executableMethod().getArguments(), methodName, parameterTypes);
+    private static <T> @Nullable PreparedInterceptedMethod<T> select(@Nullable List<PreparedInterceptedMethod<T>> candidates, String methodName, String[] parameterTypes) {
+        return candidates == null ? null : selectBy(candidates, PreparedInterceptedMethod::declaredParameterTypes, methodName, parameterTypes);
     }
 
     /**
@@ -265,15 +257,15 @@ public final class StaticAdvice<T> {
      * @throws IllegalStateException When none spells them the same way and several have the same
      *                               arity, so that picking one could run the wrong overload
      */
-    private static <M> @Nullable M selectBy(List<M> candidates, Function<M, Argument<?>[]> argumentsOf, String methodName, String[] parameterTypes) {
+    private static <M> @Nullable M selectBy(List<M> candidates, Function<M, String[]> parameterTypesOf, String methodName, String[] parameterTypes) {
         M sameArity = null;
         int sameArityCount = 0;
         for (M candidate : candidates) {
-            Argument<?>[] parameters = argumentsOf.apply(candidate);
-            if (parameters.length != parameterTypes.length) {
+            String[] declared = parameterTypesOf.apply(candidate);
+            if (declared.length != parameterTypes.length) {
                 continue;
             }
-            if (declares(parameters, parameterTypes)) {
+            if (declares(declared, parameterTypes)) {
                 return candidate;
             }
             sameArity = candidate;
@@ -286,16 +278,85 @@ public final class StaticAdvice<T> {
         return sameArity;
     }
 
-    private static boolean declares(Argument<?>[] parameters, String[] parameterTypes) {
-        for (int i = 0; i < parameters.length; i++) {
-            if (!typeName(parameters[i].getType()).equals(parameterTypes[i].replace('$', '.'))) {
+    private static boolean declares(String[] declaredTypes, String[] parameterTypes) {
+        for (int i = 0; i < declaredTypes.length; i++) {
+            String expected = parameterTypes[i];
+            String normalizedExpected = expected.indexOf('$') >= 0 ? expected.replace('$', '.') : expected;
+            if (!declaredTypes[i].equals(normalizedExpected)) {
                 return false;
             }
         }
         return true;
     }
 
+    private static String[] normalizedParameterTypes(Argument<?>[] arguments) {
+        String[] types = new String[arguments.length];
+        for (int i = 0; i < arguments.length; i++) {
+            types[i] = typeName(arguments[i].getType());
+        }
+        return types;
+    }
+
     private static String typeName(Class<?> type) {
-        return type.getTypeName().replace('$', '.');
+        String name = type.getTypeName();
+        return name.indexOf('$') >= 0 ? name.replace('$', '.') : name;
+    }
+
+    private static final class PreparedInterceptedMethod<T> {
+        private final ExecutableMethod<T, Object> method;
+        private final String[] declaredParameterTypes;
+        private final Interceptor<T, Object>[] rawInterceptors;
+        private volatile @Nullable PreparedChain<T> prepared;
+
+        PreparedInterceptedMethod(
+            ExecutableMethod<T, Object> method,
+            String[] declaredParameterTypes,
+            Interceptor<T, Object>[] rawInterceptors
+        ) {
+            this.method = method;
+            this.declaredParameterTypes = declaredParameterTypes;
+            this.rawInterceptors = rawInterceptors;
+        }
+
+        ExecutableMethod<T, Object> method() {
+            return method;
+        }
+
+        String[] declaredParameterTypes() {
+            return declaredParameterTypes;
+        }
+
+        @SuppressWarnings("unchecked")
+        PreparedChain<T> preparedChain(boolean introduction, java.util.function.BiFunction<String, String, IllegalStateException> onConcreteIntroduction) {
+            PreparedChain<T> cached = prepared;
+            if (cached != null) {
+                return cached;
+            }
+            boolean abstractMethod = method.isAbstract();
+            if (!abstractMethod && introduction) {
+                throw onConcreteIntroduction.apply(method.getMethodName(), "it is not abstract, so its chain would end on the proxy");
+            }
+            Interceptor<T, Object>[] chain;
+            if (abstractMethod) {
+                chain = method.hasStereotype(Adapter.class) && rawInterceptors.length > 1
+                    ? Arrays.copyOfRange(rawInterceptors, rawInterceptors.length - 1, rawInterceptors.length)
+                    : rawInterceptors;
+            } else {
+                chain = Arrays.copyOf(rawInterceptors, rawInterceptors.length + 1, Interceptor[].class);
+                chain[rawInterceptors.length] = context -> method.invoke(context.getTarget(), context.getParameterValues());
+            }
+            cached = new PreparedChain<>(chain);
+            prepared = cached;
+            return cached;
+        }
+    }
+
+    private record PreparedChain<T>(Interceptor<T, Object>[] chain) {
+    }
+
+    private record PreparedExecutableMethod<T>(
+        ExecutableMethod<T, Object> method,
+        String[] declaredParameterTypes
+    ) {
     }
 }

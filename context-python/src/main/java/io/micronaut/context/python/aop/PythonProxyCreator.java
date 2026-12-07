@@ -445,6 +445,9 @@ public final class PythonProxyCreator implements RuntimeProxyCreator {
             return proxyValue;
         });
         T proxy = newPooledWrapper(type, perContext);
+        if (proxy instanceof StaticAdviceTarget advised) {
+            advised.bindStaticAdvice(new StaticAdvice<>(proxyDefinition, () -> target));
+        }
         wrapper.set(proxy);
         return proxy;
     }
