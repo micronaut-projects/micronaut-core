@@ -28,19 +28,15 @@ import io.netty.buffer.Unpooled;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelFuture;
 import io.netty.channel.ChannelFutureListener;
-import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInitializer;
 import io.netty.channel.ChannelOption;
 import io.netty.channel.WriteBufferWaterMark;
 import io.netty.channel.ChannelOutboundBuffer;
-import io.netty.channel.SimpleChannelInboundHandler;
 import io.netty.channel.EventLoop;
 import io.netty.channel.ServerChannel;
 import io.netty.channel.socket.DatagramPacket;
 import io.netty.channel.socket.SocketChannel;
-import io.netty.channel.unix.DomainSocketAddress;
 import io.netty.handler.ssl.SslHandler;
-import io.netty.handler.ssl.SslHandshakeCompletionEvent;
 import io.netty.resolver.AddressResolverGroup;
 import org.graalvm.polyglot.Context;
 import org.graalvm.polyglot.Source;
@@ -50,26 +46,19 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.lang.ScopedValue.CallableOp;
-import java.net.Inet4Address;
-import java.net.Inet6Address;
 import java.net.InetAddress;
-import java.net.UnknownHostException;
 import java.net.InetSocketAddress;
 import java.net.SocketAddress;
-import java.net.UnixDomainSocketAddress;
-import java.nio.ByteBuffer;
+import java.net.UnknownHostException;
 import java.nio.channels.ClosedChannelException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
-import java.util.Set;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
 /**
@@ -91,11 +80,11 @@ import java.util.function.Consumer;
 @Experimental
 public final class NettyPythonEventLoop implements PythonEventLoop {
     /** Parsed once per context; {@code bytes} is looked up when a handler is created, not per packet. */
+    static final String TRANSPORT_WRAPPER = "__micronaut_netty_transport";
     private static final Logger LOG = LoggerFactory.getLogger(NettyPythonEventLoop.class);
     private static final String INET = "inet";
     private static final String INET6 = "inet6";
     private static final String ERROR_RECEIVED = "error_received";
-    private static final String TRANSPORT_WRAPPER = "__micronaut_netty_transport";
     private static final String DATAGRAM_TRANSPORT_WRAPPER = "__micronaut_netty_datagram_transport";
     private static final String JAVA_TRANSPORT_MEMBER = "_java";
     private static final Source BYTES_SOURCE = Source.newBuilder(PythonContextRuntime.PYTHON, "bytes", "micronaut-bytes.py").cached(true).buildLiteral();
@@ -260,11 +249,11 @@ public final class NettyPythonEventLoop implements PythonEventLoop {
                             if (tlsOptions != null) {
                                 channel.pipeline().addLast(support.sslHandler(channel, tlsOptions));
                             }
-                            channel.pipeline().addLast(new NettySocketHandler(NettyPythonEventLoop.this, protocolFactory, future, tlsOptions != null));
+                            channel.pipeline().addLast(new NettyPythonHandlers.NettySocketHandler(NettyPythonEventLoop.this, protocolFactory, future, tlsOptions != null));
                         }
                     });
                 InetSocketAddress remoteAddress = InetSocketAddress.createUnresolved(host, port);
-                InetSocketAddress localAddress = toUnresolvedSocketAddress(localHost, localPort);
+                InetSocketAddress localAddress = NettyPythonAddresses.toUnresolvedSocketAddress(localHost, localPort);
                 resolveOptionalAddresses(localAddress, family, future, resolvedLocals -> resolveAddresses(remoteAddress, family, future, resolvedRemotes ->
                     connectSequentially(bootstrap, resolvedRemotes, resolvedLocals, future, new ArrayList<>())));
             } catch (Throwable e) {
@@ -339,7 +328,7 @@ public final class NettyPythonEventLoop implements PythonEventLoop {
         Runnable bind = () -> {
             try {
                 NettyPythonEventLoopSupport.TlsOptions tlsOptions = support.tlsOptions(ssl, true, null, port, sslHandshakeTimeout, sslShutdownTimeout);
-                AcceptedClients clients = new AcceptedClients();
+                NettyPythonHandlers.AcceptedClients clients = new NettyPythonHandlers.AcceptedClients();
                 // the channel class is chosen per bind: the transport's default for a host, one per family for the wildcards
                 ServerBootstrap bootstrap = new ServerBootstrap()
                     .group(eventLoop, eventLoop)
@@ -355,7 +344,7 @@ public final class NettyPythonEventLoop implements PythonEventLoop {
                             if (tlsOptions != null) {
                                 channel.pipeline().addLast(support.sslHandler(channel, tlsOptions));
                             }
-                            channel.pipeline().addLast(new NettySocketHandler(NettyPythonEventLoop.this, protocolFactory, null, tlsOptions != null));
+                            channel.pipeline().addLast(new NettyPythonHandlers.NettySocketHandler(NettyPythonEventLoop.this, protocolFactory, null, tlsOptions != null));
                         }
                     });
                 if (reusePort) {
@@ -373,10 +362,10 @@ public final class NettyPythonEventLoop implements PythonEventLoop {
                     // Any bind failure, a port in use included, fails the call.
                     String wildcardFamily = NettyPythonEventLoopSupport.ipv6Available() ? INET6 : INET;
                     bootstrap.channelFactory(() -> (ServerChannel) support.newServerChannel(eventLoop, wildcardFamily));
-                    bindAddress = wildcardAddress(port, wildcardFamily);
+                    bindAddress = NettyPythonAddresses.wildcardAddress(port, wildcardFamily);
                 } else {
                     bootstrap.channelFactory(() -> (ServerChannel) support.newChannel(eventLoop, NettyChannelType.SERVER_SOCKET));
-                    bindAddress = host == null ? wildcardAddress(port, family) : InetSocketAddress.createUnresolved(host, port);
+                    bindAddress = host == null ? NettyPythonAddresses.wildcardAddress(port, family) : InetSocketAddress.createUnresolved(host, port);
                 }
                 // asyncio binds one listening socket per resolved address of the host
                 resolveAddresses(bindAddress, family, future, resolvedBinds -> bindSequentially(bootstrap, resolvedBinds, new ArrayList<>(), future, clients, startServing));
@@ -418,7 +407,7 @@ public final class NettyPythonEventLoop implements PythonEventLoop {
                     // the pipeline and the protocol callbacks belong to the channel's own loop
                     throw new IllegalArgumentException("The accepted channel belongs to another event loop; adopt it from the loop that accepted it");
                 }
-                if (channel.pipeline().context(NettySocketHandler.class) != null) {
+                if (channel.pipeline().context(NettyPythonHandlers.NettySocketHandler.class) != null) {
                     // the handler of the existing transport would keep consuming every read, so the new
                     // protocol would never receive data
                     throw new IllegalArgumentException("The channel is already served by an asyncio transport");
@@ -429,7 +418,7 @@ public final class NettyPythonEventLoop implements PythonEventLoop {
                 if (tlsOptions != null) {
                     channel.pipeline().addLast(support.sslHandler(channel, tlsOptions));
                 }
-                NettySocketHandler handler = new NettySocketHandler(this, protocolFactory, future, tlsOptions != null);
+                NettyPythonHandlers.NettySocketHandler handler = new NettyPythonHandlers.NettySocketHandler(this, protocolFactory, future, tlsOptions != null);
                 channel.pipeline().addLast(handler);
                 if (channel.isActive() && tlsOptions == null) {
                     handler.activate(channel);
@@ -477,7 +466,7 @@ public final class NettyPythonEventLoop implements PythonEventLoop {
                             if (tlsOptions != null) {
                                 channel.pipeline().addLast(support.sslHandler(channel, tlsOptions));
                             }
-                            channel.pipeline().addLast(new NettySocketHandler(NettyPythonEventLoop.this, protocolFactory, future, tlsOptions != null));
+                            channel.pipeline().addLast(new NettyPythonHandlers.NettySocketHandler(NettyPythonEventLoop.this, protocolFactory, future, tlsOptions != null));
                         }
                     });
                 bootstrap.connect(support.domainSocketAddress(eventLoop, path)).addListener(closeOnFailure(future));
@@ -515,7 +504,7 @@ public final class NettyPythonEventLoop implements PythonEventLoop {
         Runnable bind = () -> {
             try {
                 NettyPythonEventLoopSupport.TlsOptions tlsOptions = support.tlsOptions(ssl, true, null, -1, sslHandshakeTimeout, sslShutdownTimeout);
-                AcceptedClients clients = new AcceptedClients();
+                NettyPythonHandlers.AcceptedClients clients = new NettyPythonHandlers.AcceptedClients();
                 ServerBootstrap bootstrap = new ServerBootstrap()
                     .group(eventLoop, eventLoop)
                     .channelFactory(() -> (ServerChannel) support.newChannel(eventLoop, NettyChannelType.DOMAIN_SERVER_SOCKET))
@@ -529,7 +518,7 @@ public final class NettyPythonEventLoop implements PythonEventLoop {
                             if (tlsOptions != null) {
                                 channel.pipeline().addLast(support.sslHandler(channel, tlsOptions));
                             }
-                            channel.pipeline().addLast(new NettySocketHandler(NettyPythonEventLoop.this, protocolFactory, null, tlsOptions != null));
+                            channel.pipeline().addLast(new NettyPythonHandlers.NettySocketHandler(NettyPythonEventLoop.this, protocolFactory, null, tlsOptions != null));
                         }
                     });
                 bootstrap.bind(support.domainSocketAddress(eventLoop, path)).addListener((ChannelFutureListener) bindFuture -> {
@@ -600,8 +589,8 @@ public final class NettyPythonEventLoop implements PythonEventLoop {
         }
         Runnable bind = () -> {
             try {
-                InetSocketAddress local = toUnresolvedSocketAddress(localHost, localPort);
-                InetSocketAddress remote = toUnresolvedSocketAddress(remoteHost, remotePort);
+                InetSocketAddress local = NettyPythonAddresses.toUnresolvedSocketAddress(localHost, localPort);
+                InetSocketAddress remote = NettyPythonAddresses.toUnresolvedSocketAddress(remoteHost, remotePort);
                 Bootstrap bootstrap = new Bootstrap()
                     .group(eventLoop)
                     .resolver(resolver())
@@ -609,7 +598,7 @@ public final class NettyPythonEventLoop implements PythonEventLoop {
                     .option(ChannelOption.SO_BROADCAST, allowBroadcast)
                     // no reads until the protocol exists: asyncio creates it after bind and connect
                     .option(ChannelOption.AUTO_READ, false)
-                    .handler(new NettyDatagramHandler(this));
+                    .handler(new NettyPythonHandlers.NettyDatagramHandler(this));
                 if (reusePort) {
                     ChannelOption<Boolean> reusePortOption = support.reusePortOption(eventLoop);
                     if (reusePortOption == null) {
@@ -625,7 +614,7 @@ public final class NettyPythonEventLoop implements PythonEventLoop {
                     } else {
                         for (InetSocketAddress resolvedRemote : resolvedRemotes) {
                             if (resolvedLocals.isEmpty()) {
-                                pairs.add(new InetSocketAddress[] {new InetSocketAddress(wildcardOf(resolvedRemote), 0), resolvedRemote});
+                                pairs.add(new InetSocketAddress[] {new InetSocketAddress(NettyPythonAddresses.wildcardOf(resolvedRemote), 0), resolvedRemote});
                             } else {
                                 resolvedLocals.stream().filter(candidate -> sameFamily(candidate, resolvedRemote))
                                     .forEach(candidate -> pairs.add(new InetSocketAddress[] {candidate, resolvedRemote}));
@@ -634,7 +623,7 @@ public final class NettyPythonEventLoop implements PythonEventLoop {
                     }
                     if (pairs.isEmpty() && resolvedLocals.isEmpty() && resolvedRemotes.isEmpty()) {
                         // create_datagram_endpoint(factory, family=AF_INET): a wildcard socket of that family
-                        pairs.add(new InetSocketAddress[] {wildcardAddress(0, family), null});
+                        pairs.add(new InetSocketAddress[] {NettyPythonAddresses.wildcardAddress(0, family), null});
                     }
                     if (pairs.isEmpty()) {
                         future.completeExceptionally(new java.net.SocketException("No local and remote address of the same family"));
@@ -648,14 +637,6 @@ public final class NettyPythonEventLoop implements PythonEventLoop {
         };
         runOperation(bind, future);
         return future;
-    }
-
-    private static InetAddress wildcardOf(InetSocketAddress remote) {
-        try {
-            return remote.getAddress() instanceof Inet6Address ? InetAddress.getByName("::") : InetAddress.getByName("0.0.0.0");
-        } catch (UnknownHostException e) {
-            throw new IllegalStateException(e);
-        }
     }
 
     /** Bind, and connect when a remote is given, each candidate pair in turn until one succeeds. */
@@ -717,7 +698,7 @@ public final class NettyPythonEventLoop implements PythonEventLoop {
             Object[] result = guest(this, protocolFactory, () -> {
                 Value protocol = protocolFactory.execute();
                 NettyDatagramTransport transport = new NettyDatagramTransport(this, channel, protocol, remote, eventLoop, support);
-                channel.pipeline().get(NettyDatagramHandler.class).protocol(protocol, pythonBytesType(protocol.getContext()));
+                channel.pipeline().get(NettyPythonHandlers.NettyDatagramHandler.class).protocol(protocol, pythonBytesType(protocol.getContext()));
                 Value pythonTransport = pythonTransport(protocol, DATAGRAM_TRANSPORT_WRAPPER).execute(transport);
                 protocol.invokeMember("connection_made", pythonTransport);
                 return new Object[] {pythonTransport, protocol};
@@ -801,7 +782,7 @@ public final class NettyPythonEventLoop implements PythonEventLoop {
                                   List<InetSocketAddress> addresses,
                                   List<Channel> bound,
                                   CompletableFuture<NettyServer> future,
-                                  AcceptedClients clients,
+                                  NettyPythonHandlers.AcceptedClients clients,
                                   boolean startServing) {
         if (future.isCancelled()) {
             bound.forEach(channel -> channel.close().addListener(ChannelFutureListener.FIRE_EXCEPTION_ON_FAILURE));
@@ -890,7 +871,7 @@ public final class NettyPythonEventLoop implements PythonEventLoop {
             return;
         }
         if (!address.isUnresolved()) {
-            if (!matchesFamily(address, family)) {
+            if (!NettyPythonAddresses.matchesFamily(address, family)) {
                 future.completeExceptionally(new UnknownHostException(address.getHostString() + " is not an " + family + " address"));
                 return;
             }
@@ -908,7 +889,7 @@ public final class NettyPythonEventLoop implements PythonEventLoop {
             }
             List<InetSocketAddress> resolved = new ArrayList<>();
             for (Object candidate : (List<?>) resolveFuture.getNow()) {
-                if (candidate instanceof InetSocketAddress inetSocketAddress && matchesFamily(inetSocketAddress, family)) {
+                if (candidate instanceof InetSocketAddress inetSocketAddress && NettyPythonAddresses.matchesFamily(inetSocketAddress, family)) {
                     resolved.add(inetSocketAddress);
                 }
             }
@@ -967,139 +948,28 @@ public final class NettyPythonEventLoop implements PythonEventLoop {
      * nested bridge calls route to it and its provider tracks what they open) and inside an
      * execution frame of the guest's context so shutdown waits for it.
      */
-    private static <T, X extends Throwable> T guest(NettyPythonEventLoop loop, Value guestValue, CallableOp<T, X> operation) throws X {
+    static <T, X extends Throwable> T guest(NettyPythonEventLoop loop, Value guestValue, CallableOp<T, X> operation) throws X {
         // a tracked frame: a channel outliving its Python context must not revive the context's state
         return NettyPythonEventLoopProvider.bindLoop(loop, () -> PythonContextRuntime.withTrackedExecutionFrame(guestValue.getContext(), operation));
     }
 
-    private static void guestRun(NettyPythonEventLoop loop, Value guestValue, Runnable action) {
+    static void guestRun(NettyPythonEventLoop loop, Value guestValue, Runnable action) {
         guest(loop, guestValue, () -> {
             action.run();
             return null;
         });
     }
 
-    /**
-     * Whether an address belongs to the family asyncio asked for: {@code inet}, {@code inet6} or empty for any.
-     */
-    private static boolean matchesFamily(InetSocketAddress address, String family) {
-        return switch (family) {
-            case "inet" -> address.getAddress() instanceof Inet4Address;
-            case INET6 -> address.getAddress() instanceof Inet6Address;
-            default -> true;
-        };
-    }
-
-    private static InetSocketAddress wildcardAddress(int port, String family) {
-        try {
-            return switch (family) {
-                case "inet" -> new InetSocketAddress(InetAddress.getByName("0.0.0.0"), port);
-                case INET6 -> new InetSocketAddress(InetAddress.getByName("::"), port);
-                default -> new InetSocketAddress(port);
-            };
-        } catch (UnknownHostException e) {
-            throw new IllegalStateException(e);
-        }
-    }
-
-    /*
-     * Python asyncio datagram addresses use tuple-like values, while Netty uses
-     * SocketAddress variants. Keep conversion small and explicit so unsupported
-     * address shapes fail before Netty writes a packet to an unintended target.
-     */
-    private static @Nullable InetSocketAddress toSocketAddress(@Nullable Object address) {
-        if (address == null) {
-            return null;
-        }
-        if (address instanceof InetSocketAddress socketAddress) {
-            return socketAddress;
-        }
-        if (address instanceof Value value) {
-            if (value.isNull()) {
-                return null;
-            }
-            if (value.hasArrayElements() && value.getArraySize() >= 2) {
-                int scopeId = value.getArraySize() >= 4 ? value.getArrayElement(3).asInt() : 0;
-                return toSocketAddress(value.getArrayElement(0).asString(), value.getArrayElement(1).asInt(), scopeId);
-            }
-        }
-        if (address instanceof Object[] values && values.length >= 2) {
-            int scopeId = values.length >= 4 ? ((Number) values[3]).intValue() : 0;
-            return toSocketAddress(values[0].toString(), ((Number) values[1]).intValue(), scopeId);
-        }
-        if (address instanceof List<?> values && values.size() >= 2) {
-            // a Python tuple or list arrives as a list proxy, not as a Value
-            int scopeId = values.size() >= 4 ? ((Number) values.get(3)).intValue() : 0;
-            return toSocketAddress(values.get(0).toString(), ((Number) values.get(1)).intValue(), scopeId);
-        }
-        throw new IllegalArgumentException("Unsupported datagram address: " + address);
-    }
-
-    /**
-     * An asyncio IPv6 address is {@code (host, port, flowinfo, scope_id)}: a scope on a literal
-     * address is kept, a name goes to the resolver.
-     */
-    private static InetSocketAddress toSocketAddress(String host, int port, int scopeId) {
-        if (scopeId != 0) {
-            try {
-                InetAddress literal = InetAddress.getByName(host);
-                if (literal instanceof Inet6Address inet6Address) {
-                    return new InetSocketAddress(Inet6Address.getByAddress(null, inet6Address.getAddress(), scopeId), port);
-                }
-            } catch (UnknownHostException e) {
-                throw new IllegalArgumentException("A scope id needs an IPv6 literal, not " + host, e);
-            }
-        }
-        return InetSocketAddress.createUnresolved(host, port);
-    }
-
-    private static @Nullable InetSocketAddress toUnresolvedSocketAddress(@Nullable String host, int port) {
-        if (host == null || port < 0) {
-            return null;
-        }
-        return InetSocketAddress.createUnresolved(host, port);
-    }
-
-    private static Object[] toPythonAddress(InetSocketAddress address) {
-        // asyncio's shape: (host, port) for IPv4, (host, port, flowinfo, scope_id) for IPv6
-        if (address.getAddress() instanceof Inet6Address inet6Address) {
-            // the host without its "%scope": the scope is the fourth element, as asyncio has it
-            String host;
-            try {
-                host = InetAddress.getByAddress(inet6Address.getAddress()).getHostAddress();
-            } catch (UnknownHostException e) {
-                host = inet6Address.getHostAddress();
-            }
-            return new Object[] {host, address.getPort(), 0, inet6Address.getScopeId()};
-        }
-        return new Object[] {address.getHostString(), address.getPort()};
-    }
-
-    /*
-     * Python's transport.get_extra_info("sockname"/"peername") expects either a
-     * (host, port) tuple-like value or a Unix-domain socket path. NIO domain
-     * sockets use the JDK address type, while native epoll/kqueue channels use
-     * Netty's DomainSocketAddress from netty-transport-native-unix-common.
-     */
-    private static @Nullable Object toPythonAddress(SocketAddress address) {
-        if (address instanceof InetSocketAddress inetSocketAddress) {
-            return toPythonAddress(inetSocketAddress);
-        }
-        if (address instanceof UnixDomainSocketAddress domainSocketAddress) {
-            return domainSocketAddress.getPath().toString();
-        }
-        if (address instanceof DomainSocketAddress domainSocketAddress) {
-            return domainSocketAddress.path();
-        }
-        return null;
-    }
-
-    private static Value pythonTransport(Value protocol, String wrapper) {
+    static Value pythonTransport(Value protocol, String wrapper) {
         return PythonAsyncioRuntime.asyncioHelper(protocol.getContext(), wrapper);
     }
 
-    private static Value pythonBytesType(Context context) {
+    static Value pythonBytesType(Context context) {
         return context.eval(BYTES_SOURCE);
+    }
+
+    NettySocketTransport newSocketTransport(Channel channel, Value newProtocol) {
+        return new NettySocketTransport(channel, newProtocol, support);
     }
 
     private static @Nullable Channel toChannel(Object socket) {
@@ -1124,205 +994,6 @@ public final class NettyPythonEventLoop implements PythonEventLoop {
             }
         }
         return null;
-    }
-
-    private static final class NettySocketHandler extends SimpleChannelInboundHandler<ByteBuf> {
-        private final NettyPythonEventLoop loop;
-        private final Value protocolFactory;
-        private final @Nullable CompletableFuture<Object[]> connectedFuture;
-        private final boolean tls;
-        /** Created when the connection is established, as asyncio does; null until then. */
-        private @Nullable Value protocol;
-        private @Nullable NettySocketTransport transport;
-        private boolean connectionLost;
-        private boolean writingPaused;
-
-        /** The Python bytes type, resolved inside the activation frame. */
-        private @Nullable Value bytesType;
-
-        private NettySocketHandler(NettyPythonEventLoop loop, Value protocolFactory, @Nullable CompletableFuture<Object[]> connectedFuture, boolean tls) {
-            this.loop = loop;
-            this.protocolFactory = protocolFactory;
-            this.connectedFuture = connectedFuture;
-            this.tls = tls;
-        }
-
-        @Override
-        public void channelActive(ChannelHandlerContext ctx) {
-            if (!tls) {
-                activate(ctx.channel());
-            }
-        }
-
-        /*
-         * For plain TCP, channelActive means asyncio can receive connection_made.
-         * For TLS, activation is delayed until SslHandshakeCompletionEvent succeeds
-         * so Python never sees an active transport before the secure session exists.
-         */
-        private void activate(Channel channel) {
-            if (transport != null) {
-                return;
-            }
-            try {
-                // the connection exists: only now does asyncio call the protocol factory; one frame
-                // covers the factory, the helpers and connection_made
-                Object[] result = guest(loop, protocolFactory, () -> {
-                    Value newProtocol = protocolFactory.execute();
-                    protocol = newProtocol;
-                    bytesType = pythonBytesType(newProtocol.getContext());
-                    NettySocketTransport newTransport = new NettySocketTransport(channel, newProtocol, loop.support);
-                    transport = newTransport;
-                    // the protocol sees an asyncio.Transport: keyword arguments and isinstance checks work on it
-                    Value pythonTransport = pythonTransport(newProtocol, TRANSPORT_WRAPPER).execute(newTransport);
-                    newProtocol.invokeMember("connection_made", pythonTransport);
-                    return new Object[] {pythonTransport, newProtocol};
-                });
-                if (connectedFuture != null) {
-                    connectedFuture.complete(result);
-                }
-            } catch (Throwable e) {
-                channel.close().addListener(ChannelFutureListener.FIRE_EXCEPTION_ON_FAILURE);
-                if (connectedFuture != null) {
-                    connectedFuture.completeExceptionally(e);
-                }
-            }
-        }
-
-        @Override
-        protected void channelRead0(ChannelHandlerContext ctx, ByteBuf content) {
-            Value current = protocol;
-            Value bytesFactory = bytesType;
-            NettySocketTransport currentTransport = transport;
-            if (current == null || bytesFactory == null || currentTransport != null && currentTransport.closing) {
-                // asyncio stops reading when close() is called: data that arrives while the buffered
-                // data drains, or that was already read, is dropped
-                return;
-            }
-            byte[] bytes = new byte[content.readableBytes()];
-            content.getBytes(content.readerIndex(), bytes);
-            // bytes(ByteBuffer) is one bulk copy; bytes(byte[]) reads the array element by element
-            guestRun(loop, current, () -> current.invokeMember("data_received", bytesFactory.execute(ByteBuffer.wrap(bytes))));
-        }
-
-        @Override
-        public void userEventTriggered(ChannelHandlerContext ctx, Object evt) throws Exception {
-            if (evt instanceof SslHandshakeCompletionEvent handshake) {
-                if (handshake.isSuccess()) {
-                    activate(ctx.channel());
-                } else {
-                    if (connectedFuture != null) {
-                        connectedFuture.completeExceptionally(handshake.cause());
-                    }
-                    ctx.close().addListener(ChannelFutureListener.FIRE_EXCEPTION_ON_FAILURE);
-                }
-                return;
-            }
-            super.userEventTriggered(ctx, evt);
-        }
-
-        /*
-         * asyncio flow control: the protocol is told to pause writing when the queued bytes cross the
-         * high-water mark and to resume once they drop below the low-water mark, once per transition.
-         */
-        @Override
-        public void channelWritabilityChanged(ChannelHandlerContext ctx) {
-            Value current = protocol;
-            if (current != null && transport != null && !connectionLost) {
-                boolean writable = ctx.channel().isWritable();
-                if (!writable && !writingPaused) {
-                    writingPaused = true;
-                    guestRun(loop, current, () -> current.invokeMember("pause_writing"));
-                } else if (writable && writingPaused) {
-                    writingPaused = false;
-                    guestRun(loop, current, () -> current.invokeMember("resume_writing"));
-                }
-            }
-            ctx.fireChannelWritabilityChanged();
-        }
-
-        @Override
-        public void channelInactive(ChannelHandlerContext ctx) {
-            fireConnectionLost(null);
-        }
-
-        @Override
-        public void exceptionCaught(ChannelHandlerContext ctx, Throwable cause) {
-            try {
-                fireConnectionLost(cause);
-            } finally {
-                // a connection_lost that throws must not keep the channel open
-                ctx.close().addListener(ChannelFutureListener.FIRE_EXCEPTION_ON_FAILURE);
-            }
-        }
-
-        private void fireConnectionLost(@Nullable Throwable cause) {
-            Value current = protocol;
-            if (connectionLost || current == null) {
-                // a connection that never activated made no protocol, so there is nothing to tell
-                return;
-            }
-            connectionLost = true;
-            guestRun(loop, current, () -> current.invokeMember("connection_lost", cause));
-        }
-    }
-
-    private static final class NettyDatagramHandler extends SimpleChannelInboundHandler<DatagramPacket> {
-        private final NettyPythonEventLoop loop;
-        /** Created once the endpoint is bound and connected, as asyncio does; reads start then. */
-        private final AtomicReference<@Nullable BoundProtocol> bound = new AtomicReference<>();
-        private boolean connectionLost;
-
-        private NettyDatagramHandler(NettyPythonEventLoop loop) {
-            this.loop = loop;
-        }
-
-        void protocol(Value protocol, Value bytesType) {
-            bound.set(new BoundProtocol(protocol, bytesType));
-        }
-
-        @Override
-        protected void channelRead0(ChannelHandlerContext ctx, DatagramPacket packet) {
-            BoundProtocol current = bound.get();
-            if (current == null) {
-                return;
-            }
-            ByteBuf content = packet.content();
-            byte[] bytes = new byte[content.readableBytes()];
-            content.getBytes(content.readerIndex(), bytes);
-            guestRun(loop, current.protocol(), () -> current.protocol().invokeMember(
-                "datagram_received",
-                current.bytesType().execute(ByteBuffer.wrap(bytes)),
-                toPythonAddress(packet.sender())
-            ));
-        }
-
-        @Override
-        public void exceptionCaught(ChannelHandlerContext ctx, Throwable cause) {
-            BoundProtocol current = bound.get();
-            if (current != null) {
-                guestRun(loop, current.protocol(), () -> current.protocol().invokeMember(ERROR_RECEIVED, cause));
-            }
-        }
-
-        /** connection_lost once, whether the transport closed the channel or the provider did at shutdown. */
-        @Override
-        public void channelInactive(ChannelHandlerContext ctx) {
-            BoundProtocol current = bound.get();
-            if (connectionLost || current == null) {
-                return;
-            }
-            connectionLost = true;
-            guestRun(loop, current.protocol(), () -> current.protocol().invokeMember("connection_lost", (Object) null));
-        }
-
-        /**
-         * The protocol of a bound endpoint and the {@code bytes} type of its context.
-         *
-         * @param protocol The protocol
-         * @param bytesType The {@code bytes} type
-         */
-        private record BoundProtocol(Value protocol, Value bytesType) {
-        }
     }
 
     /**
@@ -1437,7 +1108,38 @@ public final class NettyPythonEventLoop implements PythonEventLoop {
             if (closing) {
                 return;
             }
-            channel.writeAndFlush(Unpooled.wrappedBuffer(bytes)).addListener((ChannelFutureListener) future -> {
+            writeBuffer(Unpooled.wrappedBuffer(bytes));
+        }
+
+        public void writelines(Value lines) {
+            if (closing || !lines.hasArrayElements()) {
+                return;
+            }
+            long size = lines.getArraySize();
+            if (size == 0) {
+                return;
+            }
+            if (size == 1) {
+                write(lines.getArrayElement(0).as(byte[].class));
+                return;
+            }
+            List<byte[]> chunks = new ArrayList<>((int) Math.min(size, 64));
+            for (long i = 0; i < size; i++) {
+                byte[] chunk = lines.getArrayElement(i).as(byte[].class);
+                if (chunk.length > 0) {
+                    chunks.add(chunk);
+                }
+            }
+            if (chunks.isEmpty()) {
+                return;
+            }
+            writeBuffer(chunks.size() == 1
+                ? Unpooled.wrappedBuffer(chunks.get(0))
+                : Unpooled.wrappedBuffer(chunks.toArray(byte[][]::new)));
+        }
+
+        private void writeBuffer(ByteBuf buffer) {
+            channel.writeAndFlush(buffer).addListener((ChannelFutureListener) future -> {
                 if (!future.isSuccess()) {
                     if (closing && future.cause() instanceof ClosedChannelException) {
                         // a write the transport's own abort dropped: connection_lost(None) reports the close
@@ -1447,15 +1149,6 @@ public final class NettyPythonEventLoop implements PythonEventLoop {
                     channel.pipeline().fireExceptionCaught(future.cause());
                 }
             });
-        }
-
-        public void writelines(Value lines) {
-            if (!lines.hasArrayElements()) {
-                return;
-            }
-            for (long i = 0; i < lines.getArraySize(); i++) {
-                write(lines.getArrayElement(i).as(byte[].class));
-            }
         }
 
         public boolean canWriteEof() {
@@ -1572,34 +1265,17 @@ public final class NettyPythonEventLoop implements PythonEventLoop {
                     yield sslHandler == null ? defaultValue : new NettySslFacade(sslHandler).getpeercert();
                 }
                 case "sockname" -> {
-                    Object address = toPythonAddress(channel.localAddress());
+                    Object address = NettyPythonAddresses.toPythonAddress(channel.localAddress());
                     yield address == null ? defaultValue : address;
                 }
                 case "peername" -> {
-                    Object address = toPythonAddress(channel.remoteAddress());
+                    Object address = NettyPythonAddresses.toPythonAddress(channel.remoteAddress());
                     yield address == null ? defaultValue : address;
                 }
                 default -> defaultValue;
             };
         }
 
-    }
-
-    /** The connections a server accepted, so {@code wait_closed()} can wait for them. */
-    private static final class AcceptedClients {
-        private final Set<Channel> channels = ConcurrentHashMap.newKeySet();
-        private final AtomicReference<@Nullable Runnable> onChange = new AtomicReference<>();
-
-        void add(Channel channel) {
-            channels.add(channel);
-            channel.closeFuture().addListener(ignored -> {
-                channels.remove(channel);
-                Runnable listener = onChange.get();
-                if (listener != null) {
-                    listener.run();
-                }
-            });
-        }
     }
 
     /**
@@ -1613,14 +1289,14 @@ public final class NettyPythonEventLoop implements PythonEventLoop {
     @Experimental
     public static final class NettyServer {
         private final List<Channel> channels;
-        private final AcceptedClients clients;
+        private final NettyPythonHandlers.AcceptedClients clients;
         private final CompletableFuture<Void> closed;
         /** Listeners closed and every accepted connection gone: what wait_closed waits for. */
         private final CompletableFuture<Void> drained = new CompletableFuture<>();
         private volatile boolean serving;
         private volatile boolean closing;
 
-        private NettyServer(List<Channel> channels, AcceptedClients clients, boolean startServing) {
+        private NettyServer(List<Channel> channels, NettyPythonHandlers.AcceptedClients clients, boolean startServing) {
             this.channels = channels;
             this.clients = clients;
             this.serving = startServing;
@@ -1717,11 +1393,11 @@ public final class NettyPythonEventLoop implements PythonEventLoop {
         }
 
         public @Nullable Object getsockname() {
-            return toPythonAddress(channel.localAddress());
+            return NettyPythonAddresses.toPythonAddress(channel.localAddress());
         }
 
         public @Nullable Object getpeername() {
-            return toPythonAddress(channel.remoteAddress());
+            return NettyPythonAddresses.toPythonAddress(channel.remoteAddress());
         }
     }
 
@@ -1742,11 +1418,11 @@ public final class NettyPythonEventLoop implements PythonEventLoop {
         }
 
         public @Nullable Object getsockname() {
-            return toPythonAddress(channel.localAddress());
+            return NettyPythonAddresses.toPythonAddress(channel.localAddress());
         }
 
         public @Nullable Object getpeername() {
-            return toPythonAddress(channel.remoteAddress());
+            return NettyPythonAddresses.toPythonAddress(channel.remoteAddress());
         }
     }
 
@@ -1799,6 +1475,7 @@ public final class NettyPythonEventLoop implements PythonEventLoop {
     public static final class NettyDatagramTransport extends NettyTransport {
         private final NettyPythonEventLoop loop;
         private final @Nullable InetSocketAddress remoteAddress;
+        private final Object @Nullable [] peername;
         private final EventLoop eventLoop;
 
         private NettyDatagramTransport(NettyPythonEventLoop loop,
@@ -1810,6 +1487,7 @@ public final class NettyPythonEventLoop implements PythonEventLoop {
             super(channel, protocol, support);
             this.loop = loop;
             this.remoteAddress = remoteAddress;
+            this.peername = remoteAddress == null ? null : NettyPythonAddresses.toPythonAddress(remoteAddress);
             this.eventLoop = eventLoop;
         }
 
@@ -1821,7 +1499,7 @@ public final class NettyPythonEventLoop implements PythonEventLoop {
             if (isClosing()) {
                 return;
             }
-            InetSocketAddress targetAddress = address == null ? remoteAddress : toSocketAddress(address);
+            InetSocketAddress targetAddress = address == null ? remoteAddress : NettyPythonAddresses.toSocketAddress(address);
             if (targetAddress == null || !targetAddress.isUnresolved()) {
                 writeDatagram(bytes, targetAddress);
             } else {
@@ -1861,8 +1539,8 @@ public final class NettyPythonEventLoop implements PythonEventLoop {
             return switch (name) {
                 case "socket" -> new NettySocketFacade(channel);
                 case "micronaut.netty" -> true;
-                case "sockname" -> channel.localAddress() instanceof InetSocketAddress address ? toPythonAddress(address) : defaultValue;
-                case "peername" -> remoteAddress == null ? defaultValue : toPythonAddress(remoteAddress);
+                case "sockname" -> channel.localAddress() instanceof InetSocketAddress address ? NettyPythonAddresses.toPythonAddress(address) : defaultValue;
+                case "peername" -> peername == null ? defaultValue : peername;
                 default -> defaultValue;
             };
         }

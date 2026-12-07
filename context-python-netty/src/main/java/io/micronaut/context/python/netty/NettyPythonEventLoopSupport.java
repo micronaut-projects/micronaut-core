@@ -321,6 +321,10 @@ final class NettyPythonEventLoopSupport {
         return UnixDomainSocketAddress.of(path);
     }
 
+    static @Nullable String domainSocketPath(SocketAddress address) {
+        return DomainSocketAddressHolder.path(address);
+    }
+
     void track(Channel channel) {
         boolean closeNow;
         synchronized (lifecycle) {
@@ -853,6 +857,14 @@ final class NettyPythonEventLoopSupport {
                 return new DomainSocketAddress(path);
             } catch (NoClassDefFoundError e) {
                 throw new UnsupportedOperationException("Netty domain socket support not on classpath", e);
+            }
+        }
+
+        private static @Nullable String path(SocketAddress address) {
+            try {
+                return address instanceof DomainSocketAddress domainSocketAddress ? domainSocketAddress.path() : null;
+            } catch (LinkageError e) {
+                return null;
             }
         }
     }
