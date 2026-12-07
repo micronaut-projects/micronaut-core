@@ -4,12 +4,14 @@ import io.micronaut.core.io.buffer.ReadBuffer;
 import io.netty.buffer.AbstractByteBufAllocator;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.ByteBufAllocator;
+import io.netty.buffer.ByteBufUtil;
 import io.netty.buffer.Unpooled;
 import io.netty.buffer.UnpooledByteBufAllocator;
 
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -22,6 +24,32 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 public class NettyReadBufferTest extends AbstractReadBufferTest {
     public NettyReadBufferTest() {
         super(NettyReadBufferFactory.of(ByteBufAllocator.DEFAULT));
+    }
+
+    /**
+     * A String is encoded with String.getBytes instead of ByteBufUtil.writeUtf8: the bytes must stay the
+     * same, unpaired surrogates included.
+     */
+    @Test
+    void copyOfStringMatchesNettyUtf8() {
+        NettyReadBufferFactory factory = NettyReadBufferFactory.of(ByteBufAllocator.DEFAULT);
+        String[] values = {"", "ascii", "zażółć gęślą jaźń €", "emoji \uD83D\uDE00", "lone \uD800 high", "lone \uDC00 low",
+            "high high \uD800\uD800\uDC00", "end \uD800", "\u0000\u007F\u0080\u07FF\u0800\uFFFF"};
+        for (String value : values) {
+            ByteBuf expected = ByteBufUtil.writeUtf8(UnpooledByteBufAllocator.DEFAULT, value);
+            try (ReadBuffer rb = factory.copyOf(value, StandardCharsets.UTF_8)) {
+                assertArrayEquals(ByteBufUtil.getBytes(expected), rb.toArray(), value);
+            } finally {
+                expected.release();
+            }
+            NettyByteBuffer buffer = new NettyByteBuffer(Unpooled.buffer());
+            buffer.write(value, StandardCharsets.UTF_8);
+            ByteBuf viaWrite = Unpooled.buffer();
+            viaWrite.writeCharSequence(value, StandardCharsets.UTF_8);
+            assertArrayEquals(ByteBufUtil.getBytes(viaWrite), buffer.toByteArray(), value);
+            viaWrite.release();
+            buffer.asNativeBuffer().release();
+        }
     }
 
     @Test
