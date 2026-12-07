@@ -106,7 +106,7 @@ class Person:
     if (subclassWrapper != null) {
       return subclassWrapper;
     }
-    return (Person) PythonConversion.wrapOnce(arg1, (element) -> new python.Person(element));
+    return (Person) PythonConversion.wrapOnce(arg1, (__mnValue) -> new python.Person(__mnValue));
   }
 
   public void setName(String arg1) {

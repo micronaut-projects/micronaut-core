@@ -58,8 +58,8 @@ class Outer:
         outer.contains('public static class Inner implements ValueCoercible {')
         outer.contains('public static class Innermost implements ValueCoercible {')
         outer.contains('public Inner inner() {')
-        outer.contains('return (Inner) PythonConversion.wrapOnce(arg1, (element) -> new python.Outer.Inner(element));')
-        outer.contains('return (Innermost) PythonConversion.wrapOnce(arg1, (element) -> new python.Outer.Inner.Innermost(element));')
+        outer.contains('return (Inner) PythonConversion.wrapOnce(arg1, (__mnValue) -> new python.Outer.Inner(__mnValue));')
+        outer.contains('return (Innermost) PythonConversion.wrapOnce(arg1, (__mnValue) -> new python.Outer.Inner.Innermost(__mnValue));')
         outer.contains('new String[]{"Inner"}, "Outer.Inner"')
         outer.contains('new String[]{"Inner","Innermost"}, "Outer.Inner.Innermost"')
 

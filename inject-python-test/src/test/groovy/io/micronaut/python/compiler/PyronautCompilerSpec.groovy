@@ -1746,7 +1746,7 @@ class RoomRepository(CrudRepository[Room, int]):
         def roomSource = new File(tempTargetDir, "example/micronaut/entities/Room.java").text
         roomSource.contains("public List<Message> messages;")
         roomSource.contains("public void setMessages(List<Message> arg1)")
-        roomSource.contains("PythonConversion.convertList(arg1, (element) -> Message.fromPolyglotValue(element))")
+        roomSource.contains("PythonConversion.convertList(arg1, (__mnValue) -> Message.fromPolyglotValue(__mnValue))")
 
         cleanup:
         tempSrcDir.deleteDir()
