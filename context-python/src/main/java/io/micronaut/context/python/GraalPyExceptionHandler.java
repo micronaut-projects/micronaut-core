@@ -24,9 +24,14 @@ import org.jspecify.annotations.Nullable;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
+import java.util.Collections;
 import java.util.LinkedHashSet;
+import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
+import java.util.WeakHashMap;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.function.Consumer;
 
@@ -36,6 +41,9 @@ import java.util.function.Consumer;
 @Internal
 final class GraalPyExceptionHandler {
     static final Consumer<PolyglotException> RETHROW_HOST_RUNTIME_EXCEPTION = GraalPyExceptionHandler::rethrowHostRuntimeException;
+    private static final Map<ClassLoader, ConcurrentHashMap<String, Optional<Constructor<?>>>> EXCEPTION_CONSTRUCTOR_CACHE =
+        Collections.synchronizedMap(new WeakHashMap<>());
+    private static final ClassLoader SYSTEM_CLASS_LOADER_KEY = new ClassLoader(null) { };
 
     private GraalPyExceptionHandler() {
     }
@@ -170,7 +178,17 @@ final class GraalPyExceptionHandler {
     }
 
     private static @Nullable RuntimeException toGeneratedRuntimeException(PolyglotException exception) {
-        return toGeneratedException(exception, RuntimeException.class, Thread.currentThread().getContextClassLoader());
+        ClassLoader threadLoader = Thread.currentThread().getContextClassLoader();
+        RuntimeException resolved = toGeneratedException(exception, RuntimeException.class, threadLoader);
+        if (resolved != null) {
+            return resolved;
+        }
+        PythonApplicationRuntime runtime = PythonApplicationRuntime.current();
+        ClassLoader appLoader = runtime == null ? null : runtime.classLoader();
+        if (appLoader != null && appLoader != threadLoader) {
+            return toGeneratedException(exception, RuntimeException.class, appLoader);
+        }
+        return null;
     }
 
     /**
@@ -267,19 +285,45 @@ final class GraalPyExceptionHandler {
         return candidates;
     }
 
-    private static <T extends Throwable> @Nullable T instantiateGeneratedException(String className, Value guestObject, Class<T> exceptionType, ClassLoader classLoader) {
+    private static <T extends Throwable> @Nullable T instantiateGeneratedException(String className, Value guestObject, Class<T> exceptionType, @Nullable ClassLoader classLoader) {
+        Constructor<?> constructor = resolveGeneratedExceptionConstructor(className, classLoader);
+        if (constructor == null) {
+            return null;
+        }
+        Class<?> exceptionClass = constructor.getDeclaringClass();
+        if (!exceptionType.isAssignableFrom(exceptionClass)) {
+            return null;
+        }
         try {
-            Class<?> exceptionClass = Class.forName(className, false, classLoader);
-            if (!exceptionType.isAssignableFrom(exceptionClass) || !ValueCoercible.class.isAssignableFrom(exceptionClass)) {
-                return null;
-            }
-            Constructor<?> constructor = exceptionClass.getConstructor(Value.class);
             return exceptionType.cast(constructor.newInstance(guestObject));
         } catch (InvocationTargetException e) {
             throw constructorFailed(className, guestObject, e);
         } catch (ReflectiveOperationException | LinkageError e) {
             return null;
         }
+    }
+
+    private static @Nullable Constructor<?> resolveGeneratedExceptionConstructor(String className, @Nullable ClassLoader classLoader) {
+        ClassLoader key = classLoader == null ? SYSTEM_CLASS_LOADER_KEY : classLoader;
+        ConcurrentHashMap<String, Optional<Constructor<?>>> perLoader;
+        synchronized (EXCEPTION_CONSTRUCTOR_CACHE) {
+            perLoader = EXCEPTION_CONSTRUCTOR_CACHE.computeIfAbsent(key, ignored -> new ConcurrentHashMap<>());
+        }
+        Optional<Constructor<?>> cached = perLoader.get(className);
+        if (cached != null) {
+            return cached.orElse(null);
+        }
+        Optional<Constructor<?>> resolved = Optional.empty();
+        try {
+            Class<?> exceptionClass = Class.forName(className, false, classLoader);
+            if (Throwable.class.isAssignableFrom(exceptionClass) && ValueCoercible.class.isAssignableFrom(exceptionClass)) {
+                resolved = Optional.of(exceptionClass.getConstructor(Value.class));
+            }
+        } catch (ReflectiveOperationException | LinkageError e) {
+            resolved = Optional.empty();
+        }
+        Optional<Constructor<?>> raced = perLoader.putIfAbsent(className, resolved);
+        return (raced != null ? raced : resolved).orElse(null);
     }
 
     /**

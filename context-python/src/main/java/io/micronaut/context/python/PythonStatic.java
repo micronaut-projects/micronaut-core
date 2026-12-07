@@ -72,6 +72,7 @@ public final class PythonStatic {
     private static final String ASSERTION_ERROR = "AssertionError";
     private static final String BIND_COMPILED = "__micronaut_bind_compiled";
     private static final String RAISE_PYTHON = "__micronaut_raise";
+    private static final Object ABSENT = new Object();
     // the largest magnitude a double holds every long up to exactly
     private static final long EXACT_DOUBLE_LONG = 1L << 53;
     private static final int QUOTIENT_SHIFT = 128;
@@ -795,6 +796,13 @@ public final class PythonStatic {
      * @throws ClassCastException When the element is not a number
      */
     public static double toDouble(@Nullable Object value) {
+        if (value instanceof BigInteger big) {
+            double result = big.doubleValue();
+            if (Double.isInfinite(result)) {
+                throw new ArithmeticException("int too large to convert to float");
+            }
+            return result;
+        }
         if (value instanceof Number number) {
             return number.doubleValue();
         }
@@ -1076,10 +1084,11 @@ public final class PythonStatic {
      */
     public static @Nullable Object item(Map<?, ?> map, @Nullable Object key) {
         requireHashable(key);
-        if (!containsKey(map, key)) {
+        Object resolved = lookupValue(map, key);
+        if (resolved == ABSENT) {
             throw new NoSuchElementException("KeyError: " + str(key));
         }
-        return map.get(key);
+        return resolved;
     }
 
     /**
@@ -1090,7 +1099,8 @@ public final class PythonStatic {
      */
     public static @Nullable Object get(Map<?, ?> map, @Nullable Object key, @Nullable Object defaultValue) {
         requireHashable(key);
-        return containsKey(map, key) ? map.get(key) : defaultValue;
+        Object resolved = lookupValue(map, key);
+        return resolved == ABSENT ? defaultValue : resolved;
     }
 
     /**
@@ -1122,22 +1132,24 @@ public final class PythonStatic {
      */
     public static boolean contains(@Nullable Object container, @Nullable Object element) {
         if (container instanceof CharSequence text) {
-            if (element == null) {
-                throw new PythonError(TYPE_ERROR, "'in <string>' requires string as left operand, not NoneType");
+            if (!(element instanceof CharSequence needle)) {
+                throw new PythonError(TYPE_ERROR, "'in <string>' requires string as left operand, not " + typeName(element));
             }
-            return text.toString().contains(element.toString());
+            return text.toString().contains(needle.toString());
         }
         if (container instanceof Set<?> set) {
             requireHashable(element);
-            try {
-                return set.contains(element);
-            } catch (NullPointerException e) {
-                // an immutable Java set refuses to look for null: it holds none, so None is not in it
-                if (element == null) {
-                    return false;
-                }
-                throw e;
+            if (setContains(set, element)) {
+                return true;
             }
+            if (needsPythonEqualityScan(element)) {
+                for (Object candidate : set) {
+                    if (same(candidate, element)) {
+                        return true;
+                    }
+                }
+            }
+            return false;
         }
         if (container instanceof Collection<?> collection) {
             for (Object candidate : collection) {
@@ -1149,9 +1161,21 @@ public final class PythonStatic {
         }
         if (container instanceof Map<?, ?> map) {
             requireHashable(element);
-            return containsKey(map, element);
+            return lookupValue(map, element) != ABSENT;
         }
         throw new ClassCastException("argument of type " + typeName(container) + " is not iterable");
+    }
+
+    private static boolean setContains(Set<?> set, @Nullable Object element) {
+        try {
+            return set.contains(element);
+        } catch (NullPointerException e) {
+            // an immutable Java set refuses to look for null: it holds none, so None is not in it
+            if (element == null) {
+                return false;
+            }
+            throw e;
+        }
     }
 
     private static boolean containsKey(Map<?, ?> map, @Nullable Object key) {
@@ -1166,13 +1190,38 @@ public final class PythonStatic {
         }
     }
 
+    private static @Nullable Object lookupValue(Map<?, ?> map, @Nullable Object key) {
+        if (containsKey(map, key)) {
+            return map.get(key);
+        }
+        if (needsPythonEqualityScan(key)) {
+            for (Map.Entry<?, ?> entry : map.entrySet()) {
+                if (same(entry.getKey(), key)) {
+                    return entry.getValue();
+                }
+            }
+        }
+        return ABSENT;
+    }
+
+    private static boolean needsPythonEqualityScan(@Nullable Object value) {
+        return value instanceof Number || value instanceof Boolean || value instanceof Tuple;
+    }
+
     /**
      * Python's {@code ==} as far as Java's {@code equals} differs from it on the values of a compiled body:
-     * a tuple equals no list and a list no tuple, also as elements of lists, tuples and dict values.
+     * a tuple equals no list and a list no tuple, also as elements of lists, tuples and dict values, and
+     * Python numbers compare across {@code int}, {@code float} and {@code bool}.
      */
     private static boolean same(@Nullable Object left, @Nullable Object right) {
         if (left == right) {
             return true;
+        }
+        if (left == null || right == null) {
+            return false;
+        }
+        if (isNumericOrBool(left) && isNumericOrBool(right)) {
+            return numbersEqual(left, right);
         }
         if (left instanceof List<?> leftList && right instanceof List<?> rightList) {
             if ((left instanceof Tuple) != (right instanceof Tuple) || leftList.size() != rightList.size()) {
@@ -1186,18 +1235,98 @@ public final class PythonStatic {
             }
             return true;
         }
+        if (left instanceof Set<?> leftSet && right instanceof Set<?> rightSet) {
+            if (leftSet.size() != rightSet.size()) {
+                return false;
+            }
+            for (Object leftElement : leftSet) {
+                if (!setContains(rightSet, leftElement) && !containsSame(rightSet, leftElement)) {
+                    return false;
+                }
+            }
+            return true;
+        }
         if (left instanceof Map<?, ?> leftMap && right instanceof Map<?, ?> rightMap) {
             if (leftMap.size() != rightMap.size()) {
                 return false;
             }
             for (Map.Entry<?, ?> entry : leftMap.entrySet()) {
-                if (!containsKey(rightMap, entry.getKey()) || !same(entry.getValue(), rightMap.get(entry.getKey()))) {
+                Object rightValue = lookupValue(rightMap, entry.getKey());
+                if (rightValue == ABSENT || !same(entry.getValue(), rightValue)) {
                     return false;
                 }
             }
             return true;
         }
         return Objects.equals(left, right);
+    }
+
+    private static boolean containsSame(Collection<?> collection, @Nullable Object element) {
+        for (Object candidate : collection) {
+            if (same(candidate, element)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isNumericOrBool(Object value) {
+        return value instanceof Number || value instanceof Boolean;
+    }
+
+    private static boolean isIntegralOrBool(Object value) {
+        return value instanceof Byte
+            || value instanceof Short
+            || value instanceof Integer
+            || value instanceof Long
+            || value instanceof Boolean
+            || value instanceof BigInteger;
+    }
+
+    private static BigInteger toBigInteger(Object value) {
+        if (value instanceof BigInteger big) {
+            return big;
+        }
+        if (value instanceof Boolean bool) {
+            return bool ? BigInteger.ONE : BigInteger.ZERO;
+        }
+        return BigInteger.valueOf(((Number) value).longValue());
+    }
+
+    private static boolean numbersEqual(Object left, Object right) {
+        if (left instanceof BigDecimal || right instanceof BigDecimal) {
+            BigDecimal leftDecimal = toBigDecimalOrNull(left);
+            BigDecimal rightDecimal = toBigDecimalOrNull(right);
+            return leftDecimal != null && rightDecimal != null && leftDecimal.compareTo(rightDecimal) == 0;
+        }
+        if (isIntegralOrBool(left) && isIntegralOrBool(right)) {
+            return toBigInteger(left).equals(toBigInteger(right));
+        }
+        if ((left instanceof Double || left instanceof Float) && (right instanceof Double || right instanceof Float)) {
+            return ((Number) left).doubleValue() == ((Number) right).doubleValue();
+        }
+        Object floating = (left instanceof Double || left instanceof Float) ? left : right;
+        Object integral = floating == left ? right : left;
+        double d = ((Number) floating).doubleValue();
+        if (!Double.isFinite(d) || Math.rint(d) != d) {
+            return false;
+        }
+        if (d >= -0x1p63 && d < 0x1p63 && !(integral instanceof BigInteger)) {
+            long integralLong = integral instanceof Boolean b ? (b ? 1L : 0L) : ((Number) integral).longValue();
+            return (long) d == integralLong;
+        }
+        return new BigDecimal(d).toBigIntegerExact().equals(toBigInteger(integral));
+    }
+
+    private static @Nullable BigDecimal toBigDecimalOrNull(Object value) {
+        if (value instanceof BigDecimal decimal) {
+            return decimal;
+        }
+        if (isIntegralOrBool(value)) {
+            return new BigDecimal(toBigInteger(value));
+        }
+        double d = ((Number) value).doubleValue();
+        return Double.isFinite(d) ? new BigDecimal(d) : null;
     }
 
     /**
@@ -1270,6 +1399,9 @@ public final class PythonStatic {
         }
         if (value instanceof Number) {
             return "int";
+        }
+        if (value instanceof Tuple) {
+            return "tuple";
         }
         if (value instanceof List<?>) {
             return "list";
@@ -1409,6 +1541,9 @@ public final class PythonStatic {
         if (value instanceof BigInteger big) {
             return big.longValueExact();
         }
+        if (value instanceof BigDecimal decimal) {
+            return decimal.toBigInteger().longValueExact();
+        }
         if (value instanceof Number number) {
             return number.longValue();
         }
@@ -1455,6 +1590,13 @@ public final class PythonStatic {
     public static double toFloat(@Nullable Object value) {
         if (value instanceof Boolean bool) {
             return bool.booleanValue() ? 1.0 : 0.0;
+        }
+        if (value instanceof BigInteger big) {
+            double result = big.doubleValue();
+            if (Double.isInfinite(result)) {
+                throw new ArithmeticException("int too large to convert to float");
+            }
+            return result;
         }
         if (value instanceof Number number) {
             return number.doubleValue();
@@ -1547,6 +1689,16 @@ public final class PythonStatic {
         }
         if (value instanceof Map<?, ?> map) {
             return !map.isEmpty();
+        }
+        int arrayLength = arrayLength(value);
+        if (arrayLength >= 0) {
+            return arrayLength > 0;
+        }
+        if (value instanceof BigDecimal decimal) {
+            return decimal.signum() != 0;
+        }
+        if (value instanceof BigInteger big) {
+            return big.signum() != 0;
         }
         if (value instanceof Number number) {
             return number.doubleValue() != 0;

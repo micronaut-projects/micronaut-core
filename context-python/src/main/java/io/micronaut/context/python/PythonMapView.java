@@ -16,6 +16,7 @@
 package io.micronaut.context.python;
 
 import io.micronaut.core.annotation.Internal;
+import org.graalvm.polyglot.Context;
 import org.graalvm.polyglot.Value;
 import org.jspecify.annotations.Nullable;
 
@@ -26,6 +27,7 @@ import java.util.AbstractSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.NoSuchElementException;
+import java.util.Objects;
 import java.util.Set;
 
 /**
@@ -61,44 +63,60 @@ final class PythonMapView<K, V> extends AbstractMap<K, V> implements PythonColle
 
     @Override
     public int size() {
-        return (int) dict.getHashSize();
+        return PythonContextRegistry.withExecutionFrame(dict.getContext(), () -> (int) dict.getHashSize());
     }
 
     @Override
-    public boolean containsKey(Object key) {
-        return dict.hasHashEntry(pythonKey(key));
+    public boolean containsKey(@Nullable Object key) {
+        Context context = dict.getContext();
+        return PythonContextRegistry.withExecutionFrame(context, () -> dict.hasHashEntry(pythonValue(key, context)));
     }
 
     @Override
-    public @Nullable V get(Object key) {
-        Object pythonKey = pythonKey(key);
-        if (!dict.hasHashEntry(pythonKey)) {
-            return null;
-        }
-        return PythonCoercion.viewElement(dict.getHashValue(pythonKey), valueType);
+    public @Nullable V get(@Nullable Object key) {
+        Context context = dict.getContext();
+        return PythonContextRegistry.withExecutionFrame(context, () -> {
+            Object pythonKey = pythonValue(key, context);
+            if (!dict.hasHashEntry(pythonKey)) {
+                return null;
+            }
+            return PythonCoercion.viewElement(dict.getHashValue(pythonKey), valueType);
+        });
     }
 
     @Override
-    public @Nullable V put(K key, @Nullable V value) {
-        V previous = get(key);
-        dict.putHashEntry(pythonKey(key), PythonCoercion.viewValue(value, dict.getContext()));
-        return previous;
+    public @Nullable V put(@Nullable K key, @Nullable V value) {
+        Context context = dict.getContext();
+        return PythonContextRegistry.withExecutionFrame(context, () -> {
+            Object pythonKey = pythonValue(key, context);
+            V previous = dict.hasHashEntry(pythonKey)
+                ? PythonCoercion.viewElement(dict.getHashValue(pythonKey), valueType)
+                : null;
+            dict.putHashEntry(pythonKey, pythonValue(value, context));
+            return previous;
+        });
     }
 
     @Override
-    public @Nullable V remove(Object key) {
-        Object pythonKey = pythonKey(key);
-        if (!dict.hasHashEntry(pythonKey)) {
-            return null;
-        }
-        V previous = PythonCoercion.viewElement(dict.getHashValue(pythonKey), valueType);
-        dict.removeHashEntry(pythonKey);
-        return previous;
+    public @Nullable V remove(@Nullable Object key) {
+        Context context = dict.getContext();
+        return PythonContextRegistry.withExecutionFrame(context, () -> {
+            Object pythonKey = pythonValue(key, context);
+            if (!dict.hasHashEntry(pythonKey)) {
+                return null;
+            }
+            V previous = PythonCoercion.viewElement(dict.getHashValue(pythonKey), valueType);
+            dict.removeHashEntry(pythonKey);
+            return previous;
+        });
     }
 
     @Override
     public void clear() {
-        dict.invokeMember("clear");
+        PythonContextRegistry.withExecutionFrame(dict.getContext(), () -> {
+            dict.invokeMember("clear");
+            return null;
+        });
     }
 
     @Override
@@ -106,9 +124,9 @@ final class PythonMapView<K, V> extends AbstractMap<K, V> implements PythonColle
         return new EntrySet();
     }
 
-    private Object pythonKey(@Nullable Object key) {
-        Object pythonKey = PythonCoercion.viewValue(key, dict.getContext());
-        return pythonKey == null ? dict.getContext().asValue(null) : pythonKey;
+    private static Object pythonValue(@Nullable Object value, Context context) {
+        Object coerced = PythonCoercion.viewValue(value, context);
+        return coerced == null ? PythonContextRuntime.none(context) : coerced;
     }
 
     @Serial
@@ -123,34 +141,93 @@ final class PythonMapView<K, V> extends AbstractMap<K, V> implements PythonColle
 
         @Override
         public Iterator<Entry<K, V>> iterator() {
-            Value entries = dict.getHashEntriesIterator();
+            Context context = dict.getContext();
+            Value entries = PythonContextRegistry.withExecutionFrame(context, dict::getHashEntriesIterator);
             return new Iterator<>() {
+                private @Nullable Value lastKey;
+                private boolean canRemove;
+
                 @Override
                 public boolean hasNext() {
-                    return entries.hasIteratorNextElement();
+                    return PythonContextRegistry.withExecutionFrame(context, entries::hasIteratorNextElement);
                 }
 
                 @Override
                 public Entry<K, V> next() {
-                    if (!entries.hasIteratorNextElement()) {
-                        throw new NoSuchElementException();
-                    }
-                    Value entry = entries.getIteratorNextElement();
-                    Value pythonKey = entry.getArrayElement(0);
-                    K key = PythonCoercion.viewElement(pythonKey, keyType);
-                    V value = PythonCoercion.viewElement(entry.getArrayElement(1), valueType);
-                    return new SimpleEntry<>(key, value) {
-                        @Serial
-                        private static final long serialVersionUID = 1L;
-
-                        @Override
-                        public V setValue(V newValue) {
-                            dict.putHashEntry(pythonKey, PythonCoercion.viewValue(newValue, dict.getContext()));
-                            return super.setValue(newValue);
+                    return PythonContextRegistry.withExecutionFrame(context, () -> {
+                        if (!entries.hasIteratorNextElement()) {
+                            throw new NoSuchElementException();
                         }
-                    };
+                        Value entry = entries.getIteratorNextElement();
+                        Value pythonKey = entry.getArrayElement(0);
+                        K key = PythonCoercion.viewElement(pythonKey, keyType);
+                        V value = PythonCoercion.viewElement(entry.getArrayElement(1), valueType);
+                        lastKey = pythonKey;
+                        canRemove = true;
+                        return new SimpleEntry<>(key, value) {
+                            @Serial
+                            private static final long serialVersionUID = 1L;
+
+                            @Override
+                            public @Nullable V setValue(@Nullable V newValue) {
+                                return PythonContextRegistry.withExecutionFrame(context, () -> {
+                                    dict.putHashEntry(pythonKey, pythonValue(newValue, context));
+                                    return super.setValue(newValue);
+                                });
+                            }
+                        };
+                    });
+                }
+
+                @Override
+                public void remove() {
+                    if (!canRemove || lastKey == null) {
+                        throw new IllegalStateException();
+                    }
+                    Value keyToRemove = lastKey;
+                    PythonContextRegistry.withExecutionFrame(context, () -> {
+                        dict.removeHashEntry(keyToRemove);
+                        return null;
+                    });
+                    canRemove = false;
                 }
             };
+        }
+
+        @Override
+        public boolean contains(@Nullable Object o) {
+            if (!(o instanceof Entry<?, ?> entry)) {
+                return false;
+            }
+            Context context = dict.getContext();
+            return PythonContextRegistry.withExecutionFrame(context, () -> {
+                Object pythonKey = pythonValue(entry.getKey(), context);
+                if (!dict.hasHashEntry(pythonKey)) {
+                    return false;
+                }
+                V value = PythonCoercion.viewElement(dict.getHashValue(pythonKey), valueType);
+                return Objects.equals(value, entry.getValue());
+            });
+        }
+
+        @Override
+        public boolean remove(@Nullable Object o) {
+            if (!(o instanceof Entry<?, ?> entry)) {
+                return false;
+            }
+            Context context = dict.getContext();
+            return PythonContextRegistry.withExecutionFrame(context, () -> {
+                Object pythonKey = pythonValue(entry.getKey(), context);
+                if (!dict.hasHashEntry(pythonKey)) {
+                    return false;
+                }
+                V value = PythonCoercion.viewElement(dict.getHashValue(pythonKey), valueType);
+                if (!Objects.equals(value, entry.getValue())) {
+                    return false;
+                }
+                dict.removeHashEntry(pythonKey);
+                return true;
+            });
         }
 
         @Override

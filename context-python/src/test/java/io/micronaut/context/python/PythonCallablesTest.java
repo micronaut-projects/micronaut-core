@@ -84,6 +84,17 @@ class PythonCallablesTest {
         assertTrue(PythonCallables.acceptsExactArity(context.eval("python", "type('T', (), {'m': lambda self, a: a})().m"), 1));
         assertFalse(PythonCallables.acceptsExactArity(context.eval("python", "__import__('functools').partial(lambda a, b: a, 1)"), 1));
         assertFalse(PythonCallables.acceptsExactArity(context.eval("python", "1"), 0));
+        // required keyword-only parameters cannot be satisfied by positional functional interfaces
+        assertFalse(PythonCallables.acceptsArity(context.eval("python", "lambda a, *, b: a"), 1));
+        assertTrue(PythonCallables.acceptsArity(context.eval("python", "lambda a, *, b='ok': a"), 1));
+    }
+
+    @Test
+    void proxyConvertsArgumentsAndReturnValues() {
+        Value fn = context.eval("python", "lambda d: d.isoformat()");
+        @SuppressWarnings("unchecked")
+        Function<java.time.LocalDate, String> proxy = PythonCallables.proxy(fn, Function.class);
+        assertEquals("2026-12-07", proxy.apply(java.time.LocalDate.of(2026, 12, 7)));
     }
 
     @Test

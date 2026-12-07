@@ -18,6 +18,7 @@ package io.micronaut.context.python;
 import org.junit.jupiter.api.Test;
 
 import java.math.BigDecimal;
+import java.math.BigInteger;
 import java.math.MathContext;
 import java.util.List;
 import java.util.Map;
@@ -214,6 +215,43 @@ final class PythonStaticTest {
         assertTrue(PythonStatic.contains("abc", "b"));
         IllegalStateException error = assertThrows(IllegalStateException.class, () -> PythonStatic.contains("abc", null));
         assertTrue(error.getMessage().startsWith("TypeError"), error.getMessage());
+        IllegalStateException intError = assertThrows(IllegalStateException.class, () -> PythonStatic.contains("123", 1));
+        assertTrue(intError.getMessage().startsWith("TypeError"), intError.getMessage());
+    }
+
+    @Test
+    void truthyHandlesBigNumbersAndArrays() {
+        assertTrue(PythonStatic.truthy(new BigDecimal("1e-400")));
+        assertFalse(PythonStatic.truthy(BigDecimal.ZERO));
+        assertTrue(PythonStatic.truthy(BigInteger.ONE.shiftLeft(200)));
+        assertFalse(PythonStatic.truthy(BigInteger.ZERO));
+        assertFalse(PythonStatic.truthy(new byte[0]));
+        assertTrue(PythonStatic.truthy(new byte[] { 1 }));
+        assertFalse(PythonStatic.truthy(new Object[0]));
+        assertTrue(PythonStatic.truthy(new Object[] { "a" }));
+    }
+
+    @Test
+    void sameAndContainsCompareNumbersAndSetsAcrossJavaTypes() {
+        assertTrue(PythonStatic.contains(List.of(1), 1L));
+        assertTrue(PythonStatic.contains(List.of(1.0), 1L));
+        assertTrue(PythonStatic.contains(List.of(true), 1L));
+        assertTrue(PythonStatic.contains(Set.of(1), 1L));
+        assertTrue(PythonStatic.contains(Map.of(1, "v"), 1L));
+        assertEquals("v", PythonStatic.item(Map.of(1, "v"), 1L));
+        assertTrue(PythonStatic.contains(List.of(Set.of(1)), Set.of(1L)));
+        assertFalse(PythonStatic.contains(List.of(Double.NaN), Double.NaN));
+    }
+
+    @Test
+    void numericConversionsRejectOverflowAndNameTuplesCorrectly() {
+        BigInteger huge = BigInteger.TEN.pow(400);
+        assertThrows(ArithmeticException.class, () -> PythonStatic.toDouble(huge));
+        assertThrows(ArithmeticException.class, () -> PythonStatic.toFloat((Object) huge));
+        assertEquals(3L, PythonStatic.toInt(new BigDecimal("3.9")));
+        assertThrows(ArithmeticException.class, () -> PythonStatic.toInt(new BigDecimal("1e30")));
+        ClassCastException tupleError = assertThrows(ClassCastException.class, () -> PythonStatic.toInt(PythonStatic.tuple(1L)));
+        assertTrue(tupleError.getMessage().endsWith("not tuple"), tupleError.getMessage());
     }
 
     @Test
