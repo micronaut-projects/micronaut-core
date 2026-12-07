@@ -1,3 +1,38 @@
-Micronaut framework supports Python through compile-time processing of Python sources.
+Micronaut supports Python through compile-time processing of Python sources with `micronaut-inject-python` and runtime execution on GraalPy with `micronaut-context-python` (plus `micronaut-context-python-netty` for Netty-backed `asyncio` integration).
 
-The Python support integrates Python classes, annotations, and type metadata with Micronaut's compile-time bean definition model.
+During compilation, Micronaut reads Python classes, type hints, decorators, and module scripts to generate Java stubs, bean definitions, and bean introspections. At run time, Micronaut executes the Python implementations in GraalPy contexts managed by `PythonContextRuntime` and `PythonPool`.
+
+== Dependencies
+
+Add the runtime and compiler dependencies to your project (or create a project with the Pyronaut CLI / build tooling, which configures Python compilation and curated `pyronaut.*` import mappers):
+
+dependency:io.micronaut:micronaut-context-python[scope="implementation"]
+dependency:io.micronaut:micronaut-inject-python[scope="annotationProcessor"]
+
+For Netty-backed `asyncio` coroutine execution and networking, include `micronaut-context-python-netty` (see <<asyncioRuntime>>):
+
+dependency:io.micronaut:micronaut-context-python-netty[scope="runtimeOnly"]
+
+== Configuration
+
+Python support is enabled by default (`micronaut.python.enabled=true`). You can disable Python integration at runtime if needed:
+
+[configuration]
+----
+micronaut:
+  python:
+    enabled: false
+----
+
+== Core vs. Pyronaut Tooling
+
+Core Micronaut modules (`micronaut-inject-python`, `micronaut-context-python`, and `micronaut-context-python-netty`) compile Python sources, bridge Java/Micronaut APIs, manage GraalPy contexts, and run `asyncio` on Netty. External Pyronaut tooling provides the `pyronaut` CLI, project build integration, and curated convenience modules such as `pyronaut.validation`, `pyronaut.data`, `pyronaut.http`, and `pyronaut.build` via `io.micronaut.python.imports.PythonImportMapper`.
+
+== Extension Points (SPI)
+
+The Python integration exposes several `@Experimental` service provider interfaces:
+
+* `io.micronaut.context.python.GraalPyContextCustomizer`: customize every GraalPy `Context.Builder` or declare additional Truffle languages.
+* `io.micronaut.context.python.TargetTypeMapping`: register custom GraalPy `Value` target-type coercions.
+* `io.micronaut.python.imports.PythonImportMapper`: expose curated Python module mappings to Java packages and annotations.
+* `io.micronaut.python.processing.PythonSourceVisitor` and `io.micronaut.python.processing.visitor.PythonScriptElementProcessor`: extend compile-time Python AST and module-script processing.

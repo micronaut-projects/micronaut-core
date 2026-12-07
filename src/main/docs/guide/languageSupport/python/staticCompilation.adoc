@@ -15,10 +15,10 @@ The annotation processor option `micronaut.python.compile.static` selects the mo
 |Mode |Effect
 
 |`off`
-|Nothing is compiled unless switched on by a decorator (the default).
+|Nothing is compiled unless switched on by a decorator (the default). When no `CompileStatic` decorator appears in the sources, the planner and type checker are skipped and no report is written.
 
 |`annotated`
-|The scopes carrying `CompileStatic` are compiled.
+|Only the scopes carrying `CompileStatic` are compiled (the same scopes as `off`), but the planner and type checker always run across every source and write the report when configured (marking undecorated functions `EXCLUDED`).
 
 |`all`
 |Every eligible method is compiled unless a decorator excludes it.
@@ -38,7 +38,7 @@ The annotation processor option `micronaut.python.compile.static` selects the mo
 |Comma-separated qualified decorator names recognized as compilation switches. Defaults to `io.micronaut.context.python.annotation.CompileStatic` and `pyronaut.build.CompileStatic`.
 
 |`micronaut.python.compile.static.trace`
-|`true` counts compiled method invocations for diagnostics. Read the count with `PythonStatic.entries(key)`, using a key such as `shop.PricingService#total`.
+|`true` counts compiled method invocations for diagnostics (`io.micronaut.context.python.PythonStatic` `@Internal` diagnostics, e.g. `PythonStatic.entries(key)` for a key such as `shop.PricingService#total`).
 |===
 
 Pass the options to `javac` as `-Amicronaut.python.compile.static=all`, or set them on the compiler API:
@@ -134,7 +134,7 @@ The compiler supports common operations on numbers, strings and typed collection
 |`try`/`except`/`finally` with typed catches, Java exceptions and supported <<pythonExceptions, Python exception classes>> from the same compilation.
 |===
 
-Python `int`, `float`, `str`, `bool` and `None` map to Java `long`, `double`, `String`, `boolean` and `null` respectively. Helpers preserve Python behaviour for operations such as floor division, negative indexing and string conversion.
+Python `int`, `float`, `str`, `bool`, and `None` map to Java `int`, `double`, `String`, `boolean`, and `null` at generated Java method and property signatures respectively. Internally, compiled bodies perform Python integer arithmetic in 64-bit `long` and check bounds when narrowing back to `int` at signature boundaries. Helpers preserve Python behaviour for operations such as floor division, negative indexing and string conversion.
 
 IMPORTANT: Compiled integer arithmetic uses fixed-width Java integers. Overflow raises `ArithmeticException` for Java callers instead of producing Python's arbitrary-precision result. Use Python execution for calculations that need arbitrary-precision integers.
 
@@ -182,6 +182,9 @@ This is useful for injected services. In this controller, `self.items` can be ca
 
 [source,python]
 ----
+from uuid import UUID
+from micronaut.http.annotation import Controller, Get
+
 @Controller("/items")
 class ItemController:
     def __init__(self, items: ItemService, users: UserService):
@@ -277,7 +280,7 @@ Start with `summary.txt`. Each function has one of these outcomes:
 |The function is not eligible, for example a constructor or async function.
 
 |`CANDIDATE`
-|Planning could not complete because syntax or type information was unavailable. This is uncommon in a normal build.
+|The body passes every check the planner makes; a code generator would compile it (promoted to `COMPILED` during code generation).
 |===
 
 For a compiled method, check the call counts as well as the outcome. A bridge call enters Python; a Java call invokes a Java target; a helper call preserves an operation's Python semantics. For example, `PricingService.total` above can read the cached `self.rate` without a bridge call.

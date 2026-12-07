@@ -61,7 +61,7 @@ The transports handed to `connection_made` are `asyncio.Transport` and `asyncio.
 
 The Python event loop uses the transport of the Netty event loop it runs on: NIO everywhere, kqueue on macOS, epoll or io_uring on Linux when the native transport is on the classpath. `reuse_port=True` needs one of the native transports.
 
-Hostname connections use Netty DNS resolver APIs and unresolved remote addresses, so name resolution and connect processing stay on Netty futures instead of blocking the event-loop thread. `loop.getaddrinfo(...)` runs on Micronaut's blocking executor. The `sock_*` coroutine helpers drive a non-blocking Python socket supplied by the caller by retrying the operation from the event loop; they exist for code that manages its own sockets and are not used by the Netty-backed transports.
+Hostname connections use Netty DNS resolver APIs and unresolved remote addresses, so name resolution and connect processing stay on Netty futures instead of blocking the event-loop thread. `loop.getaddrinfo(...)` runs on Micronaut's `io` executor. The `sock_*` coroutine helpers drive a non-blocking Python socket supplied by the caller by retrying the operation from the event loop; they exist for code that manages its own sockets and are not used by the Netty-backed transports.
 
 == TLS
 

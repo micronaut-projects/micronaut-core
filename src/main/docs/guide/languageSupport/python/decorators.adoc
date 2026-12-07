@@ -1,6 +1,6 @@
 Java annotations are applied to Python classes, functions and parameters as decorators, and as `Annotated[...]` metadata.
 
-A decorator can be applied with or without parenthesis if the target annotation itself doesn't accept any arguments: `@Singleton` and `@Singleton()` are the same annotation, and every argument of a call is an annotation value. A single positional argument is the `value` member, whatever its type:
+A decorator can be applied with or without parentheses if the target annotation itself doesn't accept any arguments: `@Singleton` and `@Singleton()` are the same annotation, and every argument of a call is an annotation value. A single positional argument is the `value` member, whatever its type:
 
 [source,python]
 ----
@@ -21,7 +21,7 @@ class OrderedTest:
 
 The compiler generates introspection for every Python dataclass automatically. An explicit `@Introspected(...)` is only needed to customize its configuration; introspection alone does not enable serialization or database mapping.
 
-Declare validation constraints with standard `typing.Annotated` and the existing typed markers exported by `pyronaut.validation`:
+Declare validation constraints with standard `typing.Annotated` and Jakarta Validation constraints (or the curated typed markers exported by `pyronaut.validation` when using Pyronaut tooling):
 
 [source,python]
 ----
@@ -48,7 +48,7 @@ Use `Annotated[Address, validation.Valid]` for cascaded validation of an introsp
 
 == Dataclass Persistence
 
-With Micronaut Data configured, a dataclass declares its identity using the existing typed Pyronaut annotations in `Annotated[...]`:
+With Micronaut Data configured, a dataclass declares its identity using Micronaut Data annotations (or the curated typed markers in `pyronaut.data` when using Pyronaut tooling) inside `Annotated[...]`:
 
 [source,python]
 ----
@@ -124,7 +124,7 @@ A generated decorator applied bare through a name the compiler cannot see as the
 A method whose body is only `...` is abstract where Python itself would not instantiate the class, and where the method is implemented by Micronaut:
 
 * in a class extending `abc.ABC` or `typing.Protocol`, or when decorated with `@abstractmethod`;
-* in a class carrying an api:aop.Introduction[] stereotype, such as a declarative HTTP client, a Micronaut Data repository or an AI service, whose methods are implemented by the introduction advice.
+* in a class carrying an ann:aop.Introduction[] stereotype, such as a declarative HTTP client, a Micronaut Data repository or an AI service, whose methods are implemented by the introduction advice.
 
 A docstring before the `...` documents the declared method and keeps the body a placeholder:
 
