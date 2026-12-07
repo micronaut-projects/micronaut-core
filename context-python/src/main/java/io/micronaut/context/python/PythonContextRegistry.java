@@ -1170,14 +1170,15 @@ final class PythonContextRegistry {
             // taking a bean's lock here while a thread holding that bean's lock waits for the registry
             // lock is the deadlock this ordering avoids. The set's own monitor is safe to take: no thread
             // holds it while taking the registry lock, and a holder that publishes after the snapshot
-            // sees the state dropped and forgets the context itself
+            // sees the state dropped and forgets the context itself. Each holder forgets only what it
+            // published into this state: a replacement published into the state created since stays
             List<PythonPooledInstance> holders;
             synchronized (pooledHolders) {
                 holders = List.copyOf(pooledHolders);
                 pooledHolders.clear();
             }
             for (PythonPooledInstance holder : holders) {
-                holder.forget(owner);
+                holder.forget(owner, this);
             }
             coroutineClasses.clear();
             uninitializedInstanceFactories.clear();

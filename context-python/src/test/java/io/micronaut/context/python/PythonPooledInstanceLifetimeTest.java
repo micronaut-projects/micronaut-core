@@ -133,6 +133,32 @@ class PythonPooledInstanceLifetimeTest {
     }
 
     @Test
+    void aTeardownThatForgetsLateLeavesTheReplacementInPlace() {
+        try (Context context = Context.create()) {
+            AtomicInteger constructed = new AtomicInteger();
+            PythonPooledInstance holder = PythonPooledInstance.producedBy(
+                "Test", ctx -> ctx.asValue("instance " + constructed.incrementAndGet())
+            );
+            // the instance is published into the state of the time, whose teardown snapshots the holders
+            PythonContextRegistry.ContextState dropped = PythonContextRegistry.state(context);
+            holder.in(context);
+            // the state is dropped and its instance released; another caller publishes a replacement into the
+            // state created since, all before the teardown of the dropped state reaches this holder
+            PythonContextRegistry.unregisterContext(context);
+            Value replacement = holder.in(context);
+            assertEquals(2, constructed.get());
+
+            // the teardown resumes and forgets what the dropped state published, which is no longer there
+            holder.forget(context, dropped);
+
+            assertEquals(replacement, holder.in(context), "the teardown evicted the replacement");
+            assertEquals(2, constructed.get(), "the bean was constructed a third time");
+            PythonContextRegistry.unregisterContext(context);
+            assertEquals(0, holder.contextCount());
+        }
+    }
+
+    @Test
     void instancesPublishedConcurrentlyAreAllReleasedWhenTheContextCloses() throws Exception {
         int threads = 16;
         int holders = 64;

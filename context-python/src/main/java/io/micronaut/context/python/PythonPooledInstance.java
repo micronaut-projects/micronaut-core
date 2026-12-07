@@ -265,12 +265,12 @@ public final class PythonPooledInstance {
      * @return The stored instance, which is an earlier one when two threads raced
      */
     private Value publish(Context context, Value instance) {
-        Publication publication = new Publication(instance);
+        PythonContextRegistry.ContextState state = PythonContextRegistry.state(context);
+        Publication publication = new Publication(instance, state);
         Publication prior = instances.putIfAbsent(context, publication);
         if (prior != null) {
             return prior.value;
         }
-        PythonContextRegistry.ContextState state = PythonContextRegistry.state(context);
         state.pooledHolders.add(this);
         releaseIfDropped(state, context, publication);
         return instance;
@@ -318,25 +318,37 @@ public final class PythonPooledInstance {
     }
 
     /**
-     * Drops this context's instance, because the context is closing.
+     * Drops the instance this bean published into a state of the context, because that state is dropped.
+     *
+     * <p>Only that publication goes. Between the teardown's snapshot of the state's holders and this call,
+     * a publisher that saw the state dropped may have released its entry, and another thread published a
+     * replacement into the state created since: that one belongs to the new state and stays.
      *
      * <p>Takes no monitor: {@code ContextState.clear} calls this under the registry lock.
      *
-     * @param context The context being closed
+     * @param context The context being closed or reset
+     * @param state The state being dropped
      */
-    void forget(Context context) {
-        instances.remove(context);
+    void forget(Context context, PythonContextRegistry.ContextState state) {
+        Publication publication = instances.get(context);
+        if (publication != null && publication.state == state) {
+            instances.remove(context, publication);
+        }
     }
 
     /**
      * One publication of an instance for a context. Compared by identity, unlike the {@link Value} it
      * holds, so that a late publisher removes its own entry and never a later one of the same value.
+     * It names the state of the context it registered with, so that the teardown of that state forgets
+     * this publication and never a replacement published into the state created since.
      */
     static final class Publication {
         final Value value;
+        final PythonContextRegistry.ContextState state;
 
-        Publication(Value value) {
+        Publication(Value value, PythonContextRegistry.ContextState state) {
             this.value = value;
+            this.state = state;
         }
     }
 }
