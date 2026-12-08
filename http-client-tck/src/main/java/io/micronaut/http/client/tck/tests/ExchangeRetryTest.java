@@ -229,7 +229,12 @@ class ExchangeRetryTest {
     @Test
     void isDisabledByDefault() throws Exception {
         try (ServerUnderTest server = server();
-             ApplicationContext clients = clients(List.of(uri(server)), Map.of());
+             // no retry setting at all: the service client must not retry by default
+             ApplicationContext clients = ApplicationContext.run(Map.of(
+                 "spec.name", SPEC_NAME + "-client",
+                 "micronaut.http.services." + SERVICE + ".urls", List.of(uri(server).toString()),
+                 "micronaut.http.services." + SERVICE + ".read-timeout", "30s"
+             ));
              HttpClient client = client(clients)) {
             String id = id();
             HttpClientResponseException e = Assertions.assertThrows(HttpClientResponseException.class,
