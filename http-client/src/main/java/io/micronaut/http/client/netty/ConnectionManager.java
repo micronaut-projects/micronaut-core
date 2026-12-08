@@ -3110,6 +3110,8 @@ public class ConnectionManager {
                 if (!windDownConnection) {
                     poolEntry.markAvailable();
                 }
+                // the event loop belongs to the group of the channel, which closes it
+                //noinspection AutoCloseableResource
                 channel.eventLoop().execute(sink::redispatch);
             }
 
