@@ -18,6 +18,9 @@ package io.micronaut.context.python.netty;
 import io.micronaut.context.python.PythonEventLoop;
 import io.micronaut.http.netty.channel.ChannelPipelineCustomizer;
 import io.micronaut.http.server.netty.NettyServerCustomizer;
+import io.netty.buffer.ByteBuf;
+import io.netty.buffer.CompositeByteBuf;
+import io.netty.buffer.Unpooled;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInboundHandlerAdapter;
 import io.netty.channel.DefaultEventLoop;
@@ -25,9 +28,13 @@ import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.handler.timeout.IdleStateEvent;
 import io.netty.handler.timeout.IdleStateHandler;
 import io.netty.resolver.AddressResolverGroup;
+import org.graalvm.polyglot.Context;
+import org.graalvm.polyglot.Value;
 import org.junit.jupiter.api.Test;
 
 import java.net.InetSocketAddress;
+import java.net.UnixDomainSocketAddress;
+import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
@@ -38,11 +45,15 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
+import static io.micronaut.context.python.PythonContextRuntime.PYTHON;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -293,6 +304,88 @@ final class NettyPythonEventLoopProviderTest {
         ExecutionException failure = assertThrows(ExecutionException.class, () -> connect.get(5, TimeUnit.SECONDS));
         assertInstanceOf(RejectedExecutionException.class, failure.getCause());
         support.closeAll().toCompletableFuture().get(5, TimeUnit.SECONDS);
+    }
+
+    @Test
+    void cachedLoopIdentityIsReusedAndEvictedOnTermination() throws Exception {
+        NettyPythonEventLoopProvider provider = new NettyPythonEventLoopProvider();
+        DefaultEventLoop eventLoop = new DefaultEventLoop();
+        NettyPythonEventLoop first;
+        NettyPythonEventLoop second;
+        CountDownLatch evicted = new CountDownLatch(1);
+        try {
+            AtomicReference<NettyPythonEventLoop> ref = new AtomicReference<>();
+            provider.run(eventLoop, () -> ref.set(provider.currentLoop()));
+            first = ref.get();
+            second = provider.call(eventLoop, provider::currentLoop);
+            assertNotNull(first);
+            assertSame(first, second);
+            // Registered after loopFor's eviction listener so terminationFuture() runs eviction first
+            eventLoop.terminationFuture().addListener(ignored -> evicted.countDown());
+
+            AtomicReference<NettyPythonEventLoop> staticFirst = new AtomicReference<>();
+            AtomicReference<NettyPythonEventLoop> staticSecond = new AtomicReference<>();
+            NettyPythonEventLoopProvider.bind(eventLoop, () -> staticFirst.set(provider.currentLoop()));
+            NettyPythonEventLoopProvider.bind(eventLoop, () -> staticSecond.set(provider.currentLoop()));
+            assertSame(staticFirst.get(), staticSecond.get());
+        } finally {
+            eventLoop.shutdownGracefully(0, 0, TimeUnit.SECONDS).syncUninterruptibly();
+        }
+        assertTrue(evicted.await(5, TimeUnit.SECONDS));
+        NettyPythonEventLoop afterTermination = provider.call(eventLoop, provider::currentLoop);
+        assertNotSame(first, afterTermination);
+    }
+
+    @Test
+    void addressHelpersConvertIpv4UnixAndNullCleanly() {
+        assertNull(NettyPythonAddresses.toPythonAddress((java.net.SocketAddress) null));
+        assertArrayEquals(
+            new Object[] {"127.0.0.1", 8080},
+            NettyPythonAddresses.toPythonAddress(InetSocketAddress.createUnresolved("127.0.0.1", 8080))
+        );
+        assertEquals(
+            "/tmp/pyronaut.sock",
+            NettyPythonAddresses.toPythonAddress(UnixDomainSocketAddress.of("/tmp/pyronaut.sock"))
+        );
+    }
+
+    @Test
+    void toPythonBytesAndWritelinesCoalesceBuffersCleanly() {
+        try (Context context = Context.newBuilder(PYTHON).allowAllAccess(true).build()) {
+            Value bytesType = context.eval(PYTHON, "bytes");
+            ByteBuf single = Unpooled.wrappedBuffer("hello".getBytes(StandardCharsets.UTF_8));
+            assertEquals("hello", NettyPythonHandlers.toPythonBytes(bytesType, single).invokeMember("decode", "utf-8").asString());
+            single.release();
+
+            CompositeByteBuf composite = Unpooled.compositeBuffer();
+            composite.addComponents(
+                true,
+                Unpooled.wrappedBuffer("hel".getBytes(StandardCharsets.UTF_8)),
+                Unpooled.wrappedBuffer("lo".getBytes(StandardCharsets.UTF_8))
+            );
+            assertTrue(composite.nioBufferCount() > 1);
+            assertEquals("hello", NettyPythonHandlers.toPythonBytes(bytesType, composite).invokeMember("decode", "utf-8").asString());
+            composite.release();
+
+            EmbeddedChannel channel = new EmbeddedChannel();
+            DefaultEventLoop eventLoop = new DefaultEventLoop();
+            try {
+                NettyPythonEventLoop loop = new NettyPythonEventLoop(eventLoop, new NettyPythonEventLoopSupport());
+                NettyPythonEventLoop.NettySocketTransport transport = loop.newSocketTransport(channel, context.eval(PYTHON, "object()"));
+                Value chunks = context.eval(PYTHON, "[b'first-', b'', b'second']");
+                transport.writelines(chunks);
+                channel.runPendingTasks();
+
+                assertEquals(1, channel.outboundMessages().size(), "Multiple non-empty chunks should coalesce into a single write");
+                ByteBuf outbound = channel.readOutbound();
+                assertNotNull(outbound);
+                assertEquals("first-second", outbound.toString(StandardCharsets.UTF_8));
+                outbound.release();
+            } finally {
+                channel.finishAndReleaseAll();
+                eventLoop.shutdownGracefully(0, 0, TimeUnit.SECONDS).syncUninterruptibly();
+            }
+        }
     }
 
     private static boolean boundTo(NettyPythonEventLoopProvider provider, ChannelHandlerContext ctx) {
