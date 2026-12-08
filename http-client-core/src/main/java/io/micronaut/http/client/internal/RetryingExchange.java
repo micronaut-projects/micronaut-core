@@ -83,6 +83,10 @@ public final class RetryingExchange<T> {
     private final AtomicLong overallDelayNanos = new AtomicLong();
     private final AtomicReference<@Nullable ExecutionFlow<T>> current = new AtomicReference<>();
     private final AtomicReference<@Nullable ScheduledFuture<?>> pending = new AtomicReference<>();
+    /**
+     * The timeout of the attempt in flight, cancelled with the exchange.
+     */
+    private final AtomicReference<@Nullable ScheduledFuture<?>> attemptTimer = new AtomicReference<>();
 
     /**
      * @param retry             The retry
@@ -147,6 +151,11 @@ public final class RetryingExchange<T> {
         if (p != null) {
             p.cancel(false);
         }
+        // the timer of the attempt in flight must not report a timeout of a cancelled exchange
+        ScheduledFuture<?> t = attemptTimer.get();
+        if (t != null) {
+            t.cancel(false);
+        }
         ExecutionFlow<T> c = current.get();
         if (c != null) {
             c.cancel();
@@ -199,7 +208,11 @@ public final class RetryingExchange<T> {
             } else if (result.isCancelled()) {
                 discard.accept(response);
             } else {
-                retry.onSuccess();
+                // a response with an error status, passed on because errors are not thrown, is not
+                // a success: the budget is replenished only by the responses that are
+                if (!(response instanceof HttpResponse<?> http) || http.code() < 400) {
+                    retry.onSuccess();
+                }
                 complete(response);
             }
         });
@@ -214,8 +227,9 @@ public final class RetryingExchange<T> {
                     onFailure(attempt, timeoutFailure.get());
                 }
             }, attemptTimeout.toNanos(), TimeUnit.NANOSECONDS));
-            if (done.get()) {
-                // completed while the timeout was armed
+            attemptTimer.set(timeoutTask.get());
+            if (done.get() || result.isCancelled()) {
+                // completed, or the exchange cancelled, while the timeout was armed
                 Objects.requireNonNull(timeoutTask.get()).cancel(false);
             }
         }

@@ -20,12 +20,14 @@ import io.micronaut.core.async.publisher.Publishers;
 import io.micronaut.core.execution.ExecutionFlow;
 import io.micronaut.core.io.buffer.ReferenceCounted;
 import io.micronaut.http.ByteBodyHttpResponse;
+import io.micronaut.http.HttpHeaders;
 import io.micronaut.http.HttpRequest;
 import io.micronaut.http.HttpRequestWrapper;
 import io.micronaut.http.HttpResponse;
 import io.micronaut.http.MutableHttpRequest;
 import io.micronaut.http.body.ByteBody;
 import io.micronaut.http.body.DirectByteBodyAccess;
+import io.micronaut.http.cookie.Cookie;
 import io.micronaut.http.client.exceptions.HttpClientException;
 import io.micronaut.http.client.multipart.MultipartBody;
 import org.jspecify.annotations.Nullable;
@@ -75,6 +77,10 @@ public final class ExchangeAttempts {
         }
         if (body instanceof MultipartBody multipart) {
             return multipart.isReplayable();
+        }
+        if (body instanceof MultipartBody.Builder builder) {
+            // Netty builds a multipart builder when it sends it, so its parts are checked here
+            return builder.isReplayable();
         }
         // a reference counted buffer is released once it is sent
         return !(body instanceof InputStream) && !(body instanceof ReferenceCounted)
@@ -135,10 +141,24 @@ public final class ExchangeAttempts {
     public static MutableHttpRequest<?> copyForAttempt(HttpRequest<?> request) {
         MutableHttpRequest<Object> copy = HttpRequest.create(request.getMethod(), request.getUri().toString(), request.getMethodName());
         request.getHeaders().forEach((name, values) -> {
+            // the cookies are copied as cookies below: setting one rebuilds the Cookie header
+            if (HttpHeaders.COOKIE.equalsIgnoreCase(name)) {
+                return;
+            }
             for (String value : values) {
                 copy.getHeaders().add(name, value);
             }
         });
+        // a filter that adds a cookie rebuilds the Cookie header from the cookies of the request, so
+        // the cookies of the caller must be in them, as name=value pairs
+        for (String header : request.getHeaders().getAll(HttpHeaders.COOKIE)) {
+            for (String pair : header.split(";")) {
+                int eq = pair.indexOf('=');
+                if (eq > 0) {
+                    copy.cookie(Cookie.of(pair.substring(0, eq).strip(), pair.substring(eq + 1).strip()));
+                }
+            }
+        }
         copy.getAttributes().putAll(request.getAttributes());
         request.getBody().ifPresent(copy::body);
         return copy;

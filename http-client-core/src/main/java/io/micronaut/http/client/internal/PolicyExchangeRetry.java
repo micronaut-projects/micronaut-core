@@ -17,6 +17,7 @@ package io.micronaut.http.client.internal;
 
 import io.micronaut.context.exceptions.ConfigurationException;
 import io.micronaut.core.annotation.Internal;
+import io.micronaut.discovery.exceptions.NoAvailableServiceException;
 import io.micronaut.http.HttpRequest;
 import io.micronaut.http.HttpStatus;
 import io.micronaut.http.client.ExchangeRetryConfiguration;
@@ -122,6 +123,11 @@ public final class PolicyExchangeRetry implements ExchangeRetry {
 
     @Override
     public @Nullable Duration retryDelay(HttpRequest<?> request, int attempt, RetryOutcome outcome, Duration overallDelay) {
+        if (outcome.kind() == RetryOutcome.Kind.FAILURE && outcome.failure() instanceof NoAvailableServiceException) {
+            // terminal before the rules: there is no instance to wait for, and a policy that
+            // includes this failure would otherwise wait and retry the empty list
+            return null;
+        }
         RetryRule rule = configuration.isRetriedMethod(request.getMethod()) ? retriedMethodRule : otherMethodRule;
         if (!rule.shouldRetry(outcome)) {
             return null;

@@ -213,6 +213,23 @@ public final class MultipartBody {
         }
 
         /**
+         * Whether the parts can be sent more than once, see {@link MultipartBody#isReplayable()}:
+         * a client sends a builder by building it, so the builder is checked the same way.
+         *
+         * @return Whether the body can be sent again
+         * @since 5.3.0
+         */
+        @Internal
+        public boolean isReplayable() {
+            for (Part<?> part : parts) {
+                if (part instanceof InputStreamPart) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        /**
          * Creates {@link MultipartBody} from the provided parts.
          *
          * @return The {@link MultipartBody}

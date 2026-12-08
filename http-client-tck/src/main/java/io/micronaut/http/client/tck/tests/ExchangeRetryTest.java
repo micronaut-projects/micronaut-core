@@ -229,9 +229,7 @@ class ExchangeRetryTest {
     @Test
     void isDisabledByDefault() throws Exception {
         try (ServerUnderTest server = server();
-             ApplicationContext clients = clients(List.of(uri(server)), Map.of(
-                 "micronaut.http.services." + SERVICE + ".retry.enabled", false
-             ));
+             ApplicationContext clients = clients(List.of(uri(server)), Map.of());
              HttpClient client = client(clients)) {
             String id = id();
             HttpClientResponseException e = Assertions.assertThrows(HttpClientResponseException.class,

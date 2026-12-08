@@ -626,6 +626,7 @@ public abstract class AbstractHttpClient<R extends ByteBodyHttpResponse<?>> impl
                                              boolean replayable,
                                              IntFunction<? extends MutableHttpRequest<?>> requestForAttempt,
                                              Consumer<? super T> discard,
+                                             AtomicBoolean headersReceived,
                                              BiFunction<MutableHttpRequest<?>, RetryingExchange<?>.@Nullable Attempt, ExecutionFlow<T>> send) {
         ExchangeRetry retry = exchangeRetry;
         boolean retries = retry != null && retry.maxAttempts() > 1 && replayable;
@@ -638,9 +639,13 @@ public abstract class AbstractHttpClient<R extends ByteBodyHttpResponse<?>> impl
             propagatedContext,
             scheduler(),
             retries ? requestForAttempt : number -> request,
-            attempt -> send.apply((MutableHttpRequest<?>) attempt.request(), attempt),
+            attempt -> {
+                // the headers of this attempt, not of an earlier one, tell its timeout
+                headersReceived.set(false);
+                return send.apply((MutableHttpRequest<?>) attempt.request(), attempt);
+            },
             discard,
-            () -> decorate(new ReadTimeoutException(false)),
+            () -> decorate(new ReadTimeoutException(headersReceived.get())),
             log,
             retries
         ).start();
@@ -1294,7 +1299,7 @@ public abstract class AbstractHttpClient<R extends ByteBodyHttpResponse<?>> impl
         AtomicBoolean headersReceived = new AtomicBoolean();
         MutableHttpRequest<?> exchangeRequest = toMutableRequest(request);
         ExecutionFlow<HttpResponse<O>> flow = trackExchange(sendAttempts(propagatedContext, exchangeRequest, ExchangeAttempts.isReplayable(exchangeRequest, this::isReplayableBody),
-            number -> ExchangeAttempts.copyForAttempt(exchangeRequest), ExchangeAttempts::discard,
+            number -> ExchangeAttempts.copyForAttempt(exchangeRequest), ExchangeAttempts::discard, headersReceived,
             (attemptRequest, attempt) -> resolveAttempt(attemptRequest, attempt).flatMap(target -> {
                 MutableHttpRequest<?> mutableRequest = attemptRequest.uri(target.uri());
                 //noinspection unchecked
