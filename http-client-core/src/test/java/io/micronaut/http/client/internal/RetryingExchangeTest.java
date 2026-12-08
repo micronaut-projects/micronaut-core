@@ -47,7 +47,6 @@ import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutionException;
-import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
@@ -353,69 +352,57 @@ class RetryingExchangeTest {
     }
 
     @Test
-    void cancellingTheExchangeCancelsTheSecondTimerWhenTheFirstTimerIsArmedLate() throws Exception {
+    void cancellingTheExchangeBetweenTheSecondAttemptsOwnershipAndItsTimerCancelsTheTimer() throws Exception {
         TestRetry retry = new TestRetry();
         retry.attemptTimeout = Duration.ofMillis(500);
         RecordingLoadBalancer loadBalancer = new RecordingLoadBalancer();
-        CountDownLatch firstTimerHeld = new CountDownLatch(1);
-        CountDownLatch releaseFirstTimer = new CountDownLatch(1);
-        CountDownLatch secondTimerArmed = new CountDownLatch(1);
-        CountDownLatch failFirstAttempt = new CountDownLatch(1);
-        ExecutorService failing = Executors.newSingleThreadExecutor();
         long timeoutNanos = TimeUnit.MILLISECONDS.toNanos(500);
-        // the timer of the first attempt is armed only once the second attempt has armed its own
+        CountDownLatch inTimerWindow = new CountDownLatch(1);
+        CountDownLatch cancelled = new CountDownLatch(1);
+        CountDownLatch timerArmed = new CountDownLatch(1);
+        AtomicReference<ScheduledFuture<?>> secondTimer = new AtomicReference<>();
+        AtomicInteger timeouts = new AtomicInteger();
+        // the first attempt fails at once and arms no timer, so the first timeout is the one of the second attempt:
+        // it is held after the second attempt is recorded as the one in flight, and before its timer is written
         ScheduledThreadPoolExecutor scheduler = new ScheduledThreadPoolExecutor(1) {
-            private final AtomicInteger calls = new AtomicInteger();
-
             @Override
             public ScheduledFuture<?> schedule(Runnable command, long delay, TimeUnit unit) {
-                int call = calls.incrementAndGet();
-                if (call == 1) {
-                    firstTimerHeld.countDown();
+                boolean secondTimeout = unit.toNanos(delay) == timeoutNanos && timeouts.incrementAndGet() == 1;
+                if (secondTimeout) {
+                    inTimerWindow.countDown();
                     try {
-                        releaseFirstTimer.await();
+                        cancelled.await(10, TimeUnit.SECONDS);
                     } catch (InterruptedException e) {
                         Thread.currentThread().interrupt();
                     }
                 }
                 ScheduledFuture<?> scheduled = super.schedule(command, delay, unit);
-                if (call > 1 && unit.toNanos(delay) == timeoutNanos) {
-                    secondTimerArmed.countDown();
+                if (secondTimeout) {
+                    secondTimer.set(scheduled);
+                    timerArmed.countDown();
                 }
                 return scheduled;
             }
         };
-        AtomicReference<ExecutionFlow<String>> started = new AtomicReference<>();
-        Thread starter = new Thread(() -> started.set(new RetryingExchange<String>(retry, REQUEST, PropagatedContext.getOrEmpty(), scheduler,
+        ExecutionFlow<String> flow = new RetryingExchange<String>(retry, REQUEST, PropagatedContext.getOrEmpty(), scheduler,
             number -> REQUEST, attempt -> {
                 attempt.selected(new LoadBalancerSelection(loadBalancer, ServiceInstance.of("svc", URI.create("http://host" + attempt.number()))));
                 if (attempt.number() == 1) {
-                    // the first attempt fails after its timer is held
-                    return ExecutionFlow.<String>async(failing, () -> {
-                        try {
-                            failFirstAttempt.await();
-                        } catch (InterruptedException e) {
-                            Thread.currentThread().interrupt();
-                        }
-                        return ExecutionFlow.error(new ResponseClosedException("closed"));
-                    });
+                    return ExecutionFlow.<String>error(new ResponseClosedException("closed"));
                 }
                 return new NeverCompleting<>();
-            }, response -> { }, ReadTimeoutException::new, LoggerFactory.getLogger(RetryingExchangeTest.class), true).start()));
+            }, response -> { }, ReadTimeoutException::new, LoggerFactory.getLogger(RetryingExchangeTest.class), true).start();
         try {
-            starter.start();
-            assertTrue(firstTimerHeld.await(10, TimeUnit.SECONDS));
-            failFirstAttempt.countDown();
-            assertTrue(secondTimerArmed.await(10, TimeUnit.SECONDS));
-            releaseFirstTimer.countDown();
-            starter.join(10_000);
-            started.get().cancel();
-            Thread.sleep(700);
+            assertTrue(inTimerWindow.await(10, TimeUnit.SECONDS));
+            flow.cancel();
+            cancelled.countDown();
+            assertTrue(timerArmed.await(10, TimeUnit.SECONDS));
+            // the timer written after the cancel is cancelled too, so it can never report a timeout
+            assertTrue(secondTimer.get().isCancelled());
             assertTrue(loadBalancer.outcomes.isEmpty(), "no timeout was reported: " + loadBalancer.outcomes);
         } finally {
-            releaseFirstTimer.countDown();
+            cancelled.countDown();
             scheduler.shutdownNow();
-            failing.shutdownNow();
         }
     }
 

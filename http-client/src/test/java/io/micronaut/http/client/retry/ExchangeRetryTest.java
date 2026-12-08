@@ -64,6 +64,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
@@ -275,13 +276,12 @@ class ExchangeRetryTest {
             String id = id();
             // the body of the first attempt ends only after the second attempt has its headers, and
             // the body of the second stalls: it times out with its own headers received
+            // released by the server once the second attempt is being served, with a bounded wait
             Thread releaser = new Thread(() -> {
                 try {
-                    while (Flaky.calls(id) < 2) {
-                        Thread.sleep(10);
+                    if (Flaky.secondAttempt(id).await(10, TimeUnit.SECONDS)) {
+                        Flaky.LATE.computeIfAbsent(id, k -> new CompletableFuture<>()).complete(null);
                     }
-                    Thread.sleep(150);
-                    Flaky.LATE.computeIfAbsent(id, k -> new CompletableFuture<>()).complete(null);
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                 }
@@ -394,9 +394,14 @@ class ExchangeRetryTest {
         static final Map<String, List<String>> COOKIES = new ConcurrentHashMap<>();
         static final Map<String, List<String>> PARTS = new ConcurrentHashMap<>();
         static final Map<String, CompletableFuture<Void>> LATE = new ConcurrentHashMap<>();
+        static final Map<String, CountDownLatch> SECOND = new ConcurrentHashMap<>();
 
         static int calls(String id) {
             return CALLS.getOrDefault(id, List.of()).size();
+        }
+
+        static CountDownLatch secondAttempt(String id) {
+            return SECOND.computeIfAbsent(id, k -> new CountDownLatch(1));
         }
 
         private static int record(String id) {
@@ -475,6 +480,9 @@ class ExchangeRetryTest {
         @Get(value = "/late/{id}", produces = MediaType.TEXT_PLAIN)
         Flux<String> late(String id) {
             int call = record(id);
+            if (call == 2) {
+                secondAttempt(id).countDown();
+            }
             if (call == 1) {
                 // the body of the first attempt ends when the test releases it
                 CompletableFuture<Void> release = LATE.computeIfAbsent(id, k -> new CompletableFuture<>());
