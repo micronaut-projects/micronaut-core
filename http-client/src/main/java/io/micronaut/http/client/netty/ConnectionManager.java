@@ -1095,13 +1095,13 @@ public class ConnectionManager {
         }
     }
 
-    private <K> ExecutionFlow<PoolHandle> connect(Map<K, PoolHolder> poolMap, K key, Function<K, PoolHolder> poolFactory, @Nullable BlockHint blockHint, @Nullable AtomicReference<ScheduledExecutorService> preferredScheduler) {
+    private <K> ExecutionFlow<PoolHandle> connect(Map<K, PoolHolder> poolMap, K key, Function<K, @Nullable PoolHolder> poolFactory, @Nullable BlockHint blockHint, @Nullable AtomicReference<ScheduledExecutorService> preferredScheduler) {
         while (true) {
             if (!running.get()) {
                 // a request that raced shutdown() must not create a pool that is never shut down
                 return ExecutionFlow.error(closedWhileWaiting());
             }
-            PoolHolder holder = poolMap.computeIfAbsent(key, poolFactory);
+            @Nullable PoolHolder holder = poolMap.computeIfAbsent(key, poolFactory);
             if (holder == null) {
                 // the factory declined: the alternative was replaced or retired before its pool was created
                 return ExecutionFlow.error(new UnprocessedRequestException(UnprocessedRequestException.Reason.POOL_ACQUIRE,
@@ -2797,6 +2797,8 @@ public class ConnectionManager {
                 super.windDownConnection();
                 // on the event loop: the pool entry is only changed there, and whether a request
                 // is running is only settled there. A refresh winds down from another thread
+                // the event loop belongs to the group of the channel, which closes it
+                //noinspection AutoCloseableResource
                 if (!channel.eventLoop().inEventLoop()) {
                     channel.eventLoop().execute(this::windDownConnection);
                     return;
