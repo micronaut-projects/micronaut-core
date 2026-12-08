@@ -30,6 +30,7 @@ import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
@@ -306,7 +307,8 @@ public final class StaticAdvice<T> {
         private final ExecutableMethod<T, Object> method;
         private final String[] declaredParameterTypes;
         private final Interceptor<T, Object>[] rawInterceptors;
-        private volatile @Nullable PreparedChain<T> prepared;
+        // prepared on the first call: racing calls prepare equal chains, and either may be kept
+        private final AtomicReference<@Nullable PreparedChain<T>> prepared = new AtomicReference<>();
 
         PreparedInterceptedMethod(
             ExecutableMethod<T, Object> method,
@@ -328,7 +330,7 @@ public final class StaticAdvice<T> {
 
         @SuppressWarnings("unchecked")
         PreparedChain<T> preparedChain(boolean introduction, java.util.function.BiFunction<String, String, IllegalStateException> onConcreteIntroduction) {
-            PreparedChain<T> cached = prepared;
+            PreparedChain<T> cached = prepared.get();
             if (cached != null) {
                 return cached;
             }
@@ -346,17 +348,48 @@ public final class StaticAdvice<T> {
                 chain[rawInterceptors.length] = context -> method.invoke(context.getTarget(), context.getParameterValues());
             }
             cached = new PreparedChain<>(chain);
-            prepared = cached;
+            prepared.set(cached);
             return cached;
         }
     }
 
-    private record PreparedChain<T>(Interceptor<T, Object>[] chain) {
+    /**
+     * The interceptors a method's calls run through, compared by identity.
+     *
+     * @param <T> The type of the advised bean
+     */
+    private static final class PreparedChain<T> {
+        private final Interceptor<T, Object>[] chain;
+
+        PreparedChain(Interceptor<T, Object>[] chain) {
+            this.chain = chain;
+        }
+
+        Interceptor<T, Object>[] chain() {
+            return chain;
+        }
     }
 
-    private record PreparedExecutableMethod<T>(
-        ExecutableMethod<T, Object> method,
-        String[] declaredParameterTypes
-    ) {
+    /**
+     * An executable method and the names of its parameter types, compared by identity.
+     *
+     * @param <T> The type of the advised bean
+     */
+    private static final class PreparedExecutableMethod<T> {
+        private final ExecutableMethod<T, Object> method;
+        private final String[] declaredParameterTypes;
+
+        PreparedExecutableMethod(ExecutableMethod<T, Object> method, String[] declaredParameterTypes) {
+            this.method = method;
+            this.declaredParameterTypes = declaredParameterTypes;
+        }
+
+        ExecutableMethod<T, Object> method() {
+            return method;
+        }
+
+        String[] declaredParameterTypes() {
+            return declaredParameterTypes;
+        }
     }
 }
