@@ -73,6 +73,8 @@ public final class PythonStatic {
     private static final String BIND_COMPILED = "__micronaut_bind_compiled";
     private static final String RAISE_PYTHON = "__micronaut_raise";
     private static final Object ABSENT = new Object();
+    // the boxed NaNs a key of a dict or an element of a set may be, each equal to a NaN of its class
+    private static final List<Object> NAN_FORMS = List.of(Double.NaN, Float.NaN);
     // 2^63, the first double above every long
     private static final double TWO_POW_63 = 0x1p63;
     // the digits of the largest whole number a lookup also tries in the other forms of a Python int
@@ -1188,8 +1190,9 @@ public final class PythonStatic {
      * equal and hashes alike. The boxed forms such a number can take are looked up by hash, so finding
      * a key costs a few lookups and no walk over the entries.
      * <p>
-     * A NaN equals no number, itself included, and Python finds it as the same object only. A Java map
-     * holds one entry for all NaNs: inserting a second one replaces the value of the first.
+     * A NaN equals no number, itself included, but GraalPy holds every NaN the same object ({@code is}
+     * compares floats by their values, as in PyPy), so a NaN key finds a NaN key whichever NaN it is, as it
+     * does in the code the compiled body runs beside: {@code {float('nan'): 1}[float('nan')]} is 1.
      * <p>
      * A tuple of numbers is looked up as it is and with its numbers in the forms a compiled body
      * creates them, {@code int} as {@code Long} and {@code float} as {@code Double}.
@@ -1200,9 +1203,10 @@ public final class PythonStatic {
      */
     private static @Nullable Object findKey(Collection<?> keys, @Nullable Object key) {
         if (isNaN(key)) {
-            for (Object candidate : keys) {
-                if (candidate == key) {
-                    return candidate;
+            // Double and Float equal their own NaNs, of whatever bits
+            for (Object nan : NAN_FORMS) {
+                if (holds(keys, nan)) {
+                    return nan;
                 }
             }
             return ABSENT;
@@ -1405,12 +1409,14 @@ public final class PythonStatic {
     }
 
     /**
-     * Python's {@code ==} as far as Java's {@code equals} differs from it on the values of a compiled body:
+     * Python's comparison of the elements of a collection, the same object or {@code ==}, as far as Java's
+     * {@code equals} differs from it on the values of a compiled body:
      * a tuple equals no list and a list no tuple, also as elements of lists, tuples and dict values, and
      * Python numbers compare across {@code int}, {@code float} and {@code bool}.
      */
     private static boolean same(@Nullable Object left, @Nullable Object right) {
-        if (left == right) {
+        if (left == right || isNaN(left) && isNaN(right)) {
+            // an element is compared as itself first, and GraalPy holds every NaN the same object
             return true;
         }
         if (left == null || right == null) {

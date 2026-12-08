@@ -243,7 +243,10 @@ final class PythonStaticTest {
         assertTrue(PythonStatic.contains(Map.of(1, "v"), 1L));
         assertEquals("v", PythonStatic.item(Map.of(1, "v"), 1L));
         assertTrue(PythonStatic.contains(List.of(Set.of(1)), Set.of(1L)));
-        assertFalse(PythonStatic.contains(List.of(Double.NaN), Double.NaN));
+        // GraalPy holds every NaN the same object: float('nan') in [float('nan')] is True there
+        assertTrue(PythonStatic.contains(List.of(Double.NaN), Double.valueOf(Double.NaN)));
+        assertTrue(PythonStatic.contains(List.of(List.of(Double.NaN)), List.of(Double.valueOf(Double.NaN))));
+        assertFalse(PythonStatic.contains(List.of(1.0), Double.NaN));
     }
 
     @Test
@@ -284,17 +287,26 @@ final class PythonStaticTest {
     }
 
     @Test
-    void aNaNKeyIsFoundOnlyAsTheSameObject() {
+    void aNaNKeyFindsAnyNaNAsGraalPyDoes() {
+        // GraalPy compares floats by value for is: {float('nan'): 1}[float('nan')] is 1, and
+        // {float('nan'), float('nan')} has one element
         Double nan = Double.NaN;
         Double otherNan = Double.valueOf(Double.NaN);
+        Double otherBits = Double.longBitsToDouble(0x7ff8000000000001L);
         Map<Object, Object> map = PythonStatic.map(nan, "nan");
         assertEquals("nan", PythonStatic.item(map, nan));
-        assertFalse(PythonStatic.contains(map, otherNan));
-        assertEquals("default", PythonStatic.get(map, otherNan, "default"));
-        assertThrows(NoSuchElementException.class, () -> PythonStatic.item(map, otherNan));
-        Set<Object> set = PythonStatic.set(nan);
-        assertTrue(PythonStatic.contains(set, nan));
-        assertFalse(PythonStatic.contains(set, otherNan));
+        assertEquals("nan", PythonStatic.item(map, otherNan));
+        assertEquals("nan", PythonStatic.item(map, otherBits));
+        assertEquals("nan", PythonStatic.item(map, Float.NaN));
+        assertFalse(PythonStatic.contains(map, 1.0));
+        PythonStatic.setItem(map, otherNan, "replaced");
+        assertEquals(1, map.size());
+        assertSame(nan, map.keySet().iterator().next());
+        assertEquals("replaced", PythonStatic.get(map, Float.NaN, "default"));
+        Set<Object> set = PythonStatic.set(nan, otherNan);
+        assertEquals(1, set.size());
+        assertTrue(PythonStatic.contains(set, Float.NaN));
+        assertThrows(NoSuchElementException.class, () -> PythonStatic.item(PythonStatic.map(1.0, "one"), nan));
     }
 
     @Test
