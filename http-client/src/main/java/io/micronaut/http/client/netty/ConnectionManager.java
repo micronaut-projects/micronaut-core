@@ -1972,33 +1972,36 @@ public class ConnectionManager {
                 }, establishTimeout);
             }
 
-            // resolve with the resolver of the client on the global executor, because the blocking
-            // lookup of a name must not stall the event loop, nor the QUIC fallback timer. The
-            // resolver belongs to the group, which closes it
+            // a resolver of the event loop of the channel: the DNS group requires an event loop, and the
+            // resolver of the group is owned by the group, which closes it
             //noinspection AutoCloseableResource
-            Future<? extends SocketAddress> resolution = resolverGroup.getResolver(GlobalEventExecutor.INSTANCE)
-                .resolve(InetSocketAddress.createUnresolved(remoteHost, remotePort));
-            resolution.addListener(f -> ch.eventLoop().execute(() -> {
-                if (!resolution.isSuccess()) {
-                    InitialConnectionErrorHandler.setFailureCause(ch, resolution.cause());
-                    ch.close();
-                    return;
-                }
-                SocketAddress address = resolution.getNow();
-                if (address instanceof InetSocketAddress isa && isa.isUnresolved()) {
-                    if (establishTimeout != null) {
-                        // a resolver that leaves the resolution to the transport. The datagram
-                        // transport does not resolve, and resolving here would block the event
-                        // loop on a name that an Alt-Svc header chose
-                        InitialConnectionErrorHandler.setFailureCause(ch, new UnknownHostException("The resolver of the client did not resolve the HTTP/3 alternative " + remoteHost));
+            AddressResolver<? extends SocketAddress> resolver = resolverGroup.getResolver(ch.eventLoop());
+            // the lookup of a name blocks for the JDK resolver, so the resolution is started on a worker, not on
+            // the event loop, which also runs the QUIC fallback timer. The DNS resolver moves its queries to its loop
+            GlobalEventExecutor.INSTANCE.execute(() -> {
+                Future<? extends SocketAddress> resolution = resolver.resolve(InetSocketAddress.createUnresolved(remoteHost, remotePort));
+                resolution.addListener(f -> ch.eventLoop().execute(() -> {
+                    if (!resolution.isSuccess()) {
+                        InitialConnectionErrorHandler.setFailureCause(ch, resolution.cause());
                         ch.close();
                         return;
                     }
-                    // h3-only mode: the host comes from the configuration of the client
-                    address = new InetSocketAddress(remoteHost, remotePort);
-                }
-                connectQuic(ch, address, channelCustomizer);
-            }));
+                    SocketAddress address = resolution.getNow();
+                    if (address instanceof InetSocketAddress isa && isa.isUnresolved()) {
+                        if (establishTimeout != null) {
+                            // a resolver that leaves the resolution to the transport. The datagram
+                            // transport does not resolve, and resolving here would block the event
+                            // loop on a name that an Alt-Svc header chose
+                            InitialConnectionErrorHandler.setFailureCause(ch, new UnknownHostException("The resolver of the client did not resolve the HTTP/3 alternative " + remoteHost));
+                            ch.close();
+                            return;
+                        }
+                        // h3-only mode: the host comes from the configuration of the client
+                        address = new InetSocketAddress(remoteHost, remotePort);
+                    }
+                    connectQuic(ch, address, channelCustomizer);
+                }));
+            });
         }
 
         /**

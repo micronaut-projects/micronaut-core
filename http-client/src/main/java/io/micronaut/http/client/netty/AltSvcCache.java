@@ -153,9 +153,10 @@ final class AltSvcCache {
         String raw = values.size() == 1 ? values.get(0) : String.join(",", values);
         long now = nanoTime.getAsLong();
         Alternative current = alternatives.get(origin);
-        if (current != null && current.raw.equals(raw)) {
+        if (current != null && current.raw.equals(raw) && Math.max(0, ageSeconds) >= current.parsedAge) {
             // the same advertisement again, as many servers send it on every response: only
-            // its max age starts again, without parsing it
+            // its max age starts again, without parsing it. A lower Age makes an earlier entry of the
+            // list fresh again, so the list is parsed again then
             long remaining = current.maxAgeSeconds - Math.max(0, ageSeconds);
             if (remaining > 0) {
                 alternatives.replace(origin, current, current.expiringAt(now + TimeUnit.SECONDS.toNanos(remaining)));
@@ -193,7 +194,13 @@ final class AltSvcCache {
      */
     boolean isCurrent(Route route) {
         Alternative alternative = alternatives.get(route.origin());
-        return alternative != null && route(route.origin(), alternative).equals(route) && nanoTime.getAsLong() - alternative.expiresAt < 0;
+        long now = nanoTime.getAsLong();
+        if (alternative == null || !route(route.origin(), alternative).equals(route) || now - alternative.expiresAt >= 0) {
+            return false;
+        }
+        // a route that failed recently is not used, even by a request that looked it up before the failure
+        Broken failure = broken.get(route.origin());
+        return failure == null || !failure.route.equals(route) || now - failure.until >= 0;
     }
 
     /**
@@ -290,7 +297,7 @@ final class AltSvcCache {
                     continue;
                 }
                 String host = altValue.host == null || altValue.host.equalsIgnoreCase(origin.getHost()) ? origin.getHost() : altValue.host;
-                return new Alternative(host, altValue.port, maxAge, now + TimeUnit.SECONDS.toNanos(remaining), raw);
+                return new Alternative(host, altValue.port, maxAge, now + TimeUnit.SECONDS.toNanos(remaining), raw, Math.max(0, ageSeconds));
             }
         }
         return null;
@@ -510,10 +517,11 @@ final class AltSvcCache {
      * @param maxAgeSeconds The max age it was advertised with
      * @param expiresAt     When the alternative expires, in {@link #nanoTime} time
      * @param raw           The {@code Alt-Svc} value it was parsed from
+     * @param parsedAge     The {@code Age} of the response it was parsed from: a lower age can make an earlier entry fresh
      */
-    private record Alternative(String host, int port, long maxAgeSeconds, long expiresAt, String raw) {
+    private record Alternative(String host, int port, long maxAgeSeconds, long expiresAt, String raw, long parsedAge) {
         Alternative expiringAt(long newExpiresAt) {
-            return new Alternative(host, port, maxAgeSeconds, newExpiresAt, raw);
+            return new Alternative(host, port, maxAgeSeconds, newExpiresAt, raw, parsedAge);
         }
     }
 

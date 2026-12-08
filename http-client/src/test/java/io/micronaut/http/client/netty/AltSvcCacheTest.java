@@ -24,6 +24,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -236,5 +237,26 @@ class AltSvcCacheTest {
         assertTrue(retired.contains(new AltSvcCache.Route(new NettyHttpClient.RequestKey("host0.example.com", 443, true), "host0.example.com", 443)));
         cache.markBroken(route);
         assertNull(cache.lookup(ORIGIN), "the failure is remembered although the map was full");
+    }
+
+    @Test
+    void aLowerAgeSelectsAnEarlierEntryThatIsFreshAgain() {
+        List<String> header = List.of("h3=\":443\"; ma=10, h3=\":8443\"; ma=60");
+        cache.update(ORIGIN, header, 15);
+        assertEquals(new AltSvcCache.Route(ORIGIN, "example.com", 8443), cache.lookup(ORIGIN), "the first entry is expired at Age 15");
+        // the same header at Age 0: the first entry is fresh again and is preferred
+        cache.update(ORIGIN, header, 0);
+        assertEquals(new AltSvcCache.Route(ORIGIN, "example.com", 443), cache.lookup(ORIGIN));
+    }
+
+    @Test
+    void aBrokenAlternativeIsNotCurrentEvenForARequestThatLookedItUpBefore() {
+        cache.update(ORIGIN, List.of("h3=\":443\""), 0);
+        AltSvcCache.Route route = cache.lookup(ORIGIN);
+        assertTrue(cache.isCurrent(route));
+        cache.markBroken(route);
+        assertFalse(cache.isCurrent(route), "a route in backoff does not recreate its pool");
+        now.addAndGet(TimeUnit.MINUTES.toNanos(5));
+        assertTrue(cache.isCurrent(route));
     }
 }
