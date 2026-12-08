@@ -82,6 +82,19 @@ public final class NettyReadBufferFactory extends ReadBufferFactory {
 
     @Override
     public ReadBuffer copyOf(CharSequence cs, Charset charset) {
+        if (cs instanceof String s && charset == StandardCharsets.UTF_8) {
+            // String.getBytes is intrinsified; ByteBufUtil.writeUtf8 loops over charAt, which slows down
+            // several times once any non-Latin-1 String went through charAt (JDK-8364043)
+            byte[] bytes = s.getBytes(StandardCharsets.UTF_8);
+            ByteBuf byteBuf = allocator.buffer(bytes.length);
+            try {
+                byteBuf.writeBytes(bytes);
+            } catch (Throwable e) {
+                byteBuf.release();
+                throw e;
+            }
+            return adapt(byteBuf);
+        }
         ByteBuf byteBuf = charset == StandardCharsets.UTF_8 ?
             ByteBufUtil.writeUtf8(allocator, cs) :
             ByteBufUtil.encodeString(allocator, CharBuffer.wrap(cs), charset);
