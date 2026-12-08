@@ -1318,9 +1318,14 @@ def _mn_static_call(name, method, arguments, kinds, retry=True, translated=False
     found = _mn_static_class(name)
     if found is None:
         return None
-    try:
-        from micronaut_runtime import _micronaut_fits as fits
-    except Exception:
+    fits = _mn_static_classes.get(("_fits_fn",), False)
+    if fits is False:
+        try:
+            from micronaut_runtime import _micronaut_fits as fits
+        except Exception:
+            fits = None
+        _mn_static_classes[("_fits_fn",)] = fits
+    if fits is None:
         return None
     for argument, kind in zip(arguments, kinds):
         if not fits(argument, kind):
@@ -1343,7 +1348,11 @@ def _mn_static_call(name, method, arguments, kinds, retry=True, translated=False
     import java as __mn_java_module
     if __mn_java_module.is_object(failure):
         # raises the Python exception of a failure Python raises one for, or the checked exception of a Java call
-        __mn_java_module.type("io.micronaut.context.python.PythonStatic").forPython(failure)
+        python_static = _mn_static_classes.get(("_python_static",), False)
+        if python_static is False:
+            python_static = __mn_java_module.type("io.micronaut.context.python.PythonStatic")
+            _mn_static_classes[("_python_static",)] = python_static
+        python_static.forPython(failure)
     raise failure
 
 

@@ -181,7 +181,7 @@ class PyronautCompilerStaticCompilationTest {
         assertTrue(reader.contains("\"rate\""), reader);
         assertTrue(reader.contains("graalpyInternalFixedAttributes"), reader);
         assertTrue(reader.contains("asDouble()"), reader);
-        assertTrue(generated.contains("private transient PythonFixedAttributes.Slot graalpyInternalFixed0;"), generated);
+        assertTrue(generated.contains("private transient volatile PythonFixedAttributes.Slot graalpyInternalFixed0;"), generated);
         // the delegate Python callers run reads the Python object, as the Python body does
         assertTrue(generated.contains("__mnSelf.getMember(\"rate\").asDouble()"), generated);
         // the method that is not compiled keeps its bridge
@@ -204,7 +204,7 @@ class PyronautCompilerStaticCompilationTest {
             generated = Files.readString(paths.filter(path -> path.getFileName().toString().equals("PricingService.java")).findFirst().orElseThrow());
         }
         assertTrue(generated.contains("PythonStatic.entered(\"python.PricingService#total\")"), generated);
-        assertTrue(generated.contains("PythonStatic.bindCompiled(value, \"python.PricingService\", new python.PricingService.PyronautCompiled())"), generated);
+        assertTrue(generated.contains("PythonStatic.bindCompiled(value, \"python.PricingService\", PyronautCompiled.INSTANCE)"), generated);
         assertTrue(generated.contains("public static final class PyronautCompiled"), generated);
         // stateless: the delegate takes the Python object, so binding an object keeps nothing alive
         assertTrue(generated.contains("public double total(Value __mnSelf, int quantity, double unit_price)"), generated);
