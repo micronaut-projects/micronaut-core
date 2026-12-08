@@ -2590,6 +2590,8 @@ public class ConnectionManager {
 
             @Override
             public final void dispatch(Pool.PendingRequest sink) {
+                // the event loop belongs to the group of the channel, which closes it
+                //noinspection AutoCloseableResource
                 if (channel.eventLoop().inEventLoop()) {
                     resetReadTimeout();
                     dispatch0(sink);
