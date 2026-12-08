@@ -342,4 +342,45 @@ class Service:
         return cls()
 ''').isEmpty()
     }
+
+    void "a lambda captures a local the function rebinds as unknown, and one it never rebinds with its type"() {
+        when:
+        def diagnostics = check('''
+from jakarta.inject import Singleton
+from java.util import ArrayList, HashMap
+
+@Singleton
+class Service:
+    def run(self) -> int:
+        x = ArrayList()
+        entries = lambda: x.entrySet()
+        x = HashMap()
+        fixed = ArrayList()
+        sizes = lambda: fixed.sizes()
+        return len(entries()) + sizes()
+''')
+
+        then:
+        diagnostics*.rule() == ['unknown-method']
+        diagnostics[0].message().contains('[sizes]')
+        diagnostics[0].span().line() == 12
+    }
+
+    void "a later generator of a comprehension binds its element type"() {
+        when:
+        def diagnostics = check('''
+from jakarta.inject import Singleton
+from java.util import ArrayList
+
+@Singleton
+class Service:
+    def run(self, outer: list[str]) -> list:
+        lists: list[ArrayList] = [ArrayList()]
+        return [item.sizee() for name in outer for item in lists]
+''')
+
+        then:
+        diagnostics*.rule() == ['unknown-method']
+        diagnostics[0].message().contains('[sizee]')
+    }
 }

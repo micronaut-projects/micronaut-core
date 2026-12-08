@@ -81,6 +81,13 @@ final class TypeFactsRegressionTest {
         assertTrue(facts.isAssignable("boolean", "java.io.Serializable"));
         assertFalse(facts.isAssignable("int", "java.lang.String"));
 
+        // an unresolved reference is unknown: never reported, a primitive parameter included
+        assertTrue(facts.isAssignable("com.example.Unresolved", "int"));
+        assertTrue(facts.isAssignable("com.example.Unresolved", "boolean"));
+        assertTrue(facts.isAssignable("java.lang.Integer", "int"));
+        assertFalse(facts.isAssignable("java.lang.String", "int"));
+        assertFalse(facts.isAssignable("java.lang.Boolean", "int"));
+
         assertFalse(facts.isIntrospected("java.lang.String"));
         int beforeRepeat = lookups.get();
         assertFalse(facts.isIntrospected("java.lang.String"));

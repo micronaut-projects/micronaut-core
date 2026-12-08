@@ -244,8 +244,21 @@ class JavaReceiverRulesRegressionTest(unittest.TestCase):
         visitor.visit(ast.parse(source))
         return checker, checker.units()[0]
 
+    def _rules(self, source):
+        from micronaut_typecheck import JavaReceiverRules, PythonClasses
+        checker, unit = self._run_module(source)
+        checker._java_alias_types = set()
+        checker.facts = None
+        checker.python_classes = PythonClasses(checker)
+        rules = JavaReceiverRules(checker, unit)
+        rules.check()
+        return rules, unit
+
+    def _type_name(self, rules, node):
+        typed = rules.node_types.get(id(node))
+        return typed.name if typed is not None else None
+
     def test_lambda_and_comprehension_shadow_locals_and_check_expressions(self):
-        from micronaut_typecheck import JavaReceiverRules
         source = '''
 def f(items: list[str], x: int) -> list:
     fn = lambda x: x.upper() if False else 1
@@ -253,16 +266,56 @@ def f(items: list[str], x: int) -> list:
     after = x + 1
     return out
 '''
-        checker, unit = self._run_module(source)
-        checker._java_alias_types = set()
-        checker.facts = None
-        from micronaut_typecheck import PythonClasses
-        checker.python_classes = PythonClasses(checker)
-        rules = JavaReceiverRules(checker, unit)
-        rules.check()
-        # x outside comprehension/lambda stayed an int: x + 1 -> int
-        return_stmt = unit.node.body[-1]
-        self.assertEqual("list", rules.node_types[id(return_stmt.value)].name)
+        rules, unit = self._rules(source)
+        lambda_body = unit.node.body[0].value.body
+        comprehension = unit.node.body[1].value
+        after = unit.node.body[2].value
+        # the lambda's own x is its parameter, unknown: not the int of the function
+        self.assertIsNone(self._type_name(rules, lambda_body.body.func.value))
+        # the comprehension's x is an element of items
+        self.assertEqual("str", self._type_name(rules, comprehension.elt.func.value))
+        # neither leaks: the function's x is still the int parameter
+        self.assertEqual("int", self._type_name(rules, after.left))
+        self.assertEqual("int", self._type_name(rules, after))
+        self.assertEqual("list", self._type_name(rules, unit.node.body[-1].value))
+
+    def test_every_generator_of_a_comprehension_binds_its_target_before_the_next(self):
+        source = '''
+def f(names: list[str], counts: list[int]) -> list:
+    pairs = [x.upper() + y.lower() for x in names if x.isalpha() for y in names]
+    shadowed = [x for x in names if x.isalpha() for x in counts if x > 0]
+    return pairs
+'''
+        rules, unit = self._rules(source)
+        pairs = unit.node.body[0].value
+        # the second generator's target is bound to its element type, not left unknown
+        self.assertEqual("str", self._type_name(rules, pairs.elt.right.func.value))
+        self.assertEqual("str", self._type_name(rules, pairs.elt.left.func.value))
+        shadowed = unit.node.body[1].value
+        # the first filter sees the first generator's x, the element the second generator's
+        self.assertEqual("str", self._type_name(rules, shadowed.generators[0].ifs[0].func.value))
+        self.assertEqual("int", self._type_name(rules, shadowed.generators[1].ifs[0].left))
+        self.assertEqual("int", self._type_name(rules, shadowed.elt))
+
+    def test_a_lambda_leaves_a_capture_the_function_rebinds_unknown(self):
+        source = '''
+def f() -> int:
+    stable = 1
+    rebound = 1
+    keep = lambda: stable + 1
+    late = lambda: rebound + 1
+    rebound = "changed"
+    early = lambda: later + 1
+    later = 2
+    return 0
+'''
+        rules, unit = self._rules(source)
+        keep, late, early = (unit.node.body[index].value.body for index in (2, 3, 5))
+        self.assertEqual("int", self._type_name(rules, keep.left))
+        # called after the rebinding, the lambda sees the str: neither type is known in it
+        self.assertIsNone(self._type_name(rules, late.left))
+        # bound only after the lambda is defined
+        self.assertIsNone(self._type_name(rules, early.left))
 
     def test_try_except_variable_is_scoped_only_to_its_handler(self):
         from micronaut_typecheck import JavaReceiverRules, Typed, BUILTIN

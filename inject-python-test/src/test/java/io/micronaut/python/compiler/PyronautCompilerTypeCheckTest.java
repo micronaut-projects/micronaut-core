@@ -157,4 +157,90 @@ class PyronautCompilerTypeCheckTest {
         String messages = diagnostics.stream().map(PythonDiagnostic::message).toList().toString();
         assertTrue(messages.contains("[noSuchMember]"), messages);
     }
+
+    @Test
+    void crossModuleKeywordOnlyHintResolvesAnAliasOfTheCalleeModule(@TempDir Path directory) throws Exception {
+        Path python = Files.createDirectories(directory.resolve("python/demo"));
+        Files.writeString(python.resolve("provider.py"), """
+            from java.util import ArrayList as Items
+
+            class Provider:
+                def take(self, *, items: Items) -> int:
+                    return 0
+            """);
+        // Items is a name of the provider's module only: the consumer does not import it
+        Files.writeString(python.resolve("consumer.py"), """
+            from java.util import ArrayList
+            from demo.provider import Provider
+
+            class Consumer:
+                def check(self) -> int:
+                    fine = Provider().take(items=ArrayList())
+                    return Provider().take(items="text")
+            """);
+
+        List<PythonDiagnostic> diagnostics = compileChecked(directory);
+
+        assertEquals(List.of("argument-type"), diagnostics.stream().map(PythonDiagnostic::rule).toList(), diagnostics.toString());
+        assertTrue(diagnostics.get(0).message().contains("expects [ArrayList]"), diagnostics.get(0).message());
+        assertEquals(7, diagnostics.get(0).span().line());
+    }
+
+    @Test
+    void anInheritedMethodHintResolvesInTheModuleOfTheBase(@TempDir Path directory) throws Exception {
+        Path python = Files.createDirectories(directory.resolve("python/demo"));
+        Files.writeString(python.resolve("base.py"), """
+            from java.util import ArrayList as Items
+
+            class Base:
+                def take(self, *, items: Items) -> int:
+                    return 0
+
+                def make(self, items: Items) -> Items:
+                    return items
+            """);
+        // the subclass's module binds the same alias to another type
+        Files.writeString(python.resolve("sub.py"), """
+            from java.util import HashMap as Items
+            from demo.base import Base
+
+            class Sub(Base):
+                def other(self) -> Items:
+                    return Items()
+            """);
+        Files.writeString(python.resolve("consumer.py"), """
+            from java.util import ArrayList
+            from demo.sub import Sub
+
+            class Consumer:
+                def check(self) -> int:
+                    fine = Sub().take(items=ArrayList())
+                    made = Sub().make(ArrayList())
+                    made.ensureCapacity(2)
+                    return Sub().take(items="text")
+            """);
+
+        List<PythonDiagnostic> diagnostics = compileChecked(directory);
+
+        assertEquals(List.of("argument-type"), diagnostics.stream().map(PythonDiagnostic::rule).toList(), diagnostics.toString());
+        assertTrue(diagnostics.get(0).message().contains("expects [ArrayList]"), diagnostics.get(0).message());
+        assertEquals(9, diagnostics.get(0).span().line());
+    }
+
+    private static List<PythonDiagnostic> compileChecked(Path directory) throws Exception {
+        Path output = Files.createDirectories(directory.resolve("classes"));
+        List<PythonDiagnostic> diagnostics = new ArrayList<>();
+        PyronautCompiler compiler = PyronautCompiler.builder()
+            .pythonSrc(directory.resolve("python").toString())
+            .targetDir(output.toFile())
+            .typeCheck(TypeCheckMode.ERROR)
+            .pythonDiagnosticCallback(diagnostics::add)
+            .build();
+        try {
+            compiler.compile();
+        } catch (RuntimeException ignored) {
+            // the diagnostics of a failing compilation are what the tests read
+        }
+        return diagnostics;
+    }
 }

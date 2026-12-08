@@ -49,6 +49,7 @@ import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -244,6 +245,26 @@ class StaticBodyGeneratorTest {
         Generated asBoxedInt = generate(new Ir.Body(List.of(new Ir.Return(new Ir.Cast(value, "java.lang.Integer")))),
             "java.lang.Integer", List.of("v"), List.of("java.lang.Object"));
         assertEquals(99, asBoxedInt.run.invoke(null, 99L));
+    }
+
+    @Test
+    void objectCastsToBoxedNumbersKeepANullElement() throws Exception {
+        Ir.Param value = new Ir.Param("v", "java.lang.Object", "java.lang.Object");
+        Map<String, Object> converted = Map.of(
+            "java.lang.Integer", 3,
+            "java.lang.Long", 3L,
+            "java.lang.Short", (short) 3,
+            "java.lang.Byte", (byte) 3,
+            "java.lang.Double", 3.0d,
+            "java.lang.Float", 3.0f
+        );
+        for (Map.Entry<String, Object> entry : converted.entrySet()) {
+            String boxed = entry.getKey();
+            Generated generated = generate(new Ir.Body(List.of(new Ir.Return(new Ir.Cast(value, boxed)))),
+                boxed, List.of("v"), List.of("java.lang.Object"));
+            assertNull(generated.run.invoke(null, (Object) null), boxed);
+            assertEquals(entry.getValue(), generated.run.invoke(null, 3L), boxed);
+        }
     }
 
     private static Generated generate(Ir.Body body, String returnType, List<String> parameterNames, List<String> parameterTypes) throws Exception {

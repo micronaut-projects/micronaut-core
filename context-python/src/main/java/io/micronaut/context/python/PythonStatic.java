@@ -805,6 +805,63 @@ public final class PythonStatic {
     }
 
     /**
+     * @param value An element of a collection, boxed by the host boundary
+     * @return The value as a Long; a null element (None) stays null, as a cast to the boxed type keeps it
+     * @see #toLong(Object)
+     */
+    public static @Nullable Long toBoxedLong(@Nullable Object value) {
+        return value == null ? null : toLong(value);
+    }
+
+    /**
+     * @param value An element of a collection, boxed by the host boundary
+     * @return The value as an Integer; a null element (None) stays null
+     * @throws ArithmeticException When the element does not fit an int
+     * @see #toLong(Object)
+     */
+    public static @Nullable Integer toBoxedInteger(@Nullable Object value) {
+        return value == null ? null : Math.toIntExact(toLong(value));
+    }
+
+    /**
+     * @param value An element of a collection, boxed by the host boundary
+     * @return The value as a Short; a null element (None) stays null
+     * @throws ArithmeticException When the element does not fit a short
+     * @see #toLong(Object)
+     */
+    public static @Nullable Short toBoxedShort(@Nullable Object value) {
+        return value == null ? null : toShortExact(toLong(value));
+    }
+
+    /**
+     * @param value An element of a collection, boxed by the host boundary
+     * @return The value as a Byte; a null element (None) stays null
+     * @throws ArithmeticException When the element does not fit a byte
+     * @see #toLong(Object)
+     */
+    public static @Nullable Byte toBoxedByte(@Nullable Object value) {
+        return value == null ? null : toByteExact(toLong(value));
+    }
+
+    /**
+     * @param value An element of a collection, boxed by the host boundary
+     * @return The value as a Double; a null element (None) stays null
+     * @see #toDouble(Object)
+     */
+    public static @Nullable Double toBoxedDouble(@Nullable Object value) {
+        return value == null ? null : toDouble(value);
+    }
+
+    /**
+     * @param value An element of a collection, boxed by the host boundary
+     * @return The value as a Float; a null element (None) stays null
+     * @see #toDouble(Object)
+     */
+    public static @Nullable Float toBoxedFloat(@Nullable Object value) {
+        return value == null ? null : (float) toDouble(value);
+    }
+
+    /**
      * @param step The step of a range
      * @return The step
      * @throws IllegalArgumentException When the step is zero, as Python raises ValueError
