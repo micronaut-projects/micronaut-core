@@ -137,6 +137,7 @@ import io.netty.util.concurrent.DefaultThreadFactory;
 import io.netty.util.concurrent.EventExecutor;
 import io.netty.util.concurrent.Future;
 import io.netty.util.concurrent.GenericFutureListener;
+import io.netty.util.concurrent.GlobalEventExecutor;
 import io.netty.util.concurrent.ScheduledFuture;
 import io.netty.util.internal.ThreadExecutorMap;
 import org.jspecify.annotations.Nullable;
@@ -1025,7 +1026,9 @@ public class ConnectionManager {
             // pools of retirements that race new requests
             return connect(pools, route.origin(), rk -> createPool(rk, group), blockHint, preferredScheduler);
         }
-        return connect(altSvcPools, route.origin(), origin -> new PoolHolder(origin, route, group), blockHint, preferredScheduler)
+        // the pool is created only while the route is still the one of the origin: a response that
+        // replaced it retires its pool before this request could insert a new one
+        return connect(altSvcPools, route.origin(), origin -> cache.isCurrent(route) ? new PoolHolder(origin, route, group) : null, blockHint, preferredScheduler)
             .onErrorResume(e -> {
                 boolean retired = e.getCause() instanceof AltSvcRetiredException;
                 // only a failure of the QUIC connection itself, see PoolHolder#connectionFailed
@@ -1084,6 +1087,8 @@ public class ConnectionManager {
     private void retireAltSvcPool(AltSvcCache.Route route) {
         PoolHolder pool = altSvcPools.get(route.origin());
         if (pool != null && route.equals(pool.altSvcRoute) && altSvcPools.remove(route.origin(), pool)) {
+            // before the sweep: a connection that is established after it closes itself
+            pool.retired = true;
             pool.pool.shutdown(() -> new UnprocessedRequestException(UnprocessedRequestException.Reason.POOL_ACQUIRE,
                 "The HTTP/3 alternative " + route.host() + ":" + route.port() + " is no longer used", new AltSvcRetiredException()));
             pool.pool.forEachConnection(c -> ((PoolHolder.ConnectionHolder) c).windDownConnection());
@@ -1097,6 +1102,11 @@ public class ConnectionManager {
                 return ExecutionFlow.error(closedWhileWaiting());
             }
             PoolHolder holder = poolMap.computeIfAbsent(key, poolFactory);
+            if (holder == null) {
+                // the factory declined: the alternative was replaced or retired before its pool was created
+                return ExecutionFlow.error(new UnprocessedRequestException(UnprocessedRequestException.Reason.POOL_ACQUIRE,
+                    "The HTTP/3 alternative is no longer used", new AltSvcRetiredException()));
+            }
             if (!running.get()) {
                 // shutdown() ran after the check above and may have missed this pool
                 poolMap.remove(key, holder);
@@ -1962,12 +1972,13 @@ public class ConnectionManager {
                 }, establishTimeout);
             }
 
-            // resolve with the resolver of the client, on the event loop without blocking it
-            // the resolver belongs to the group, which closes it
+            // resolve with the resolver of the client on the global executor, because the blocking
+            // lookup of a name must not stall the event loop, nor the QUIC fallback timer. The
+            // resolver belongs to the group, which closes it
             //noinspection AutoCloseableResource
-            Future<? extends SocketAddress> resolution = resolverGroup.getResolver(ch.eventLoop())
+            Future<? extends SocketAddress> resolution = resolverGroup.getResolver(GlobalEventExecutor.INSTANCE)
                 .resolve(InetSocketAddress.createUnresolved(remoteHost, remotePort));
-            resolution.addListener(f -> {
+            resolution.addListener(f -> ch.eventLoop().execute(() -> {
                 if (!resolution.isSuccess()) {
                     InitialConnectionErrorHandler.setFailureCause(ch, resolution.cause());
                     ch.close();
@@ -1987,7 +1998,7 @@ public class ConnectionManager {
                     address = new InetSocketAddress(remoteHost, remotePort);
                 }
                 connectQuic(ch, address, channelCustomizer);
-            });
+            }));
         }
 
         /**
@@ -2176,6 +2187,11 @@ public class ConnectionManager {
          * Set by {@link #shutdown(List)}.
          */
         private volatile boolean shutDown;
+        /**
+         * Set by {@link #retireAltSvcPool(AltSvcCache.Route)} before the connections are swept, so
+         * that a connection that is established after the sweep is closed too.
+         */
+        private volatile boolean retired;
 
         /**
          * {@link ChannelHandler} that is added to a connection to report failures during
@@ -2391,7 +2407,7 @@ public class ConnectionManager {
          * @param holder The established connection
          */
         private void closeIfShutDown(ConnectionHolder holder) {
-            if (shutDown) {
+            if (shutDown || retired) {
                 holder.windDownConnection();
             }
         }
@@ -3203,6 +3219,12 @@ public class ConnectionManager {
             if (msg instanceof HttpRequest request) {
                 String host = request.headers().get(HttpHeaderNames.HOST);
                 ctx.channel().attr(OTHER_HOST).set(host != null && !origin.getHost().equalsIgnoreCase(hostOf(host)));
+                if (route != null) {
+                    // RFC 7838 section 5: the alternative that carries the request
+                    // an IPv6 address is enclosed in brackets, as in the Host header
+                    String altHost = route.host().indexOf(':') >= 0 ? "[" + route.host() + "]" : route.host();
+                    request.headers().set("Alt-Used", altHost + ":" + route.port());
+                }
             }
             super.write(ctx, msg, promise);
         }

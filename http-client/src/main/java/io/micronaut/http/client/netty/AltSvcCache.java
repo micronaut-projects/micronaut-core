@@ -157,12 +157,12 @@ final class AltSvcCache {
             // the same advertisement again, as many servers send it on every response: only
             // its max age starts again, without parsing it
             long remaining = current.maxAgeSeconds - Math.max(0, ageSeconds);
-            if (remaining <= 0) {
-                remove(origin, current);
-            } else {
+            if (remaining > 0) {
                 alternatives.replace(origin, current, current.expiringAt(now + TimeUnit.SECONDS.toNanos(remaining)));
+                return;
             }
-            return;
+            // the age expired this alternative, but the Age of the response may leave another one
+            // of the list fresh: the list is parsed again below, which skips the expired ones
         }
         Alternative alternative = null;
         for (String value : values) {
@@ -185,6 +185,15 @@ final class AltSvcCache {
         if (previous != null && !route(origin, previous).equals(route(origin, alternative))) {
             onRetired.accept(route(origin, previous));
         }
+    }
+
+    /**
+     * @param route The route of an alternative
+     * @return Whether the route is still the alternative that is remembered for its origin
+     */
+    boolean isCurrent(Route route) {
+        Alternative alternative = alternatives.get(route.origin());
+        return alternative != null && route(route.origin(), alternative).equals(route) && nanoTime.getAsLong() - alternative.expiresAt < 0;
     }
 
     /**

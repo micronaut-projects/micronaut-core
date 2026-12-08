@@ -338,6 +338,7 @@ public abstract class HttpClientConfiguration {
             this.exceptionOnErrorStatus = copy.exceptionOnErrorStatus;
             this.decompressionEnabled = copy.decompressionEnabled;
             this.followAltSvc = copy.followAltSvc;
+            this.followAltSvcOtherHosts = copy.followAltSvcOtherHosts;
             this.eventLoopGroup = copy.eventLoopGroup;
             this.followRedirects = copy.followRedirects;
             this.redirectAlwaysFilteredHeaders = copy.redirectAlwaysFilteredHeaders;
