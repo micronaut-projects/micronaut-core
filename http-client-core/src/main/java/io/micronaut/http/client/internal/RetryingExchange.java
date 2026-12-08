@@ -227,7 +227,11 @@ public final class RetryingExchange<T> {
                     onFailure(attempt, timeoutFailure.get());
                 }
             }, attemptTimeout.toNanos(), TimeUnit.NANOSECONDS));
-            attemptTimer.set(timeoutTask.get());
+            // only the timer of the attempt in flight is kept: an attempt that finishes arming its
+            // timer after a later one started must not replace the timer of that one
+            if (current.get() == flow) {
+                attemptTimer.set(timeoutTask.get());
+            }
             if (done.get() || result.isCancelled()) {
                 // completed, or the exchange cancelled, while the timeout was armed
                 Objects.requireNonNull(timeoutTask.get()).cancel(false);

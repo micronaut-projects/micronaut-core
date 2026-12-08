@@ -626,7 +626,7 @@ public abstract class AbstractHttpClient<R extends ByteBodyHttpResponse<?>> impl
                                              boolean replayable,
                                              IntFunction<? extends MutableHttpRequest<?>> requestForAttempt,
                                              Consumer<? super T> discard,
-                                             AtomicBoolean headersReceived,
+                                             AtomicReference<AtomicBoolean> headersReceived,
                                              BiFunction<MutableHttpRequest<?>, RetryingExchange<?>.@Nullable Attempt, ExecutionFlow<T>> send) {
         ExchangeRetry retry = exchangeRetry;
         boolean retries = retry != null && retry.maxAttempts() > 1 && replayable;
@@ -640,12 +640,12 @@ public abstract class AbstractHttpClient<R extends ByteBodyHttpResponse<?>> impl
             scheduler(),
             retries ? requestForAttempt : number -> request,
             attempt -> {
-                // the headers of this attempt, not of an earlier one, tell its timeout
-                headersReceived.set(false);
+                // a flag of its own: the headers of this attempt, not of an earlier one, tell its timeout
+                headersReceived.set(new AtomicBoolean());
                 return send.apply((MutableHttpRequest<?>) attempt.request(), attempt);
             },
             discard,
-            () -> decorate(new ReadTimeoutException(headersReceived.get())),
+            () -> decorate(new ReadTimeoutException(Objects.requireNonNull(headersReceived.get()).get())),
             log,
             retries
         ).start();
@@ -1294,39 +1294,43 @@ public abstract class AbstractHttpClient<R extends ByteBodyHttpResponse<?>> impl
         // if a connection is available immediately, we can use its executor for the timeout
         // instead of a random executor for the whole group
         AtomicReference<ScheduledExecutorService> scheduler = new AtomicReference<>(scheduler());
-        // whether a response arrived whose body is still read, to tell a request timeout while
-        // the body is read from one before the response; cleared once the body ended
-        AtomicBoolean headersReceived = new AtomicBoolean();
+        // whether the response of the attempt in flight arrived, and its body is still read, to
+        // tell a request timeout while the body is read from one before the response. Each attempt
+        // has its own flag, so that a late end of the body of an earlier attempt does not clear it
+        AtomicReference<AtomicBoolean> headersReceived = new AtomicReference<>(new AtomicBoolean());
         MutableHttpRequest<?> exchangeRequest = toMutableRequest(request);
         ExecutionFlow<HttpResponse<O>> flow = trackExchange(sendAttempts(propagatedContext, exchangeRequest, ExchangeAttempts.isReplayable(exchangeRequest, this::isReplayableBody),
             number -> ExchangeAttempts.copyForAttempt(exchangeRequest), ExchangeAttempts::discard, headersReceived,
-            (attemptRequest, attempt) -> resolveAttempt(attemptRequest, attempt).flatMap(target -> {
-                MutableHttpRequest<?> mutableRequest = attemptRequest.uri(target.uri());
-                //noinspection unchecked
-                return sendRequestWithRedirects(
-                    propagatedContext,
-                    scheduler,
-                    blockedThread,
-                    mutableRequest,
-                    target.selection(),
-                    // with retry, the status is decided before a transport reads the body
-                    attempt == null ? headersReceived : null,
-                    (req, resp) -> {
-                        ExecutionFlow<HttpResponse<?>> retried = ExchangeAttempts.retriedStatus(attempt, resp);
-                        if (retried != null) {
-                            return retried;
+            (attemptRequest, attempt) -> {
+                AtomicBoolean attemptHeaders = Objects.requireNonNull(headersReceived.get());
+                return resolveAttempt(attemptRequest, attempt).flatMap(target -> {
+                    MutableHttpRequest<?> mutableRequest = attemptRequest.uri(target.uri());
+                    //noinspection unchecked
+                    return sendRequestWithRedirects(
+                        propagatedContext,
+                        scheduler,
+                        blockedThread,
+                        mutableRequest,
+                        target.selection(),
+                        // with retry, the status is decided before a transport reads the body
+                        attempt == null ? attemptHeaders : null,
+                        (req, resp) -> {
+                            ExecutionFlow<HttpResponse<?>> retried = ExchangeAttempts.retriedStatus(attempt, resp);
+                            if (retried != null) {
+                                return retried;
+                            }
+                            attemptHeaders.set(true);
+                            return readFullResponse(resp, bodyType, errorType, t -> {
+                                attemptHeaders.set(false);
+                                return handleResponseError(mutableRequest, target.instance(), t);
+                            }).map(r -> {
+                                attemptHeaders.set(false);
+                                return r;
+                            });
                         }
-                        headersReceived.set(true);
-                        return readFullResponse(resp, bodyType, errorType, t -> {
-                            headersReceived.set(false);
-                            return handleResponseError(mutableRequest, target.instance(), t);
-                        }).map(r -> {
-                            headersReceived.set(false);
-                            return r;
-                        });
-                    }
-                ).map(r -> (HttpResponse<O>) r);
-            })));
+                    ).map(r -> (HttpResponse<O>) r);
+                });
+            }));
 
         Duration requestTimeout = requestTimeout();
         if (requestTimeout != null) {
@@ -1334,7 +1338,7 @@ public abstract class AbstractHttpClient<R extends ByteBodyHttpResponse<?>> impl
                 flow = flow.timeout(requestTimeout, Objects.requireNonNull(scheduler.get()), null)
                     .onErrorResume(throwable -> {
                         if (throwable instanceof TimeoutException) {
-                            return ExecutionFlow.error(decorate(new ReadTimeoutException(headersReceived.get())));
+                            return ExecutionFlow.error(decorate(new ReadTimeoutException(Objects.requireNonNull(headersReceived.get()).get())));
                         }
                         return ExecutionFlow.error(throwable);
                     });

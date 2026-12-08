@@ -27,11 +27,14 @@ import io.micronaut.http.annotation.Controller;
 import io.micronaut.http.annotation.Get;
 import io.micronaut.http.annotation.Post;
 import io.micronaut.http.annotation.Put;
+import io.micronaut.http.annotation.QueryValue;
 import io.micronaut.http.client.ExchangeRetryConfiguration;
 import io.micronaut.http.client.HttpClient;
 import io.micronaut.http.client.HttpClientRegistry;
 import io.micronaut.http.client.HttpVersionSelection;
 import io.micronaut.http.client.ServiceHttpClientConfiguration;
+import io.micronaut.http.client.exceptions.HttpClientException;
+import io.micronaut.http.client.multipart.MultipartBody;
 import io.micronaut.http.client.exceptions.HttpClientResponseException;
 import io.micronaut.http.client.exceptions.ReadTimeoutException;
 import io.micronaut.http.client.internal.ExchangeRetry;
@@ -43,9 +46,12 @@ import org.junit.jupiter.api.Test;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.ServerSocket;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.HashMap;
 import java.util.List;
@@ -90,6 +96,33 @@ class ExchangeRetryTest {
             HttpResponse<String> response = Objects.requireNonNull(Mono.from(client.exchange(HttpRequest.GET("/netty-retry/flaky/" + id + "/2"), String.class)).block());
             assertEquals("ok 3", response.body());
             assertEquals(3, Flaky.calls(id));
+        }
+    }
+
+    @Test
+    void aMultipartBuilderWithAStreamPartIsNotRetried() throws IOException {
+        try (ApplicationContext clients = clients(List.of(url()), Map.of()); HttpClient client = client(clients)) {
+            String id = id();
+            // the builder is built when it is sent, so its stream part is read once: the 503 is not retried
+            MultipartBody.Builder builder = MultipartBody.builder()
+                .addPart("file", "file.txt", MediaType.TEXT_PLAIN_TYPE, new ByteArrayInputStream("data".getBytes(StandardCharsets.UTF_8)), 4);
+            HttpClientResponseException e = assertThrows(HttpClientResponseException.class,
+                () -> Mono.from(client.exchange(HttpRequest.PUT("/netty-retry/multipart/" + id, builder), String.class)).block());
+            assertEquals(503, e.code());
+            assertEquals(1, Flaky.calls(id));
+        }
+    }
+
+    @Test
+    void aPostRedirectedToAnUnreachableServerIsNotSentAgain() throws IOException {
+        try (ApplicationContext clients = clients(List.of(url()), Map.of()); HttpClient client = client(clients)) {
+            String id = id();
+            // the server processed the POST and redirected it: the GET to the unreachable server
+            // fails, and the POST must not be replayed to the first server
+            String unreachable = closedPort();
+            assertThrows(HttpClientException.class, () -> Mono.from(client.exchange(HttpRequest.POST("/netty-retry/redirect/" + id + "?to="
+                + URLEncoder.encode(unreachable, StandardCharsets.UTF_8), "body").contentType(MediaType.TEXT_PLAIN_TYPE), String.class)).block());
+            assertEquals(1, Flaky.calls(id));
         }
     }
 
@@ -335,6 +368,18 @@ class ExchangeRetryTest {
         String ok(String id, @Body String body) {
             record(id);
             return body;
+        }
+
+        @Put(value = "/multipart/{id}", produces = MediaType.TEXT_PLAIN)
+        HttpResponse<String> multipart(String id) {
+            record(id);
+            return HttpResponse.<String>status(HttpStatus.SERVICE_UNAVAILABLE).body("down");
+        }
+
+        @Post(value = "/redirect/{id}", consumes = MediaType.TEXT_PLAIN, produces = MediaType.TEXT_PLAIN)
+        HttpResponse<String> redirect(String id, @QueryValue String to, @Body String body) {
+            record(id);
+            return HttpResponse.<String>status(HttpStatus.SEE_OTHER).header(HttpHeaders.LOCATION, to);
         }
 
         @Get(value = "/health/{id}", produces = MediaType.TEXT_PLAIN)
