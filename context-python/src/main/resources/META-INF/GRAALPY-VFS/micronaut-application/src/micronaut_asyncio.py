@@ -375,6 +375,17 @@ class _MicronautAsyncioTimerHandle(_MicronautAsyncioHandle):
         if self._scheduled_future is not None:
             self._scheduled_future.cancel(False)
 
+_ADDRESS_INFO = frozenset(("peername", "sockname"))
+
+
+def _extra_info(java_transport, name, default):
+    """The transport's extra info, an address as the tuple asyncio has: the caller cannot change it."""
+    value = java_transport.get_extra_info(name, default)
+    if name in _ADDRESS_INFO and value is not None and value is not default and not isinstance(value, str):
+        return tuple(value)
+    return value
+
+
 class _MicronautNettyTransport(asyncio.Transport):
     """asyncio transport over the Java TCP/TLS/Unix transport created by the Netty event loop."""
 
@@ -385,7 +396,7 @@ class _MicronautNettyTransport(asyncio.Transport):
         self._java = java_transport
 
     def get_extra_info(self, name, default=None):
-        return self._java.get_extra_info(name, default)
+        return _extra_info(self._java, name, default)
 
     def is_closing(self):
         return self._java.is_closing()
@@ -443,7 +454,7 @@ class _MicronautNettyDatagramTransport(asyncio.DatagramTransport):
         self._java = java_transport
 
     def get_extra_info(self, name, default=None):
-        return self._java.get_extra_info(name, default)
+        return _extra_info(self._java, name, default)
 
     def is_closing(self):
         return self._java.is_closing()

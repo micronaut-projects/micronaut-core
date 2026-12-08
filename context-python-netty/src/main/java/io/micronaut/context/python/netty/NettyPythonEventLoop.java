@@ -1089,6 +1089,11 @@ public final class NettyPythonEventLoop implements PythonEventLoop {
     @SuppressWarnings({"EffectivelyPrivate", "UnusedMethod", "checkstyle:MethodName", "java:S100"})
     @Experimental
     public static final class NettySocketTransport extends NettyTransport {
+        /**
+         * The most bytes {@link #writelines(Value)} coalesces into one buffer: a Netty buffer's
+         * capacity is an int, so a longer sequence is written as several buffers, in order.
+         */
+        static final int MAX_COALESCED_WRITE_BYTES = Integer.MAX_VALUE;
 
         private NettySocketTransport(Channel channel, Value protocol, NettyPythonEventLoopSupport support) {
             super(channel, protocol, support);
@@ -1112,6 +1117,17 @@ public final class NettyPythonEventLoop implements PythonEventLoop {
         }
 
         public void writelines(Value lines) {
+            writelines(lines, MAX_COALESCED_WRITE_BYTES);
+        }
+
+        /**
+         * Write the chunks in order, coalescing consecutive ones into buffers of at most
+         * {@code maxBatchBytes} bytes; a chunk larger than that is written on its own.
+         *
+         * @param lines The chunks
+         * @param maxBatchBytes The most bytes one buffer holds
+         */
+        void writelines(Value lines, int maxBatchBytes) {
             if (closing || !lines.hasArrayElements()) {
                 return;
             }
@@ -1130,12 +1146,26 @@ public final class NettyPythonEventLoop implements PythonEventLoop {
                     chunks.add(chunk);
                 }
             }
-            if (chunks.isEmpty()) {
-                return;
+            int batchStart = 0;
+            long batchBytes = 0;
+            for (int i = 0; i < chunks.size(); i++) {
+                int length = chunks.get(i).length;
+                if (i > batchStart && batchBytes + length > maxBatchBytes) {
+                    writeBatch(chunks, batchStart, i);
+                    batchStart = i;
+                    batchBytes = 0;
+                }
+                batchBytes += length;
             }
-            writeBuffer(chunks.size() == 1
-                ? Unpooled.wrappedBuffer(chunks.get(0))
-                : Unpooled.wrappedBuffer(chunks.toArray(byte[][]::new)));
+            if (batchStart < chunks.size()) {
+                writeBatch(chunks, batchStart, chunks.size());
+            }
+        }
+
+        private void writeBatch(List<byte[]> chunks, int from, int to) {
+            writeBuffer(to - from == 1
+                ? Unpooled.wrappedBuffer(chunks.get(from))
+                : Unpooled.wrappedBuffer(chunks.subList(from, to).toArray(byte[][]::new)));
         }
 
         private void writeBuffer(ByteBuf buffer) {
@@ -1540,7 +1570,8 @@ public final class NettyPythonEventLoop implements PythonEventLoop {
                 case "socket" -> new NettySocketFacade(channel);
                 case "micronaut.netty" -> true;
                 case "sockname" -> channel.localAddress() instanceof InetSocketAddress address ? NettyPythonAddresses.toPythonAddress(address) : defaultValue;
-                case "peername" -> peername == null ? defaultValue : peername;
+                // a copy: the caller may change what it gets, the connected peer stays as it was
+                case "peername" -> peername == null ? defaultValue : peername.clone();
                 default -> defaultValue;
             };
         }

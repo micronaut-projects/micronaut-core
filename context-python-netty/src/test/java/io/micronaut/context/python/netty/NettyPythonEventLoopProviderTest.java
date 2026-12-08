@@ -35,6 +35,8 @@ import org.junit.jupiter.api.Test;
 import java.net.InetSocketAddress;
 import java.net.UnixDomainSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
@@ -386,6 +388,42 @@ final class NettyPythonEventLoopProviderTest {
                 eventLoop.shutdownGracefully(0, 0, TimeUnit.SECONDS).syncUninterruptibly();
             }
         }
+    }
+
+    @Test
+    void writelinesWritesBoundedBatchesInOrder() {
+        // a Netty buffer holds at most Integer.MAX_VALUE bytes: past the limit writelines starts a new buffer
+        try (Context context = Context.newBuilder(PYTHON).allowAllAccess(true).build()) {
+            EmbeddedChannel channel = new EmbeddedChannel();
+            DefaultEventLoop eventLoop = new DefaultEventLoop();
+            try {
+                NettyPythonEventLoop loop = new NettyPythonEventLoop(eventLoop, new NettyPythonEventLoopSupport());
+                NettyPythonEventLoop.NettySocketTransport transport = loop.newSocketTransport(channel, context.eval(PYTHON, "object()"));
+                Value chunks = context.eval(PYTHON, "[b'abcde', b'fghij', b'', b'klm', b'nopqrstuvwxyz', b'1', b'2']");
+                transport.writelines(chunks, 10);
+                channel.runPendingTasks();
+
+                // exactly the limit fits one buffer; a chunk over the limit goes alone
+                assertEquals(List.of("abcdefghij", "klm", "nopqrstuvwxyz", "12"), drainOutbound(channel));
+
+                transport.writelines(context.eval(PYTHON, "[b'abc', b'def']"));
+                channel.runPendingTasks();
+                assertEquals(List.of("abcdef"), drainOutbound(channel), "writes under the limit still coalesce");
+            } finally {
+                channel.finishAndReleaseAll();
+                eventLoop.shutdownGracefully(0, 0, TimeUnit.SECONDS).syncUninterruptibly();
+            }
+        }
+    }
+
+    private static List<String> drainOutbound(EmbeddedChannel channel) {
+        List<String> written = new ArrayList<>();
+        ByteBuf outbound;
+        while ((outbound = channel.readOutbound()) != null) {
+            written.add(outbound.toString(StandardCharsets.UTF_8));
+            outbound.release();
+        }
+        return written;
     }
 
     private static boolean boundTo(NettyPythonEventLoopProvider provider, ChannelHandlerContext ctx) {

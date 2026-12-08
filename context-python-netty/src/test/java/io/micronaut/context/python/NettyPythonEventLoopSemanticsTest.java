@@ -230,6 +230,41 @@ final class NettyPythonEventLoopSemanticsTest {
     }
 
     @Test
+    void datagramPeernameCannotBeChangedByTheCaller() throws Exception {
+        // CPython hands out an immutable tuple; a value the caller changes must not move the connected peer sendto checks against
+        assertEquals("type=tuple,immutable=True,second=True,sent=after", runPython("""
+            import asyncio
+            async def run(ignored):
+                loop = asyncio.get_running_loop()
+                received = asyncio.Queue()
+                class Server(asyncio.DatagramProtocol):
+                    def datagram_received(self, data, addr):
+                        received.put_nowait(data)
+                server, _ = await loop.create_datagram_endpoint(Server, local_addr=("127.0.0.1", 0))
+                sockname = tuple(server.get_extra_info("sockname"))
+                client, _ = await loop.create_datagram_endpoint(asyncio.DatagramProtocol, remote_addr=sockname)
+                try:
+                    peer = client.get_extra_info("peername")
+                    kind = type(peer).__name__
+                    try:
+                        peer[1] = 1
+                        immutable = False
+                    except TypeError:
+                        immutable = True
+                    raw = client._java.get_extra_info("peername")
+                    raw[1] = 1  # the Java transport's own answer, changed by whoever holds it
+                    second = tuple(client.get_extra_info("peername")) == sockname
+                    client.sendto(b"after", sockname)
+                    data = await asyncio.wait_for(received.get(), 5)
+                    return f"type={kind},immutable={immutable},second={second},sent={data.decode()}"
+                finally:
+                    client.close()
+                    server.close()
+            run
+            """, null));
+    }
+
+    @Test
     void connectionArgumentsAreHonouredOrRejected() throws Exception {
         assertEquals("numeric=gaierror,proto=NotImplementedError,group=1,fallback=echo:ok,factories=1", runPython("""
             import asyncio
