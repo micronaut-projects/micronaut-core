@@ -18,9 +18,8 @@ import types
 import typing
 
 from micronaut_runtime import (
-    _micronaut_fixed_delattr,
+    _micronaut_fixed_is_hook,
     _micronaut_fixed_patched,
-    _micronaut_fixed_setattr,
     _micronaut_positional_layouts,
 )
 
@@ -452,9 +451,8 @@ class _MicronautModulePatch:
                 old_value = old_members[name]
                 if old_value is new_value:
                     continue
-                if old_value is _micronaut_fixed_setattr or old_value is _micronaut_fixed_delattr:
-                    # the runtime's hook, which every watched class shares: the class's own method takes its
-                    # place, and the hook stays as it is for the others
+                if _micronaut_fixed_is_hook(old_value):
+                    # the runtime's hook, which the class was given: the class's own method takes its place
                     self.actions.append(lambda n=name, v=new_value: setattr(old, n, self.adopt(v, old)))
                     continue
                 bound = self.plan_value(old_value, new_value, member)
@@ -678,10 +676,16 @@ def _micronaut_hot_patch(relative_paths):
         raise
     for patch in patches:
         patch.apply()
+    # the edit is live from here on: what follows refreshes caches and fails at nothing, so that the result
+    # reports what was applied
     if patches:
         _micronaut_fixed_patched()
     for patch in patches:
-        _micronaut_imports_took_effect(patch.module)
+        try:
+            _micronaut_imports_took_effect(patch.module)
+        except Exception:
+            # the imports are read again when next asked for
+            pass
     # parameter layouts are cached by function, and a patched function may lay out its defaults differently
     _micronaut_positional_layouts.clear()
     return [patch.module.__name__ for patch in patches]
