@@ -488,7 +488,7 @@ public final class ExactInterceptorBindingQualifier<T> extends FilteringQualifie
 
     @Override
     public int hashCode() {
-        return ObjectUtils.hash(kind, pointOccurrences, interceptorClasses, unresolvedInterceptorTypes);
+        return 31 * ObjectUtils.hash(kind, pointOccurrences, interceptorClasses) + unresolvedInterceptorTypes.hashCode();
     }
 
     @Override
