@@ -244,7 +244,7 @@ public class ConnectionManager {
      * The pools of the HTTP/3 connections to {@code Alt-Svc} alternatives, at most one per
      * origin.
      */
-    private final Map<NettyHttpClient.RequestKey, PoolHolder> altSvcPools = new ConcurrentHashMap<>();
+    private final Map<NettyHttpClient.RequestKey, PoolHolder> altSvcPools;
     private final ClientSslBuilder nettyClientSslBuilder;
     private final NettyClientSslFactory sslFactory;
     private final BeanProvider<CertificateProvider> certificateProviders;
@@ -343,6 +343,7 @@ public class ConnectionManager {
         this.sslContextWrapperWs = from.sslContextWrapperWs;
         this.sslContextWrapperQuic = from.sslContextWrapperQuic;
         this.altSvcCache = from.altSvcCache;
+        this.altSvcPools = new ConcurrentHashMap<>();
         this.sslContextWrapperProxy = from.sslContextWrapperProxy;
         this.wsContextLock = from.wsContextLock;
         synchronized (wsContextLock) {
@@ -385,6 +386,7 @@ public class ConnectionManager {
         this.sslContextWrapperProxy = new ProxyContextWrapper();
         this.wsContextLock = new Object();
         this.altSvcCache = followsAltSvc() ? new AltSvcCache(configuration.isFollowAltSvcOtherHosts(), this::retireAltSvcPool) : null;
+        this.altSvcPools = new ConcurrentHashMap<>();
 
         if (builder.eventLoopGroup != null) {
             group = builder.eventLoopGroup;
