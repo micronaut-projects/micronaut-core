@@ -17,10 +17,12 @@ The dependencies alone do not compile Python sources: `javac` does not read `src
 
 [source,java]
 ----
+// javac writes classes only into a directory that exists
+Path output = Files.createDirectories(Path.of("build/classes/python/main"));
 PyronautCompiler.builder()
     .pythonSrc("src/main/python")
     .classpath(compileClasspath)
-    .targetDir(new File("build/classes/python/main"))
+    .targetDir(output.toFile())
     .build()
     .compile();
 ----
