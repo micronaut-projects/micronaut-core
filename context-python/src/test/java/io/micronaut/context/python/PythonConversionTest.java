@@ -25,6 +25,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.time.DayOfWeek;
 import java.time.Duration;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -165,6 +166,22 @@ class PythonConversionTest {
             """);
 
         assertEquals(TestLanguage.JAVA, PythonConversion.convertValue(language, TestLanguage.class));
+    }
+
+    @Test
+    void testConvertPythonEnumMemberToFinalJdkEnum() {
+        Value day = context.eval("python", """
+            from enum import Enum
+
+            class Day(Enum):
+                MONDAY = 1
+                TUESDAY = 2
+
+            Day.MONDAY
+            """);
+
+        assertEquals(DayOfWeek.MONDAY, PythonConversion.convertValue(day, DayOfWeek.class));
+        assertEquals(DayOfWeek.TUESDAY, PythonConversion.convertValue(context.eval("python", "'TUESDAY'"), DayOfWeek.class));
     }
 
     @Test

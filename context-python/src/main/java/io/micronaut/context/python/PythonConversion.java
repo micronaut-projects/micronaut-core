@@ -888,14 +888,15 @@ public final class PythonConversion {
         if (targetType == String.class) {
             return (T) (value.isString() ? value.asString() : value.as(String.class));
         }
-        if (targetType.isPrimitive() || isStandardNonWrapperTarget(targetType)) {
-            return value.as(targetType);
-        }
+        // before the final java.* fast path: a JDK enum such as DayOfWeek is final too
         if (targetType.isEnum()) {
             T enumValue = convertEnumValue(value, targetType);
             if (enumValue != null) {
                 return enumValue;
             }
+        }
+        if (targetType.isPrimitive() || isStandardNonWrapperTarget(targetType)) {
+            return value.as(targetType);
         }
         if (!isPlainContainerInterface(targetType)) {
             T mappedWrapper = convertMappedWrapper(value, targetType);
