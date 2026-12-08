@@ -154,8 +154,8 @@ public final class EnumStubGenerator {
     }
 
     /**
-     * Build a Micronaut {@code TypeConverter<CharSequence, E>} singleton with pure-Java constant name
-     * lookup and GraalPy value fallback.
+     * Build a Micronaut {@code TypeConverter<CharSequence, E>} singleton matching a constant by its name, looked up
+     * in Java, or its value, read through GraalPy, the first constant in declaration order winning.
      *
      * @param classElement The Python enum element
      * @return The generated converter class definition
@@ -218,12 +218,27 @@ public final class EnumStubGenerator {
         ClassTypeDef optionalClass = ClassTypeDef.of(Optional.class);
         TypeDef optionalReturn = TypeDef.parameterized(Optional.class, thisType);
         StatementDef emptyReturn = optionalClass.invokeStatic("empty", optionalReturn).returning();
-        List<StatementDef> statements = new ArrayList<>();
-        statements.add(object.isNull().doIf(emptyReturn));
-        statements.add(converterType.getStaticField(BY_NAME_FIELD, byNameMapType)
+        StatementDef nullReturn = object.isNull().doIf(emptyReturn);
+        // a constant matches by its name or its value, the first in declaration order winning: the constant
+        // the name looks up is returned only once the values of the constants declared before it did not match
+        // (FIRST = "SECOND" then SECOND = "other" converts "SECOND" to FIRST), so a name declared first takes
+        // no call into Python
+        StatementDef lookup = converterType.getStaticField(BY_NAME_FIELD, byNameMapType)
             .invoke("get", thisType, object.invoke("toString", TypeDef.STRING))
-            .newLocal("byName", matched -> matched.isNonNull().doIf(
-                optionalClass.invokeStatic("of", optionalReturn, matched).returning())));
+            .newLocal("byName", byName -> StatementDef.multi(
+                declarationOrderMatches(classElement, thisType, enumConstants, object, byName, optionalReturn, emptyReturn)));
+        return StatementDef.multi(nullReturn, lookup);
+    }
+
+    private static List<StatementDef> declarationOrderMatches(AbstractPythonClassElement classElement,
+                                                              ClassTypeDef thisType,
+                                                              List<String> enumConstants,
+                                                              VariableDef.MethodParameter object,
+                                                              VariableDef byName,
+                                                              TypeDef optionalReturn,
+                                                              StatementDef emptyReturn) {
+        ClassTypeDef optionalClass = ClassTypeDef.of(Optional.class);
+        List<StatementDef> statements = new ArrayList<>(enumConstants.size() * 2 + 1);
         for (String enumConstant : enumConstants) {
             ExpressionDef enumName = ExpressionDef.constant(enumConstant);
             ExpressionDef enumValue = PythonStubGenerator.PYTHON_CONVERSION.invokeStatic(
@@ -238,10 +253,11 @@ public final class EnumStubGenerator {
             );
             ExpressionDef enumField = thisType.getStaticField(enumConstant, thisType);
             StatementDef returnMatch = optionalClass.invokeStatic("of", optionalReturn, enumField).returning();
+            statements.add(byName.equalsReferentially(enumField).doIf(returnMatch));
             statements.add(enumValue.invoke("contentEquals", TypeDef.Primitive.BOOLEAN, object).isTrue().doIf(returnMatch));
         }
         statements.add(emptyReturn);
-        return StatementDef.multi(statements);
+        return statements;
     }
 
     private static @Nullable MethodElement enumJsonValueMethod(ClassElement classElement) {

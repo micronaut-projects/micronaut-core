@@ -220,6 +220,18 @@ public final class StaticBodyGenerator {
     }
 
     /**
+     * The names a compiled body uses: its parameters and the names its statements declare or read.
+     *
+     * @param body The body
+     * @return The names
+     */
+    public static Set<String> namesOf(Ir.CompiledBody body) {
+        Set<String> names = new HashSet<>(body.parameterNames());
+        collectNames(body.body(), names);
+        return names;
+    }
+
+    /**
      * The names the statements declare or read, recursively.
      */
     private static void collectNames(Ir node, java.util.Set<String> names) {

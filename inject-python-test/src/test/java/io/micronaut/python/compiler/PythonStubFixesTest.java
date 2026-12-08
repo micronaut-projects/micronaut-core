@@ -114,6 +114,46 @@ class PythonStubFixesTest {
     }
 
     @Test
+    void enumConverterMatchesNamesAndValuesInDeclarationOrder(@TempDir Path directory) throws Exception {
+        Path output = Files.createDirectories(directory.resolve("output"));
+        PyronautCompiler.builder()
+            .pythonCode("""
+                from enum import Enum
+                from jakarta.inject import Singleton
+
+                class Tricky(Enum):
+                    FIRST = "SECOND"
+                    SECOND = "other"
+                    THIRD = "FIRST"
+
+                @Singleton
+                class Consumer:
+                    def use(self, tricky: Tricky) -> str:
+                        return tricky.name
+                """)
+            .targetDir(output.toFile())
+            .build()
+            .compile();
+
+        ClassLoader classLoader = new URLClassLoader(
+            new URL[] {output.toUri().toURL()},
+            Thread.currentThread().getContextClassLoader()
+        );
+        try (ApplicationContext context = ApplicationContext.run(classLoader)) {
+            @SuppressWarnings("unchecked")
+            Class<Enum> trickyClass = (Class<Enum>) classLoader.loadClass("python.Tricky");
+            ConversionService conversionService = context.getConversionService();
+
+            // the value of FIRST is declared before the name SECOND, so it wins
+            assertEquals("FIRST", conversionService.convertRequired("SECOND", trickyClass).name());
+            // the name FIRST is declared before the value of THIRD, so it wins
+            assertEquals("FIRST", conversionService.convertRequired("FIRST", trickyClass).name());
+            assertEquals("SECOND", conversionService.convertRequired("other", trickyClass).name());
+            assertEquals("THIRD", conversionService.convertRequired("THIRD", trickyClass).name());
+        }
+    }
+
+    @Test
     void stubHoistsCtorMetadataArraysAndUsesVolatilePublicationFields(@TempDir Path directory) throws Exception {
         Path output = Files.createDirectories(directory.resolve("output"));
         PyronautCompiler.builder()

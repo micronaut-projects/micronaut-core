@@ -109,4 +109,35 @@ class RowsService:
         cleanup:
         ctx?.close()
     }
+
+    void "a Python parameter named like the reserved converter parameter does not clash with it"() {
+        given:
+        ApplicationContext ctx = buildContext('''
+from jakarta.inject import Singleton
+from micronaut.context.annotation import Executable
+
+
+class Row:
+    def __init__(self, name: str):
+        self.name = name
+
+    def get_name(self) -> str:
+        return self.name
+
+
+@Singleton
+class RowsService:
+
+    @Executable
+    def wrapped(self, __mnValue: str) -> list[Row]:
+        return [Row(__mnValue), Row(__mnValue + "!")]
+''', true)
+        def service = getBean(ctx, 'python.RowsService')
+
+        expect:
+        service.wrapped('a')*.get_name() == ['a', 'a!']
+
+        cleanup:
+        ctx?.close()
+    }
 }

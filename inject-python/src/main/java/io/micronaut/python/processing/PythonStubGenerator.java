@@ -182,9 +182,17 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
     private static final String VALUE_PARAMETER = "value";
     /**
      * The parameter of a generated converter lambda, which the generated code places in methods whose parameters
-     * and locals are named as the Python code names them: reserved like {@link #COMPILED_SELF}, so it is none of them.
+     * and locals are named as the Python code names them: {@code $mnValue}, a Java identifier no Python identifier
+     * is, so it is none of them. SourceGen renders the name of a lambda parameter, and of a reference to it, as a
+     * JavaPoet format, where {@code $$} stands for {@code $}.
      */
-    private static final String CONVERTER_PARAMETER = "__mnValue";
+    private static final String CONVERTER_PARAMETER = "$$mnValue";
+    /**
+     * The parameter of a generated lambda converting a value read from Python (an attribute, the result of a
+     * method a compiled body calls), named unlike {@link #CONVERTER_PARAMETER}, as the conversion in its body
+     * can hold a converter lambda of its own (the elements of a {@code list[Row]}).
+     */
+    private static final String READ_CONVERTER_PARAMETER = "$$mnRead";
     private static final String NEW_INSTANCE = "newInstance";
     private static final String NEW_INTRODUCTION = "newIntroduction";
     private static final String NEW_INSTANCE_OMITTING_DEFAULTED_NULLS = "newInstanceOmittingDefaultedNulls";
@@ -215,7 +223,8 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
     private static final ClassTypeDef STATIC_ADVICE_TARGET = ClassTypeDef.of("io.micronaut.context.python.aop.StaticAdviceTarget");
     private static final String STATIC_ADVICE_FIELD = "__mn_advice";
     private static final String STATIC_ADVICE_BIND = "bindStaticAdvice";
-    // the parameter of a compiled delegate method carrying the Python object
+    // the parameter of a compiled delegate method carrying the Python object, prefixed with underscores
+    // until it is none of the names the compiled body uses
     public static final String COMPILED_SELF = "__mnSelf";
     // the Python object a stub extending a Python class stub last bound to the compiled bodies of its classes
     private static final String COMPILED_BOUND_FIELD = "graalpyInternalCompiledValue";
@@ -570,6 +579,7 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
      * @param classElement The Python class or enum element
      * @return The stub builder type name
      */
+    @Internal
     public static String stubBuilderName(AbstractPythonClassElement classElement) {
         if (isMemberStub(classElement)) {
             String name = classElement.getName();
@@ -4163,6 +4173,7 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
         return t.getName().replace('$', '.');
     }
 
+    @Internal
     public static ClassTypeDef javaClassType(ClassElement t) {
         if (t instanceof GenericPlaceholderElement placeholder) {
             return javaClassType(resolvedOrFirstBound(placeholder));
@@ -4398,6 +4409,7 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
         return element.getSimpleName();
     }
 
+    @Internal
     public static FieldDef pythonClassReferenceField(String fieldName, ClassElement element) {
         return pythonClassReferenceField(fieldName, element, false);
     }
@@ -4442,6 +4454,7 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
         );
     }
 
+    @Internal
     public static AnnotationDef pythonClassAnnotation(ClassElement element) {
         PythonClassReferenceDef classReference = pythonClassReferenceDef(element);
         return AnnotationDef.builder(PYTHON_CLASS_ANNOTATION)
@@ -4489,11 +4502,12 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
         referencedPythonClassReferenceFields(owner, methods).forEach(builder::addField);
     }
 
+    @Internal
     public static void addReferencedPythonClassReferenceFields(EnumDef.EnumDefBuilder builder, ClassElement owner, List<MethodElement> methods) {
         referencedPythonClassReferenceFields(owner, methods).forEach(builder::addField);
     }
 
-    public static List<FieldDef> referencedPythonClassReferenceFields(ClassElement owner, List<MethodElement> methods) {
+    private static List<FieldDef> referencedPythonClassReferenceFields(ClassElement owner, List<MethodElement> methods) {
         List<FieldDef> fields = new ArrayList<>();
         Set<String> added = new HashSet<>();
         for (MethodElement method : methods) {
@@ -4510,10 +4524,12 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
         return fields;
     }
 
+    @Internal
     public static ExpressionDef pythonClassReference(ClassElement owner, FieldDef field) {
         return javaClassType(owner).getStaticField(field.getName(), PYTHON_CLASS_REFERENCE);
     }
 
+    @Internal
     public static ExpressionDef pythonClassReference(ClassElement owner, ClassElement element) {
         if (!(element instanceof AbstractPythonClassElement) || owner.getName().equals(element.getName())) {
             return javaClassType(owner).getStaticField(PYTHON_CLASS_REFERENCE_FIELD, PYTHON_CLASS_REFERENCE);
@@ -4705,6 +4721,7 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
      * @param typeName       The name of the generated type that carries the declaration
      * @param visitorContext The visitor context
      */
+    @Internal
     public void copyRuntimeAnnotations(Element element, AbstractElementBuilder<?> builder, ElementType declaration, String typeName, VisitorContext visitorContext) {
         AnnotationMetadata annotationMetadata = element.getAnnotationMetadata();
         for (String annotationName : annotationMetadata.getDeclaredAnnotationNames()) {
@@ -5048,6 +5065,7 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
      * @param visitorContext The visitor context
      * @param addedMethodNames The set tracking already-emitted method signatures
      */
+    @Internal
     public void addEnumBridgeMethod(MethodElement methodElement,
                                     AbstractPythonClassElement classElement,
                                     EnumDef.EnumDefBuilder enumBuilder,
@@ -5488,7 +5506,7 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
         // the value converted as a read of the attribute through the Python object converts it, boxed
         MethodDef convertMethod = MethodDef.builder(CONVERT_METHOD)
             .addModifiers(Modifier.PUBLIC, Modifier.ABSTRACT)
-            .addParameter(ParameterDef.of(CONVERTER_PARAMETER, POLYGLOT_VALUE))
+            .addParameter(ParameterDef.of(READ_CONVERTER_PARAMETER, POLYGLOT_VALUE))
             .returns(TypeDef.OBJECT)
             .build();
         Optional<PropertyElement> element = propertyElement(model, property);
@@ -5711,7 +5729,7 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
         // result is handed to a converter, so the method is invoked once
         MethodDef convertMethod = MethodDef.builder(CONVERT_METHOD)
             .addModifiers(Modifier.PUBLIC, Modifier.ABSTRACT)
-            .addParameter(ParameterDef.of(CONVERTER_PARAMETER, POLYGLOT_VALUE))
+            .addParameter(ParameterDef.of(READ_CONVERTER_PARAMETER, POLYGLOT_VALUE))
             .returns(TypeDef.OBJECT)
             .build();
         MethodDef implementation = MethodDef.override(convertMethod)

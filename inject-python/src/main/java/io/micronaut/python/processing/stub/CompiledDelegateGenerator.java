@@ -72,7 +72,7 @@ public final class CompiledDelegateGenerator {
      * @param className The binary class name
      * @return The compiled instance bodies
      */
-    public static List<Ir.CompiledBody> instanceBodiesOf(StaticCompilationPlan plan, String className) {
+    private static List<Ir.CompiledBody> instanceBodiesOf(StaticCompilationPlan plan, String className) {
         List<Ir.CompiledBody> bodies = new ArrayList<>();
         for (Ir.CompiledBody body : plan.bodiesOf(className)) {
             if (!body.staticMethod() && !body.moduleLevel()) {
@@ -155,9 +155,10 @@ public final class CompiledDelegateGenerator {
         for (Ir.CompiledBody body : instanceBodiesOf(plan, owner.getName())) {
             TypeDef returnType = Ir.VOID.equals(body.returnType()) ? TypeDef.VOID : StaticBodyGenerator.type(body.returnType());
             MethodDef.MethodDefBuilder method = MethodDef.builder(body.methodName()).addModifiers(Modifier.PUBLIC).returns(returnType);
-            // the Python object, under a name none of the Python parameters has
+            // the Python object, under a name none of the Python parameters and locals has
+            Set<String> bodyNames = StaticBodyGenerator.namesOf(body);
             String selfName = PythonStubGenerator.COMPILED_SELF;
-            while (body.parameterNames().contains(selfName)) {
+            while (bodyNames.contains(selfName)) {
                 selfName = "_".concat(selfName);
             }
             method.addParameter(ParameterDef.of(selfName, PythonStubGenerator.POLYGLOT_VALUE));

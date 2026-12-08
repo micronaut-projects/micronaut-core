@@ -213,6 +213,73 @@ class PyronautCompilerStaticCompilationTest {
     }
 
     @Test
+    void theCompiledDelegateNamesItsPythonObjectUnlikeAnyLocalOfTheBody(@TempDir Path directory) throws IOException {
+        Path output = Files.createDirectories(directory.resolve("output"));
+        PyronautCompiler.builder()
+            .pythonCode("""
+                from jakarta.inject import Singleton
+
+                @Singleton
+                class Shadowing:
+                    def __init__(self, rate: float):
+                        self.rate = rate
+
+                    def total(self, quantity: int, unit_price: float) -> float:
+                        __mnSelf = quantity * unit_price
+                        return __mnSelf * self.rate
+                """)
+            .staticCompilation(StaticCompilationMode.ALL)
+            .targetDir(output.toFile())
+            .build()
+            .compile();
+
+        String generated;
+        try (var paths = Files.walk(output)) {
+            generated = Files.readString(paths.filter(path -> path.getFileName().toString().equals("Shadowing.java")).findFirst().orElseThrow());
+        }
+        assertTrue(generated.contains("public static final class PyronautCompiled"), generated);
+        String delegate = generated.substring(generated.indexOf("public static final class PyronautCompiled"));
+        assertTrue(delegate.contains("public double total(Value ___mnSelf, int quantity, double unit_price)"), delegate);
+    }
+
+    @Test
+    void theConverterOfACalledPythonMethodAndOfItsElementsNameTheirParametersApart(@TempDir Path directory) throws IOException {
+        Path output = Files.createDirectories(directory.resolve("output"));
+        PyronautCompiler.builder()
+            .pythonCode("""
+                from jakarta.inject import Singleton
+                from micronaut.context.python.annotation import CompileStatic
+
+                class Row:
+                    def __init__(self, name: str):
+                        self.name = name
+
+                @Singleton
+                class Holder:
+                    def __init__(self, rate: float):
+                        self.rate = rate
+
+                    @CompileStatic(False)
+                    def rows_of(self) -> list[Row]:
+                        return [Row("a")]
+
+                    def count(self) -> int:
+                        rows = self.rows_of()
+                        return len(rows)
+                """)
+            .staticCompilation(StaticCompilationMode.ALL)
+            .targetDir(output.toFile())
+            .build()
+            .compile();
+        String generated;
+        try (var paths = Files.walk(output)) {
+            generated = Files.readString(paths.filter(path -> path.getFileName().toString().equals("Holder.java")).findFirst().orElseThrow());
+        }
+        // the element converter is a lambda inside the lambda converting the result: their parameters differ
+        assertTrue(generated.contains("($mnRead) -> (List) PythonConversion.asObject(PythonConversion.convertList($mnRead, ($mnValue) -> Row.fromPolyglotValue($mnValue)))"), generated);
+    }
+
+    @Test
     void aConditionalOperandIsGroupedInTheGeneratedJava(@TempDir Path directory) throws IOException {
         Path output = Files.createDirectories(directory.resolve("output"));
         PyronautCompiler.builder()
