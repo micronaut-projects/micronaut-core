@@ -952,7 +952,8 @@ final class PythonAsyncioRuntimeTest {
                 """);
             CompletionStage<?> stage = PythonAsyncioRuntime.toCompletionStage(coroutine);
             eventLoop.runUntilComplete(stage);
-            assertEquals("first,first,explicit", stage.toCompletableFuture().get(1, TimeUnit.SECONDS));
+            // Ready call_soon callbacks drain in one tick before scheduled call_later timers
+            assertEquals("first,explicit,first", stage.toCompletableFuture().get(1, TimeUnit.SECONDS));
         } finally {
             PythonAsyncioRuntime.setEventLoopProviders(List.of());
         }
@@ -2479,6 +2480,90 @@ final class PythonAsyncioRuntimeTest {
         }
     }
 
+    @Test
+    void cachedAsyncioHelpersReuseSameFunctionInstances() {
+        try (Context context = Context.newBuilder(PYTHON).allowAllAccess(true).build()) {
+            Value firstScheduler = PythonAsyncioRuntime.asyncioHelper(context, "__micronaut_asyncio_to_completion_stage");
+            Value secondScheduler = PythonAsyncioRuntime.asyncioHelper(context, "__micronaut_asyncio_to_completion_stage");
+            Value firstFactory = PythonAsyncioRuntime.asyncioHelper(context, "__micronaut_completion_stage_awaitable");
+            Value secondFactory = PythonAsyncioRuntime.asyncioHelper(context, "__micronaut_completion_stage_awaitable");
+            Value firstCompleter = PythonAsyncioRuntime.asyncioHelper(context, "__micronaut_complete_completion_stage_awaitable");
+            Value secondCompleter = PythonAsyncioRuntime.asyncioHelper(context, "__micronaut_complete_completion_stage_awaitable");
+            assertSame(firstScheduler, secondScheduler);
+            assertSame(firstFactory, secondFactory);
+            assertSame(firstCompleter, secondCompleter);
+        }
+    }
+
+    @Test
+    void terminatedEventLoopFreesAdmittedSlotForSubsequentLoop() {
+        RecordingEventLoop firstLoop = new RecordingEventLoop();
+        RecordingEventLoop secondLoop = new RecordingEventLoop();
+        AtomicReference<RecordingEventLoop> activeLoop = new AtomicReference<>(firstLoop);
+        PythonAsyncioRuntime.setEventLoopProviders(List.of(() -> Optional.ofNullable(activeLoop.get())));
+        PythonAsyncioRuntime.setMaxEventLoops(1);
+        try {
+            assertSame(firstLoop, PythonAsyncioRuntime.currentEventLoopForContext());
+            activeLoop.set(secondLoop);
+            assertNull(PythonAsyncioRuntime.currentEventLoopForContext());
+
+            firstLoop.terminate();
+            assertSame(secondLoop, PythonAsyncioRuntime.currentEventLoopForContext());
+        } finally {
+            PythonAsyncioRuntime.setMaxEventLoops(0);
+            PythonAsyncioRuntime.setEventLoopProviders(List.of());
+        }
+    }
+
+    @Test
+    void batchedCallSoonPreservesOrderCancellationReentrantAndThreadsafeScheduling() throws Exception {
+        RecordingEventLoop eventLoop = new RecordingEventLoop();
+        PythonAsyncioRuntime.setEventLoopProviders(List.of(() -> Optional.of(eventLoop)));
+        try (Context context = Context.newBuilder(PYTHON).allowAllAccess(true).build()) {
+            PythonAsyncioRuntime.asyncioHelper(context, "as_publisher");
+            Value asyncioMod = context.getBindings(PYTHON).getMember("__micronaut_asyncio_module");
+            Value pyLoop = asyncioMod.getMember("__micronaut_install_asyncio_event_loop")
+                .execute(eventLoop, TimeUnit.NANOSECONDS);
+            Value script = context.eval(PYTHON, """
+                order = []
+                def make_runner(loop):
+                    def start():
+                        h1 = loop.call_soon(lambda: order.append("first"))
+                        h2 = loop.call_soon(lambda: order.append("cancelled"))
+                        h2.cancel()
+                        def reentrant():
+                            order.append("second")
+                            loop.call_soon(lambda: order.append("next_tick"))
+                        loop.call_soon(reentrant)
+                    return start, lambda: list(order)
+                make_runner
+                """).execute(pyLoop);
+            script.getArrayElement(0).executeVoid();
+            assertEquals(1, eventLoop.taskCount(), "Multiple call_soon registrations should batch into one callback");
+            eventLoop.runNext();
+            assertEquals(List.of("first", "second"),
+                PythonConversion.convertValue(script.getArrayElement(1).execute(), List.class));
+            assertEquals(1, eventLoop.taskCount(), "Reentrant call_soon should be scheduled on the next turn");
+            eventLoop.runNext();
+            assertEquals(List.of("first", "second", "next_tick"),
+                PythonConversion.convertValue(script.getArrayElement(1).execute(), List.class));
+
+            Thread external = new Thread(() -> pyLoop.invokeMember("call_soon_threadsafe",
+                (ProxyExecutable) args -> {
+                    context.eval(PYTHON, "order.append('threadsafe')");
+                    return null;
+                }));
+            external.start();
+            external.join(5_000);
+            assertEquals(1, eventLoop.taskCount());
+            eventLoop.runNext();
+            assertEquals(List.of("first", "second", "next_tick", "threadsafe"),
+                PythonConversion.convertValue(script.getArrayElement(1).execute(), List.class));
+        } finally {
+            PythonAsyncioRuntime.setEventLoopProviders(List.of());
+        }
+    }
+
     public static final class StageClient {
         private final CompletionStage<Object> stage;
 
@@ -2501,8 +2586,20 @@ final class PythonAsyncioRuntimeTest {
         private final BlockingQueue<Runnable> tasks = new LinkedBlockingQueue<>();
         /** The threads that queued a Python callback: guest code ran on them. */
         private final List<String> callbackThreads = new CopyOnWriteArrayList<>();
+        private final List<Runnable> terminationListeners = new CopyOnWriteArrayList<>();
         private volatile boolean rejecting;
         private boolean inEventLoop;
+
+        @Override
+        public void onTermination(Runnable listener) {
+            terminationListeners.add(listener);
+        }
+
+        void terminate() {
+            for (Runnable listener : terminationListeners) {
+                listener.run();
+            }
+        }
 
         @Override
         public boolean inEventLoop() {

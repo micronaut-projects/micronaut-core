@@ -530,14 +530,22 @@ public final class PythonAsyncioRuntime {
         if (admitted.contains(eventLoop)) {
             return true;
         }
+        boolean newlyAdmitted = false;
         synchronized (admitted) {
             if (admitted.contains(eventLoop)) {
                 return true;
             }
             if (admitted.size() < maxEventLoops) {
                 admitted.add(eventLoop);
-                return true;
+                newlyAdmitted = true;
             }
+        }
+        if (newlyAdmitted) {
+            eventLoop.onTermination(() -> {
+                admitted.remove(eventLoop);
+                runtimeState.refusedLoops().remove(eventLoop);
+            });
+            return true;
         }
         if (runtimeState.refusedLoops().add(eventLoop)) {
             LOG.warn("Event loop {} gets no dedicated Python context: the {} allowed by micronaut.python.pool.max-event-loop-contexts are in use; its requests run Python through the shared pool", eventLoop, maxEventLoops);
@@ -609,15 +617,15 @@ public final class PythonAsyncioRuntime {
     }
 
     private static Value scheduler(Context context) {
-        return asyncioModule(context).getMember(SCHEDULER_NAME);
+        return asyncioHelper(context, SCHEDULER_NAME);
     }
 
     private static Value awaitableFactory(Context context) {
-        return asyncioModule(context).getMember(AWAITABLE_FACTORY_NAME);
+        return asyncioHelper(context, AWAITABLE_FACTORY_NAME);
     }
 
     private static Value awaitableCompleter(Context context) {
-        return asyncioModule(context).getMember(AWAITABLE_COMPLETER_NAME);
+        return asyncioHelper(context, AWAITABLE_COMPLETER_NAME);
     }
 
     private static Value asyncioModule(Context context) {
