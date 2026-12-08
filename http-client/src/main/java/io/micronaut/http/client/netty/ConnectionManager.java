@@ -565,6 +565,7 @@ public class ConnectionManager {
     private void initBootstrap() {
         Bootstrap newBootstrap = new Bootstrap()
             .channelFactory(socketChannelFactory)
+            .option(ChannelOption.TCP_NODELAY, true)
             .option(ChannelOption.SO_KEEPALIVE, true);
         this.bootstrap = newBootstrap;
         if (httpVersion.isHttp3()) {
@@ -651,7 +652,10 @@ public class ConnectionManager {
                 wsContextLoaded = false;
             }
             sslContextWrapperProxy.clear();
-            resolverGroup.close();
+            if (resolverGroupMode != null) {
+                // Only close resolvers created by this client, not externally supplied shared beans
+                resolverGroup.close();
+            }
             CompletableFuture<@Nullable Void> draining = drain.get();
             if (draining != null) {
                 // nothing is left to wait for
