@@ -16,6 +16,7 @@
 package io.micronaut.aop;
 
 import io.micronaut.aop.internal.InterceptorBindings;
+import io.micronaut.context.ApplicationContext;
 import io.micronaut.context.BeanContext;
 import io.micronaut.context.BeanResolutionContext;
 import io.micronaut.core.annotation.AnnotationClassValue;
@@ -31,10 +32,13 @@ import org.junit.jupiter.api.Test;
 
 import java.io.InputStream;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class AopOptimizationTest {
@@ -177,6 +181,89 @@ class AopOptimizationTest {
 
         assertTrue(unresolvedQualifier.matchesInterceptorType(otherLoaderInstance));
         assertTrue(unresolvedQualifier.doesQualify(Interceptor.class, otherLoaderBeanType));
+
+        // Resolved binding for the second ClassLoader's class
+        MutableAnnotationMetadata otherResolvedPoint = new MutableAnnotationMetadata();
+        otherResolvedPoint.addAnnotation(AnnotationUtil.ANN_INTERCEPTOR_BINDING, Map.of(
+            "value", "com.example.AdviceA",
+            "kind", InterceptorKind.AROUND,
+            InterceptorBindingQualifier.META_MEMBER_INTERCEPTOR_TYPE, new AnnotationClassValue<>(otherLoaderClass)
+        ));
+        ExactInterceptorBindingQualifier<Interceptor> otherResolvedQualifier =
+            ExactInterceptorBindingQualifier.of(otherResolvedPoint, InterceptorKind.AROUND);
+
+        // Single interception point binding BOTH same-named classes from different ClassLoaders retains both
+        BeanType<Interceptor> primaryLoaderBeanType = new BeanType<>() {
+            @Override
+            public Class<Interceptor> getBeanType() {
+                return (Class<Interceptor>) (Class<?>) DummyInterceptor.class;
+            }
+
+            @Override
+            public AnnotationMetadata getAnnotationMetadata() {
+                return AnnotationMetadata.EMPTY_METADATA;
+            }
+
+            @Override
+            public boolean isEnabled(BeanContext context, @Nullable BeanResolutionContext resolutionContext) {
+                return true;
+            }
+        };
+        MutableAnnotationMetadata dualPoint = new MutableAnnotationMetadata();
+        dualPoint.addRepeatable(InterceptorBindingDefinitions.class.getName(),
+            new AnnotationValue<>(AnnotationUtil.ANN_INTERCEPTOR_BINDING, Map.of(
+                "value", "com.example.AdviceA",
+                "kind", InterceptorKind.AROUND,
+                InterceptorBindingQualifier.META_MEMBER_INTERCEPTOR_TYPE, new AnnotationClassValue<>(DummyInterceptor.class)
+            )));
+        dualPoint.addRepeatable(InterceptorBindingDefinitions.class.getName(),
+            new AnnotationValue<>(AnnotationUtil.ANN_INTERCEPTOR_BINDING, Map.of(
+                "value", "com.example.AdviceB",
+                "kind", InterceptorKind.AROUND,
+                InterceptorBindingQualifier.META_MEMBER_INTERCEPTOR_TYPE, new AnnotationClassValue<>(otherLoaderClass)
+            )));
+        ExactInterceptorBindingQualifier<Interceptor> dualQualifier =
+            ExactInterceptorBindingQualifier.of(dualPoint, InterceptorKind.AROUND);
+
+        DummyInterceptor primaryInstance = new DummyInterceptor();
+        assertTrue(dualQualifier.matchesInterceptorType(primaryInstance));
+        assertTrue(dualQualifier.matchesInterceptorType(otherLoaderInstance));
+        assertTrue(dualQualifier.doesQualify(Interceptor.class, primaryLoaderBeanType));
+        assertTrue(dualQualifier.doesQualify(Interceptor.class, otherLoaderBeanType));
+
+        // equals / hashCode and lookup-key isolation across resolved loaders and unresolved names
+        assertEquals(resolvedQualifier, ExactInterceptorBindingQualifier.of(resolvedPoint, InterceptorKind.AROUND));
+        assertEquals(resolvedQualifier.hashCode(), ExactInterceptorBindingQualifier.of(resolvedPoint, InterceptorKind.AROUND).hashCode());
+        assertNotEquals(resolvedQualifier, unresolvedQualifier);
+        assertNotEquals(resolvedQualifier, otherResolvedQualifier);
+        assertNotEquals(otherResolvedQualifier, unresolvedQualifier);
+
+        Map<ExactInterceptorBindingQualifier<Interceptor>, String> lookupMap = new HashMap<>();
+        lookupMap.put(resolvedQualifier, "primary");
+        lookupMap.put(otherResolvedQualifier, "other");
+        lookupMap.put(unresolvedQualifier, "unresolved");
+        assertEquals(3, lookupMap.size());
+        assertEquals("primary", lookupMap.get(resolvedQualifier));
+        assertEquals("other", lookupMap.get(otherResolvedQualifier));
+        assertEquals("unresolved", lookupMap.get(unresolvedQualifier));
+
+        try (ApplicationContext context = ApplicationContext.run()) {
+            context.registerSingleton(primaryInstance);
+            context.registerSingleton(otherLoaderInstance);
+
+            Collection<Interceptor> primaryMatches = context.getBeansOfType(Interceptor.class, resolvedQualifier);
+            assertEquals(1, primaryMatches.size());
+            assertSame(primaryInstance, primaryMatches.iterator().next());
+
+            Collection<Interceptor> otherMatches = context.getBeansOfType(Interceptor.class, otherResolvedQualifier);
+            assertEquals(1, otherMatches.size());
+            assertSame(otherLoaderInstance, otherMatches.iterator().next());
+
+            Collection<Interceptor> unresolvedMatches = context.getBeansOfType(Interceptor.class, unresolvedQualifier);
+            assertEquals(2, unresolvedMatches.size());
+            assertTrue(unresolvedMatches.contains(primaryInstance));
+            assertTrue(unresolvedMatches.contains(otherLoaderInstance));
+        }
     }
 
     public static final class DummyInterceptor implements MethodInterceptor<Object, Object> {

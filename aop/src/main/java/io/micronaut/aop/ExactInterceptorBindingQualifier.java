@@ -40,6 +40,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * Qualifies beans by their interceptor bindings the way the interceptor registry selects the interceptors of an
@@ -79,11 +80,10 @@ public final class ExactInterceptorBindingQualifier<T> extends FilteringQualifie
      * binds no members.
      */
     private final Map<String, List<List<AnnotationValue<?>>>> pointOccurrences;
-    private final Set<String> interceptorTypes;
     /**
      * The interceptor types which resolve to a class, a bean of a subtype of which qualifies as well.
      */
-    private final List<Class<?>> interceptorClasses;
+    private final Set<Class<?>> interceptorClasses;
     /**
      * The interceptor type names whose {@link AnnotationClassValue} has no resolved class.
      */
@@ -91,34 +91,16 @@ public final class ExactInterceptorBindingQualifier<T> extends FilteringQualifie
 
     private ExactInterceptorBindingQualifier(InterceptorKind kind,
                                              Map<String, List<List<AnnotationValue<?>>>> pointOccurrences,
-                                             @Nullable Map<String, @Nullable Class<?>> interceptorTypes) {
+                                             @Nullable Set<Class<?>> interceptorClasses,
+                                             @Nullable Set<String> unresolvedInterceptorTypes) {
         this.kind = kind;
         this.pointOccurrences = pointOccurrences;
-        if (interceptorTypes == null || interceptorTypes.isEmpty()) {
-            this.interceptorTypes = Collections.emptySet();
-            this.interceptorClasses = Collections.emptyList();
-            this.unresolvedInterceptorTypes = Collections.emptySet();
-        } else {
-            this.interceptorTypes = interceptorTypes.keySet();
-            List<Class<?>> classes = null;
-            Set<String> unresolved = null;
-            for (Map.Entry<String, @Nullable Class<?>> entry : interceptorTypes.entrySet()) {
-                Class<?> type = entry.getValue();
-                if (type != null) {
-                    if (classes == null) {
-                        classes = new ArrayList<>(interceptorTypes.size());
-                    }
-                    classes.add(type);
-                } else {
-                    if (unresolved == null) {
-                        unresolved = new LinkedHashSet<>(2);
-                    }
-                    unresolved.add(entry.getKey());
-                }
-            }
-            this.interceptorClasses = classes != null ? classes : Collections.emptyList();
-            this.unresolvedInterceptorTypes = unresolved != null ? unresolved : Collections.emptySet();
-        }
+        this.interceptorClasses = interceptorClasses == null || interceptorClasses.isEmpty()
+            ? Collections.emptySet()
+            : Collections.unmodifiableSet(interceptorClasses);
+        this.unresolvedInterceptorTypes = unresolvedInterceptorTypes == null || unresolvedInterceptorTypes.isEmpty()
+            ? Collections.emptySet()
+            : Collections.unmodifiableSet(unresolvedInterceptorTypes);
     }
 
     /**
@@ -151,17 +133,26 @@ public final class ExactInterceptorBindingQualifier<T> extends FilteringQualifie
                                                              InterceptorKind kind,
                                                              Collection<AnnotationValue<?>> resolvedBindings) {
         if (resolvedBindings.isEmpty()) {
-            return new ExactInterceptorBindingQualifier<>(kind, Collections.emptyMap(), null);
+            return new ExactInterceptorBindingQualifier<>(kind, Collections.emptyMap(), null, null);
         }
         Map<String, List<List<AnnotationValue<?>>>> occurrences = LinkedHashMap.newLinkedHashMap(resolvedBindings.size());
-        Map<String, @Nullable Class<?>> interceptorTypes = null;
+        Set<Class<?>> resolvedClasses = null;
+        Set<String> unresolvedTypes = null;
         for (AnnotationValue<?> binding : resolvedBindings) {
             AnnotationClassValue<?> typeValue = binding.annotationClassValue(InterceptorBindingQualifier.META_MEMBER_INTERCEPTOR_TYPE).orElse(null);
             if (typeValue != null) {
-                if (interceptorTypes == null) {
-                    interceptorTypes = new LinkedHashMap<>();
+                Class<?> resolvedType = typeValue.getType().orElse(null);
+                if (resolvedType != null) {
+                    if (resolvedClasses == null) {
+                        resolvedClasses = new LinkedHashSet<>(4);
+                    }
+                    resolvedClasses.add(resolvedType);
+                } else {
+                    if (unresolvedTypes == null) {
+                        unresolvedTypes = new LinkedHashSet<>(2);
+                    }
+                    unresolvedTypes.add(typeValue.getName());
                 }
-                interceptorTypes.put(typeValue.getName(), typeValue.getType().orElse(null));
             }
             String annotationName = binding.stringValue().orElse(null);
             if (annotationName == null) {
@@ -172,7 +163,7 @@ public final class ExactInterceptorBindingQualifier<T> extends FilteringQualifie
             occurrences.computeIfAbsent(annotationName, k -> new ArrayList<>(2))
                 .add(bound != null ? bound : List.of());
         }
-        return new ExactInterceptorBindingQualifier<>(kind, occurrences, interceptorTypes);
+        return new ExactInterceptorBindingQualifier<>(kind, occurrences, resolvedClasses, unresolvedTypes);
     }
 
     /**
@@ -195,7 +186,7 @@ public final class ExactInterceptorBindingQualifier<T> extends FilteringQualifie
         Map<String, List<AnnotationValue<?>>> grouped = group(occurrences);
         Map<String, List<List<AnnotationValue<?>>>> pointOccurrences = LinkedHashMap.newLinkedHashMap(grouped.size());
         grouped.forEach((name, group) -> pointOccurrences.put(name, List.of(group)));
-        return new ExactInterceptorBindingQualifier<>(kind, pointOccurrences, Map.of());
+        return new ExactInterceptorBindingQualifier<>(kind, pointOccurrences, null, null);
     }
 
     @Override
@@ -220,7 +211,7 @@ public final class ExactInterceptorBindingQualifier<T> extends FilteringQualifie
      */
     @Internal
     public boolean matchesInterceptorType(Object bean) {
-        if (interceptorTypes.isEmpty()) {
+        if (interceptorClasses.isEmpty() && unresolvedInterceptorTypes.isEmpty()) {
             return false;
         }
         for (Class<?> interceptorClass : interceptorClasses) {
@@ -417,7 +408,10 @@ public final class ExactInterceptorBindingQualifier<T> extends FilteringQualifie
             return false;
         }
         ExactInterceptorBindingQualifier<?> that = (ExactInterceptorBindingQualifier<?>) o;
-        return kind == that.kind && interceptorTypes.equals(that.interceptorTypes) && samePoint(pointOccurrences, that.pointOccurrences);
+        return kind == that.kind
+            && interceptorClasses.equals(that.interceptorClasses)
+            && unresolvedInterceptorTypes.equals(that.unresolvedInterceptorTypes)
+            && samePoint(pointOccurrences, that.pointOccurrences);
     }
 
     /**
@@ -494,7 +488,7 @@ public final class ExactInterceptorBindingQualifier<T> extends FilteringQualifie
 
     @Override
     public int hashCode() {
-        return ObjectUtils.hash(kind, pointOccurrences, interceptorTypes);
+        return ObjectUtils.hash(kind, pointOccurrences, interceptorClasses, unresolvedInterceptorTypes);
     }
 
     @Override
@@ -502,7 +496,7 @@ public final class ExactInterceptorBindingQualifier<T> extends FilteringQualifie
         return pointOccurrences.keySet().stream()
             .map(name -> "@InterceptorBinding(" + NameUtils.getShortenedName(name) + ", exact)")
             .collect(Collectors.joining(" "))
-            + interceptorTypes.stream()
+            + Stream.concat(interceptorClasses.stream().map(Class::getName), unresolvedInterceptorTypes.stream())
             .map(type -> " @InterceptorBinding(interceptorType = " + NameUtils.getShortenedName(type) + ")")
             .collect(Collectors.joining());
     }
