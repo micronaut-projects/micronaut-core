@@ -18,6 +18,7 @@ package io.micronaut.http.client.internal;
 import io.micronaut.core.convert.ConversionService;
 import io.micronaut.core.io.buffer.ReadBufferFactory;
 import io.micronaut.core.io.buffer.ReferenceCounted;
+import io.micronaut.http.HttpHeaders;
 import io.micronaut.http.HttpRequest;
 import io.micronaut.http.HttpResponse;
 import io.micronaut.http.MutableHttpRequest;
@@ -26,6 +27,7 @@ import io.micronaut.http.body.ByteBody;
 import io.micronaut.http.body.DirectByteBodyAccess;
 import io.micronaut.http.body.stream.AvailableByteArrayBody;
 import io.micronaut.http.client.multipart.MultipartBody;
+import io.micronaut.http.cookie.Cookie;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 import reactor.core.publisher.Flux;
@@ -86,6 +88,33 @@ class ExchangeAttemptsTest {
         assertEquals("text", copy.getBody().orElseThrow());
         copy.getHeaders().add("X-B", "b");
         assertNull(request.getHeaders().get("X-B"), "the copy is independent");
+    }
+
+    @Test
+    void anAttemptKeepsTheRepeatedCookiesOfTheCaller() {
+        MutableHttpRequest<?> request = HttpRequest.GET("/x").header(HttpHeaders.COOKIE, "id=first; id=second");
+        MutableHttpRequest<?> copy = ExchangeAttempts.copyForAttempt(request);
+        // a filter adds an unrelated cookie
+        copy.cookie(Cookie.of("filter", "2"));
+        assertEquals("id=first; id=second; filter=2", copy.getHeaders().get(HttpHeaders.COOKIE));
+        // a cookie of a name the request has replaces the pairs of that name only
+        copy.cookies(java.util.Set.of(Cookie.of("id", "third")));
+        assertEquals("filter=2; id=third", copy.getHeaders().get(HttpHeaders.COOKIE));
+        assertEquals("id=first; id=second", request.getHeaders().get(HttpHeaders.COOKIE), "the request of the caller is unchanged");
+    }
+
+    @Test
+    void theRequestOfAnAttemptKeepsItsUriAndBodyInTheRequestItWraps() {
+        MutableHttpRequest<?> copy = ExchangeAttempts.copyForAttempt(HttpRequest.PUT("/x", "text"));
+        copy.uri(java.net.URI.create("http://host/y"));
+        copy.body("other");
+        assertEquals(java.net.URI.create("http://host/y"), copy.getUri());
+        assertEquals("other", copy.getBody().orElseThrow());
+        assertEquals("other", copy.getBody(String.class).orElseThrow());
+        assertEquals("other", copy.getBody(io.micronaut.core.type.Argument.STRING).orElseThrow());
+        io.micronaut.http.HttpRequest<?> delegate = ((io.micronaut.http.HttpRequestWrapper<?>) copy).getDelegate();
+        assertEquals(java.net.URI.create("http://host/y"), delegate.getUri());
+        assertEquals("other", delegate.getBody().orElseThrow());
     }
 
     @Test

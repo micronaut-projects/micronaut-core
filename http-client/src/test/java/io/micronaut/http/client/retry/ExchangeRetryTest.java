@@ -22,22 +22,26 @@ import io.micronaut.http.HttpRequest;
 import io.micronaut.http.HttpResponse;
 import io.micronaut.http.HttpStatus;
 import io.micronaut.http.MediaType;
+import io.micronaut.http.MutableHttpRequest;
 import io.micronaut.http.annotation.Body;
+import io.micronaut.http.annotation.ClientFilter;
 import io.micronaut.http.annotation.Controller;
 import io.micronaut.http.annotation.Get;
 import io.micronaut.http.annotation.Post;
 import io.micronaut.http.annotation.Put;
 import io.micronaut.http.annotation.QueryValue;
+import io.micronaut.http.annotation.RequestFilter;
 import io.micronaut.http.client.ExchangeRetryConfiguration;
 import io.micronaut.http.client.HttpClient;
 import io.micronaut.http.client.HttpClientRegistry;
 import io.micronaut.http.client.HttpVersionSelection;
 import io.micronaut.http.client.ServiceHttpClientConfiguration;
 import io.micronaut.http.client.exceptions.HttpClientException;
-import io.micronaut.http.client.multipart.MultipartBody;
 import io.micronaut.http.client.exceptions.HttpClientResponseException;
 import io.micronaut.http.client.exceptions.ReadTimeoutException;
 import io.micronaut.http.client.internal.ExchangeRetry;
+import io.micronaut.http.client.multipart.MultipartBody;
+import io.micronaut.http.cookie.Cookie;
 import io.micronaut.inject.qualifiers.Qualifiers;
 import io.micronaut.runtime.server.EmbeddedServer;
 import org.junit.jupiter.api.AfterAll;
@@ -231,9 +235,38 @@ class ExchangeRetryTest {
     }
 
     @Test
-    void isDisabledByDefault() {
+    void keepsTheRepeatedCookiesOfTheCallerWhenAFilterAddsOne() {
+        try (ApplicationContext clients = clients(List.of(url()), Map.of("netty-retry.cookie-filter", true)); HttpClient client = client(clients)) {
+            String id = id();
+            HttpResponse<String> response = Objects.requireNonNull(Mono.from(client.exchange(
+                HttpRequest.GET("/netty-retry/cookies/" + id + "/1").header(HttpHeaders.COOKIE, "id=first; id=second"), String.class)).block());
+            assertEquals("id=first; id=second; filter=2", response.body());
+            assertEquals(List.of("id=first; id=second; filter=2", "id=first; id=second; filter=2"), Flaky.COOKIES.get(id), "every attempt");
+        }
+    }
+
+    @Test
+    void anAttemptThatTimesOutWhileReadingTheBodySaysSo() {
         try (ApplicationContext clients = clients(List.of(url()), Map.of(
-            "micronaut.http.services." + SERVICE + ".retry.enabled", false
+            "micronaut.http.services." + SERVICE + ".retry.max-attempts", 2,
+            "micronaut.http.services." + SERVICE + ".retry.attempt-timeout", "400ms"
+        )); HttpClient client = client(clients)) {
+            String id = id();
+            // each attempt gets its headers, then its body stalls: the first one ends late, the
+            // second times out with its own headers received
+            ReadTimeoutException e = assertThrows(ReadTimeoutException.class,
+                () -> Mono.from(client.exchange(HttpRequest.GET("/netty-retry/stall/" + id), String.class)).block());
+            assertTrue(e.isHeadersReceived());
+            assertEquals(2, Flaky.calls(id));
+        }
+    }
+
+    @Test
+    void isDisabledByDefault() {
+        // no retry setting at all
+        try (ApplicationContext clients = ApplicationContext.run(Map.of(
+            "micronaut.http.services." + SERVICE + ".urls", List.of(url()),
+            "micronaut.http.services." + SERVICE + ".read-timeout", "30s"
         )); HttpClient client = client(clients)) {
             String id = id();
             assertThrows(HttpClientResponseException.class, () -> Mono.from(client.exchange(HttpRequest.GET("/netty-retry/flaky/" + id + "/1"), String.class)).block());
@@ -325,6 +358,7 @@ class ExchangeRetryTest {
     static class Flaky {
         static final Map<String, List<String>> CALLS = new ConcurrentHashMap<>();
         static final Map<String, List<Long>> PROBES = new ConcurrentHashMap<>();
+        static final Map<String, List<String>> COOKIES = new ConcurrentHashMap<>();
 
         static int calls(String id) {
             return CALLS.getOrDefault(id, List.of()).size();
@@ -388,10 +422,36 @@ class ExchangeRetryTest {
             return HttpResponse.<String>status(HttpStatus.SERVICE_UNAVAILABLE).body("down");
         }
 
+        @Get(value = "/cookies/{id}/{failures}", produces = MediaType.TEXT_PLAIN)
+        HttpResponse<String> cookies(String id, int failures, HttpRequest<?> request) {
+            int call = record(id);
+            String cookies = String.join("; ", request.getHeaders().getAll(HttpHeaders.COOKIE));
+            COOKIES.computeIfAbsent(id, k -> new CopyOnWriteArrayList<>()).add(cookies);
+            return call <= failures ? HttpResponse.<String>status(HttpStatus.SERVICE_UNAVAILABLE).body("down") : HttpResponse.ok(cookies);
+        }
+
+        @Get(value = "/stall/{id}", produces = MediaType.TEXT_PLAIN)
+        Flux<String> stall(String id) {
+            record(id);
+            return Flux.concat(Flux.just("start"), Flux.never());
+        }
+
         @Get(value = "/slow/{id}", produces = MediaType.TEXT_PLAIN)
         Mono<String> slow(String id) {
             int call = record(id);
             return call == 1 ? Mono.never() : Mono.just("fast " + call);
+        }
+    }
+
+    /**
+     * Adds a cookie to the request of every attempt.
+     */
+    @ClientFilter("/netty-retry/cookies/**")
+    @Requires(property = "netty-retry.cookie-filter", value = "true")
+    static class CookieFilter {
+        @RequestFilter
+        void cookie(MutableHttpRequest<?> request) {
+            request.cookie(Cookie.of("filter", "2"));
         }
     }
 }

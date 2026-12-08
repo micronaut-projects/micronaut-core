@@ -16,6 +16,8 @@
 package io.micronaut.http.client.internal;
 
 import io.micronaut.core.annotation.Internal;
+import io.micronaut.core.convert.ArgumentConversionContext;
+import io.micronaut.core.convert.ConversionService;
 import io.micronaut.core.async.publisher.Publishers;
 import io.micronaut.core.execution.ExecutionFlow;
 import io.micronaut.core.io.buffer.ReferenceCounted;
@@ -24,15 +26,23 @@ import io.micronaut.http.HttpHeaders;
 import io.micronaut.http.HttpRequest;
 import io.micronaut.http.HttpRequestWrapper;
 import io.micronaut.http.HttpResponse;
+import io.micronaut.http.MutableHttpHeaders;
 import io.micronaut.http.MutableHttpRequest;
+import io.micronaut.http.MutableHttpRequestWrapper;
 import io.micronaut.http.body.ByteBody;
 import io.micronaut.http.body.DirectByteBodyAccess;
+import io.micronaut.http.cookie.ClientCookieEncoder;
 import io.micronaut.http.cookie.Cookie;
 import io.micronaut.http.client.exceptions.HttpClientException;
 import io.micronaut.http.client.multipart.MultipartBody;
 import org.jspecify.annotations.Nullable;
 
 import java.io.InputStream;
+import java.net.URI;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
+import java.util.Set;
 import java.util.function.Predicate;
 
 /**
@@ -133,7 +143,10 @@ public final class ExchangeAttempts {
 
     /**
      * A copy of a request for an attempt, so that the filters of an attempt do not see the
-     * changes the filters of an earlier attempt made. The body, in memory, is shared.
+     * changes the filters of an earlier attempt made. The body, in memory, is shared. The
+     * {@code Cookie} header is copied as it is, with every pair in its order, a name repeated
+     * included; a cookie a filter sets replaces the pairs of its name only, see
+     * {@link AttemptRequest}.
      *
      * @param request The request of the exchange
      * @return The request of the attempt
@@ -141,27 +154,13 @@ public final class ExchangeAttempts {
     public static MutableHttpRequest<?> copyForAttempt(HttpRequest<?> request) {
         MutableHttpRequest<Object> copy = HttpRequest.create(request.getMethod(), request.getUri().toString(), request.getMethodName());
         request.getHeaders().forEach((name, values) -> {
-            // the cookies are copied as cookies below: setting one rebuilds the Cookie header
-            if (HttpHeaders.COOKIE.equalsIgnoreCase(name)) {
-                return;
-            }
             for (String value : values) {
                 copy.getHeaders().add(name, value);
             }
         });
-        // a filter that adds a cookie rebuilds the Cookie header from the cookies of the request, so
-        // the cookies of the caller must be in them, as name=value pairs
-        for (String header : request.getHeaders().getAll(HttpHeaders.COOKIE)) {
-            for (String pair : header.split(";")) {
-                int eq = pair.indexOf('=');
-                if (eq > 0) {
-                    copy.cookie(Cookie.of(pair.substring(0, eq).strip(), pair.substring(eq + 1).strip()));
-                }
-            }
-        }
         copy.getAttributes().putAll(request.getAttributes());
         request.getBody().ifPresent(copy::body);
-        return copy;
+        return new AttemptRequest(copy);
     }
 
     /**
@@ -183,5 +182,83 @@ public final class ExchangeAttempts {
         }
         response.close();
         return ExecutionFlow.error(retried);
+    }
+
+    /**
+     * The request of an attempt: a cookie set on it, e.g. by a filter, replaces the pairs of its
+     * name in the {@code Cookie} header and keeps the others, the pairs of the caller included,
+     * where the requests of the clients keep one cookie per name and rebuild the header from them.
+     * The URI and the body are those of the request it wraps.
+     */
+    static final class AttemptRequest extends MutableHttpRequestWrapper<Object> {
+
+        AttemptRequest(MutableHttpRequest<Object> delegate) {
+            super(ConversionService.SHARED, delegate);
+        }
+
+        @SuppressWarnings("unchecked")
+        private MutableHttpRequest<Object> mutableDelegate() {
+            return (MutableHttpRequest<Object>) getDelegate();
+        }
+
+        @Override
+        public MutableHttpRequest<Object> cookie(Cookie cookie) {
+            MutableHttpHeaders headers = getHeaders();
+            List<String> pairs = new ArrayList<>();
+            for (String header : headers.getAll(HttpHeaders.COOKIE)) {
+                for (String pair : header.split(";")) {
+                    String trimmed = pair.strip();
+                    int eq = trimmed.indexOf('=');
+                    String name = eq < 0 ? trimmed : trimmed.substring(0, eq);
+                    if (!trimmed.isEmpty() && !name.equals(cookie.getName())) {
+                        pairs.add(trimmed);
+                    }
+                }
+            }
+            pairs.add(ClientCookieEncoder.INSTANCE.encode(cookie));
+            headers.set(HttpHeaders.COOKIE, String.join("; ", pairs));
+            return this;
+        }
+
+        @Override
+        public MutableHttpRequest<Object> cookies(Set<Cookie> cookies) {
+            for (Cookie cookie : cookies) {
+                cookie(cookie);
+            }
+            return this;
+        }
+
+        @Override
+        public MutableHttpRequest<Object> uri(URI uri) {
+            mutableDelegate().uri(uri);
+            return this;
+        }
+
+        @Override
+        public URI getUri() {
+            return getDelegate().getUri();
+        }
+
+        @Override
+        public Optional<Object> getBody() {
+            return getDelegate().getBody();
+        }
+
+        @Override
+        public <T> Optional<T> getBody(Class<T> type) {
+            return getDelegate().getBody(type);
+        }
+
+        @Override
+        public <T> Optional<T> getBody(ArgumentConversionContext<T> conversionContext) {
+            return getDelegate().getBody(conversionContext);
+        }
+
+        @Override
+        @SuppressWarnings("unchecked")
+        public <T> MutableHttpRequest<T> body(@Nullable T body) {
+            mutableDelegate().body(body);
+            return (MutableHttpRequest<T>) this;
+        }
     }
 }

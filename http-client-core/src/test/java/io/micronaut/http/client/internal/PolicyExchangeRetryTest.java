@@ -101,6 +101,12 @@ class PolicyExchangeRetryTest {
     }
 
     @Test
+    void doesNotRetryWithoutAnyInstanceWhateverThePolicyIncludes() {
+        ExchangeRetry retry = retry(configuration(), policy().includes(NoAvailableServiceException.class).build());
+        assertNull(retry.retryDelay(GET, 1, RetryOutcome.failure(new NoAvailableServiceException("svc")), Duration.ZERO));
+    }
+
+    @Test
     void capsTheAttempts() {
         ExchangeRetryConfiguration configuration = configuration();
         configuration.setMaxAttempts(2);

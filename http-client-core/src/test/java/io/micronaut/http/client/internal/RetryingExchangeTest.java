@@ -300,6 +300,54 @@ class RetryingExchangeTest {
     }
 
     @Test
+    void theBudgetIsReplenishedOnlyByTheResponsesWithoutAnErrorStatus() throws Exception {
+        TestRetry retry = new TestRetry();
+        RetryingExchange<HttpResponse<?>> error = new RetryingExchange<>(retry, REQUEST, PropagatedContext.getOrEmpty(), SCHEDULER, number -> REQUEST,
+            attempt -> ExecutionFlow.just(HttpResponse.status(HttpStatus.SERVICE_UNAVAILABLE)), response -> { }, ReadTimeoutException::new,
+            LoggerFactory.getLogger(RetryingExchangeTest.class), true);
+        assertEquals(503, await(error.start()).code());
+        assertEquals(0, retry.successes.get(), "a 503 passed on as a response is no success");
+        RetryingExchange<HttpResponse<?>> ok = new RetryingExchange<>(retry, REQUEST, PropagatedContext.getOrEmpty(), SCHEDULER, number -> REQUEST,
+            attempt -> ExecutionFlow.just(HttpResponse.ok()), response -> { }, ReadTimeoutException::new,
+            LoggerFactory.getLogger(RetryingExchangeTest.class), true);
+        assertEquals(200, await(ok.start()).code());
+        assertEquals(1, retry.successes.get());
+    }
+
+    @Test
+    void doesNotRetryWithoutAnyInstanceWhateverThePolicy() {
+        io.micronaut.http.client.ExchangeRetryConfiguration configuration = new io.micronaut.http.client.ExchangeRetryConfiguration();
+        configuration.setEnabled(true);
+        configuration.setPolicy("all");
+        ExchangeRetry retry = PolicyExchangeRetry.create("svc", configuration, PolicyExchangeRetryTest.registry(java.util.Map.of("all",
+            io.micronaut.retry.RetryPolicy.builder().delay(Duration.ZERO).includes(NoAvailableServiceException.class).build())));
+        AtomicInteger attempts = new AtomicInteger();
+        ExecutionException e = assertThrows(ExecutionException.class, () -> await(new RetryingExchange<String>(retry, REQUEST, PropagatedContext.getOrEmpty(), SCHEDULER,
+            number -> REQUEST, attempt -> {
+                attempts.incrementAndGet();
+                return ExecutionFlow.error(new NoAvailableServiceException("svc"));
+            }, response -> { }, ReadTimeoutException::new, LoggerFactory.getLogger(RetryingExchangeTest.class), true).start()));
+        assertInstanceOf(NoAvailableServiceException.class, e.getCause());
+        assertEquals(1, attempts.get());
+    }
+
+    @Test
+    void cancellingTheExchangeCancelsTheTimeoutOfTheAttemptInFlight() throws Exception {
+        TestRetry retry = new TestRetry();
+        retry.attemptTimeout = Duration.ofMillis(100);
+        RecordingLoadBalancer loadBalancer = new RecordingLoadBalancer();
+        ExecutionFlow<String> result = exchange(retry, attempt -> {
+            attempt.selected(new LoadBalancerSelection(loadBalancer, ServiceInstance.of("svc", URI.create("http://host" + attempt.number()))));
+            // the first attempt fails at once, the second goes to a transport that never
+            // completes a cancelled flow
+            return attempt.number() == 1 ? ExecutionFlow.error(new ResponseClosedException("closed")) : new NeverCompleting<>();
+        }, true).start();
+        result.cancel();
+        Thread.sleep(300);
+        assertTrue(loadBalancer.outcomes.isEmpty(), "no timeout was reported: " + loadBalancer.outcomes);
+    }
+
+    @Test
     void readsRetryAfter() {
         assertNull(RetryingExchange.retryAfter(headers(null)));
         assertEquals(Duration.ofSeconds(5), RetryingExchange.retryAfter(headers("5")));
@@ -371,6 +419,53 @@ class RetryingExchangeTest {
         public @Nullable Duration retryDelay(HttpRequest<?> request, int attempt, RetryOutcome outcome, Duration overallDelay) {
             outcomes.add(outcome);
             return attempt >= maxAttempts ? null : decide.apply(outcome);
+        }
+    }
+
+    /**
+     * A flow that never completes, not even when it is cancelled.
+     *
+     * @param <T> The type of the flow
+     */
+    static final class NeverCompleting<T> implements ExecutionFlow<T> {
+        @Override
+        public <R> ExecutionFlow<R> map(Function<? super T, ? extends R> transformer) {
+            return new NeverCompleting<>();
+        }
+
+        @Override
+        public <R> ExecutionFlow<R> flatMap(Function<? super T, ? extends ExecutionFlow<? extends R>> transformer) {
+            return new NeverCompleting<>();
+        }
+
+        @Override
+        public <R> ExecutionFlow<R> then(java.util.function.Supplier<? extends ExecutionFlow<? extends R>> supplier) {
+            return new NeverCompleting<>();
+        }
+
+        @Override
+        public ExecutionFlow<T> onErrorResume(Function<? super Throwable, ? extends ExecutionFlow<? extends T>> fallback) {
+            return this;
+        }
+
+        @Override
+        public ExecutionFlow<T> putInContext(String key, Object value) {
+            return this;
+        }
+
+        @Override
+        public void onComplete(java.util.function.BiConsumer<? super T, @Nullable Throwable> fn) {
+            // never
+        }
+
+        @Override
+        public void completeTo(java.util.concurrent.CompletableFuture<T> completableFuture) {
+            // never
+        }
+
+        @Override
+        public io.micronaut.core.execution.@Nullable ImperativeExecutionFlow<T> tryComplete() {
+            return null;
         }
     }
 

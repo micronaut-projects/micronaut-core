@@ -38,7 +38,6 @@ import java.time.Duration;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
-import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ScheduledExecutorService;
@@ -84,9 +83,9 @@ public final class RetryingExchange<T> {
     private final AtomicReference<@Nullable ExecutionFlow<T>> current = new AtomicReference<>();
     private final AtomicReference<@Nullable ScheduledFuture<?>> pending = new AtomicReference<>();
     /**
-     * The timeout of the attempt in flight, cancelled with the exchange.
+     * The attempt in flight: the timer of its timeout is cancelled with the exchange.
      */
-    private final AtomicReference<@Nullable ScheduledFuture<?>> attemptTimer = new AtomicReference<>();
+    private final AtomicReference<@Nullable Attempt> currentAttempt = new AtomicReference<>();
 
     /**
      * @param retry             The retry
@@ -152,9 +151,9 @@ public final class RetryingExchange<T> {
             p.cancel(false);
         }
         // the timer of the attempt in flight must not report a timeout of a cancelled exchange
-        ScheduledFuture<?> t = attemptTimer.get();
-        if (t != null) {
-            t.cancel(false);
+        Attempt a = currentAttempt.get();
+        if (a != null) {
+            a.cancelTimer();
         }
         ExecutionFlow<T> c = current.get();
         if (c != null) {
@@ -175,6 +174,7 @@ public final class RetryingExchange<T> {
             return;
         }
         Attempt attempt = new Attempt(number, attemptRequest);
+        currentAttempt.set(attempt);
         ExecutionFlow<T> flow;
         try {
             flow = sender.send(attempt);
@@ -187,7 +187,6 @@ public final class RetryingExchange<T> {
             flow.cancel();
         }
         AtomicBoolean done = new AtomicBoolean();
-        AtomicReference<@Nullable ScheduledFuture<?>> timeoutTask = new AtomicReference<>();
         // the completion is registered before the timeout is armed: a timeout that elapses at
         // once cancels a flow that is already listened to
         flow.onComplete((response, failure) -> {
@@ -199,10 +198,7 @@ public final class RetryingExchange<T> {
                 }
                 return;
             }
-            ScheduledFuture<?> scheduledTimeout = timeoutTask.get();
-            if (scheduledTimeout != null) {
-                scheduledTimeout.cancel(false);
-            }
+            attempt.cancelTimer();
             if (failure != null) {
                 onFailure(attempt, failure);
             } else if (result.isCancelled()) {
@@ -219,22 +215,20 @@ public final class RetryingExchange<T> {
         Duration attemptTimeout = retry.attemptTimeout();
         if (attemptTimeout != null && !done.get()) {
             ExecutionFlow<T> timed = flow;
-            timeoutTask.set(scheduler.schedule(() -> {
+            ScheduledFuture<?> timer = scheduler.schedule(() -> {
                 if (done.compareAndSet(false, true)) {
                     // reported first: the cancel releases the selection without an outcome
                     attempt.report(LoadBalancer.Outcome.TIMEOUT);
                     timed.cancel();
                     onFailure(attempt, timeoutFailure.get());
                 }
-            }, attemptTimeout.toNanos(), TimeUnit.NANOSECONDS));
-            // only the timer of the attempt in flight is kept: an attempt that finishes arming its
-            // timer after a later one started must not replace the timer of that one
-            if (current.get() == flow) {
-                attemptTimer.set(timeoutTask.get());
-            }
+            }, attemptTimeout.toNanos(), TimeUnit.NANOSECONDS);
+            // the timer belongs to its attempt, so that a later attempt never replaces it, and
+            // the exchange cancels the timer of the attempt in flight
+            attempt.timer.set(timer);
             if (done.get() || result.isCancelled()) {
                 // completed, or the exchange cancelled, while the timeout was armed
-                Objects.requireNonNull(timeoutTask.get()).cancel(false);
+                timer.cancel(false);
             }
         }
     }
@@ -351,10 +345,18 @@ public final class RetryingExchange<T> {
         private final HttpRequest<?> attemptRequest;
         private final AtomicReference<@Nullable LoadBalancerSelection> selection = new AtomicReference<>();
         private volatile boolean statusDecided;
+        private final AtomicReference<@Nullable ScheduledFuture<?>> timer = new AtomicReference<>();
 
         private Attempt(int number, HttpRequest<?> attemptRequest) {
             this.number = number;
             this.attemptRequest = attemptRequest;
+        }
+
+        private void cancelTimer() {
+            ScheduledFuture<?> t = timer.get();
+            if (t != null) {
+                t.cancel(false);
+            }
         }
 
         /**
