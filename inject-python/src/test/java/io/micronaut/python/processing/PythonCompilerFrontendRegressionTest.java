@@ -23,10 +23,15 @@ import io.micronaut.core.annotation.AnnotationMetadata;
 import io.micronaut.core.annotation.AnnotationUtil;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.ConstructorElement;
+import io.micronaut.inject.ast.ElementQuery;
 import io.micronaut.inject.ast.MethodElement;
 import io.micronaut.inject.ast.ParameterElement;
 import io.micronaut.python.compiler.PyronautCompiler;
+import io.micronaut.python.processing.element.PythonMethodElement;
 import io.micronaut.python.processing.model.ClassDef;
+import io.micronaut.python.processing.model.FunctionDef;
+import org.graalvm.polyglot.Source;
+import org.graalvm.polyglot.Value;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -35,6 +40,7 @@ import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -133,14 +139,17 @@ final class PythonCompilerFrontendRegressionTest {
                 def Inject(*args, **kwargs):
                     return lambda func: func
 
-                @micronaut_annotation("dataclasses.dataclass")
-                def dataclass(cls):
-                    return cls
+                import dataclasses
+                from dataclasses import dataclass as data
 
-                @dataclass
+                @dataclasses.dataclass
                 class DemoConfig:
                     name: str
                     count: int = 5
+
+                @data
+                class AliasedConfig:
+                    name: str
 
                 class MixedBean:
                     def __init__(self, ctx: str = Inject(), port: int = 8080, required: str = ""):
@@ -158,7 +167,13 @@ final class PythonCompilerFrontendRegressionTest {
             assertInstanceOf(ConstructorElement.class, configCtor.withAnnotationMetadata(AnnotationMetadata.EMPTY_METADATA));
             MethodElement withOwner = configCtor.withNewOwningType(config);
             assertInstanceOf(ConstructorElement.class, withOwner);
-            assertNotNull(ConfigurationInject.class);
+            // a data class read as configuration is injected through its constructor, however the decorator is spelled
+            assertTrue(configCtor.hasDeclaredAnnotation(ConfigurationInject.class));
+            assertTrue(withOwner.hasDeclaredAnnotation(ConfigurationInject.class));
+
+            ClassElement aliased = processingEnvironment.classes().get("AliasedConfig");
+            aliased.annotate(ConfigurationReader.class);
+            assertTrue(aliased.getPrimaryConstructor().orElseThrow().hasDeclaredAnnotation(ConfigurationInject.class));
 
             ClassElement mixed = processingEnvironment.classes().get("MixedBean");
             ConstructorElement mixedCtor = assertInstanceOf(
@@ -224,6 +239,119 @@ final class PythonCompilerFrontendRegressionTest {
             assertEquals("demo.MyImpl", binding.annotationClassValue("interceptorType").orElseThrow().getName());
             assertNotNull(AnnotationUtil.ANN_INTERCEPTOR_BINDING);
         }
+    }
+
+    @Test
+    void resetReleasesTheGlobalsOfACompilationAndKeepsRetainedTransformsRenderable() {
+        PythonAstParser parser = new PythonAstParser();
+        try {
+            Value bindings = parser.context().getBindings(PythonAstParser.PYTHON);
+            Set<String> parserGlobals = Set.copyOf(bindings.getMemberKeys());
+            PythonAstParser.TransformResult transformed = parser.transform(null, """
+                class Plain:
+                    def greet(self) -> str:
+                        return "hi"
+                """);
+            // the environment shares the parser's context, which closing it would close
+            PythonEnvironment environment = parser.parse("""
+                class Other:
+                    pass
+                """);
+            assertNotNull(environment);
+            for (String name : List.of("visitor", "transformer", "runtime_transformer", "callback", "callback_get_class_element")) {
+                assertTrue(bindings.hasMember(name), name);
+            }
+
+            parser.resetCompilationState();
+
+            assertEquals(parserGlobals, Set.copyOf(bindings.getMemberKeys()));
+            // the transform of the finished compilation still renders, with what its functions bound
+            assertTrue(transformed.runtimeCode().contains("class Plain"), transformed.runtimeCode());
+            assertTrue(transformed.code().contains("class Plain"), transformed.code());
+        } finally {
+            parser.close();
+        }
+    }
+
+    @Test
+    void returnTypeAnnotationsOfModuleFunctionsOfTheSameNameStayInTheirModule(@TempDir Path directory) throws Exception {
+        Path demo = Files.createDirectories(directory.resolve("demo"));
+        Files.writeString(demo.resolve("pets.py"), """
+            class Pet:
+                pass
+            """);
+        String finder = """
+            from demo.pets import Pet
+
+            def Route(value):
+                return lambda target: target
+
+            @Route("/pets")
+            def find() -> Pet:
+                return Pet()
+            """;
+        Files.writeString(demo.resolve("first.py"), finder);
+        Files.writeString(demo.resolve("second.py"), finder);
+        List<Source> sources = List.of(
+            Source.newBuilder(PythonAstParser.PYTHON, demo.resolve("pets.py").toFile()).build(),
+            Source.newBuilder(PythonAstParser.PYTHON, demo.resolve("first.py").toFile()).build(),
+            Source.newBuilder(PythonAstParser.PYTHON, demo.resolve("second.py").toFile()).build()
+        );
+        try (PythonEnvironment env = new PythonAstParser().parse(sources, List.of(directory.toString()), null);
+             PythonProcessingEnvironment processingEnvironment = new PythonProcessingEnvironment(env)) {
+            ClassElement first = moduleFunctionReturnType(processingEnvironment, "demo.First", "find");
+            ClassElement second = moduleFunctionReturnType(processingEnvironment, "demo.Second", "find");
+            assertEquals(first.getName(), second.getName());
+
+            first.annotate("demo.Marker");
+
+            assertTrue(moduleFunctionReturnType(processingEnvironment, "demo.First", "find").hasAnnotation("demo.Marker"));
+            assertFalse(second.hasAnnotation("demo.Marker"));
+            assertFalse(moduleFunctionReturnType(processingEnvironment, "demo.Second", "find").hasAnnotation("demo.Marker"));
+        }
+    }
+
+    @Test
+    void parameterAnnotationsOfOverloadsStayWithTheirOverload() {
+        PythonAstParser parser = new PythonAstParser();
+        try (PythonEnvironment env = parser.parse("""
+                class Finder:
+                    def find(self, value: int) -> str:
+                        return "int"
+
+                    def find_text(self, value: str) -> str:
+                        return "str"
+                """);
+             PythonProcessingEnvironment processingEnvironment = new PythonProcessingEnvironment(env)) {
+            ClassElement finder = processingEnvironment.classes().get("Finder");
+            MethodElement byInt = finder.getEnclosedElements(ElementQuery.ALL_METHODS.named("find")).getFirst();
+            FunctionDef text = (FunctionDef) finder.getEnclosedElements(ElementQuery.ALL_METHODS.named("find_text")).getFirst().getNativeType();
+            // an overload of find taking a str: its parameter is equal to the int overload's, both being named
+            // value and declared by functions named find of the same class
+            FunctionDef byTextDef = new FunctionDef("find", text.arguments(), text.decorators(), text.returnType())
+                .withClassDef(text.declaringClass());
+            MethodElement byText = new PythonMethodElement(
+                byTextDef,
+                processingEnvironment,
+                finder,
+                finder,
+                processingEnvironment.visitorContext().getElementAnnotationMetadataFactory()
+            );
+            ParameterElement intValue = byInt.getParameters()[0];
+            ParameterElement textValue = byText.getParameters()[0];
+            assertEquals(intValue.getNativeType(), textValue.getNativeType());
+
+            intValue.annotate("demo.Marker");
+
+            assertTrue(intValue.hasAnnotation("demo.Marker"));
+            assertFalse(textValue.hasAnnotation("demo.Marker"));
+        }
+    }
+
+    private static ClassElement moduleFunctionReturnType(PythonProcessingEnvironment processingEnvironment, String script, String name) {
+        ClassElement scriptElement = processingEnvironment.scripts().get(script);
+        assertNotNull(scriptElement, () -> script + " in " + processingEnvironment.scripts().keySet());
+        return scriptElement.getEnclosedElements(ElementQuery.ALL_METHODS.named(name)).getFirst().getReturnType();
     }
 
     @Test

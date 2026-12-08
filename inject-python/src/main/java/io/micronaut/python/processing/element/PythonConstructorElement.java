@@ -159,7 +159,7 @@ public final class PythonConstructorElement extends PythonMethodElement implemen
     }
 
     @Override
-    protected AbstractPythonElement copyThis() {
+    protected PythonConstructorElement copyThis() {
         return new PythonConstructorElement(
             getNativeType(),
             constructorEnvironment,

@@ -49,13 +49,28 @@ final class JavaFileObjectClassLoader extends ClassLoader implements Closeable {
 
     private final List<JavaFileObject> files = new ArrayList<>();
     private final Map<String, List<JavaFileObject>> indexedFiles = new LinkedHashMap<>();
+    private final @Nullable Closeable ownedParent;
 
     public JavaFileObjectClassLoader(Iterable<? extends JavaFileObject> files) {
         this(files, JavaFileObjectClassLoader.class.getClassLoader());
     }
 
     public JavaFileObjectClassLoader(Iterable<? extends JavaFileObject> files, ClassLoader parent) {
+        this(files, parent, null);
+    }
+
+    /**
+     * A class loader over the given files whose parent was created for it: closing this class loader closes the
+     * parent too, releasing the JAR files of a runtime classpath the parent opened. A parent the caller supplied
+     * is left open.
+     *
+     * @param files The files
+     * @param parent The parent class loader
+     * @param ownedParent The parent when this class loader owns it, otherwise {@code null}
+     */
+    JavaFileObjectClassLoader(Iterable<? extends JavaFileObject> files, ClassLoader parent, @Nullable Closeable ownedParent) {
         super(parent);
+        this.ownedParent = ownedParent;
         for (JavaFileObject file : files) {
             this.files.add(file);
             String normalized = normalizedRelativePath(file);
@@ -106,9 +121,12 @@ final class JavaFileObjectClassLoader extends ClassLoader implements Closeable {
     }
 
     @Override
-    public void close() {
+    public void close() throws IOException {
         files.clear();
         indexedFiles.clear();
+        if (ownedParent != null) {
+            ownedParent.close();
+        }
     }
 
     @Override

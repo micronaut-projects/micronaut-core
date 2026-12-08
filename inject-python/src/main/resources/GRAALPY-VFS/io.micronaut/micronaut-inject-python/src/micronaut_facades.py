@@ -178,6 +178,11 @@ def scope_bindings(body: List[ast.AST]) -> Set[str]:
     return names - declared
 
 
+def type_parameter_names(node: ast.AST) -> Set[str]:
+    """The names the PEP 695 type parameters of a function or class bind (``def f[T]``, ``class C[T]``)."""
+    return {parameter.name for parameter in getattr(node, 'type_params', None) or []}
+
+
 def parameter_names(arguments: ast.arguments) -> Set[str]:
     parameters = arguments.posonlyargs + arguments.args + arguments.kwonlyargs
     names = {parameter.arg for parameter in parameters}
@@ -474,23 +479,46 @@ class _ReferencePass(ast.NodeTransformer):
                 result.append(visited)
         return result
 
-    def _visit_arguments(self, arguments: ast.arguments):
-        # defaults and annotations are evaluated in the enclosing scope
+    def _visit_defaults(self, arguments: ast.arguments):
+        # defaults are evaluated in the enclosing scope
         arguments.defaults = self._visit_list(arguments.defaults)
         arguments.kw_defaults = [self.visit(d) if d is not None else None for d in arguments.kw_defaults]
+
+    def _visit_annotations(self, arguments: ast.arguments):
+        # annotations are evaluated in the enclosing scope, where the type parameters of a generic function are bound
         for parameter in arguments.posonlyargs + arguments.args + arguments.kwonlyargs + [arguments.vararg, arguments.kwarg]:
             if parameter is not None and parameter.annotation is not None:
                 parameter.annotation = self.visit(parameter.annotation)
 
+    def _visit_arguments(self, arguments: ast.arguments):
+        self._visit_defaults(arguments)
+        self._visit_annotations(arguments)
+
+    def _in_type_parameter_scope(self, node, visit):
+        """
+        Visits what the PEP 695 type parameters of a function or class are visible in: their own bounds and
+        defaults, and the signature, bases and body. A type parameter shadows the facade member of its name there.
+        """
+        names = type_parameter_names(node)
+        if not names:
+            return visit()
+
+        def visit_with_type_parameters():
+            node.type_params = self._visit_list(node.type_params)
+            return visit()
+        return self._in_scope(False, names, visit_with_type_parameters)
+
     def _visit_function(self, node):
         node.decorator_list = self._visit_list(node.decorator_list)
-        if hasattr(node, 'type_params'):
-            node.type_params = self._visit_list(node.type_params)
-        self._visit_arguments(node.args)
-        if node.returns is not None:
-            node.returns = self.visit(node.returns)
-        names = parameter_names(node.args) | scope_bindings(node.body)
-        node.body = self._in_scope(False, names, lambda: self._visit_list(node.body))
+        self._visit_defaults(node.args)
+
+        def visit_signature_and_body():
+            self._visit_annotations(node.args)
+            if node.returns is not None:
+                node.returns = self.visit(node.returns)
+            names = parameter_names(node.args) | scope_bindings(node.body)
+            node.body = self._in_scope(False, names, lambda: self._visit_list(node.body))
+        self._in_type_parameter_scope(node, visit_signature_and_body)
         return node
 
     visit_FunctionDef = _visit_function
@@ -503,11 +531,12 @@ class _ReferencePass(ast.NodeTransformer):
 
     def visit_ClassDef(self, node: ast.ClassDef):
         node.decorator_list = self._visit_list(node.decorator_list)
-        if hasattr(node, 'type_params'):
-            node.type_params = self._visit_list(node.type_params)
-        node.bases = self._visit_list(node.bases)
-        node.keywords = self._visit_list(node.keywords)
-        node.body = self._in_scope(True, scope_bindings(node.body), lambda: self._visit_list(node.body))
+
+        def visit_bases_and_body():
+            node.bases = self._visit_list(node.bases)
+            node.keywords = self._visit_list(node.keywords)
+            node.body = self._in_scope(True, scope_bindings(node.body), lambda: self._visit_list(node.body))
+        self._in_type_parameter_scope(node, visit_bases_and_body)
         return node
 
     def _visit_comprehension(self, node):

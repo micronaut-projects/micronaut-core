@@ -16,6 +16,7 @@
 package io.micronaut.python.compiler;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import javax.tools.JavaFileObject;
 import javax.tools.SimpleJavaFileObject;
@@ -23,12 +24,17 @@ import java.io.ByteArrayInputStream;
 import java.io.InputStream;
 import java.net.URI;
 import java.net.URL;
+import java.net.URLClassLoader;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Collections;
 import java.util.Enumeration;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -109,6 +115,39 @@ final class JavaFileObjectClassLoaderTest {
 
         classLoader.close();
         assertNull(classLoader.getResource("config.txt"));
+    }
+
+    @Test
+    void closesTheParentItOwnsAndLeavesASuppliedParentOpen(@TempDir Path directory) throws Exception {
+        Files.writeString(directory.resolve("runtime.txt"), "runtime");
+        URL[] urls = {directory.toUri().toURL()};
+        try (URLClassLoader supplied = new URLClassLoader(urls, null)) {
+            new JavaFileObjectClassLoader(List.of(), supplied).close();
+            assertNotNull(supplied.getResource("runtime.txt"), "a parent the caller supplied stays open");
+        }
+        URLClassLoader owned = new URLClassLoader(urls, null);
+        new JavaFileObjectClassLoader(List.of(), owned, owned).close();
+        assertNull(owned.getResource("runtime.txt"), "a parent created for the class loader is closed with it");
+    }
+
+    @Test
+    void closingTheInMemoryClassLoaderClosesTheRuntimeClassLoaderTheCompilerCreated(@TempDir Path directory) throws Exception {
+        Path runtime = Files.createDirectories(directory.resolve("runtime"));
+        Files.writeString(runtime.resolve("runtime.txt"), "runtime");
+        ClassLoader classLoader = PyronautCompiler.builder()
+            .pythonCode("""
+                class Plain:
+                    pass
+                """)
+            .runtimeClasspath(List.of(runtime.toFile()))
+            .build()
+            .buildClassLoader();
+        URLClassLoader runtimeClassLoader = assertInstanceOf(URLClassLoader.class, classLoader.getParent());
+        assertNotNull(runtimeClassLoader.getResource("runtime.txt"));
+
+        assertInstanceOf(AutoCloseable.class, classLoader).close();
+
+        assertNull(runtimeClassLoader.getResource("runtime.txt"), "the JAR files and directories it opened are released");
     }
 
     private static JavaFileObject inMemoryFile(String uri, byte[] bytes) {

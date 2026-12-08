@@ -111,6 +111,24 @@ class FacadeScopeTest(unittest.TestCase):
         self.assertIn("def f[T: HttpResponse](x: T) -> T:", code)
         self.assertIn("class C[U: HttpResponse]:", code)
 
+    def test_type_params_shadow_facade_members(self):
+        code, _ = rewrite(
+            "from pyronaut.http import ok\n"
+            "def f[ok, T: ok](x: ok, y=ok) -> ok:\n"
+            "    return ok\n"
+            "class C[ok, U: ok](Base[ok]):\n"
+            "    value: ok\n"
+            "    def m(self) -> ok:\n"
+            "        return ok\n"
+            "def g():\n"
+            "    return ok('x')\n")
+        self.assertIn("def f[ok, T: ok](x: ok, y=HttpResponse.ok) -> ok:", code)
+        self.assertIn("class C[ok, U: ok](Base[ok]):", code)
+        self.assertIn("value: ok\n", code)
+        self.assertIn("def m(self) -> ok:", code)
+        self.assertNotIn("return HttpResponse.ok\n", code)
+        self.assertIn("return HttpResponse.ok('x')", code)
+
 
 if __name__ == '__main__':
     unittest.main()

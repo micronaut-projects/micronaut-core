@@ -32,6 +32,7 @@ import io.micronaut.python.processing.model.FunctionDef;
 import io.micronaut.python.processing.element.PythonMethodElement;
 import io.micronaut.python.processing.element.PythonScriptElement;
 import io.micronaut.python.processing.model.ScriptDef;
+import io.micronaut.python.processing.model.SourceSpan;
 import io.micronaut.python.processing.model.TypeRef;
 
 import java.util.IdentityHashMap;
@@ -125,11 +126,10 @@ public class PythonElementAnnotationMetadataFactory extends AbstractElementAnnot
             ElementDef typeAnnotationsKey = pythonClassElement.getTypeAnnotationsKey();
             if (typeAnnotationsKey != null) {
                 if (typeAnnotationsKey instanceof FunctionDef functionDef) {
-                    ClassDef declaringClass = functionDef.declaringClass();
                     return metadataBuilder.lookupOrBuild(
                         new FunctionTypeAnnotationKey(
                             classElement.getNativeType(),
-                            declaringClass != null ? declaringClass.qualifiedName() : "",
+                            declaringScope(functionDef),
                             methodMetadataKey(functionDef).name()
                         ),
                         functionDef.returnType()
@@ -159,10 +159,12 @@ public class PythonElementAnnotationMetadataFactory extends AbstractElementAnnot
     @Override
     protected AbstractAnnotationMetadataBuilder.CachedAnnotationMetadata lookupForParameter(ParameterElement parameterElement) {
         if (parameterElement.getMethodElement() instanceof PythonMethodElement pythonMethodElement) {
+            // keyed by the method as its metadata is: a parameter is equal to the parameter of the same name of
+            // another function of the same name, so the overloads of a function would share its metadata
             return metadataBuilder.lookupOrBuildForParameter(
                 getNativeElement(pythonMethodElement.getOwningType()),
                 getNativeElement(pythonMethodElement.getDeclaringType()),
-                getNativeElement(pythonMethodElement),
+                methodMetadataKey(pythonMethodElement.getNativeType()),
                 getNativeElement(parameterElement)
             );
         }
@@ -211,6 +213,19 @@ public class PythonElementAnnotationMetadataFactory extends AbstractElementAnnot
             null,
             functionDef.isGenerator()
         );
+    }
+
+    /**
+     * The scope declaring a function: the qualified name of its class, or the source of a module-level
+     * function, so that the functions of the same name of two modules are told apart.
+     */
+    private static String declaringScope(FunctionDef functionDef) {
+        ClassDef declaringClass = functionDef.declaringClass();
+        if (declaringClass != null) {
+            return declaringClass.qualifiedName();
+        }
+        SourceSpan span = functionDef.span();
+        return span != null ? span.path() : "";
     }
 
     private static String formatParameterType(ArgumentDef argument) {
@@ -262,6 +277,6 @@ public class PythonElementAnnotationMetadataFactory extends AbstractElementAnnot
         }
     }
 
-    private record FunctionTypeAnnotationKey(Object nativeType, String declaringClassName, String methodKey) {
+    private record FunctionTypeAnnotationKey(Object nativeType, String declaringScope, String methodKey) {
     }
 }
