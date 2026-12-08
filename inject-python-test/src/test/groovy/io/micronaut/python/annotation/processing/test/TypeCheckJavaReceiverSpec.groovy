@@ -383,4 +383,72 @@ class Service:
         diagnostics*.rule() == ['unknown-method']
         diagnostics[0].message().contains('[sizee]')
     }
+
+    void "a lambda called from a match arm sees the capture the pattern rebinds as unknown"() {
+        when:
+        def diagnostics = check('''
+from jakarta.inject import Singleton
+from java.util import ArrayList, HashMap
+
+@Singleton
+class Service:
+    def run(self, value: HashMap) -> int:
+        x = ArrayList()
+        read = lambda: x.entrySet()
+        fixed = ArrayList()
+        sizes = lambda: fixed.sizes()
+        match value:
+            case x:
+                return len(read()) + sizes()
+        return 0
+''')
+
+        then:
+        diagnostics*.rule() == ['unknown-method']
+        diagnostics[0].message().contains('[sizes]')
+        diagnostics[0].span().line() == 11
+    }
+
+    void "a generator expression checks its later clauses without the types of the captures at creation"() {
+        when:
+        def diagnostics = check('''
+from jakarta.inject import Singleton
+from java.util import ArrayList, HashMap
+
+@Singleton
+class Service:
+    def run(self, lists: list[ArrayList], maps: set[HashMap]) -> int:
+        items = lists
+        entries = (x.entrySet() for _ in [1] for x in items)
+        first = (x.sizee() for x in items)
+        items = maps
+        return len(next(entries)) + next(first)
+''')
+
+        then:
+        diagnostics*.rule() == ['unknown-method']
+        diagnostics[0].message().contains('[sizee]')
+        diagnostics[0].span().line() == 10
+    }
+
+    void "an assignment expression in a lambda binds a name of the lambda"() {
+        when:
+        def diagnostics = check('''
+from jakarta.inject import Singleton
+from java.util import ArrayList, HashMap
+
+@Singleton
+class Service:
+    def run(self) -> int:
+        x = ArrayList()
+        read = lambda: ((x := HashMap()), x.entrySet())[1]
+        x.sizee()
+        return len(read())
+''')
+
+        then:
+        diagnostics*.rule() == ['unknown-method']
+        diagnostics[0].message().contains('[sizee]')
+        diagnostics[0].span().line() == 10
+    }
 }

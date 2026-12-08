@@ -317,6 +317,118 @@ def f() -> int:
         # bound only after the lambda is defined
         self.assertIsNone(self._type_name(rules, early.left))
 
+    def test_every_binder_of_the_function_counts_as_a_binding_site_of_a_capture(self):
+        source = '''
+def f(subject: str, pairs: list[str]) -> int:
+    stable = 1
+    a = 1
+    b = 1
+    c = 1
+    d = 1
+    e = 1
+    g = 1
+    h = 1
+    i = 1
+    j = 1
+    k = 1
+    m = 1
+    n = 1
+    o = 1
+    p = 1
+    q = 1
+    r = 1
+    read = lambda: (stable, a, b, c, d, e, g, h, i, j, k, m, n, o, p, q, r)
+    match subject:
+        case {"key": 1, **a}:
+            pass
+        case [1, *b]:
+            pass
+        case str(c):
+            pass
+        case [1, 2] as d:
+            pass
+        case e:
+            pass
+    import g
+    def h():
+        pass
+    class i:
+        pass
+    del j
+    for k in pairs:
+        pass
+    with open("f") as m:
+        pass
+    try:
+        pass
+    except Exception as n:
+        pass
+    o += 1
+    if (p := 2):
+        pass
+    def inner():
+        nonlocal q
+        q = "changed"
+    global r
+    return read()
+'''
+        rules, unit = self._rules(source)
+        read = next(statement for statement in unit.node.body
+                    if isinstance(statement, ast.Assign) and statement.targets[0].id == "read").value.body
+        stable, *rebound = read.elts
+        self.assertEqual("int", self._type_name(rules, stable))
+        for name in rebound:
+            # bound again by a pattern, an import, a def or class, a del, a loop, a with, an except, an augmented
+            # assignment, an assignment expression, a nested scope's nonlocal or a global declaration
+            self.assertIsNone(self._type_name(rules, name), name.id)
+
+    def test_a_generator_expression_types_only_its_first_iterable_at_creation(self):
+        source = '''
+def f(names: list[str], counts: list[int]) -> None:
+    items = names
+    s = "text"
+    eager = [y.upper() + s.lower() for _ in names if s for y in items]
+    first = (y.upper() for y in items)
+    lazy = (y.upper() + s.lower() for _ in names if s for y in items)
+    items = counts
+    s = 1
+'''
+        rules, unit = self._rules(source)
+        eager, first, lazy = (unit.node.body[index].value for index in (2, 3, 4))
+        # a list comprehension runs at once: the captures have the types they have now
+        self.assertEqual("str", self._type_name(rules, eager.elt.left.func.value))
+        self.assertEqual("str", self._type_name(rules, eager.elt.right.func.value))
+        # the first iterable of a generator expression is evaluated when it is created
+        self.assertEqual("str", self._type_name(rules, first.elt.func.value))
+        # the later iterables, the filters and the element run on iteration, after items and s may be rebound
+        self.assertIsNone(self._type_name(rules, lazy.generators[0].ifs[0]))
+        self.assertIsNone(self._type_name(rules, lazy.generators[1].iter))
+        self.assertIsNone(self._type_name(rules, lazy.elt.left.func.value))
+        self.assertIsNone(self._type_name(rules, lazy.elt.right.func.value))
+
+    def test_an_assignment_expression_binds_in_its_own_scope(self):
+        source = '''
+def f(names: list[str]) -> None:
+    x = 1
+    fn = lambda: ((x := "text"), x.upper())[1]
+    after_lambda = x
+    y = 1
+    walked = [(y := name) for name in names]
+    after_comprehension = y
+    w = 1
+    (w := "text")
+    after_walrus = w
+'''
+        rules, unit = self._rules(source)
+        body = unit.node.body
+        # the walrus target of a lambda is the lambda's own name: not the int of the function
+        self.assertIsNone(self._type_name(rules, body[1].value.body.value.elts[1].func.value))
+        self.assertEqual("int", self._type_name(rules, body[2].value))
+        # one in a comprehension binds the function's name, which may or may not have run
+        self.assertIsNone(self._type_name(rules, body[5].value))
+        # one in the function rebinds its name like an assignment
+        self.assertIsNone(self._type_name(rules, body[8].value))
+
     def test_try_except_variable_is_scoped_only_to_its_handler(self):
         from micronaut_typecheck import JavaReceiverRules, Typed, BUILTIN
         source = '''

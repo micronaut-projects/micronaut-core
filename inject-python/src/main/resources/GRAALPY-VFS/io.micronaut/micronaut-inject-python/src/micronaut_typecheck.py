@@ -967,6 +967,11 @@ def _binding_sites(statements):
     while pending:
         node = pending.pop()
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+            # a nested scope: its decorators, defaults and bases run here; its body rebinds only what it declares nonlocal
+            if not isinstance(node, ast.Lambda):
+                bound([node.name])
+                bound(_nonlocal_names(node))
+            pending.extend(_evaluated_in_enclosing_scope(node))
             continue
         if isinstance(node, (ast.Assign,)):
             for target in node.targets:
@@ -983,8 +988,61 @@ def _binding_sites(statements):
             bound(_bound_names(node.target))
         elif isinstance(node, ast.ExceptHandler) and node.name:
             bound([node.name])
+        elif isinstance(node, (ast.MatchAs, ast.MatchStar)) and node.name:
+            # case x, case [*rest], case Point(x=x), case ... as x
+            bound([node.name])
+        elif isinstance(node, ast.MatchMapping) and node.rest:
+            bound([node.rest])
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            bound([alias.asname or alias.name.split(".")[0] for alias in node.names if alias.name != "*"])
+        elif isinstance(node, ast.Delete):
+            for target in node.targets:
+                bound(_bound_names(target))
+        elif isinstance(node, (ast.Global, ast.Nonlocal)):
+            # another scope may rebind the name at any time
+            bound(node.names)
+        elif _TYPE_ALIAS is not None and isinstance(node, _TYPE_ALIAS):
+            bound(_bound_names(node.name))
         pending.extend(ast.iter_child_nodes(node))
     return sites
+
+
+_TYPE_ALIAS = getattr(ast, "TypeAlias", None)
+
+
+def _nonlocal_names(scope):
+    """The names a nested function, or a scope nested in it, declares nonlocal: it may rebind them in the enclosing function."""
+    return [name for child in ast.walk(scope) if isinstance(child, ast.Nonlocal) for name in child.names]
+
+
+def _evaluated_in_enclosing_scope(scope):
+    """The expressions of a nested scope's definition that run in the enclosing scope: decorators, defaults and bases."""
+    expressions = list(getattr(scope, "decorator_list", ()))
+    arguments = getattr(scope, "args", None)
+    if arguments is not None:
+        expressions.extend(arguments.defaults)
+        expressions.extend(default for default in arguments.kw_defaults if default is not None)
+    expressions.extend(getattr(scope, "bases", ()))
+    expressions.extend(class_keyword.value for class_keyword in getattr(scope, "keywords", ()))
+    return expressions
+
+
+def _assignment_expression_targets(expression):
+    """
+    The names the assignment expressions of an expression bind in its scope: those of its comprehensions included,
+    as an assignment expression in a comprehension binds in the enclosing scope, and those of nested lambdas excluded.
+    """
+    names = []
+    pending = [expression]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, ast.Lambda):
+            pending.extend(_evaluated_in_enclosing_scope(node))
+            continue
+        if isinstance(node, ast.NamedExpr):
+            names.extend(_bound_names(node.target))
+        pending.extend(ast.iter_child_nodes(node))
+    return names
 
 
 def _parameter_names(arguments):
@@ -1273,17 +1331,31 @@ class JavaReceiverRules:
                 if default is not None:
                     self.expression(default)
             # the body runs when the lambda is called, which may be after a local it captures is rebound: such a
-            # local is unknown in it, as is one the function binds only later
-            captured = [name for name, count in self._function_binding_sites().items()
-                        if count > 1 or name not in self.bindings.locals]
-            self._with_scoped_names(_parameter_names(node.args) + captured, (), lambda: self.expression(node.body))
+            # local is unknown in it, as is one the function binds only later. Its parameters and the targets of its
+            # assignment expressions are names of its own.
+            own = _parameter_names(node.args) + _assignment_expression_targets(node.body)
+            self._with_scoped_names(own + self._rebindable_captures(), (), lambda: self.expression(node.body))
             return None
         if isinstance(node, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
             return self._comprehension(node)
+        if isinstance(node, ast.NamedExpr):
+            # binds its name like an assignment: in a lambda, a name of the lambda, which is unknown there
+            typed = self.expression(node.value)
+            for name in _bound_names(node.target):
+                self.bindings.assign(name, typed)
+            return typed
         for child in ast.iter_child_nodes(node):
             if isinstance(child, ast.expr):
                 self.expression(child)
         return None
+
+    def _rebindable_captures(self):
+        """
+        The locals of the function a deferred body (a lambda's, or the later clauses of a generator expression) cannot
+        rely on the current type of: those the function binds in more than one place, or has not bound yet.
+        """
+        return [name for name, count in self._function_binding_sites().items()
+                if count > 1 or name not in self.bindings.locals]
 
     def _function_binding_sites(self):
         """How many places of the function bind each of its locals, a parameter being one."""
@@ -1311,9 +1383,12 @@ class JavaReceiverRules:
         """
         A comprehension is a scope of its own, walked in the order Python runs it: the first iterable in the
         enclosing scope, then each generator's target and filters before the next generator, then the element.
+        A generator expression evaluates only its first iterable when it is created; the rest runs on iteration,
+        when a capture may have been rebound.
         """
         generators = node.generators
         first_iter = self.expression(generators[0].iter) if generators else None
+        deferred = self._rebindable_captures() if isinstance(node, ast.GeneratorExp) else ()
 
         def bind(generator, iterated):
             element = self._element_type(generator.iter, iterated)
@@ -1335,7 +1410,10 @@ class JavaReceiverRules:
             else:
                 self.expression(node.elt)
 
-        self._with_scoped_names((), (), walk_body)
+        self._with_scoped_names(deferred, (), walk_body)
+        # an assignment expression in a comprehension binds in the enclosing scope, when and if the clause runs
+        for name in _assignment_expression_targets(node):
+            self.bindings.forget(name)
         if isinstance(node, ast.ListComp):
             return Typed(BUILTIN, "list")
         if isinstance(node, ast.SetComp):
