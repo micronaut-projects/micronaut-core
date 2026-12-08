@@ -86,7 +86,11 @@ final class NettyPythonHandlers {
          * For plain TCP, channelActive means asyncio can receive connection_made.
          * For TLS, activation is delayed until SslHandshakeCompletionEvent succeeds
          * so Python never sees an active transport before the secure session exists.
+         *
+         * Any failure, an Error included, closes the channel and fails the connection: asyncio would
+         * otherwise wait for a connection that never completes.
          */
+        @SuppressWarnings("java:S1181")
         void activate(Channel channel) {
             if (transport != null) {
                 return;
