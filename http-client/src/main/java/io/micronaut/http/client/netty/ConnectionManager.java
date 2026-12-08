@@ -2443,6 +2443,10 @@ public class ConnectionManager {
          */
         abstract sealed class ConnectionHolder implements Pool.ResizerConnection {
             final Channel channel;
+            /**
+             * The event loop of the channel, taken once: it is the same for the life of the connection.
+             */
+            final EventLoop eventLoop;
             final NettyClientCustomizer connectionCustomizer;
             /**
              * Future for the scheduled task that runs when the configured time-to-live for the
@@ -2463,6 +2467,9 @@ public class ConnectionManager {
 
             ConnectionHolder(Channel channel, NettyClientCustomizer connectionCustomizer) {
                 this.channel = channel;
+                // the event loop belongs to the group of the channel, which closes it
+                //noinspection AutoCloseableResource
+                this.eventLoop = channel.eventLoop();
                 this.connectionCustomizer = connectionCustomizer;
             }
 
@@ -2540,7 +2547,7 @@ public class ConnectionManager {
                         }
                     }));
                 configuration.getConnectTtl().ifPresent(ttl ->
-                    ttlFuture = channel.eventLoop().schedule(this::windDownConnection, ttl.toNanos(), TimeUnit.NANOSECONDS));
+                    ttlFuture = eventLoop.schedule(this::windDownConnection, ttl.toNanos(), TimeUnit.NANOSECONDS));
                 channel.pipeline().addBefore(before, HANDLER_CONNECTION_CLEANER, new ChannelInboundHandlerAdapter() {
                     boolean inactiveCalled = false;
 
@@ -2590,13 +2597,11 @@ public class ConnectionManager {
 
             @Override
             public final void dispatch(Pool.PendingRequest sink) {
-                // the event loop belongs to the group of the channel, which closes it
-                //noinspection AutoCloseableResource
-                if (channel.eventLoop().inEventLoop()) {
+                if (eventLoop.inEventLoop()) {
                     resetReadTimeout();
                     dispatch0(sink);
                 } else {
-                    channel.eventLoop().execute(() -> {
+                    eventLoop.execute(() -> {
                         resetReadTimeout();
                         dispatch0(sink);
                     });
@@ -2651,7 +2656,7 @@ public class ConnectionManager {
             Http1ConnectionHolder(Channel channel, NettyClientCustomizer connectionCustomizer, @Nullable String retainedIdentity) {
                 super(channel, connectionCustomizer);
                 this.retainedIdentity = retainedIdentity;
-                poolEntry = pool.createHttp1PoolEntry(channel.eventLoop(), this);
+                poolEntry = pool.createHttp1PoolEntry(eventLoop, this);
             }
 
             void init(boolean fireInitialPipelineBuilt) {
@@ -2791,9 +2796,7 @@ public class ConnectionManager {
                 if (!windDownConnection) {
                     poolEntry.markAvailable();
                 }
-                // the event loop belongs to the group of the channel, which closes it
-                //noinspection AutoCloseableResource
-                channel.eventLoop().execute(sink::redispatch);
+                eventLoop.execute(sink::redispatch);
             }
 
             @Override
@@ -2801,11 +2804,8 @@ public class ConnectionManager {
                 super.windDownConnection();
                 // on the event loop: the pool entry is only changed there, and whether a request
                 // is running is only settled there. A refresh winds down from another thread
-                // the event loop belongs to the group of the channel, which closes it
-                //noinspection AutoCloseableResource
-                if (!channel.eventLoop().inEventLoop()) {
-                    //noinspection AutoCloseableResource
-                    channel.eventLoop().execute(this::windDownConnection);
+                if (!eventLoop.inEventLoop()) {
+                    eventLoop.execute(this::windDownConnection);
                     return;
                 }
                 if (!hasLiveRequest) {
@@ -2829,9 +2829,7 @@ public class ConnectionManager {
             @Nullable
             Future<?> retainOrClose() {
                 try {
-                    // the event loop belongs to the group of the channel, which closes it
-                    //noinspection AutoCloseableResource
-                    return channel.eventLoop().submit(() -> {
+                    return eventLoop.submit(() -> {
                         // offered only under the identity it was made with, if that is still the client's
                         String client = retainedClient;
                         if (hasLiveRequest || windDownConnection || client == null || !client.equals(retainedIdentity)
@@ -2939,7 +2937,7 @@ public class ConnectionManager {
 
             Http2ConnectionHolder(Channel channel, NettyClientCustomizer customizer) {
                 super(channel, customizer);
-                this.poolEntry = pool.createHttp2PoolEntry(channel.eventLoop(), this);
+                this.poolEntry = pool.createHttp2PoolEntry(eventLoop, this);
             }
 
             void init(@Nullable Http2Settings remoteSettings) {
@@ -3062,7 +3060,7 @@ public class ConnectionManager {
                                 } else if (!windDownConnection) {
                                     // netty only closes the stream after the final frame has been
                                     // delivered, i.e. after this returns, so defer freeing the slot
-                                    Http2ConnectionHolder.this.channel.eventLoop().execute(poolEntry::markAvailable);
+                                    Http2ConnectionHolder.this.eventLoop.execute(poolEntry::markAvailable);
                                 }
                             }
 
@@ -3113,21 +3111,17 @@ public class ConnectionManager {
                 if (!windDownConnection) {
                     poolEntry.markAvailable();
                 }
-                // the event loop belongs to the group of the channel, which closes it
-                //noinspection AutoCloseableResource
-                channel.eventLoop().execute(sink::redispatch);
+                eventLoop.execute(sink::redispatch);
             }
 
             @Override
             void windDownConnection() {
                 super.windDownConnection();
-                if (!channel.eventLoop().inEventLoop()) {
+                if (!eventLoop.inEventLoop()) {
                     // dispatch0 checks the wind-down and counts its request on the event loop:
                     // checking the live requests here, between those two steps, would close the
                     // connection under a request that was just dispatched to it
-                    // the event loop belongs to the group of the channel, which closes it
-                    //noinspection AutoCloseableResource
-                    channel.eventLoop().execute(this::windDownConnection);
+                    eventLoop.execute(this::windDownConnection);
                     return;
                 }
                 if (liveRequests.get() == 0) {
