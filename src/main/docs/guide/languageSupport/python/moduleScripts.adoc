@@ -7,3 +7,34 @@ snippet::example.module_routes[tags="module-controller", indent=0, title="Module
 Top-level calls are treated as annotations only when the target resolves to a Micronaut or Python-defined annotation. Ordinary module calls remain ordinary Python code.
 
 An explicit controller annotation takes precedence over the implicit controller added for modules containing HTTP routes. Explicit scope annotations also take precedence over the automatic `ContextPooled` scope used by otherwise unscoped route modules.
+
+== The Java Class of a Module
+
+A module with routes, executable functions, typed module-level attributes (`LIMIT: int = 10`) or module-level annotations compiles to a Java class named after the module in upper camel case: `bookshelf/other_routes.py` becomes `bookshelf.OtherRoutes`. Java code uses this name, for example to look up the bean of the module or to reference one of its executable functions.
+
+A top-level class of the module keeps its own name. When the module defines a top-level class with the name the module itself would get, the class keeps that name and the Java class of the module gets the suffix `Module`:
+
+[source,python]
+.bookshelf/widget.py
+----
+from dataclasses import dataclass
+from micronaut.http.annotation import Get
+from micronaut.serde.annotation import Serdeable
+
+
+@Serdeable
+@dataclass
+class Widget:  # <1>
+    name: str
+
+
+@Get("/widgets/{id}")
+def show(id: int) -> Widget:  # <2>
+    return Widget(name=f"w{id}")
+----
+<1> The class compiles to `bookshelf.Widget`
+<2> The route belongs to the Java class of the module, `bookshelf.WidgetModule`
+
+Only the top-level classes of the module itself decide the name. A module that only defines `class Widget`, without routes, executable functions or typed attributes of its own, generates no Java class for the module. Python code is not affected: the module is still imported as `bookshelf.widget`.
+
+If the same module also declares a class named `WidgetModule`, both would compile to `bookshelf.WidgetModule`, so compilation fails with an error naming the two classes; rename one of the classes or the module. The same name generated from two different modules of a package, such as a `widget.py` with routes and a `widget_module.py` with routes, is reported as a duplicate Python type.

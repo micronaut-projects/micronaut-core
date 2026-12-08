@@ -51,6 +51,8 @@ import io.micronaut.http.server.exceptions.response.ErrorContext;
 import io.micronaut.http.server.multipart.FormFactory;
 import io.micronaut.http.server.multipart.FormRouteCompleter;
 import io.micronaut.http.server.types.files.FileCustomizableResponseType;
+import io.micronaut.http.server.types.files.StaticResourceResponses;
+import io.micronaut.web.router.resource.StaticResourceResolver;
 import io.micronaut.http.server.types.files.StreamedFile;
 import io.micronaut.inject.BeanDefinition;
 import io.micronaut.inject.ExecutableMethod;
@@ -99,6 +101,10 @@ import java.util.function.Supplier;
 @Internal
 public class RequestLifecycle {
     private static final Logger LOG = LoggerFactory.getLogger(RequestLifecycle.class);
+    private static final BiFunction<HttpRequest<?>, PropagatedContext, ExecutionFlow<HttpResponse<?>>> UNEXPECTED_FILTER_TARGET =
+        (httpRequest, propagatedContext) -> {
+            throw new IllegalStateException("Should not be called");
+        };
 
     private final RouteExecutor routeExecutor;
     private final boolean multipartEnabled;
@@ -120,8 +126,7 @@ public class RequestLifecycle {
      */
     protected RequestLifecycle(RouteExecutor routeExecutor) {
         this.routeExecutor = Objects.requireNonNull(routeExecutor, "routeExecutor");
-        Optional<Boolean> isMultiPartEnabled = routeExecutor.serverConfiguration.getMultipart().getEnabled();
-        this.multipartEnabled = isMultiPartEnabled.isEmpty() || isMultiPartEnabled.get();
+        this.multipartEnabled = routeExecutor.multipartEnabled;
     }
 
     /**
@@ -172,6 +177,18 @@ public class RequestLifecycle {
     }
 
     /**
+     * The {@link LoopbackHostCheck} of a request, before its filters run. A server that checks the requests as they
+     * arrive, with the configuration of the server that received them, returns {@code null}.
+     *
+     * @param request The request
+     * @return The refusal of the request, or {@code null} to proceed
+     * @since 5.3.0
+     */
+    protected @Nullable HttpResponse<?> checkLoopbackHost(HttpRequest<?> request) {
+        return LoopbackHostCheck.check(request, routeExecutor.serverConfiguration);
+    }
+
+    /**
      * Execute this request normally.
      *
      * @param request The request
@@ -180,6 +197,11 @@ public class RequestLifecycle {
     protected final ExecutionFlow<HttpResponse<?>> normalFlow(@Nullable HttpRequest<?> request) {
         try {
             Objects.requireNonNull(request, "request");
+            // before the filters and the routing: a refused request reaches nothing of the application
+            HttpResponse<?> misdirected = checkLoopbackHost(request);
+            if (misdirected != null) {
+                return ExecutionFlow.just(misdirected);
+            }
             if (!multipartEnabled) {
                 MediaType contentType = request.getContentType().orElse(null);
                 if (contentType != null &&
@@ -590,12 +612,7 @@ public class RequestLifecycle {
         try {
             PropagatedContext propagatedContext = PropagatedContext.get();
             List<GenericHttpFilter> preMatchingFilters = routeExecutor.router.findPreMatchingFilters(request);
-            FilterRunner filterRunner = new LifecycleFilterRunner(preMatchingFilters, null, new BiFunction<HttpRequest<?>, PropagatedContext, ExecutionFlow<HttpResponse<?>>>() {
-                @Override
-                public ExecutionFlow<HttpResponse<?>> apply(HttpRequest<?> httpRequest, PropagatedContext propagatedContext) {
-                    throw new IllegalStateException("Should not be called");
-                }
-            }) {
+            FilterRunner filterRunner = new LifecycleFilterRunner(preMatchingFilters, null, UNEXPECTED_FILTER_TARGET) {
 
                 @Nullable
                 UriRouteMatch<Object, Object> routeMatch;
@@ -767,8 +784,9 @@ public class RequestLifecycle {
             }
             //Check if there is a file for the route before returning route not found
             // static resources are default routes, not served on a listener that does not expose them
-            FileCustomizableResponseType fileCustomizableResponseType = routeExecutor.router.exposesDefaultRoutes(request) ? findFile(request) : null;
-            if (fileCustomizableResponseType != null) {
+            MutableHttpResponse<?> fileResponse = routeExecutor.router.exposesDefaultRoutes(request) ? findFileResponse(request) : null;
+            if (fileResponse != null) {
+                FileCustomizableResponseType fileCustomizableResponseType = (FileCustomizableResponseType) fileResponse.body();
                 HttpMethod method = request.getMethod();
                 if (method != HttpMethod.GET && method != HttpMethod.HEAD) {
                     if (fileCustomizableResponseType instanceof StreamedFile streamedFile) {
@@ -785,7 +803,7 @@ public class RequestLifecycle {
                         null,
                         propagatedContext);
                 }
-                return ExecutionFlow.just(HttpResponse.ok(fileCustomizableResponseType));
+                return ExecutionFlow.just(fileResponse);
             }
             return onRouteMiss(request, propagatedContext);
         }
@@ -1107,6 +1125,34 @@ public class RequestLifecycle {
     @Nullable
     protected FileCustomizableResponseType findFile(HttpRequest<?> request) {
         return findFile();
+    }
+
+    /**
+     * Try to find a static file for this request, and build its response, e.g. with the headers of
+     * a pre-compressed file. When a configured mapping serves pre-compressed siblings or caches its
+     * resources, the response of the resource the {@link StaticResourceResolver} resolves, on any
+     * server; otherwise the response of {@link #findFile(HttpRequest)}.
+     *
+     * @param request The request
+     * @return The response of the file at this path, whose body is a
+     * {@link FileCustomizableResponseType}, or {@code null} if none is found
+     * @since 5.3.0
+     */
+    @Internal
+    protected @Nullable MutableHttpResponse<?> findFileResponse(HttpRequest<?> request) {
+        StaticResourceResolver resolver = routeExecutor.staticResourceResolver();
+        if (resolver != null && resolver.hasResponseOptions()) {
+            Optional<StaticResourceResolver.MappedResource> resource = resolver.resolveResource(request.getUri().getPath());
+            if (resource.isPresent()) {
+                StaticResourceResolver.MappedResource mapped = resource.get();
+                if (mapped.preCompressed() != null || mapped.cache() != null) {
+                    return StaticResourceResponses.respond(request, mapped.resource(), mapped.preCompressed(), mapped.cache(),
+                        StaticResourceResponses::isReadable);
+                }
+            }
+        }
+        FileCustomizableResponseType file = findFile(request);
+        return file == null ? null : HttpResponse.ok(file);
     }
 
     /**

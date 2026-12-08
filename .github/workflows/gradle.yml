@@ -141,7 +141,7 @@ jobs:
 
       - name: "📑 Publish to Github Pages"
         if: success() && github.event_name == 'push' && matrix.java == '25'
-        uses: micronaut-projects/github-pages-deploy-action@76d63aafbab7108d74e83be4e5b3b0501382e829 # master
+        uses: micronaut-projects/github-pages-deploy-action@f038553bfd54ac983dc35178906333ce37d1e5a5 # master
         env:
           TARGET_REPOSITORY: ${{ steps.docs_target.outputs.value }}
           GH_TOKEN: ${{ secrets.GH_TOKEN }}
@@ -163,3 +163,20 @@ jobs:
     if: needs.build.outputs.sonar != 'failure'
     uses: ./.github/workflows/python.yml
     secrets: inherit
+  # The one check that branch rulesets require (see rulesets.json in the template repo), so that changing the JDK
+  # matrix or adding a job never breaks them. It fails when any job above failed or was cancelled. A failing Sonar
+  # quality gate still skips the native and Python tests without failing this check.
+  ci-passed:
+    name: "Java CI passed"
+    needs: [build, native, python]
+    if: always() && github.repository != 'micronaut-projects/micronaut-project-template'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check the results of the Java CI jobs
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "Results: ${RESULTS}"
+          case " ${RESULTS} " in
+            *" failure "*|*" cancelled "*) exit 1 ;;
+          esac

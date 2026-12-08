@@ -105,6 +105,29 @@ public final class JsonCounter {
     }
 
     /**
+     * Check the start of an input that one parser reads whole, as {@link #feed} checks it: a
+     * parser detects the charset of its input once, from the first bytes, so only those are
+     * checked, and a UTF-8 BOM is not allowed.
+     *
+     * @param buf   The input bytes
+     * @param start The index of the first byte of the input
+     * @param end   The index after the last byte of the input
+     * @throws JsonSyntaxException If the input starts with a UTF-8 BOM, or has a 0x00 byte among
+     *                             its first four bytes
+     */
+    static void checkInputStart(byte[] buf, int start, int end) throws JsonSyntaxException {
+        if (start < end && buf[start] == (byte) 0xef) {
+            throw new JsonSyntaxException("UTF-8 BOM not allowed");
+        }
+        int checkEnd = Math.min(end, start + 4);
+        for (int i = start; i < checkEnd; i++) {
+            if (buf[i] == NUL) {
+                throw new JsonSyntaxException("Input must be legal UTF-8 JSON");
+            }
+        }
+    }
+
+    /**
      * RFC 4627 allows JSON to be encoded as UTF-8, UTF-16 or UTF-32. It also specifies a charset
      * detection algorithm using 0x00 bytes. Later standards (RFC 8259) only permit UTF-8, but
      * Jackson still allows other charsets, and it detects the charset of every node it is given
@@ -518,7 +541,11 @@ public final class JsonCounter {
         throw new JsonSyntaxException("After top-level scalars, there must be whitespace before the next node");
     }
 
-    private static boolean ws(byte b) {
+    /**
+     * @param b The byte
+     * @return Whether the byte is JSON whitespace
+     */
+    static boolean ws(byte b) {
         return b == ' ' || b == '\n' || b == '\r' || b == '\t';
     }
 

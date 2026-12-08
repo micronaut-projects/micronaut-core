@@ -571,7 +571,8 @@ final class PyronautJavaCompiler {
                     processorTracker == null ? Set.of() : processorTracker.aggregatingOutputs(),
                     Set.copyOf(pythonProcessorOutputs),
                     processorTracker == null ? Set.of() : processorTracker.contractViolatingOutputs(),
-                    processorTracker == null || processorTracker.processorCompatible()
+                    processorTracker == null || processorTracker.processorCompatible(),
+                    pythonTypeSources(processors)
                 );
             }
         } catch (RuntimeException e) {
@@ -1134,6 +1135,19 @@ final class PyronautJavaCompiler {
         processors.add(pythonProcessor);
 
         return processors;
+    }
+
+    /**
+     * The path of the Python source each Java type the Python processing generated is built from.
+     */
+    private static Map<String, String> pythonTypeSources(List<Processor> processors) {
+        Map<String, String> typeSources = new LinkedHashMap<>();
+        for (Processor processor : processors) {
+            if (processor instanceof PythonAnnotationProcessor pythonProcessor) {
+                typeSources.putAll(pythonProcessor.generatedTypeSources());
+            }
+        }
+        return typeSources;
     }
 
     private static RuntimeException propagatedException(RuntimeException exception) {

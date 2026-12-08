@@ -34,6 +34,7 @@ import io.micronaut.web.router.RouteLocator;
 import io.micronaut.web.router.RouteMatch;
 import io.netty.handler.codec.DecoderResult;
 import io.netty.handler.codec.TooLongFrameException;
+import io.netty.handler.codec.http.TooLongHttpLineException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -72,6 +73,12 @@ final class NettyRequestLifecycle extends RequestLifecycle implements Function<T
         this.outboundAccess = outboundAccess;
     }
 
+    @Override
+    protected @Nullable HttpResponse<?> checkLoopbackHost(HttpRequest<?> request) {
+        // checked as it arrived, with the configuration of its server: see NettyLoopbackHostCheck
+        return null;
+    }
+
     void handleNormal(NettyHttpRequest<?> request) {
         this.nettyRequest = request;
 
@@ -86,7 +93,12 @@ final class NettyRequestLifecycle extends RequestLifecycle implements Function<T
         DecoderResult decoderResult = request.getNativeRequest().decoderResult();
         if (decoderResult.isFailure()) {
             Throwable cause = decoderResult.cause();
-            HttpStatus status = cause instanceof TooLongFrameException ? HttpStatus.REQUEST_ENTITY_TOO_LARGE : HttpStatus.BAD_REQUEST;
+            HttpStatus status;
+            if (cause instanceof TooLongHttpLineException) {
+                status = HttpStatus.REQUEST_URI_TOO_LONG;
+            } else {
+                status = cause instanceof TooLongFrameException ? HttpStatus.REQUEST_ENTITY_TOO_LARGE : HttpStatus.BAD_REQUEST;
+            }
             try {
                 result = onStatusError(
                     request,
