@@ -171,6 +171,14 @@ public abstract class HttpClientConfiguration {
     @SuppressWarnings("WeakerAccess")
     public static final boolean DEFAULT_FOLLOW_ALT_SVC = false;
 
+    /**
+     * The default value for {@link #isFollowAltSvcOtherHosts()}.
+     *
+     * @since 5.3.0
+     */
+    @SuppressWarnings("WeakerAccess")
+    public static final boolean DEFAULT_FOLLOW_ALT_SVC_OTHER_HOSTS = false;
+
     private Map<String, Object> channelOptions = Collections.emptyMap();
 
     @Nullable
@@ -264,6 +272,7 @@ public abstract class HttpClientConfiguration {
     private boolean bufferErrorBodyForStreaming = DEFAULT_BUFFER_ERROR_BODY_FOR_STREAMING;
     private boolean decompressionEnabled = true;
     private boolean followAltSvc = DEFAULT_FOLLOW_ALT_SVC;
+    private boolean followAltSvcOtherHosts = DEFAULT_FOLLOW_ALT_SVC_OTHER_HOSTS;
 
     private SslConfiguration sslConfiguration = new ClientSslConfiguration();
 
@@ -573,6 +582,32 @@ public abstract class HttpClientConfiguration {
      */
     public void setFollowAltSvc(boolean followAltSvc) {
         this.followAltSvc = followAltSvc;
+    }
+
+    /**
+     * Whether {@code Alt-Svc} alternatives on another host than the origin are used, when
+     * {@link #isFollowAltSvc()} is enabled. By default, only alternatives on the host of the
+     * origin ({@code h3=":443"}) are used, so that a server cannot make the client resolve other
+     * names or send QUIC packets to other addresses, such as internal ones. The TLS handshake
+     * with an alternative on another host still authenticates the origin host. Default:
+     * {@value #DEFAULT_FOLLOW_ALT_SVC_OTHER_HOSTS}.
+     *
+     * @return Whether alternatives on other hosts are used
+     * @since 5.3.0
+     */
+    public boolean isFollowAltSvcOtherHosts() {
+        return followAltSvcOtherHosts;
+    }
+
+    /**
+     * Whether {@code Alt-Svc} alternatives on another host than the origin are used. Default:
+     * {@value #DEFAULT_FOLLOW_ALT_SVC_OTHER_HOSTS}.
+     *
+     * @param followAltSvcOtherHosts Whether alternatives on other hosts are used
+     * @since 5.3.0
+     */
+    public void setFollowAltSvcOtherHosts(boolean followAltSvcOtherHosts) {
+        this.followAltSvcOtherHosts = followAltSvcOtherHosts;
     }
 
     /**

@@ -78,13 +78,18 @@ final class AltSvcCache {
     private final Duration brokenDuration;
     private final LongSupplier nanoTime;
     private final Consumer<Route> onRetired;
+    /**
+     * Whether alternatives on another host than the origin are used.
+     */
+    private final boolean otherHosts;
 
     /**
-     * @param onRetired Called with the route of an alternative that is no longer used: replaced,
-     *                  cleared, expired, evicted or broken
+     * @param otherHosts Whether alternatives on another host than the origin are used
+     * @param onRetired  Called with the route of an alternative that is no longer used: replaced,
+     *                   cleared, expired, evicted or broken
      */
-    AltSvcCache(Consumer<Route> onRetired) {
-        this(DEFAULT_BROKEN_DURATION, System::nanoTime, onRetired);
+    AltSvcCache(boolean otherHosts, Consumer<Route> onRetired) {
+        this(DEFAULT_BROKEN_DURATION, System::nanoTime, otherHosts, onRetired);
     }
 
     /**
@@ -93,8 +98,19 @@ final class AltSvcCache {
      * @param onRetired      Called with the route of an alternative that is no longer used
      */
     AltSvcCache(Duration brokenDuration, LongSupplier nanoTime, Consumer<Route> onRetired) {
+        this(brokenDuration, nanoTime, false, onRetired);
+    }
+
+    /**
+     * @param brokenDuration How long a failed alternative is not used after its first failure
+     * @param nanoTime       The clock, in nanoseconds
+     * @param otherHosts     Whether alternatives on another host than the origin are used
+     * @param onRetired      Called with the route of an alternative that is no longer used
+     */
+    AltSvcCache(Duration brokenDuration, LongSupplier nanoTime, boolean otherHosts, Consumer<Route> onRetired) {
         this.brokenDuration = brokenDuration;
         this.nanoTime = nanoTime;
+        this.otherHosts = otherHosts;
         this.onRetired = onRetired;
     }
 
@@ -125,9 +141,9 @@ final class AltSvcCache {
 
     /**
      * Applies the {@code Alt-Svc} header fields of a response of the given origin: they replace
-     * all alternatives known for it (RFC 7838 section 3.1), and {@code clear} removes them. Only
-     * alternatives on the host of the origin are used, so that an origin cannot make the client
-     * resolve other names or send QUIC packets to other hosts.
+     * all alternatives known for it (RFC 7838 section 3.1), and {@code clear} removes them. Unless
+     * {@link #otherHosts} is set, only alternatives on the host of the origin are used, so that an
+     * origin cannot make the client resolve other names or send QUIC packets to other hosts.
      *
      * @param origin     The origin that sent the response
      * @param values     The values of the {@code Alt-Svc} header fields, not empty
@@ -166,7 +182,7 @@ final class AltSvcCache {
             makeRoom(now);
         }
         Alternative previous = alternatives.put(origin, alternative);
-        if (previous != null && previous.port != alternative.port) {
+        if (previous != null && !route(origin, previous).equals(route(origin, alternative))) {
             onRetired.accept(route(origin, previous));
         }
     }
@@ -252,19 +268,20 @@ final class AltSvcCache {
     }
 
     private static Route route(NettyHttpClient.RequestKey origin, Alternative alternative) {
-        return new Route(origin, origin.getHost(), alternative.port);
+        return new Route(origin, alternative.host, alternative.port);
     }
 
     private @Nullable Alternative firstHttp3(NettyHttpClient.RequestKey origin, String value, String raw, long ageSeconds, long now) {
         for (AltValue altValue : parse(value)) {
             if (altValue.protocolId.equals(PROTOCOL_HTTP_3)
-                && (altValue.host == null || altValue.host.equalsIgnoreCase(origin.getHost()))) {
+                && (altValue.host == null || otherHosts || altValue.host.equalsIgnoreCase(origin.getHost()))) {
                 long maxAge = Math.min(altValue.maxAgeSeconds, MAX_MAX_AGE_SECONDS);
                 long remaining = maxAge - Math.max(0, ageSeconds);
                 if (remaining <= 0) {
                     continue;
                 }
-                return new Alternative(altValue.port, maxAge, now + TimeUnit.SECONDS.toNanos(remaining), raw);
+                String host = altValue.host == null || altValue.host.equalsIgnoreCase(origin.getHost()) ? origin.getHost() : altValue.host;
+                return new Alternative(host, altValue.port, maxAge, now + TimeUnit.SECONDS.toNanos(remaining), raw);
             }
         }
         return null;
@@ -477,16 +494,17 @@ final class AltSvcCache {
     }
 
     /**
-     * A known HTTP/3 alternative of an origin, on the host of the origin.
+     * A known HTTP/3 alternative of an origin.
      *
+     * @param host          The host of the alternative
      * @param port          The UDP port
      * @param maxAgeSeconds The max age it was advertised with
      * @param expiresAt     When the alternative expires, in {@link #nanoTime} time
      * @param raw           The {@code Alt-Svc} value it was parsed from
      */
-    private record Alternative(int port, long maxAgeSeconds, long expiresAt, String raw) {
+    private record Alternative(String host, int port, long maxAgeSeconds, long expiresAt, String raw) {
         Alternative expiringAt(long newExpiresAt) {
-            return new Alternative(port, maxAgeSeconds, newExpiresAt, raw);
+            return new Alternative(host, port, maxAgeSeconds, newExpiresAt, raw);
         }
     }
 

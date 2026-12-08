@@ -24,8 +24,10 @@ import java.security.KeyStore
 import java.security.cert.Certificate
 import java.time.Duration
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.function.Function
 
 /**
  * The client follows the {@code Alt-Svc} header that the server sets by hand to its QUIC listener.
@@ -76,6 +78,41 @@ class AltSvcHttp3Spec extends Specification {
         ctx?.close()
     }
 
+    def 'an alternative on another address authenticates the origin host'() {
+        given: 'an origin https://localhost whose alternative is 127.0.0.1, with a certificate for localhost only'
+        def certificate = certificate('localhost')
+        int tcpPort = SocketUtils.findAvailableTcpPort()
+        int quicPort = freeUdpPort()
+        def ctx = start(tcpPort, quicPort, "h3=\"127.0.0.1:$quicPort\"; ma=60", serverTls(certificate) + clientTrust([certificate]) + [
+                'micronaut.http.client.follow-alt-svc-other-hosts': true,
+        ])
+        def client = ctx.createBean(HttpClient, new URL("https://localhost:$tcpPort"))
+
+        expect: 'the handshake with 127.0.0.1 verifies the certificate for localhost'
+        client.toBlocking().retrieve('/alt-svc/transport') == 'tcp'
+        client.toBlocking().retrieve('/alt-svc/transport') == 'quic'
+
+        cleanup:
+        client?.close()
+        ctx?.close()
+    }
+
+    def 'an alternative on another host is ignored by default'() {
+        given:
+        int tcpPort = SocketUtils.findAvailableTcpPort()
+        int quicPort = freeUdpPort()
+        def ctx = start(tcpPort, quicPort, "h3=\"127.0.0.1:$quicPort\"; ma=60", [:])
+        def client = ctx.createBean(HttpClient, new URL("https://localhost:$tcpPort"))
+
+        expect:
+        client.toBlocking().retrieve('/alt-svc/transport') == 'tcp'
+        client.toBlocking().retrieve('/alt-svc/transport') == 'tcp'
+
+        cleanup:
+        client?.close()
+        ctx?.close()
+    }
+
     def 'an alternative with a certificate for another host is not used'() {
         given: 'a QUIC server whose certificate is trusted, but issued for another name'
         def originCertificate = certificate('localhost')
@@ -90,9 +127,12 @@ class AltSvcHttp3Spec extends Specification {
         ] + serverTls(otherCertificate))
         rogue.getBean(EmbeddedServer).start()
 
+        and: 'a relay in front of it that counts the QUIC connections the client opens'
+        def relay = new UdpRelay(roguePort)
+
         and: 'an origin that advertises it'
         int tcpPort = SocketUtils.findAvailableTcpPort()
-        def ctx = start(tcpPort, freeUdpPort(), "h3=\":$roguePort\"; ma=60",
+        def ctx = start(tcpPort, freeUdpPort(), "h3=\":$relay.port\"; ma=60",
                 serverTls(originCertificate) + clientTrust([originCertificate, otherCertificate]))
         def client = ctx.createBean(HttpClient, new URL("https://localhost:$tcpPort"))
 
@@ -100,10 +140,15 @@ class AltSvcHttp3Spec extends Specification {
         client.toBlocking().retrieve('/alt-svc/transport') == 'tcp'
         client.toBlocking().retrieve('/alt-svc/transport') == 'tcp'
         client.toBlocking().retrieve('/alt-svc/transport') == 'tcp'
+        client.toBlocking().retrieve('/alt-svc/transport') == 'tcp'
+
+        and: 'the alternative was tried once, and then marked as broken'
+        relay.clients == 1
 
         cleanup:
         client?.close()
         ctx?.close()
+        relay?.close()
         rogue?.close()
     }
 
@@ -282,6 +327,40 @@ class AltSvcHttp3Spec extends Specification {
         ctx?.close()
     }
 
+    def 'a request whose acquire times out on a working alternative falls back without marking it broken'() {
+        given: 'one QUIC connection with room for two concurrent requests, and a short acquire timeout'
+        int tcpPort = SocketUtils.findAvailableTcpPort()
+        int quicPort = freeUdpPort()
+        def ctx = start(tcpPort, quicPort, "h3=\":$quicPort\"; ma=60", [
+                'micronaut.server.netty.http3.initial-max-streams-bidirectional': 2,
+                'micronaut.http.client.pool.max-concurrent-http2-connections'  : 1,
+                'micronaut.http.client.pool.acquire-timeout'                   : '200ms',
+        ])
+        def client = ctx.createBean(HttpClient, new URL("https://localhost:$tcpPort"))
+
+        expect:
+        client.toBlocking().retrieve('/alt-svc/transport') == 'tcp'
+        client.toBlocking().retrieve('/alt-svc/transport') == 'quic'
+
+        when: 'more slow requests run at once than the connection has streams for'
+        def results = Flux.range(0, 6)
+                .flatMap({ client.retrieve(HttpRequest.GET('/alt-svc/slow'), String) }, 6)
+                .collectList()
+                .block(Duration.ofSeconds(30))
+
+        then: 'the requests that could not get a stream in time went over TCP'
+        results.size() == 6
+        results.contains('quic')
+        results.contains('tcp')
+
+        and: 'the alternative stays in use'
+        client.toBlocking().retrieve('/alt-svc/transport') == 'quic'
+
+        cleanup:
+        client?.close()
+        ctx?.close()
+    }
+
     private static ApplicationContext start(int tcpPort, int quicPort, String altSvc, Map<String, Object> extra) {
         def ctx = ApplicationContext.run([
                 'spec.name'                                               : 'AltSvcHttp3Spec',
@@ -394,6 +473,68 @@ class AltSvcHttp3Spec extends Specification {
         private static String transportOf(HttpRequest<?> request) {
             def channel = ((NettyHttpRequest<?>) request).channelHandlerContext.channel()
             return channel.parent() instanceof QuicChannel ? 'quic' : 'tcp'
+        }
+    }
+
+    /**
+     * Relays UDP datagrams to a port on the loopback address, with one upstream socket per client
+     * address. Each QUIC connection of the client uses its own local port.
+     */
+    static class UdpRelay implements Closeable {
+        final DatagramSocket socket = new DatagramSocket(new InetSocketAddress(0))
+        final int target
+        final Map<SocketAddress, DatagramSocket> upstreams = new ConcurrentHashMap<>()
+
+        UdpRelay(int target) {
+            this.target = target
+            Thread.startDaemon {
+                byte[] buffer = new byte[65535]
+                while (!socket.closed) {
+                    def packet = new DatagramPacket(buffer, buffer.length)
+                    try {
+                        socket.receive(packet)
+                        def upstream = upstreams.computeIfAbsent(packet.socketAddress, { SocketAddress client -> newUpstream(client) } as Function)
+                        upstream.send(new DatagramPacket(packet.data, packet.offset, packet.length, InetAddress.getLoopbackAddress(), target))
+                    } catch (IOException ignored) {
+                        if (socket.closed) {
+                            return
+                        }
+                    }
+                }
+            }
+        }
+
+        private DatagramSocket newUpstream(SocketAddress client) {
+            def upstream = new DatagramSocket(0, InetAddress.getLoopbackAddress())
+            Thread.startDaemon {
+                byte[] buffer = new byte[65535]
+                while (!upstream.closed) {
+                    def packet = new DatagramPacket(buffer, buffer.length)
+                    try {
+                        upstream.receive(packet)
+                        socket.send(new DatagramPacket(packet.data, packet.offset, packet.length, client))
+                    } catch (IOException ignored) {
+                        if (upstream.closed) {
+                            return
+                        }
+                    }
+                }
+            }
+            return upstream
+        }
+
+        int getPort() {
+            return socket.localPort
+        }
+
+        int getClients() {
+            return upstreams.size()
+        }
+
+        @Override
+        void close() {
+            socket.close()
+            upstreams.values().each { it.close() }
         }
     }
 

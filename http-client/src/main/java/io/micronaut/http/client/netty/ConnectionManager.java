@@ -150,6 +150,7 @@ import java.io.FileOutputStream;
 import java.net.InetSocketAddress;
 import java.net.Proxy;
 import java.net.SocketAddress;
+import java.net.UnknownHostException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -172,6 +173,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -382,7 +384,7 @@ public class ConnectionManager {
         this.sslContextWrapperQuic = new ClientContextWrapper(false, true);
         this.sslContextWrapperProxy = new ProxyContextWrapper();
         this.wsContextLock = new Object();
-        this.altSvcCache = followsAltSvc() ? new AltSvcCache(this::retireAltSvcPool) : null;
+        this.altSvcCache = followsAltSvc() ? new AltSvcCache(configuration.isFollowAltSvcOtherHosts(), this::retireAltSvcPool) : null;
 
         if (builder.eventLoopGroup != null) {
             group = builder.eventLoopGroup;
@@ -1002,9 +1004,11 @@ public class ConnectionManager {
     }
 
     /**
-     * Gets a connection to an {@code Alt-Svc} alternative. When the connection fails, the
+     * Gets a connection to an {@code Alt-Svc} alternative. When the QUIC connection fails, the
      * alternative is marked as broken and the request is sent to the origin over TCP instead,
-     * as are the requests that waited for the pool of the alternative when it was retired.
+     * as are the requests that waited for the pool of the alternative when it was retired. A
+     * request that could not get a connection of a working alternative in time, e.g. because
+     * its streams are all in use, is sent over TCP too, without marking the alternative broken.
      */
     private ExecutionFlow<PoolHandle> connectAlternative(AltSvcCache.Route route, @Nullable BlockHint blockHint, @Nullable AtomicReference<ScheduledExecutorService> preferredScheduler) {
         AltSvcCache cache = Objects.requireNonNull(altSvcCache);
@@ -1012,13 +1016,22 @@ public class ConnectionManager {
         if (existing != null && !route.equals(existing.altSvcRoute)) {
             // the origin advertised another alternative since
             retireAltSvcPool(Objects.requireNonNull(existing.altSvcRoute));
+            existing = null;
+        }
+        if (existing == null && altSvcPools.size() >= AltSvcCache.MAX_ORIGINS) {
+            // the cache retires the pools of the alternatives it drops, so this only limits the
+            // pools of retirements that race new requests
+            return connect(pools, route.origin(), rk -> createPool(rk, group), blockHint, preferredScheduler);
         }
         return connect(altSvcPools, route.origin(), origin -> new PoolHolder(origin, route, group), blockHint, preferredScheduler)
             .onErrorResume(e -> {
                 boolean retired = e.getCause() instanceof AltSvcRetiredException;
-                boolean connectFailure = e instanceof UnprocessedRequestException ure
-                    && (ure.getReason() == UnprocessedRequestException.Reason.CONNECT || ure.getReason() == UnprocessedRequestException.Reason.CONNECT_TIMEOUT);
-                if (!running.get() || !retired && !connectFailure) {
+                // only a failure of the QUIC connection itself, see PoolHolder#connectionFailed
+                boolean connectFailure = e.getCause() instanceof AltSvcConnectException;
+                // the acquire timeout, or a pool limit: the alternative may well work
+                boolean acquireFailure = e instanceof TimeoutException
+                    || e instanceof UnprocessedRequestException ure && ure.getReason() == UnprocessedRequestException.Reason.POOL_ACQUIRE;
+                if (!running.get() || !retired && !connectFailure && !acquireFailure) {
                     return ExecutionFlow.error(e);
                 }
                 if (connectFailure) {
@@ -1042,6 +1055,10 @@ public class ConnectionManager {
         }
         if (configuration.getSslConfiguration() instanceof AbstractClientSslConfiguration acsc && acsc.getHostnameVerifier() != null) {
             log.warn("Not following Alt-Svc to HTTP/3: the configured hostname verifier is only applied to TCP connections");
+            return false;
+        }
+        if (configuration.getDnsResolutionMode() == HttpClientConfiguration.DnsResolutionMode.NOOP) {
+            log.warn("Not following Alt-Svc to HTTP/3: the dns-resolution-mode NOOP does not resolve the addresses of QUIC connections");
             return false;
         }
         boolean quicAvailable;
@@ -1956,7 +1973,15 @@ public class ConnectionManager {
                 }
                 SocketAddress address = resolution.getNow();
                 if (address instanceof InetSocketAddress isa && isa.isUnresolved()) {
-                    // a resolver that leaves the resolution to the transport
+                    if (establishTimeout != null) {
+                        // a resolver that leaves the resolution to the transport. The datagram
+                        // transport does not resolve, and resolving here would block the event
+                        // loop on a name that an Alt-Svc header chose
+                        InitialConnectionErrorHandler.setFailureCause(ch, new UnknownHostException("The resolver of the client did not resolve the HTTP/3 alternative " + remoteHost));
+                        ch.close();
+                        return;
+                    }
+                    // h3-only mode: the host comes from the configuration of the client
                     address = new InetSocketAddress(remoteHost, remotePort);
                 }
                 connectQuic(ch, address, channelCustomizer);
@@ -2002,7 +2027,7 @@ public class ConnectionManager {
                                 public void exceptionCaught(ChannelHandlerContext ctx, Throwable cause) throws Exception {
                                     ch.pipeline().remove(ChannelPipelineCustomizer.HANDLER_INITIAL_ERROR);
                                     ch.close();
-                                    pool.pool.onNewConnectionFailure(ctx.channel().eventLoop(), cause);
+                                    pool.connectionFailed(ctx.channel().eventLoop(), cause);
                                 }
                             },
                             null,
@@ -2157,7 +2182,7 @@ public class ConnectionManager {
         private final InitialConnectionErrorHandler initialErrorHandler = new InitialConnectionErrorHandler() {
             @Override
             protected void onNewConnectionFailure(EventLoop eventLoop, @Nullable Throwable cause) throws Exception {
-                pool.onNewConnectionFailure(eventLoop, cause);
+                connectionFailed(eventLoop, cause);
             }
         };
 
@@ -2228,6 +2253,19 @@ public class ConnectionManager {
             return NettyHttpClient.connectError(error);
         }
 
+        /**
+         * Reports that a new connection could not be established. The failure of a QUIC
+         * connection to an {@code Alt-Svc} alternative is wrapped in an
+         * {@link AltSvcConnectException}, so that only it marks the alternative broken, and not
+         * other failures that the pool reports the same way.
+         *
+         * @param eventLoop The event loop of the connection
+         * @param cause     The failure, if known
+         */
+        void connectionFailed(EventLoop eventLoop, @Nullable Throwable cause) throws Exception {
+            pool.onNewConnectionFailure(eventLoop, altSvcRoute == null ? cause : new AltSvcConnectException(cause));
+        }
+
         @Override
         public void onPoolRetired() {
             // two-arg remove, so that a newer pool for the same key is not removed
@@ -2284,7 +2322,7 @@ public class ConnectionManager {
             ChannelFuture channelFuture = openConnectionFuture(eventLoop);
             withPropagation(channelFuture, future -> {
                 if (!future.isSuccess()) {
-                    pool.onNewConnectionFailure(eventLoop, future.cause());
+                    connectionFailed(eventLoop, future.cause());
                 }
             });
         }
@@ -3245,6 +3283,16 @@ public class ConnectionManager {
     private static final class AltSvcRetiredException extends RuntimeException {
         AltSvcRetiredException() {
             super("The HTTP/3 alternative is no longer used", null, false, false);
+        }
+    }
+
+    /**
+     * The failure of the QUIC connection to an {@code Alt-Svc} alternative, which marks the
+     * alternative broken. The request is sent over TCP instead.
+     */
+    private static final class AltSvcConnectException extends RuntimeException {
+        AltSvcConnectException(@Nullable Throwable cause) {
+            super(cause == null ? "The QUIC connection to the HTTP/3 alternative failed" : "The QUIC connection to the HTTP/3 alternative failed: " + cause.getMessage(), cause, false, false);
         }
     }
 

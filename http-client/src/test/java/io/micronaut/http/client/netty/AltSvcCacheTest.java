@@ -74,6 +74,22 @@ class AltSvcCacheTest {
     }
 
     @Test
+    void alternativesOnOtherHostsAreUsedWhenEnabled() {
+        AltSvcCache otherHosts = new AltSvcCache(Duration.ofMinutes(5), now::get, true, retired::add);
+        otherHosts.update(ORIGIN, List.of("h2=\"alt.example.com:8443\", h3=\"127.0.0.1:9443\""), 0);
+        assertEquals(new AltSvcCache.Route(ORIGIN, "127.0.0.1", 9443), otherHosts.lookup(ORIGIN));
+    }
+
+    @Test
+    void anAlternativeOnAnotherHostWithTheSamePortRetiresThePreviousOne() {
+        AltSvcCache otherHosts = new AltSvcCache(Duration.ofMinutes(5), now::get, true, retired::add);
+        otherHosts.update(ORIGIN, List.of("h3=\"a.example.com:443\""), 0);
+        otherHosts.update(ORIGIN, List.of("h3=\"b.example.com:443\""), 0);
+        assertEquals(List.of(new AltSvcCache.Route(ORIGIN, "a.example.com", 443)), retired);
+        assertEquals(new AltSvcCache.Route(ORIGIN, "b.example.com", 443), otherHosts.lookup(ORIGIN));
+    }
+
+    @Test
     void emptyHostIsTheOriginHost() {
         cache.update(ORIGIN, List.of("h3=\":9443\""), 0);
         assertEquals(new AltSvcCache.Route(ORIGIN, "example.com", 9443), cache.lookup(ORIGIN));
