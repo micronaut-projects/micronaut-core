@@ -3122,6 +3122,8 @@ public class ConnectionManager {
                     // dispatch0 checks the wind-down and counts its request on the event loop:
                     // checking the live requests here, between those two steps, would close the
                     // connection under a request that was just dispatched to it
+                    // the event loop belongs to the group of the channel, which closes it
+                    //noinspection AutoCloseableResource
                     channel.eventLoop().execute(this::windDownConnection);
                     return;
                 }
