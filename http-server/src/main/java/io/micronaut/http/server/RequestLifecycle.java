@@ -177,6 +177,18 @@ public class RequestLifecycle {
     }
 
     /**
+     * The {@link LoopbackHostCheck} of a request, before its filters run. A server that checks the requests as they
+     * arrive, with the configuration of the server that received them, returns {@code null}.
+     *
+     * @param request The request
+     * @return The refusal of the request, or {@code null} to proceed
+     * @since 5.3.0
+     */
+    protected @Nullable HttpResponse<?> checkLoopbackHost(HttpRequest<?> request) {
+        return LoopbackHostCheck.check(request, routeExecutor.serverConfiguration);
+    }
+
+    /**
      * Execute this request normally.
      *
      * @param request The request
@@ -185,6 +197,11 @@ public class RequestLifecycle {
     protected final ExecutionFlow<HttpResponse<?>> normalFlow(@Nullable HttpRequest<?> request) {
         try {
             Objects.requireNonNull(request, "request");
+            // before the filters and the routing: a refused request reaches nothing of the application
+            HttpResponse<?> misdirected = checkLoopbackHost(request);
+            if (misdirected != null) {
+                return ExecutionFlow.just(misdirected);
+            }
             if (!multipartEnabled) {
                 MediaType contentType = request.getContentType().orElse(null);
                 if (contentType != null &&

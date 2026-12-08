@@ -34,6 +34,54 @@ A Java API that returns an instance of a compiled Python class returns the gener
 
 `book.asPolyglotValue()` returns the wrapped Python object itself.
 
+=== Dataclass Request Bodies and Missing Fields
+
+A deserializer, such as the one that reads a request body, creates a dataclass through the constructor its fields define, so the dataclass decides which properties a document must contain:
+
+[source,python]
+----
+import enum
+from dataclasses import dataclass, field
+from typing import Annotated, Optional
+
+from micronaut.http.annotation import Body, Controller, Post
+from micronaut.serde.annotation import Serdeable
+
+
+class Priority(enum.Enum):
+    LOW = "LOW"
+    NORMAL = "NORMAL"
+
+
+@Serdeable
+@dataclass
+class Order:
+    product: str                                        # required
+    note: str | None                                    # may be omitted: None
+    quantity: int = 1                                   # omitted or null: 1
+    priority: Priority = Priority.NORMAL                # omitted or null: Priority.NORMAL
+    gift_message: Optional[str] = "none"                # omitted or null: "none"
+    tags: list[str] = field(default_factory=list)       # omitted or null: a new empty list
+    summary: str = field(init=False, default="")        # ignored in the document
+
+    def __post_init__(self):
+        self.summary = f"{self.quantity} x {self.product}"
+
+
+@Controller("/orders")
+class OrderController:
+    @Post
+    def place(self, order: Annotated[Order, Body]) -> str:
+        return order.summary
+----
+
+* A field without a default that is not nullable (`product`) is required: a body that leaves it out is rejected with `400 Bad Request` before the method runs. A `field(...)` without `default=` or `default_factory=` is required too.
+* A field without a default typed `X | None`, `Optional[X]` or `Union[X, None]` (`note`) may be left out; it is then `None`.
+* A field with a default (`quantity`, `priority`, `gift_message`, `tags`) gets that default when the body leaves it out, whatever the default is: a literal, an enum member, a call or a `default_factory`. The dataclass is created through its `__init__`, so `__post_init__` runs and a factory creates a new value for each object.
+* An explicit JSON `null` for a field with a default selects the default too, even where the default is not `None`: `{"product": "pen", "priority": null}` gets `Priority.NORMAL`. The deserializer passes the same `null` for an omitted property and for an explicit one, so the two cannot be told apart. Give a field the default `None` (`note: str | None = None`) where `null` has to mean `None`.
+* A field declared `field(init=False)` (`summary`) is not a constructor argument and is read-only for deserialization: a value the document supplies for it is ignored, and Python initializes it from its default or in `__post_init__`. It is still written when the object is serialized, and code can still assign it. This holds for a dataclass with a handwritten `__init__` that does not take the field, and for a field renamed with `JsonProperty("...")`; a field that declares its own `JsonProperty(access=...)` keeps it.
+* A dataclass that defines `__post_init__` is always created through its `__init__`, so the hook runs for every deserialized object, even when all of its defaults are literals.
+
 === Python Objects Handed Over
 
 In the most common cases Python is given the Python object itself rather than the wrapper, so that `type(book) is Book`, attribute reads are plain Python attribute reads, and `dataclasses.asdict` and `dataclasses.replace` apply:

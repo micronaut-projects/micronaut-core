@@ -16,12 +16,15 @@ import io.micronaut.http.client.annotation.Client;
 import io.micronaut.http.client.exceptions.HttpClientResponseException;
 import io.micronaut.http.filter.FilterContinuation;
 import io.micronaut.test.extensions.junit5.annotation.MicronautTest;
+import jakarta.annotation.PreDestroy;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.reactivestreams.Publisher;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
+import reactor.core.scheduler.Scheduler;
+import reactor.core.scheduler.Schedulers;
 
 import java.time.Duration;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -58,12 +61,24 @@ class FilterContinuationProceedOnceTest {
     @Requires(property = "spec.name", value = "FilterContinuationProceedOnceTest")
     @Order(0)
     static class Gate {
+        /**
+         * Delays on a thread of this test, not of the global schedulers of Reactor: a thread
+         * created during another test belongs to the resource scope of that test, which the leak
+         * detector closed, so the response could not be allocated on it.
+         */
+        private final Scheduler delays = Schedulers.newSingle("proceed-once-delays");
+
+        @PreDestroy
+        void close() {
+            delays.dispose();
+        }
+
         @RequestFilter
         Publisher<MutableHttpResponse<?>> gate(HttpRequest<?> request) {
             if ("ok".equals(request.getHeaders().get("X-Token"))) {
                 return Mono.empty();
             }
-            return Mono.delay(Duration.ofMillis(150)).map(i -> HttpResponse.status(HttpStatus.UNAUTHORIZED).body("denied"));
+            return Mono.delay(Duration.ofMillis(150), delays).map(i -> HttpResponse.status(HttpStatus.UNAUTHORIZED).body("denied"));
         }
     }
 

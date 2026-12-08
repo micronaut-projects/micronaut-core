@@ -24,8 +24,10 @@ import io.micronaut.annotation.processing.visitor.ElementProvider;
 import io.micronaut.core.annotation.AnnotationMetadata;
 import io.micronaut.core.annotation.AnnotationUtil;
 import io.micronaut.inject.annotation.MutableAnnotationMetadata;
+import io.micronaut.python.processing.model.AssignedInInitDef;
 import io.micronaut.python.processing.model.AttributeDef;
 import io.micronaut.python.processing.model.ClassDef;
+import io.micronaut.python.processing.model.ExcludedFromInitDef;
 import io.micronaut.python.processing.util.PythonDocstrings;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.FieldElement;
@@ -83,8 +85,9 @@ public final class PythonFieldElement extends AbstractPythonElement implements F
     @Override
     public Object getConstantValue() {
         AttributeDef attr = getNativeType();
-        if (attr.value() != null) {
-            // Try to convert Python literals to Java types
+        if (attr.value() != null && !(attr.value() instanceof ExcludedFromInitDef) && !(attr.value() instanceof AssignedInInitDef)) {
+            // Try to convert Python literals to Java types; a field(init=False) call or an attribute assigned in
+            // __init__ has no constant value
             return attr.value();
         }
         return null;
@@ -135,7 +138,7 @@ public final class PythonFieldElement extends AbstractPythonElement implements F
             );
         }
         // Infer from value if no annotation
-        return inferTypeFromValue(attributeDef.value());
+        return inferTypeFromValue(attributeDef.value() instanceof AssignedInInitDef ? null : attributeDef.value());
     }
 
     private ClassElement withDeclaredTypeAnnotationMetadata(AttributeDef attributeDef, ClassElement baseType) {
