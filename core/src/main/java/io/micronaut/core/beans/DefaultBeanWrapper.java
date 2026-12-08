@@ -69,7 +69,7 @@ final class DefaultBeanWrapper<T> implements BeanWrapper<T> {
         ArgumentUtils.requireNonNull("name", name);
         ArgumentUtils.requireNonNull("type", type);
         BeanProperty<T, Object> property = introspection.getProperty(name).orElse(null);
-        return property != null ? property.get(bean, type) : Optional.empty();
+        return property != null ? property.get(bean, ConversionContext.of(Argument.of(type))) : Optional.empty();
     }
 
     @Override

@@ -214,6 +214,8 @@ class BeanIntrospectionOptimizationTest {
         SampleBean bean = new SampleBean("abc", 0, null, List.of());
         BeanWrapper<SampleBean> wrapper = new DefaultBeanWrapper<>(bean, introspection);
 
+        assertEquals(Optional.of(new CustomConverted("custom:abc")), wrapper.getProperty("custom", CustomConverted.class));
+        assertEquals(Optional.of(new CustomConverted("custom:abc")), wrapper.getProperty("custom", Argument.of(CustomConverted.class)));
         assertEquals(new CustomConverted("custom:abc"), wrapper.getRequiredProperty("custom", CustomConverted.class));
         assertEquals(new CustomConverted("custom:abc"), wrapper.getRequiredProperty("custom", Argument.of(CustomConverted.class)));
     }
