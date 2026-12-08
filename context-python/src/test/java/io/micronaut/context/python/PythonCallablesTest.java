@@ -87,6 +87,18 @@ class PythonCallablesTest {
         // required keyword-only parameters cannot be satisfied by positional functional interfaces
         assertFalse(PythonCallables.acceptsArity(context.eval("python", "lambda a, *, b: a"), 1));
         assertTrue(PythonCallables.acceptsArity(context.eval("python", "lambda a, *, b='ok': a"), 1));
+        // __kwdefaults__ may hold names that are not parameters: each keyword-only parameter needs its own default
+        context.eval("python", """
+            def unused_default(a, *, b):
+                return a
+            unused_default.__kwdefaults__ = {'unused': 0}
+            def own_default(a, *, b, c):
+                return a
+            own_default.__kwdefaults__ = {'c': 0, 'b': 1}
+            """);
+        Value bindings = context.getBindings("python");
+        assertFalse(PythonCallables.acceptsArity(bindings.getMember("unused_default"), 1));
+        assertTrue(PythonCallables.acceptsArity(bindings.getMember("own_default"), 1));
     }
 
     @Test

@@ -21,12 +21,17 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.Iterator;
+import java.util.List;
 import java.util.Map;
+import java.util.NoSuchElementException;
 
 import static io.micronaut.context.python.PythonContextRuntime.PYTHON;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -85,13 +90,71 @@ class PythonCollectionViewsTest {
         assertFalse(view.containsKey("a"));
 
         Iterator<Map.Entry<String, String>> it = view.entrySet().iterator();
+        Map.Entry<String, String> last = null;
         while (it.hasNext()) {
-            Map.Entry<String, String> entry = it.next();
-            if ("b".equals(entry.getKey())) {
+            last = it.next();
+            if ("b".equals(last.getKey())) {
                 it.remove();
             }
         }
         assertFalse(view.containsKey("b"));
+        // the last entry is the None key: removing it is legal once, and a second remove is not
+        assertNotNull(last);
+        assertNull(last.getKey());
+        it.remove();
+        assertFalse(view.containsKey(null));
+        assertTrue(view.isEmpty());
         assertThrows(IllegalStateException.class, it::remove);
+    }
+
+    @Test
+    void mapViewIteratorKeepsIteratingAfterRemovingTheCurrentEntry() {
+        Value pyDict = context.eval(PYTHON, "{'a': '1', 'b': '2', 'c': '3'}");
+        PythonMapView<String, String> view = new PythonMapView<>(pyDict, String.class, String.class);
+
+        List<String> seen = new ArrayList<>();
+        Iterator<Map.Entry<String, String>> it = view.entrySet().iterator();
+        while (it.hasNext()) {
+            Map.Entry<String, String> entry = it.next();
+            seen.add(entry.getKey());
+            if ("a".equals(entry.getKey())) {
+                it.remove();
+            }
+        }
+        assertEquals(List.of("a", "b", "c"), seen);
+        assertEquals(Map.of("b", "2", "c", "3"), new HashMap<>(view));
+
+        assertTrue(view.keySet().removeIf("b"::equals));
+        assertEquals(Map.of("c", "3"), new HashMap<>(view));
+        assertTrue(view.entrySet().removeIf(entry -> "3".equals(entry.getValue())));
+        assertTrue(view.isEmpty());
+        context.getBindings(PYTHON).putMember("d", pyDict);
+        assertTrue(context.eval(PYTHON, "d == {}").asBoolean());
+    }
+
+    @Test
+    void mapViewIteratorSkipsEntriesRemovedMeanwhileAndSeesCurrentValues() {
+        Value pyDict = context.eval(PYTHON, "{'a': '1', 'b': '2', 'c': '3'}");
+        PythonMapView<String, String> view = new PythonMapView<>(pyDict, String.class, String.class);
+
+        Iterator<Map.Entry<String, String>> it = view.entrySet().iterator();
+        assertEquals("a", it.next().getKey());
+        view.remove("b");
+        view.put("c", "30");
+        Map.Entry<String, String> next = it.next();
+        assertEquals(Map.entry("c", "30"), next);
+        assertFalse(it.hasNext());
+        assertThrows(NoSuchElementException.class, it::next);
+    }
+
+    @Test
+    void listViewRemoveLeavesTheElementWhenItCannotBeConverted() {
+        Value pyList = context.eval(PYTHON, "[1, object()]");
+        PythonListView<Integer> view = new PythonListView<>(pyList, Integer.class);
+
+        assertThrows(RuntimeException.class, () -> view.remove(1));
+        assertEquals(2, view.size());
+        assertEquals(1, view.remove(0));
+        assertEquals(1, view.size());
     }
 }

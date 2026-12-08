@@ -20,9 +20,12 @@ import org.junit.jupiter.api.Test;
 import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.math.MathContext;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.NoSuchElementException;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -241,6 +244,68 @@ final class PythonStaticTest {
         assertEquals("v", PythonStatic.item(Map.of(1, "v"), 1L));
         assertTrue(PythonStatic.contains(List.of(Set.of(1)), Set.of(1L)));
         assertFalse(PythonStatic.contains(List.of(Double.NaN), Double.NaN));
+    }
+
+    @Test
+    void dictsAndSetsStoreOneEntryForPythonEqualKeys() {
+        Map<Object, Object> map = PythonStatic.map(1L, "long", true, "bool", 1.0, "float");
+        assertEquals(Map.of(1L, "float"), map);
+        PythonStatic.setItem(map, true, "assigned");
+        assertEquals(1, map.size());
+        assertEquals("assigned", PythonStatic.item(map, 1L));
+        assertEquals("assigned", PythonStatic.get(map, 1.0, null));
+        PythonStatic.put(map, BigInteger.ONE, "put");
+        assertEquals(Map.of(1L, "put"), map);
+
+        Map<Object, Object> javaMap = new HashMap<>(Map.of(1, "int"));
+        PythonStatic.setItem(javaMap, 1L, "long");
+        assertEquals(Map.of(1, "long"), javaMap);
+        PythonStatic.setItem(javaMap, 0.0, "zero");
+        PythonStatic.setItem(javaMap, -0.0, "negative zero");
+        PythonStatic.setItem(javaMap, false, "false");
+        assertEquals(Map.of(1, "long", 0.0, "false"), javaMap);
+        assertTrue(PythonStatic.contains(javaMap, 0L));
+        assertFalse(PythonStatic.contains(javaMap, 2L));
+        assertTrue(PythonStatic.contains(Map.of(new BigDecimal("0.5"), "half"), 0.5));
+        assertTrue(PythonStatic.contains(Map.of(0.5f, "half"), 0.5));
+        assertTrue(PythonStatic.contains(Map.of(Double.POSITIVE_INFINITY, "inf"), Float.POSITIVE_INFINITY));
+        assertFalse(PythonStatic.contains(Map.of(0.1f, "tenth"), 0.1));
+
+        Map<Object, Object> merged = PythonStatic.putAll(PythonStatic.map(1L, "a"), Map.of(true, "b"));
+        assertEquals(Map.of(1L, "b"), merged);
+        assertEquals(Map.of(1L, "b"), PythonStatic.copyOfMap(merged));
+
+        Set<Object> set = PythonStatic.set(1L, true, 1.0, 2);
+        assertEquals(Set.of(1L, 2), set);
+        PythonStatic.add(set, 2L);
+        PythonStatic.add(set, BigInteger.TWO);
+        assertEquals(2, set.size());
+        assertEquals(1, PythonStatic.copyOfSet(List.of(1, 1L, true)).size());
+    }
+
+    @Test
+    void aNaNKeyIsFoundOnlyAsTheSameObject() {
+        Double nan = Double.NaN;
+        Double otherNan = Double.valueOf(Double.NaN);
+        Map<Object, Object> map = PythonStatic.map(nan, "nan");
+        assertEquals("nan", PythonStatic.item(map, nan));
+        assertFalse(PythonStatic.contains(map, otherNan));
+        assertEquals("default", PythonStatic.get(map, otherNan, "default"));
+        assertThrows(NoSuchElementException.class, () -> PythonStatic.item(map, otherNan));
+        Set<Object> set = PythonStatic.set(nan);
+        assertTrue(PythonStatic.contains(set, nan));
+        assertFalse(PythonStatic.contains(set, otherNan));
+    }
+
+    @Test
+    void hostNumbersOtherThanPythonNumbersCompareWithEquals() {
+        AtomicInteger one = new AtomicInteger(1);
+        assertFalse(PythonStatic.contains(List.of(one), true));
+        assertFalse(PythonStatic.contains(List.of(true), one));
+        assertFalse(PythonStatic.contains(List.of(1L), one));
+        assertTrue(PythonStatic.contains(List.of(one), one));
+        assertFalse(PythonStatic.contains(Map.of(1L, "v"), one));
+        assertFalse(PythonStatic.contains(Map.of(one, "v"), 1L));
     }
 
     @Test

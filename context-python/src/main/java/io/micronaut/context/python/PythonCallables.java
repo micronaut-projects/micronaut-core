@@ -277,13 +277,9 @@ final class PythonCallables {
             if (code == null || code.isNull() || !code.hasMembers()) {
                 return null;
             }
-            int kwonly = intMember(code, "co_kwonlyargcount");
-            if (kwonly < 0 || kwonly > kwDefaultsCount(function)) {
-                return null;
-            }
             int parameters = intMember(code, "co_argcount");
             int flags = intMember(code, "co_flags");
-            if (parameters < 0 || flags < 0) {
+            if (parameters < 0 || flags < 0 || !keywordOnlyParametersHaveDefaults(function, code, parameters)) {
                 return null;
             }
             Value self = func != null && !func.isNull() ? value.getMember(SELF) : null;
@@ -380,12 +376,27 @@ final class PythonCallables {
         return (int) defaults.getArraySize();
     }
 
-    private static int kwDefaultsCount(Value function) {
-        Value kwdefaults = function.getMember(KWDEFAULTS);
-        if (kwdefaults == null || kwdefaults.isNull() || !kwdefaults.hasHashEntries()) {
-            return 0;
+    /**
+     * Whether a positional call can leave out every keyword-only parameter: each has a default in
+     * {@code __kwdefaults__}, which may also hold names that are no parameter.
+     */
+    private static boolean keywordOnlyParametersHaveDefaults(Value function, Value code, int positional) {
+        int kwonly = intMember(code, "co_kwonlyargcount");
+        if (kwonly <= 0) {
+            return kwonly == 0;
         }
-        return (int) kwdefaults.getHashSize();
+        Value names = code.getMember("co_varnames");
+        Value kwdefaults = function.getMember(KWDEFAULTS);
+        if (names == null || !names.hasArrayElements() || names.getArraySize() < (long) positional + kwonly
+            || kwdefaults == null || !kwdefaults.hasHashEntries()) {
+            return false;
+        }
+        for (int i = positional; i < positional + kwonly; i++) {
+            if (!kwdefaults.hasHashEntry(names.getArrayElement(i))) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static int intMember(Value value, String name) {
@@ -418,7 +429,7 @@ final class PythonCallables {
             if (!invoked.getName().equals(method.getName()) || invoked.getParameterCount() != method.getParameterCount()) {
                 throw new UnsupportedOperationException(invoked.toString());
             }
-            return PythonContextRegistry.withExecutionFrame(callable.getContext(), () -> {
+            return PythonContextRegistry.withExecutionFrameOrNull(callable.getContext(), () -> {
                 Object[] coercedArgs = args == null || args.length == 0
                     ? new Object[0]
                     : PythonCoercion.coerceArgumentsToContext(callable.getContext(), args);

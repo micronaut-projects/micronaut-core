@@ -73,6 +73,10 @@ public final class PythonStatic {
     private static final String BIND_COMPILED = "__micronaut_bind_compiled";
     private static final String RAISE_PYTHON = "__micronaut_raise";
     private static final Object ABSENT = new Object();
+    // 2^63, the first double above every long
+    private static final double TWO_POW_63 = 0x1p63;
+    // the digits of the largest whole number a lookup also tries in the other forms of a Python int
+    private static final int MAX_INTEGRAL_DIGITS = 400;
     // the largest magnitude a double holds every long up to exactly
     private static final long EXACT_DOUBLE_LONG = 1L << 53;
     private static final int QUOTIENT_SHIFT = 128;
@@ -881,7 +885,7 @@ public final class PythonStatic {
         Set<T> set = new LinkedHashSet<>();
         for (T value : values) {
             requireHashable(value);
-            set.add(value);
+            addElement(set, value);
         }
         return set;
     }
@@ -893,7 +897,7 @@ public final class PythonStatic {
      * @return A Python dict of the entries, in iteration order: {@code {**entries}}
      */
     public static <K, V> Map<K, V> copyOfMap(Map<? extends K, ? extends V> entries) {
-        return new LinkedHashMap<>(entries);
+        return putAll(new LinkedHashMap<>(), entries);
     }
 
     /**
@@ -904,7 +908,9 @@ public final class PythonStatic {
      * @return The dict
      */
     public static <K, V> Map<K, V> putAll(Map<K, V> map, Map<? extends K, ? extends V> entries) {
-        map.putAll(entries);
+        for (Map.Entry<? extends K, ? extends V> entry : entries.entrySet()) {
+            putKey(map, entry.getKey(), entry.getValue());
+        }
         return map;
     }
 
@@ -918,7 +924,7 @@ public final class PythonStatic {
      */
     public static <K, V> Map<K, V> put(Map<K, V> map, K key, V value) {
         requireHashable(key);
-        map.put(key, value);
+        putKey(map, key, value);
         return map;
     }
 
@@ -949,10 +955,12 @@ public final class PythonStatic {
      */
     @SuppressWarnings("unchecked")
     public static <T> Set<T> set(Object... elements) {
+        Set<Object> set = new LinkedHashSet<>();
         for (Object element : elements) {
             requireHashable(element);
+            addElement(set, element);
         }
-        return (Set<T>) new LinkedHashSet<>(Arrays.asList(elements));
+        return (Set<T>) set;
     }
 
     /**
@@ -966,7 +974,7 @@ public final class PythonStatic {
         Map<Object, Object> map = new LinkedHashMap<>();
         for (int i = 0; i + 1 < keysAndValues.length; i += 2) {
             requireHashable(keysAndValues[i]);
-            map.put(keysAndValues[i], keysAndValues[i + 1]);
+            putKey(map, keysAndValues[i], keysAndValues[i + 1]);
         }
         return (Map<K, V>) map;
     }
@@ -1019,10 +1027,9 @@ public final class PythonStatic {
      * @param value The value
      * @return {@code set.add(value)}: None, where the Java method answers a boolean
      */
-    @SuppressWarnings("unchecked")
     public static @Nullable Object add(Set<?> set, @Nullable Object value) {
         requireHashable(value);
-        ((Set<Object>) set).add(value);
+        addElement(set, value);
         return null;
     }
 
@@ -1070,10 +1077,9 @@ public final class PythonStatic {
      * @param key   A key
      * @param value The value
      */
-    @SuppressWarnings("unchecked")
     public static void setItem(Map<?, ?> map, @Nullable Object key, @Nullable Object value) {
         requireHashable(key);
-        ((Map<Object, Object>) map).put(key, value);
+        putKey(map, key, value);
     }
 
     /**
@@ -1139,17 +1145,7 @@ public final class PythonStatic {
         }
         if (container instanceof Set<?> set) {
             requireHashable(element);
-            if (setContains(set, element)) {
-                return true;
-            }
-            if (needsPythonEqualityScan(element)) {
-                for (Object candidate : set) {
-                    if (same(candidate, element)) {
-                        return true;
-                    }
-                }
-            }
-            return false;
+            return findKey(set, element) != ABSENT;
         }
         if (container instanceof Collection<?> collection) {
             for (Object candidate : collection) {
@@ -1166,11 +1162,14 @@ public final class PythonStatic {
         throw new ClassCastException("argument of type " + typeName(container) + " is not iterable");
     }
 
-    private static boolean setContains(Set<?> set, @Nullable Object element) {
+    /**
+     * A key or an element of a Java collection: an immutable Java collection refuses to look for null,
+     * and holds none, so None is not in it.
+     */
+    private static boolean holds(Collection<?> elements, @Nullable Object element) {
         try {
-            return set.contains(element);
+            return elements.contains(element);
         } catch (NullPointerException e) {
-            // an immutable Java set refuses to look for null: it holds none, so None is not in it
             if (element == null) {
                 return false;
             }
@@ -1178,34 +1177,231 @@ public final class PythonStatic {
         }
     }
 
-    private static boolean containsKey(Map<?, ?> map, @Nullable Object key) {
-        try {
-            return map.containsKey(key);
-        } catch (NullPointerException e) {
-            // an immutable Java map refuses to look for a null key: it holds none
-            if (key == null) {
-                return false;
-            }
-            throw e;
-        }
+    private static @Nullable Object lookupValue(Map<?, ?> map, @Nullable Object key) {
+        Object found = findKey(map.keySet(), key);
+        return found == ABSENT ? ABSENT : map.get(found);
     }
 
-    private static @Nullable Object lookupValue(Map<?, ?> map, @Nullable Object key) {
-        if (containsKey(map, key)) {
-            return map.get(key);
+    /**
+     * The key of a dict, or the element of a set, that Python holds equal to the given one: Java's
+     * {@code equals} tells {@code 1L} from {@code 1}, {@code 1.0} and {@code True}, which Python holds
+     * equal and hashes alike. The boxed forms such a number can take are looked up by hash, so finding
+     * a key costs a few lookups and no walk over the entries.
+     * <p>
+     * A NaN equals no number, itself included, and Python finds it as the same object only. A Java map
+     * holds one entry for all NaNs: inserting a second one replaces the value of the first.
+     * <p>
+     * A tuple of numbers is looked up as it is and with its numbers in the forms a compiled body
+     * creates them, {@code int} as {@code Long} and {@code float} as {@code Double}.
+     *
+     * @param keys The keys of a dict, or a set
+     * @param key The key or element
+     * @return The key the collection holds, or {@link #ABSENT}
+     */
+    private static @Nullable Object findKey(Collection<?> keys, @Nullable Object key) {
+        if (isNaN(key)) {
+            for (Object candidate : keys) {
+                if (candidate == key) {
+                    return candidate;
+                }
+            }
+            return ABSENT;
         }
-        if (needsPythonEqualityScan(key)) {
-            for (Map.Entry<?, ?> entry : map.entrySet()) {
-                if (same(entry.getKey(), key)) {
-                    return entry.getValue();
+        if (holds(keys, key)) {
+            return key;
+        }
+        if (key instanceof Tuple tuple) {
+            Tuple canonical = canonicalTuple(tuple);
+            if (canonical != tuple && holds(keys, canonical)) {
+                return canonical;
+            }
+        } else if (key != null && isPythonNumber(key)) {
+            for (Object alternative : numericAlternatives(key)) {
+                if (holds(keys, alternative)) {
+                    return alternative;
                 }
             }
         }
         return ABSENT;
     }
 
-    private static boolean needsPythonEqualityScan(@Nullable Object value) {
-        return value instanceof Number || value instanceof Boolean || value instanceof Tuple;
+    /**
+     * {@code map[key] = value}: an existing key Python holds equal keeps its place and its form.
+     */
+    @SuppressWarnings("unchecked")
+    private static void putKey(Map<?, ?> map, @Nullable Object key, @Nullable Object value) {
+        Object existing = findKey(map.keySet(), key);
+        ((Map<Object, Object>) map).put(existing == ABSENT ? key : existing, value);
+    }
+
+    /**
+     * {@code set.add(element)}: nothing is added for an element Python holds equal to one of the set.
+     */
+    @SuppressWarnings("unchecked")
+    private static void addElement(Set<?> set, @Nullable Object element) {
+        if (findKey(set, element) == ABSENT) {
+            ((Set<Object>) set).add(element);
+        }
+    }
+
+    private static boolean isNaN(@Nullable Object value) {
+        return value instanceof Double d && d.isNaN() || value instanceof Float f && f.isNaN();
+    }
+
+    /**
+     * @param value A value
+     * @return Whether the value is one of the boxed numbers a Python {@code int}, {@code float} or
+     * {@code bool} becomes; other {@link Number} implementations compare with {@code equals}
+     */
+    private static boolean isPythonNumber(Object value) {
+        return isLongValued(value)
+            || value instanceof Double
+            || value instanceof Float
+            || value instanceof BigInteger
+            || value instanceof BigDecimal;
+    }
+
+    private static boolean isLongValued(Object value) {
+        return value instanceof Long
+            || value instanceof Integer
+            || value instanceof Boolean
+            || value instanceof Short
+            || value instanceof Byte;
+    }
+
+    /**
+     * @param value A value {@link #isLongValued}
+     * @return Its value, 1 and 0 for a bool
+     */
+    private static long longValue(Object value) {
+        if (value instanceof Boolean bool) {
+            return bool.booleanValue() ? 1L : 0L;
+        }
+        return ((Number) value).longValue();
+    }
+
+    /**
+     * @param number A value {@link #isPythonNumber}
+     * @return The boxed forms of the same Python number, the number itself among them
+     */
+    private static List<Object> numericAlternatives(Object number) {
+        List<Object> alternatives = new ArrayList<>(12);
+        if (isLongValued(number)) {
+            addIntegralAlternatives(alternatives, longValue(number));
+            return alternatives;
+        }
+        BigDecimal exact = exactDecimal(number);
+        if (exact == null) {
+            // an infinity
+            double infinity = ((Number) number).doubleValue();
+            alternatives.add(infinity);
+            alternatives.add((float) infinity);
+            return alternatives;
+        }
+        BigInteger integral = integralValue(exact);
+        if (integral != null && integral.bitLength() < Long.SIZE) {
+            addIntegralAlternatives(alternatives, integral.longValue());
+        } else {
+            if (integral != null) {
+                alternatives.add(integral);
+                alternatives.add(new BigDecimal(integral));
+            }
+            double asDouble = exact.doubleValue();
+            if (Double.isFinite(asDouble) && exactDecimalOf(asDouble).compareTo(exact) == 0) {
+                alternatives.add(asDouble);
+            }
+            float asFloat = exact.floatValue();
+            if (Float.isFinite(asFloat) && exactDecimalOf(asFloat).compareTo(exact) == 0) {
+                alternatives.add(asFloat);
+            }
+        }
+        alternatives.add(exact);
+        alternatives.add(exact.stripTrailingZeros());
+        return alternatives;
+    }
+
+    private static void addIntegralAlternatives(List<Object> alternatives, long value) {
+        alternatives.add(value);
+        if (value == (int) value) {
+            alternatives.add((int) value);
+        }
+        alternatives.add(BigInteger.valueOf(value));
+        double asDouble = value;
+        if (asDouble < TWO_POW_63 && (long) asDouble == value) {
+            alternatives.add(asDouble);
+        }
+        if (value == 0L || value == 1L) {
+            alternatives.add(value == 1L);
+        }
+        if (value == 0L) {
+            alternatives.add(-0.0d);
+        }
+        alternatives.add(BigDecimal.valueOf(value));
+        if (value == (short) value) {
+            alternatives.add((short) value);
+        }
+        if (value == (byte) value) {
+            alternatives.add((byte) value);
+        }
+        float asFloat = value;
+        if (asFloat < TWO_POW_63 && (long) asFloat == value) {
+            alternatives.add(asFloat);
+            if (value == 0L) {
+                alternatives.add(-0.0f);
+            }
+        }
+    }
+
+    /**
+     * @param exact A finite number
+     * @return Its value when it is a whole number of at most {@value #MAX_INTEGRAL_DIGITS} digits, or
+     * {@code null}
+     */
+    private static @Nullable BigInteger integralValue(BigDecimal exact) {
+        if (exact.signum() == 0) {
+            return BigInteger.ZERO;
+        }
+        BigDecimal stripped = exact.stripTrailingZeros();
+        if (stripped.scale() > 0 || stripped.precision() - stripped.scale() > MAX_INTEGRAL_DIGITS) {
+            return null;
+        }
+        return stripped.toBigIntegerExact();
+    }
+
+    /**
+     * @param tuple A tuple
+     * @return The tuple with its numbers in the forms a compiled body creates them, the tuple itself
+     * when they all are
+     */
+    private static Tuple canonicalTuple(Tuple tuple) {
+        Object[] elements = null;
+        for (int i = 0; i < tuple.size(); i++) {
+            Object element = tuple.get(i);
+            Object canonical = canonicalElement(element);
+            if (canonical != element && elements == null) {
+                elements = tuple.toArray();
+            }
+            if (elements != null) {
+                elements[i] = canonical;
+            }
+        }
+        return elements == null ? tuple : new Tuple(elements);
+    }
+
+    private static @Nullable Object canonicalElement(@Nullable Object element) {
+        if (element instanceof Tuple nested) {
+            return canonicalTuple(nested);
+        }
+        if (element instanceof Integer || element instanceof Short || element instanceof Byte) {
+            return ((Number) element).longValue();
+        }
+        if (element instanceof Float f && !f.isNaN()) {
+            return f.doubleValue();
+        }
+        if (element instanceof BigInteger big && big.bitLength() < Long.SIZE) {
+            return big.longValue();
+        }
+        return element;
     }
 
     /**
@@ -1220,7 +1416,7 @@ public final class PythonStatic {
         if (left == null || right == null) {
             return false;
         }
-        if (isNumericOrBool(left) && isNumericOrBool(right)) {
+        if (isPythonNumber(left) && isPythonNumber(right)) {
             return numbersEqual(left, right);
         }
         if (left instanceof List<?> leftList && right instanceof List<?> rightList) {
@@ -1240,7 +1436,7 @@ public final class PythonStatic {
                 return false;
             }
             for (Object leftElement : leftSet) {
-                if (!setContains(rightSet, leftElement) && !containsSame(rightSet, leftElement)) {
+                if (findKey(rightSet, leftElement) == ABSENT) {
                     return false;
                 }
             }
@@ -1261,72 +1457,52 @@ public final class PythonStatic {
         return Objects.equals(left, right);
     }
 
-    private static boolean containsSame(Collection<?> collection, @Nullable Object element) {
-        for (Object candidate : collection) {
-            if (same(candidate, element)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private static boolean isNumericOrBool(Object value) {
-        return value instanceof Number || value instanceof Boolean;
-    }
-
-    private static boolean isIntegralOrBool(Object value) {
-        return value instanceof Byte
-            || value instanceof Short
-            || value instanceof Integer
-            || value instanceof Long
-            || value instanceof Boolean
-            || value instanceof BigInteger;
-    }
-
-    private static BigInteger toBigInteger(Object value) {
-        if (value instanceof BigInteger big) {
-            return big;
-        }
-        if (value instanceof Boolean bool) {
-            return bool ? BigInteger.ONE : BigInteger.ZERO;
-        }
-        return BigInteger.valueOf(((Number) value).longValue());
-    }
-
+    /**
+     * @param left A value {@link #isPythonNumber}
+     * @param right A value {@link #isPythonNumber}
+     * @return Whether Python holds the numbers equal: by their exact values, a NaN equal to none
+     */
     private static boolean numbersEqual(Object left, Object right) {
-        if (left instanceof BigDecimal || right instanceof BigDecimal) {
-            BigDecimal leftDecimal = toBigDecimalOrNull(left);
-            BigDecimal rightDecimal = toBigDecimalOrNull(right);
-            return leftDecimal != null && rightDecimal != null && leftDecimal.compareTo(rightDecimal) == 0;
+        if (isLongValued(left) && isLongValued(right)) {
+            return longValue(left) == longValue(right);
         }
-        if (isIntegralOrBool(left) && isIntegralOrBool(right)) {
-            return toBigInteger(left).equals(toBigInteger(right));
-        }
-        if ((left instanceof Double || left instanceof Float) && (right instanceof Double || right instanceof Float)) {
+        boolean leftFloating = left instanceof Double || left instanceof Float;
+        boolean rightFloating = right instanceof Double || right instanceof Float;
+        if (leftFloating && rightFloating) {
             return ((Number) left).doubleValue() == ((Number) right).doubleValue();
         }
-        Object floating = (left instanceof Double || left instanceof Float) ? left : right;
-        Object integral = floating == left ? right : left;
-        double d = ((Number) floating).doubleValue();
-        if (!Double.isFinite(d) || Math.rint(d) != d) {
-            return false;
-        }
-        if (d >= -0x1p63 && d < 0x1p63 && !(integral instanceof BigInteger)) {
-            long integralLong = integral instanceof Boolean b ? (b ? 1L : 0L) : ((Number) integral).longValue();
-            return (long) d == integralLong;
-        }
-        return new BigDecimal(d).toBigIntegerExact().equals(toBigInteger(integral));
+        BigDecimal leftDecimal = exactDecimal(left);
+        BigDecimal rightDecimal = exactDecimal(right);
+        return leftDecimal != null && rightDecimal != null && leftDecimal.compareTo(rightDecimal) == 0;
     }
 
-    private static @Nullable BigDecimal toBigDecimalOrNull(Object value) {
-        if (value instanceof BigDecimal decimal) {
+    /**
+     * @param number A value {@link #isPythonNumber}
+     * @return Its exact value, or {@code null} for an infinity or a NaN
+     */
+    private static @Nullable BigDecimal exactDecimal(Object number) {
+        if (number instanceof BigDecimal decimal) {
             return decimal;
         }
-        if (isIntegralOrBool(value)) {
-            return new BigDecimal(toBigInteger(value));
+        if (number instanceof BigInteger big) {
+            return new BigDecimal(big);
         }
-        double d = ((Number) value).doubleValue();
-        return Double.isFinite(d) ? new BigDecimal(d) : null;
+        if (number instanceof Double || number instanceof Float) {
+            double value = ((Number) number).doubleValue();
+            return Double.isFinite(value) ? exactDecimalOf(value) : null;
+        }
+        return BigDecimal.valueOf(longValue(number));
+    }
+
+    /**
+     * @param value A finite double
+     * @return Its exact binary value, which a comparison needs: {@code BigDecimal.valueOf} takes the
+     * shortest decimal that reads back as the double, {@code 1e23} for the double
+     * {@code 99999999999999991611392}
+     */
+    @SuppressWarnings("java:S2111")
+    private static BigDecimal exactDecimalOf(double value) {
+        return new BigDecimal(value);
     }
 
     /**

@@ -56,14 +56,14 @@ final class PythonListView<E> extends AbstractList<E> implements PythonCollectio
 
     @Override
     public @Nullable E get(int index) {
-        return PythonContextRegistry.withExecutionFrame(list.getContext(), () ->
+        return PythonContextRegistry.withExecutionFrameOrNull(list.getContext(), () ->
             PythonCoercion.viewElement(list.getArrayElement(index), elementType));
     }
 
     @Override
     public @Nullable E set(int index, @Nullable E element) {
         Context context = list.getContext();
-        return PythonContextRegistry.withExecutionFrame(context, () -> {
+        return PythonContextRegistry.withExecutionFrameOrNull(context, () -> {
             E previous = PythonCoercion.viewElement(list.getArrayElement(index), elementType);
             list.setArrayElement(index, pythonElement(element, context));
             return previous;
@@ -73,43 +73,39 @@ final class PythonListView<E> extends AbstractList<E> implements PythonCollectio
     @Override
     public boolean add(@Nullable E element) {
         Context context = list.getContext();
-        PythonContextRegistry.withExecutionFrame(context, () -> {
-            list.invokeMember("append", pythonElement(element, context));
-            return null;
-        });
+        PythonContextRegistry.runInExecutionFrame(context, () -> list.invokeMember("append", pythonElement(element, context)));
         return true;
     }
 
     @Override
     public void add(int index, @Nullable E element) {
         Context context = list.getContext();
-        PythonContextRegistry.withExecutionFrame(context, () -> {
+        PythonContextRegistry.runInExecutionFrame(context, () -> {
             int size = (int) list.getArraySize();
             if (index < 0 || index > size) {
                 throw new IndexOutOfBoundsException("Index: " + index + ", Size: " + size);
             }
             list.invokeMember("insert", index, pythonElement(element, context));
-            return null;
         });
     }
 
     @Override
     public @Nullable E remove(int index) {
-        return PythonContextRegistry.withExecutionFrame(list.getContext(), () -> {
+        return PythonContextRegistry.withExecutionFrameOrNull(list.getContext(), () -> {
             int size = (int) list.getArraySize();
             if (index < 0 || index >= size) {
                 throw new IndexOutOfBoundsException("Index: " + index + ", Size: " + size);
             }
-            return PythonCoercion.viewElement(list.invokeMember("pop", index), elementType);
+            // converted first: an element the view cannot convert stays in the list
+            E previous = PythonCoercion.viewElement(list.getArrayElement(index), elementType);
+            list.invokeMember("pop", index);
+            return previous;
         });
     }
 
     @Override
     public void clear() {
-        PythonContextRegistry.withExecutionFrame(list.getContext(), () -> {
-            list.invokeMember("clear");
-            return null;
-        });
+        PythonContextRegistry.runInExecutionFrame(list.getContext(), () -> list.invokeMember("clear"));
     }
 
     @Override

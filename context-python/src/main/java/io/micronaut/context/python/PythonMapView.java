@@ -24,8 +24,10 @@ import java.io.Serial;
 import java.io.Serializable;
 import java.util.AbstractMap;
 import java.util.AbstractSet;
+import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.NoSuchElementException;
 import java.util.Objects;
 import java.util.Set;
@@ -75,7 +77,7 @@ final class PythonMapView<K, V> extends AbstractMap<K, V> implements PythonColle
     @Override
     public @Nullable V get(@Nullable Object key) {
         Context context = dict.getContext();
-        return PythonContextRegistry.withExecutionFrame(context, () -> {
+        return PythonContextRegistry.withExecutionFrameOrNull(context, () -> {
             Object pythonKey = pythonValue(key, context);
             if (!dict.hasHashEntry(pythonKey)) {
                 return null;
@@ -87,7 +89,7 @@ final class PythonMapView<K, V> extends AbstractMap<K, V> implements PythonColle
     @Override
     public @Nullable V put(@Nullable K key, @Nullable V value) {
         Context context = dict.getContext();
-        return PythonContextRegistry.withExecutionFrame(context, () -> {
+        return PythonContextRegistry.withExecutionFrameOrNull(context, () -> {
             Object pythonKey = pythonValue(key, context);
             V previous = dict.hasHashEntry(pythonKey)
                 ? PythonCoercion.viewElement(dict.getHashValue(pythonKey), valueType)
@@ -100,7 +102,7 @@ final class PythonMapView<K, V> extends AbstractMap<K, V> implements PythonColle
     @Override
     public @Nullable V remove(@Nullable Object key) {
         Context context = dict.getContext();
-        return PythonContextRegistry.withExecutionFrame(context, () -> {
+        return PythonContextRegistry.withExecutionFrameOrNull(context, () -> {
             Object pythonKey = pythonValue(key, context);
             if (!dict.hasHashEntry(pythonKey)) {
                 return null;
@@ -113,10 +115,7 @@ final class PythonMapView<K, V> extends AbstractMap<K, V> implements PythonColle
 
     @Override
     public void clear() {
-        PythonContextRegistry.withExecutionFrame(dict.getContext(), () -> {
-            dict.invokeMember("clear");
-            return null;
-        });
+        PythonContextRegistry.runInExecutionFrame(dict.getContext(), () -> dict.invokeMember("clear"));
     }
 
     @Override
@@ -141,57 +140,7 @@ final class PythonMapView<K, V> extends AbstractMap<K, V> implements PythonColle
 
         @Override
         public Iterator<Entry<K, V>> iterator() {
-            Context context = dict.getContext();
-            Value entries = PythonContextRegistry.withExecutionFrame(context, dict::getHashEntriesIterator);
-            return new Iterator<>() {
-                private @Nullable Value lastKey;
-                private boolean canRemove;
-
-                @Override
-                public boolean hasNext() {
-                    return PythonContextRegistry.withExecutionFrame(context, entries::hasIteratorNextElement);
-                }
-
-                @Override
-                public Entry<K, V> next() {
-                    return PythonContextRegistry.withExecutionFrame(context, () -> {
-                        if (!entries.hasIteratorNextElement()) {
-                            throw new NoSuchElementException();
-                        }
-                        Value entry = entries.getIteratorNextElement();
-                        Value pythonKey = entry.getArrayElement(0);
-                        K key = PythonCoercion.viewElement(pythonKey, keyType);
-                        V value = PythonCoercion.viewElement(entry.getArrayElement(1), valueType);
-                        lastKey = pythonKey;
-                        canRemove = true;
-                        return new SimpleEntry<>(key, value) {
-                            @Serial
-                            private static final long serialVersionUID = 1L;
-
-                            @Override
-                            public @Nullable V setValue(@Nullable V newValue) {
-                                return PythonContextRegistry.withExecutionFrame(context, () -> {
-                                    dict.putHashEntry(pythonKey, pythonValue(newValue, context));
-                                    return super.setValue(newValue);
-                                });
-                            }
-                        };
-                    });
-                }
-
-                @Override
-                public void remove() {
-                    if (!canRemove || lastKey == null) {
-                        throw new IllegalStateException();
-                    }
-                    Value keyToRemove = lastKey;
-                    PythonContextRegistry.withExecutionFrame(context, () -> {
-                        dict.removeHashEntry(keyToRemove);
-                        return null;
-                    });
-                    canRemove = false;
-                }
-            };
+            return new EntryIterator();
         }
 
         @Override
@@ -233,6 +182,102 @@ final class PythonMapView<K, V> extends AbstractMap<K, V> implements PythonColle
         @Override
         public int size() {
             return PythonMapView.this.size();
+        }
+    }
+
+    /**
+     * Iterates over the keys the dict holds when the iteration starts: a live Python iterator fails, or
+     * stops silently, once the dict changes size, and {@link Iterator#remove()} changes it. A key removed
+     * meanwhile is skipped, and an entry reads the value the dict holds when the iterator reaches it.
+     */
+    private final class EntryIterator implements Iterator<Entry<K, V>> {
+        private final Context context = dict.getContext();
+        private final List<Value> keys;
+        private int cursor;
+        private @Nullable Value pending;
+        private @Nullable Value lastKey;
+
+        EntryIterator() {
+            keys = PythonContextRegistry.withExecutionFrame(context, () -> {
+                List<Value> snapshot = new ArrayList<>((int) dict.getHashSize());
+                Value iterator = dict.getHashKeysIterator();
+                while (iterator.hasIteratorNextElement()) {
+                    snapshot.add(iterator.getIteratorNextElement());
+                }
+                return snapshot;
+            });
+        }
+
+        @Override
+        public boolean hasNext() {
+            if (pending != null) {
+                return true;
+            }
+            pending = PythonContextRegistry.withExecutionFrameOrNull(context, this::nextPresentKey);
+            return pending != null;
+        }
+
+        private @Nullable Value nextPresentKey() {
+            while (cursor < keys.size()) {
+                Value key = keys.get(cursor++);
+                if (dict.hasHashEntry(key)) {
+                    return key;
+                }
+            }
+            return null;
+        }
+
+        @Override
+        public Entry<K, V> next() {
+            if (!hasNext()) {
+                throw new NoSuchElementException();
+            }
+            Value pythonKey = Objects.requireNonNull(pending);
+            pending = null;
+            lastKey = pythonKey;
+            return PythonContextRegistry.withExecutionFrame(context, () -> new PythonEntry<>(
+                dict,
+                pythonKey,
+                PythonCoercion.viewElement(pythonKey, keyType),
+                PythonCoercion.viewElement(dict.getHashValue(pythonKey), valueType)));
+        }
+
+        @Override
+        public void remove() {
+            Value keyToRemove = lastKey;
+            if (keyToRemove == null) {
+                throw new IllegalStateException();
+            }
+            lastKey = null;
+            PythonContextRegistry.runInExecutionFrame(context, () -> dict.removeHashEntry(keyToRemove));
+        }
+    }
+
+    /**
+     * An entry of a dict that writes its value through to the dict.
+     *
+     * @param <K> The key type
+     * @param <V> The value type
+     */
+    @SuppressWarnings("java:S2160") // an entry equals any entry of the same key and value, as Map.Entry requires
+    private static final class PythonEntry<K, V> extends SimpleEntry<K, V> {
+        @Serial
+        private static final long serialVersionUID = 1L;
+
+        private final transient Value dict;
+        private final transient Value pythonKey;
+
+        PythonEntry(Value dict, Value pythonKey, @Nullable K key, @Nullable V value) {
+            super(key, value);
+            this.dict = dict;
+            this.pythonKey = pythonKey;
+        }
+
+        @Override
+        public @Nullable V setValue(@Nullable V newValue) {
+            Context context = dict.getContext();
+            PythonContextRegistry.runInExecutionFrame(context, () -> dict.putHashEntry(pythonKey, pythonValue(newValue, context)));
+            return super.setValue(newValue);
         }
     }
 }

@@ -21,17 +21,17 @@ import org.graalvm.polyglot.PolyglotException;
 import org.graalvm.polyglot.Value;
 import org.jspecify.annotations.Nullable;
 
+import java.io.Serial;
+import java.lang.ref.WeakReference;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
-import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.Map;
-import java.util.Optional;
 import java.util.Set;
 import java.util.WeakHashMap;
 import java.util.concurrent.CompletionException;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.function.Consumer;
 
@@ -41,9 +41,12 @@ import java.util.function.Consumer;
 @Internal
 final class GraalPyExceptionHandler {
     static final Consumer<PolyglotException> RETHROW_HOST_RUNTIME_EXCEPTION = GraalPyExceptionHandler::rethrowHostRuntimeException;
-    private static final Map<ClassLoader, ConcurrentHashMap<String, Optional<Constructor<?>>>> EXCEPTION_CONSTRUCTOR_CACHE =
-        Collections.synchronizedMap(new WeakHashMap<>());
-    private static final ClassLoader SYSTEM_CLASS_LOADER_KEY = new ClassLoader(null) { };
+    private static final int MAX_CACHED_CLASS_NAMES = 256;
+    // the generated exception classes by class loader, which are weak keys: an application's loader is collected once it is discarded
+    private static final Map<ClassLoader, ExceptionClasses> EXCEPTION_CLASSES = new WeakHashMap<>();
+    private static final ClassLoader BOOTSTRAP_CLASS_LOADER_KEY = new ClassLoader(null) { };
+    // a name no generated exception class of the loader has
+    private static final WeakReference<Class<?>> UNRESOLVED = new WeakReference<>(null);
 
     private GraalPyExceptionHandler() {
     }
@@ -286,15 +289,12 @@ final class GraalPyExceptionHandler {
     }
 
     private static <T extends Throwable> @Nullable T instantiateGeneratedException(String className, Value guestObject, Class<T> exceptionType, @Nullable ClassLoader classLoader) {
-        Constructor<?> constructor = resolveGeneratedExceptionConstructor(className, classLoader);
-        if (constructor == null) {
-            return null;
-        }
-        Class<?> exceptionClass = constructor.getDeclaringClass();
-        if (!exceptionType.isAssignableFrom(exceptionClass)) {
+        Class<?> exceptionClass = generatedExceptionClass(className, classLoader);
+        if (exceptionClass == null || !exceptionType.isAssignableFrom(exceptionClass)) {
             return null;
         }
         try {
+            Constructor<?> constructor = exceptionClass.getConstructor(Value.class);
             return exceptionType.cast(constructor.newInstance(guestObject));
         } catch (InvocationTargetException e) {
             throw constructorFailed(className, guestObject, e);
@@ -303,27 +303,38 @@ final class GraalPyExceptionHandler {
         }
     }
 
-    private static @Nullable Constructor<?> resolveGeneratedExceptionConstructor(String className, @Nullable ClassLoader classLoader) {
-        ClassLoader key = classLoader == null ? SYSTEM_CLASS_LOADER_KEY : classLoader;
-        ConcurrentHashMap<String, Optional<Constructor<?>>> perLoader;
-        synchronized (EXCEPTION_CONSTRUCTOR_CACHE) {
-            perLoader = EXCEPTION_CONSTRUCTOR_CACHE.computeIfAbsent(key, ignored -> new ConcurrentHashMap<>());
+    /**
+     * The generated exception class of a name, resolved once per class loader: every Python exception
+     * tries the names of its class, and most name no generated class.
+     *
+     * @param className The class name
+     * @param classLoader The class loader
+     * @return The class, or {@code null} when the loader has no generated exception class of the name
+     */
+    private static @Nullable Class<?> generatedExceptionClass(String className, @Nullable ClassLoader classLoader) {
+        ClassLoader key = classLoader == null ? BOOTSTRAP_CLASS_LOADER_KEY : classLoader;
+        ExceptionClasses classes;
+        synchronized (EXCEPTION_CLASSES) {
+            classes = EXCEPTION_CLASSES.computeIfAbsent(key, ignored -> new ExceptionClasses());
         }
-        Optional<Constructor<?>> cached = perLoader.get(className);
-        if (cached != null) {
-            return cached.orElse(null);
+        WeakReference<Class<?>> cached = classes.get(className);
+        if (cached == UNRESOLVED) {
+            return null;
         }
-        Optional<Constructor<?>> resolved = Optional.empty();
+        Class<?> exceptionClass = cached == null ? null : cached.get();
+        if (exceptionClass != null) {
+            return exceptionClass;
+        }
         try {
-            Class<?> exceptionClass = Class.forName(className, false, classLoader);
-            if (Throwable.class.isAssignableFrom(exceptionClass) && ValueCoercible.class.isAssignableFrom(exceptionClass)) {
-                resolved = Optional.of(exceptionClass.getConstructor(Value.class));
+            Class<?> candidate = Class.forName(className, false, classLoader);
+            if (Throwable.class.isAssignableFrom(candidate) && ValueCoercible.class.isAssignableFrom(candidate)) {
+                exceptionClass = candidate;
             }
-        } catch (ReflectiveOperationException | LinkageError e) {
-            resolved = Optional.empty();
+        } catch (ClassNotFoundException | LinkageError e) {
+            // no class of the name: the name of a Python class without a generated Java class
         }
-        Optional<Constructor<?>> raced = perLoader.putIfAbsent(className, resolved);
-        return (raced != null ? raced : resolved).orElse(null);
+        classes.put(className, exceptionClass == null ? UNRESOLVED : new WeakReference<>(exceptionClass));
+        return exceptionClass;
     }
 
     /**
@@ -377,5 +388,30 @@ final class GraalPyExceptionHandler {
             return null;
         }
         return null;
+    }
+
+    /**
+     * The exception classes one class loader resolved, and the names it did not, the most recently
+     * used {@value #MAX_CACHED_CLASS_NAMES} of them. A class is held weakly: it holds its class loader,
+     * the weak key of this cache, which a strong reference would keep from being collected.
+     */
+    private static final class ExceptionClasses {
+        private final Map<String, WeakReference<Class<?>>> classes = new LinkedHashMap<>(16, 0.75f, true) {
+            @Serial
+            private static final long serialVersionUID = 1L;
+
+            @Override
+            protected boolean removeEldestEntry(Map.Entry<String, WeakReference<Class<?>>> eldest) {
+                return size() > MAX_CACHED_CLASS_NAMES;
+            }
+        };
+
+        synchronized @Nullable WeakReference<Class<?>> get(String className) {
+            return classes.get(className);
+        }
+
+        synchronized void put(String className, WeakReference<Class<?>> exceptionClass) {
+            classes.put(className, exceptionClass);
+        }
     }
 }
