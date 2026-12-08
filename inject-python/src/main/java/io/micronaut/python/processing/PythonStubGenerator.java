@@ -940,9 +940,7 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
                             // the parameters taking one argument each: all but the varargs parameter
                             int fixedParameters = varArgs ? parameters.length - 1 : parameters.length;
                             boolean sameArityOverloads = entry.getValue().stream()
-                                .filter(other -> other != method && (varArgs || other.isVarArgs() || other.getParameters().length == parameters.length))
-                                .findAny()
-                                .isPresent();
+                                .anyMatch(other -> other != method && (varArgs || other.isVarArgs() || other.getParameters().length == parameters.length));
                             ExpressionDef.ConditionExpressionDef condition = varArgs
                                 ? arity.compare(ExpressionDef.ComparisonOperation.OpType.GREATER_THAN_OR_EQUAL, ExpressionDef.constant(fixedParameters))
                                 : arity.compare(ExpressionDef.ComparisonOperation.OpType.EQUAL_TO, ExpressionDef.constant(parameters.length));
@@ -2263,6 +2261,7 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
                 );
             }
             final boolean isAbstractIntroCtor = element.isAbstract() && isAopProxy && element.hasStereotype(Introduction.class);
+            final boolean javaBaseFirst = constructsJavaBaseFirst(model, isAbstractIntroCtor);
             final int requiredConstructorParameterCount = requiredConstructorParameterCount(parameters);
             final boolean hasDefaultedConstructorParameters = requiredConstructorParameterCount < parameters.length;
             final boolean constructorParametersBackedByFields = constructorParametersBackedByFields(parameters, propertyFields);
@@ -2298,7 +2297,7 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
             final @Nullable FieldDef ctorParamNamesField;
             final @Nullable FieldDef ctorDefaultedField;
             if (appliesPythonDefaults
-                && !constructsJavaBaseFirst(model, isAbstractIntroCtor)
+                && !javaBaseFirst
                 && !(extendsJavaBase && !isJunit5Test)
                 && isIntrospectedBean
                 && (constructorParametersBackedByFields || hasDynamicBeanProperties)) {
@@ -2324,7 +2323,7 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
                 ctorParamNamesField = null;
                 ctorDefaultedField = null;
             }
-            if (!constructsJavaBaseFirst(model, isAbstractIntroCtor) && !(extendsJavaBase && !isJunit5Test)
+            if (!javaBaseFirst && !(extendsJavaBase && !isJunit5Test)
                 && isIntrospectedBean && constructorParametersBackedByFields
                 && !hasConfigurationBuilderProperty && !hasDynamicBeanProperties && !extendsPythonClass && !runsHandwrittenInit && !appliesPythonDefaults) {
                 // the constructor below only assigns the Java fields: the Python object is created when first needed
@@ -2332,7 +2331,7 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
             }
                 builder.addMethod(
                 constructor.addModifiers(Modifier.PUBLIC).build(((aThis, methodParameters) -> {
-                    if (constructsJavaBaseFirst(model, isAbstractIntroCtor)) {
+                    if (javaBaseFirst) {
                         return constructJavaBaseFirst(model, aThis, parameters, methodParameters, requiredConstructorParameterCount);
                     }
                     if (extendsJavaBase && !isJunit5Test) {
@@ -2342,7 +2341,8 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
                     if (isIntrospectedBean && (constructorParametersBackedByFields || hasDynamicBeanProperties)) {
                         if (hasConfigurationBuilderProperty || hasDynamicBeanProperties || requiresPythonInstance || appliesPythonDefaults) {
                             List<ExpressionDef> arguments = new ArrayList<>(List.of(pythonClassReference(element, pythonClassReference)));
-                            if (appliesPythonDefaults) {
+                            if (ctorParamNamesField != null && ctorDefaultedField != null) {
+                                // the fields exist exactly when the constructor applies the Python defaults here
                                 arguments.add(thisType.getStaticField(ctorParamNamesField.getName(), TypeDef.STRING.array()));
                                 arguments.add(thisType.getStaticField(ctorDefaultedField.getName(), TypeDef.Primitive.BOOLEAN.array()));
                             } else if (omitsTrailingNullArguments) {
