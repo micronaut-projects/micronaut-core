@@ -28,6 +28,7 @@ import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -38,32 +39,29 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 final class PythonEnumAndCollectionTypesTest {
 
     @Test
-    void parsesStrEnumIntEnumFlagAndAnnotatedEnumMembers() {
+    void parsesStrEnumIntEnumAndAnnotatedEnumMembers() {
         PythonAstParser parser = new PythonAstParser();
         try (PythonEnvironment environment = parser.parse("""
             import enum
-            from enum import StrEnum, IntEnum, Flag as PyFlag
+            import enum as e
+            from enum import StrEnum, IntEnum as PyIntEnum
 
             class Color(StrEnum):
                 RED: str = "red"
                 BLUE = "blue"
 
-            class Code(IntEnum):
+            class Code(PyIntEnum):
                 OK: int = 200
                 FAIL = 500
 
-            class Mode(PyFlag):
-                READ = 1
-                WRITE: int = 2
+            class Level(e.IntEnum):
+                LOW = 1
 
-            class Plain(enum.IntFlag):
-                NONE = 0
-                ALL = 1
+            class Kind(enum.Enum):
+                A = "a"
             """)) {
             ClassDef color = environment.classes().get("Color");
             ClassDef code = environment.classes().get("Code");
-            ClassDef mode = environment.classes().get("Mode");
-            ClassDef plain = environment.classes().get("Plain");
 
             assertNotNull(color);
             assertTrue(color.isEnum());
@@ -73,13 +71,60 @@ final class PythonEnumAndCollectionTypesTest {
             assertTrue(code.isEnum());
             assertEquals(List.of("OK", "FAIL"), code.values());
 
-            assertNotNull(mode);
-            assertTrue(mode.isEnum());
-            assertEquals(List.of("READ", "WRITE"), mode.values());
+            assertTrue(environment.classes().get("Level").isEnum());
+            assertTrue(environment.classes().get("Kind").isEnum());
+        } finally {
+            parser.close();
+        }
+    }
 
-            assertNotNull(plain);
-            assertTrue(plain.isEnum());
-            assertEquals(List.of("NONE", "ALL"), plain.values());
+    @Test
+    void flagsAreNotMappedToJavaEnums() {
+        // Mode.READ | Mode.WRITE is a Flag member that no constant of a Java enum stands for
+        PythonAstParser parser = new PythonAstParser();
+        try (PythonEnvironment environment = parser.parse("""
+            import enum
+            from enum import Flag as PyFlag
+
+            class Mode(PyFlag):
+                READ = 1
+                WRITE = 2
+
+            class Plain(enum.IntFlag):
+                NONE = 0
+                ALL = 1
+            """)) {
+            assertFalse(environment.classes().get("Mode").isEnum());
+            assertFalse(environment.classes().get("Plain").isEnum());
+        } finally {
+            parser.close();
+        }
+    }
+
+    @Test
+    void applicationClassesNamedLikeEnumBasesAreNotEnums() {
+        PythonAstParser parser = new PythonAstParser();
+        try (PythonEnvironment environment = parser.parse("""
+            from mylib import IntEnum
+
+            class Flag:
+                pass
+
+            class Enum:
+                pass
+
+            class Feature(Flag):
+                ENABLED = 1
+
+            class Setting(Enum):
+                ON = 1
+
+            class Imported(IntEnum):
+                ONE = 1
+            """)) {
+            assertFalse(environment.classes().get("Feature").isEnum());
+            assertFalse(environment.classes().get("Setting").isEnum());
+            assertFalse(environment.classes().get("Imported").isEnum());
         } finally {
             parser.close();
         }

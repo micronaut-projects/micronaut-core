@@ -1646,21 +1646,31 @@ class MicronautAstVisitor(ast.NodeVisitor):
         self.current_script_decorators.append(decorator.withSpan(self._span(node)))
 
 
-    _ENUM_BASE_NAMES = frozenset({'Enum', 'IntEnum', 'StrEnum', 'Flag', 'IntFlag', 'ReprEnum'})
+    # Flag and IntFlag are left out: a combination such as Mode.READ | Mode.WRITE is a member of
+    # the Python enum that no constant of a Java enum can stand for.
+    _ENUM_BASE_NAMES = frozenset({'Enum', 'IntEnum', 'StrEnum', 'ReprEnum'})
 
     def _is_enum_class(self, node):
         """
-        Determine if the given ClassDef node represents an enum class.
-        Supports enum.Enum, IntEnum, StrEnum, Flag, IntFlag, ReprEnum and aliases.
+        Determine if the given ClassDef node represents an enum class: a base bound to
+        enum.Enum, IntEnum, StrEnum or ReprEnum, under its own name, an alias, or through the
+        enum module (``enum.Enum``, ``import enum as e``). A class of the module's own that
+        takes one of those names is not the enum module's.
         """
         for base in node.bases:
             if isinstance(base, ast.Name):
-                imported = self.imported_types.get(base.id, base.id)
-                simple = imported.rsplit('.', 1)[-1]
-                if simple in self._ENUM_BASE_NAMES and (imported == simple or imported.startswith('enum.')):
+                imported = self.imported_types.get(base.id)
+                if imported is not None:
+                    module, _, simple = imported.rpartition('.')
+                    if module == 'enum' and simple in self._ENUM_BASE_NAMES:
+                        return True
+                elif base.id in self._ENUM_BASE_NAMES and base.id not in self.local_classes:
+                    # bound by a star import of the enum module
                     return True
             elif isinstance(base, ast.Attribute) and base.attr in self._ENUM_BASE_NAMES and isinstance(base.value, ast.Name):
-                module = self.imported_types.get(base.value.id, base.value.id)
+                module = self.imported_types.get(base.value.id)
+                if module is None and base.value.id not in self.local_classes:
+                    module = base.value.id
                 if module == 'enum':
                     return True
         return False

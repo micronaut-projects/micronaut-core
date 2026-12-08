@@ -574,6 +574,11 @@ def _parameter_names(arguments: ast.arguments) -> set:
     return names
 
 
+def _stored_names(target) -> set:
+    """The names an assignment target binds: not an attribute or a subscript stored to (pyronaut.build.marker = ...)."""
+    return {n.id for n in ast.walk(target) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
+
+
 def _dotted_name(node) -> str | None:
     if isinstance(node, ast.Name):
         return node.id
@@ -763,9 +768,32 @@ class MicronautTransformer(ast.NodeTransformer):
             if not (isinstance(node, ast.AnnAssign) and node.value is None):
                 # an annotation alone (dep: object) binds nothing, nor does a target that is an attribute or a
                 # subscript (pyronaut.build.marker = ...): only the names stored to
-                self._forget_build_names({n.id for t in targets for n in ast.walk(t)
-                                          if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)})
+                self._forget_build_names(set().union(*(_stored_names(t) for t in targets)))
             return visited
+        if isinstance(node, (ast.For, ast.AsyncFor)):
+            # the iterable is evaluated before the target is bound, and the target before the body runs
+            node.iter = self.visit(node.iter)
+            node.target = self.visit(node.target)
+            self._forget_build_names(_stored_names(node.target))
+            node.body = self._visit_statements(node.body)
+            node.orelse = self._visit_statements(node.orelse)
+            return node
+        if isinstance(node, (ast.With, ast.AsyncWith)):
+            # each item's context manager is evaluated, then bound to its name, before the next item and the body
+            for item in node.items:
+                item.context_expr = self.visit(item.context_expr)
+                if item.optional_vars is not None:
+                    item.optional_vars = self.visit(item.optional_vars)
+                    self._forget_build_names(_stored_names(item.optional_vars))
+            node.body = self._visit_statements(node.body)
+            return node
+        if isinstance(node, ast.ExceptHandler) and node.name:
+            # except E as name binds the name for the handler's body
+            if node.type is not None:
+                node.type = self.visit(node.type)
+            self._forget_build_names({node.name})
+            node.body = self._visit_statements(node.body)
+            return node
         if isinstance(node, ast.ImportFrom) and (node.module != PYRONAUT_BUILD_MODULE or node.level != 0):
             # another import of the same name rebinds it (visit_Import tracks the names of an import alias by alias)
             self._forget_build_names({alias.asname or alias.name for alias in node.names})

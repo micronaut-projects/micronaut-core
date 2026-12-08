@@ -239,6 +239,58 @@ class RuntimeTransformerTest(unittest.TestCase):
         self.assertIn("configure('assigned')", code)
         self.assertNotIn("org:artifact", code)
 
+    def test_a_loop_target_rebinds_a_build_name_before_the_body_runs(self):
+        source = (
+            "from pyronaut.build import Dependency as configure\n"
+            "calls = []\n"
+            "callbacks = [calls.append]\n"
+            "for configure in callbacks:\n"
+            "    configure('live')\n"
+        )
+        code = self._runtime_code(source)
+        self.assertIn("configure('live')", code)
+        namespace = {}
+        exec(compile(code, "<test>", "exec"), namespace)
+        self.assertEqual(['live'], namespace["calls"])
+
+    def test_with_and_except_targets_rebind_a_build_name_before_the_body_runs(self):
+        source = (
+            "import contextlib\n"
+            "from pyronaut.build import Dependency as configure\n"
+            "calls = []\n"
+            "class Callback(Exception):\n"
+            "    def __call__(self, value):\n"
+            "        calls.append(value)\n"
+            "with contextlib.nullcontext(calls.append) as configure:\n"
+            "    configure('with')\n"
+            "from pyronaut.build import Dependency as configure\n"
+            "try:\n"
+            "    raise Callback()\n"
+            "except Callback as configure:\n"
+            "    configure('except')\n"
+        )
+        code = self._runtime_code(source)
+        self.assertIn("configure('with')", code)
+        self.assertIn("configure('except')", code)
+        namespace = {}
+        exec(compile(code, "<test>", "exec"), namespace)
+        self.assertEqual(['with', 'except'], namespace["calls"])
+
+    def test_an_async_loop_target_rebinds_a_build_name_only_after_the_calls_before_it(self):
+        source = (
+            "from pyronaut.build import Dependency as configure\n"
+            "for configure in [print]:\n"
+            "    pass\n"
+            "async def run(items):\n"
+            "    from pyronaut.build import Dependency as configure\n"
+            "    configure('org:artifact:1.0')\n"
+            "    async for configure in items:\n"
+            "        configure('async')\n"
+        )
+        code = self._runtime_code(source)
+        self.assertNotIn("org:artifact", code)
+        self.assertIn("configure('async')", code)
+
     def test_a_relative_import_of_a_module_named_pyronaut_build_is_the_application_s(self):
         code = self._runtime_code("from .pyronaut.build import Dependency\nDependency('mine')\n")
         self.assertIn("from .pyronaut.build import Dependency", code)
