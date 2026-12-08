@@ -127,7 +127,7 @@ final class IncrementalCompilation {
     private final List<String> processorTypes;
     private final PythonIncrementalMode pythonIncrementalMode;
     private final String globalFingerprint;
-    private @Nullable Map<String, ScannedSource> scannedSources;
+    private @Nullable Map<String, ScannedSource> scannedSourcesCache;
 
     @SuppressWarnings({"checkstyle:ParameterNumber", "java:S107"})
     IncrementalCompilation(String javaSrc,
@@ -463,7 +463,7 @@ final class IncrementalCompilation {
     }
 
     void invalidate() {
-        scannedSources = null;
+        scannedSourcesCache = null;
         try {
             Files.deleteIfExists(cacheDirectory.resolve(STATE_FILE));
         } catch (IOException ignored) {
@@ -864,8 +864,8 @@ final class IncrementalCompilation {
     }
 
     private Map<String, ScannedSource> scanSources() {
-        if (scannedSources != null) {
-            return scannedSources;
+        if (scannedSourcesCache != null) {
+            return scannedSourcesCache;
         }
         Map<String, ScannedSource> sources = new LinkedHashMap<>();
         if (javaRoot != null && Files.isDirectory(javaRoot)) {
@@ -878,7 +878,7 @@ final class IncrementalCompilation {
                 scanRoot(pythonRoot, ".py", Language.PYTHON, sources, path -> nested.stream().noneMatch(path::startsWith));
             }
         }
-        scannedSources = sources;
+        scannedSourcesCache = sources;
         return sources;
     }
 
