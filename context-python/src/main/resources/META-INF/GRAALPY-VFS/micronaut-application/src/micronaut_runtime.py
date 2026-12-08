@@ -708,34 +708,42 @@ def _micronaut_is_asyncio_future(value):
 _inspect_isawaitable = inspect.isawaitable
 
 
+def _micronaut_async_adapt(adapter, context, value):
+    """The value of a member of an async-bridged bean as the Java adapter turns it into an awaitable."""
+    try:
+        if _inspect_isawaitable(value) or _micronaut_is_asyncio_future(value):
+            return value
+    except Exception:
+        pass
+    adapted = adapter.adaptAwaitable(context, value, _micronaut_reactive_context())
+    if adapted is not None:
+        return adapted
+    return value
+
+
 class _MicronautAsyncMember:
-    __slots__ = ("_target", "_adapter", "_context")
+    """Forwards every member of the target, adapting what it returns.
+
+    Its own state is named with the reserved prefix and the adapter is a module function, so no member of the
+    target (``_adapt``, ``_target``, ...) is shadowed by the wrapper.
+    """
+
+    __slots__ = ("_micronaut_async_target", "_micronaut_async_adapter", "_micronaut_async_context")
 
     def __init__(self, target, adapter, context):
-        self._target = target
-        self._adapter = adapter
-        self._context = context
-
-    def _adapt(self, value):
-        try:
-            if _inspect_isawaitable(value) or _micronaut_is_asyncio_future(value):
-                return value
-        except Exception:
-            pass
-        adapted = self._adapter.adaptAwaitable(self._context, value, _micronaut_reactive_context())
-        if adapted is not None:
-            return adapted
-        return value
+        self._micronaut_async_target = target
+        self._micronaut_async_adapter = adapter
+        self._micronaut_async_context = context
 
     def __getattr__(self, name):
-        member = getattr(self._target, name)
+        member = getattr(self._micronaut_async_target, name)
+        adapter = self._micronaut_async_adapter
+        context = self._micronaut_async_context
         if callable(member):
-            adapt = self._adapt
-
             def invoke(*args, **kwargs):
-                return adapt(member(*args, **kwargs))
+                return _micronaut_async_adapt(adapter, context, member(*args, **kwargs))
             return invoke
-        return self._adapt(member)
+        return _micronaut_async_adapt(adapter, context, member)
 
 
 def __micronaut_async_member_value(target, adapter, context):
@@ -1149,16 +1157,28 @@ _MICRONAUT_SCOPED_PROXY_OWN = frozenset((
     "_micronaut_register_member",
     "_micronaut_sync_target_attributes",
 ))
-_MICRONAUT_SCOPED_PROXY_CLASSES = weakref.WeakKeyDictionary()
+# The proxy class of each proxied class, by the id of the proxied class: a weak reference to the proxy class.
+# Keyed by identity, as a class with a metaclass that defines equality may equal another class. The proxy class
+# is held weakly, so it lives as long as a proxy or a caller holds it; it refers to the proxied class (its base),
+# so while the reference is alive the id is that of the proxied class, and the entry goes with the proxy class.
+# Threads that miss at once each create an equivalent class, and the last one stored is the one reused.
+_MICRONAUT_SCOPED_PROXY_CLASSES = {}
+
+
+def _micronaut_forget_scoped_proxy_class(key):
+    def forget(reference):
+        if _MICRONAUT_SCOPED_PROXY_CLASSES.get(key) is reference:
+            _MICRONAUT_SCOPED_PROXY_CLASSES.pop(key, None)
+    return forget
 
 
 def _micronaut_scoped_proxy_class(base_cls):
-    try:
-        cached = _MICRONAUT_SCOPED_PROXY_CLASSES.get(base_cls)
-    except TypeError:
-        cached = None
-    if cached is not None:
-        return cached
+    key = id(base_cls)
+    reference = _MICRONAUT_SCOPED_PROXY_CLASSES.get(key)
+    if reference is not None:
+        cached = reference()
+        if cached is not None:
+            return cached
 
     class _MicronautScopedProxy(base_cls):
         def __init__(self, supplier, java_proxy):
@@ -1243,7 +1263,7 @@ def _micronaut_scoped_proxy_class(base_cls):
     if getattr(_MicronautScopedProxy, "__abstractmethods__", None):
         _MicronautScopedProxy.__abstractmethods__ = frozenset()
     try:
-        _MICRONAUT_SCOPED_PROXY_CLASSES[base_cls] = _MicronautScopedProxy
+        _MICRONAUT_SCOPED_PROXY_CLASSES[key] = weakref.ref(_MicronautScopedProxy, _micronaut_forget_scoped_proxy_class(key))
     except TypeError:
         pass
     return _MicronautScopedProxy

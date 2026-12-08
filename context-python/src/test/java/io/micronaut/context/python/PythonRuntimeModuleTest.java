@@ -60,6 +60,96 @@ final class PythonRuntimeModuleTest {
     }
 
     /**
+     * Distinct classes that compare equal and hash alike (through their metaclass) each get a proxy class derived
+     * from themselves: the cache goes by identity, not by equality.
+     */
+    @Test
+    void scopedProxyClassesAreCachedByClassIdentity() {
+        try (Context context = Context.newBuilder(PYTHON).allowAllAccess(true).build()) {
+            Value check = context.eval(PYTHON, """
+                class AllEqual(type):
+                    def __eq__(cls, other):
+                        return True
+                    def __hash__(cls):
+                        return 1
+                class First(metaclass=AllEqual):
+                    def name(self):
+                        return "first"
+                class Second(metaclass=AllEqual):
+                    def name(self):
+                        return "second"
+                def check(create):
+                    first = create(First, lambda: First())
+                    second = create(Second, lambda: Second())
+                    return (type(first).__bases__[0] is First and isinstance(first, First)
+                        and type(second).__bases__[0] is Second and isinstance(second, Second)
+                        and not isinstance(second, First) and second.name() == "second"
+                        and type(create(First, lambda: First())) is type(first))
+                check
+                """);
+            assertTrue(check.execute(PythonContextRuntime.helper(context, "__micronaut_create_scoped_proxy")).asBoolean());
+        }
+    }
+
+    /**
+     * The proxy class of a bean class lives as long as something holds it, a proxy for one: once the last proxy is
+     * released, the bean class it was derived from can be collected. The proxies are only created, not used: a member
+     * lookup leaves the class it saw in GraalPy's inline caches for a while, which a plain Python call does too.
+     */
+    @Test
+    void aBeanClassIsCollectedOnceItsLastScopedProxyIsReleased() {
+        try (Context context = Context.newBuilder(PYTHON).allowAllAccess(true).build()) {
+            Value check = context.eval(PYTHON, """
+                import gc
+                import weakref
+                def proxied(create):
+                    class Temporary:
+                        def value(self):
+                            return 42
+                    proxy = create(Temporary, lambda: Temporary())
+                    assert type(create(Temporary, lambda: Temporary())) is type(proxy)
+                    assert type(proxy).__bases__[0] is Temporary
+                    return weakref.ref(Temporary), weakref.ref(type(proxy))
+                def check(create):
+                    temporary, proxy_class = proxied(create)
+                    for _ in range(20):
+                        if temporary() is None and proxy_class() is None:
+                            return True
+                        gc.collect()
+                    return False
+                check
+                """);
+            assertTrue(check.execute(PythonContextRuntime.helper(context, "__micronaut_create_scoped_proxy")).asBoolean(),
+                "the bean class and its proxy class were kept after the last proxy was released");
+        }
+    }
+
+    /**
+     * The async member wrapper forwards every member of its target: a target's members named like the wrapper's
+     * own state or adapter ({@code _adapt}, {@code _target}, ...) are the target's.
+     */
+    @Test
+    void anAsyncMemberForwardsTargetMembersNamedLikeItsOwn() {
+        try (Context context = Context.newBuilder(PYTHON).allowAllAccess(true).build()) {
+            Value target = context.eval(PYTHON, """
+                class Target:
+                    _target = "target"
+                    _adapter = "adapter"
+                    _context = "context"
+                    def _adapt(self, value):
+                        return f"bean {value}"
+                Target()
+                """);
+            Value member = PythonContextRuntime.helper(context, "__micronaut_async_member_value")
+                .execute(target, new EchoAdapter(), "context");
+            assertEquals("adapted(bean 5)", member.invokeMember("_adapt", 5).asString());
+            assertEquals("adapted(target)", member.getMember("_target").asString());
+            assertEquals("adapted(adapter)", member.getMember("_adapter").asString());
+            assertEquals("adapted(context)", member.getMember("_context").asString());
+        }
+    }
+
+    /**
      * A member's value is adapted unless it is awaitable already or an asyncio future, which is what asyncio.isfuture
      * says of it whether or not asyncio is loaded: a value advertising the marker with no {@code __await__} shows that.
      */
@@ -222,6 +312,15 @@ final class PythonRuntimeModuleTest {
     public static final class MarkingAdapter {
         public String adaptAwaitable(Object context, Value value, Object reactiveContext) {
             return "adapted";
+        }
+    }
+
+    /**
+     * Stands for the Java adapter of a bridged member: shows what it was asked to adapt.
+     */
+    public static final class EchoAdapter {
+        public String adaptAwaitable(Object context, Value value, Object reactiveContext) {
+            return "adapted(" + (value.isString() ? value.asString() : value.toString()) + ")";
         }
     }
 }
