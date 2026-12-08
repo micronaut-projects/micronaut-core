@@ -18,6 +18,7 @@ package io.micronaut.python.compiler;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.version.VersionUtils;
 import io.micronaut.python.processing.model.ScriptDef;
+import org.jspecify.annotations.Nullable;
 
 import java.io.File;
 import java.io.IOException;
@@ -50,8 +51,6 @@ import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
 import java.util.StringTokenizer;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.TimeUnit;
 import java.util.function.Predicate;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -66,8 +65,6 @@ final class IncrementalCompilation {
     static final String PYTHON_IDENTIFIER_PART = "\\p{L}\\p{Nl}\\p{Mn}\\p{Mc}\\p{Nd}\\p{Pc}";
     // a Python identifier (PEP 3131), so a class or module named with non-ASCII letters is seen like the processor sees it
     static final String PYTHON_IDENTIFIER = "[\\p{L}\\p{Nl}_][" + PYTHON_IDENTIFIER_PART + "]*";
-    private static final int MAX_GLOBAL_FILE_DIGESTS = 8192;
-    private static final Map<Path, FileDigest> GLOBAL_FILE_DIGESTS = new ConcurrentHashMap<>();
     private static final String STATE_FILE = "state.properties";
     private static final String STATE_VERSION = "9";
     private static final String SOURCE_PREFIX = "source.";
@@ -130,6 +127,7 @@ final class IncrementalCompilation {
     private final List<String> processorTypes;
     private final PythonIncrementalMode pythonIncrementalMode;
     private final String globalFingerprint;
+    private @Nullable Map<String, ScannedSource> scannedSources;
 
     @SuppressWarnings({"checkstyle:ParameterNumber", "java:S107"})
     IncrementalCompilation(String javaSrc,
@@ -465,6 +463,7 @@ final class IncrementalCompilation {
     }
 
     void invalidate() {
+        scannedSources = null;
         try {
             Files.deleteIfExists(cacheDirectory.resolve(STATE_FILE));
         } catch (IOException ignored) {
@@ -865,6 +864,9 @@ final class IncrementalCompilation {
     }
 
     private Map<String, ScannedSource> scanSources() {
+        if (scannedSources != null) {
+            return scannedSources;
+        }
         Map<String, ScannedSource> sources = new LinkedHashMap<>();
         if (javaRoot != null && Files.isDirectory(javaRoot)) {
             scanRoot(javaRoot, JAVA_EXTENSION, Language.JAVA, sources, path -> true);
@@ -876,6 +878,7 @@ final class IncrementalCompilation {
                 scanRoot(pythonRoot, ".py", Language.PYTHON, sources, path -> nested.stream().noneMatch(path::startsWith));
             }
         }
+        scannedSources = sources;
         return sources;
     }
 
@@ -1594,43 +1597,19 @@ final class IncrementalCompilation {
             if (!Files.exists(path)) {
                 update(digest, "missing");
             } else if (Files.isRegularFile(path)) {
-                updateFile(digest, path);
+                IncrementalFileDigests.updateFile(digest, path);
             } else if (Files.isDirectory(path)) {
                 try (Stream<Path> paths = Files.walk(path)) {
                     paths.filter(Files::isRegularFile)
                         .sorted()
                         .forEach(file -> {
                             update(digest, path.relativize(file).toString());
-                            updateFile(digest, file);
+                            IncrementalFileDigests.updateFile(digest, file);
                         });
                 } catch (IOException e) {
                     throw new PyronautCompilerException("Failed to fingerprint classpath directory " + path + ": " + e.getMessage());
                 }
             }
-        }
-    }
-
-    private static void updateFile(MessageDigest digest, Path file) {
-        try {
-            Path normalized = file.toAbsolutePath().normalize();
-            long size = Files.size(normalized);
-            long modified = Files.getLastModifiedTime(normalized).to(TimeUnit.NANOSECONDS);
-            FileDigest cached = GLOBAL_FILE_DIGESTS.get(normalized);
-            String value;
-            if (cached != null && cached.size() == size && cached.modified() == modified) {
-                value = cached.digest();
-            } else {
-                MessageDigest fileDigest = digest();
-                fileDigest.update(Files.readAllBytes(normalized));
-                value = HexFormat.of().formatHex(fileDigest.digest());
-                if (GLOBAL_FILE_DIGESTS.size() >= MAX_GLOBAL_FILE_DIGESTS) {
-                    GLOBAL_FILE_DIGESTS.clear();
-                }
-                GLOBAL_FILE_DIGESTS.put(normalized, new FileDigest(size, modified, value));
-            }
-            update(digest, value);
-        } catch (IOException e) {
-            throw new PyronautCompilerException("Failed to fingerprint " + file + ": " + e.getMessage());
         }
     }
 
@@ -1823,9 +1802,6 @@ final class IncrementalCompilation {
                                Set<String> dependencies,
                                Set<String> outputs,
                                Set<String> types) {
-    }
-
-    private record FileDigest(long size, long modified, String digest) {
     }
 
     private record ScannedSource(SourceState state, String content) {

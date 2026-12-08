@@ -499,9 +499,11 @@ public final class PyronautCompiler {
             compiler.setErrorDumpDirectory(errorDumpDirectory);
         }
         compiler.setProfiler(profiler);
-        try (var _ = CompilationProfiler.span(profiler, "compiler.source-snapshots")) {
-            compiler.setSourceSnapshots(createSourceSnapshots());
-        }
+        compiler.setSourceSnapshotSupplier(() -> {
+            try (var _ = CompilationProfiler.span(profiler, "compiler.source-snapshots")) {
+                return createSourceSnapshots();
+            }
+        });
         compiler.setCompilePythonBytecode(compilePythonBytecode);
         compiler.setAnnotationProcessors(annotationProcessors);
         compiler.setPythonSourceVisitors(pythonSourceVisitors);

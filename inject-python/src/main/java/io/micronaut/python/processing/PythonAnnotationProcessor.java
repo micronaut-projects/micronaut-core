@@ -782,29 +782,21 @@ public class PythonAnnotationProcessor extends AbstractInjectAnnotationProcessor
             ClassLoader effectiveClassLoader = this.classLoader != null
                 ? this.classLoader : PythonAnnotationProcessor.class.getClassLoader();
             Predicate<ClassElement> affectedElements = affectedElements(transformedList, srcDirs);
+            var preloadedVisitors = processAggregatingVisitors
+                ? PythonTypeElementVisitorProcessor.loadVisitors(effectiveClassLoader) : null;
             if (processAggregatingVisitors) {
                 try (var _ = CompilationProfiler.span(profiler, "python.visitors.aggregating")) {
                     PythonTypeElementVisitorProcessor aggregatingVisitors =
-                        new PythonTypeElementVisitorProcessor(effectiveClassLoader, io.micronaut.inject.visitor.TypeElementVisitor.VisitorKind.AGGREGATING);
+                        new PythonTypeElementVisitorProcessor(effectiveClassLoader, io.micronaut.inject.visitor.TypeElementVisitor.VisitorKind.AGGREGATING, preloadedVisitors);
                     aggregatingVisitors.init(processingEnvironment);
-                    aggregatingVisitors.process(
-                        processingEnvironment,
-                        element1 -> true,
-                        incrementalSources == null,
-                        false
-                    );
+                    aggregatingVisitors.process(processingEnvironment, element1 -> true, incrementalSources == null, false);
                 }
             }
             try (var _ = CompilationProfiler.span(profiler, "python.visitors.isolating")) {
                 PythonTypeElementVisitorProcessor isolatingVisitors =
-                    new PythonTypeElementVisitorProcessor(effectiveClassLoader, io.micronaut.inject.visitor.TypeElementVisitor.VisitorKind.ISOLATING);
+                    new PythonTypeElementVisitorProcessor(effectiveClassLoader, io.micronaut.inject.visitor.TypeElementVisitor.VisitorKind.ISOLATING, preloadedVisitors);
                 isolatingVisitors.init(processingEnvironment);
-                isolatingVisitors.process(
-                    processingEnvironment,
-                    affectedElements,
-                    incrementalSources != null,
-                    true
-                );
+                isolatingVisitors.process(processingEnvironment, affectedElements, incrementalSources != null, true);
             }
 
             // Process bean definitions for Python classes
