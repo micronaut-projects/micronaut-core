@@ -29,7 +29,6 @@ import io.micronaut.http.simple.SimpleHttpHeaders;
 import io.micronaut.websocket.exceptions.WebSocketSessionException;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.ByteBufAllocator;
-import io.netty.buffer.ByteBufUtil;
 import io.netty.buffer.Unpooled;
 import io.netty.handler.codec.http.websocketx.BinaryWebSocketFrame;
 import io.netty.handler.codec.http.websocketx.TextWebSocketFrame;
@@ -38,6 +37,7 @@ import jakarta.inject.Inject;
 import jakarta.inject.Singleton;
 
 import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.util.Optional;
 
 /**
@@ -106,12 +106,13 @@ public class WebSocketMessageEncoder {
         if (message instanceof byte[] bytes) {
             return new BinaryWebSocketFrame(Unpooled.wrappedBuffer(bytes));
         } else if (ClassUtils.isJavaLangType(message.getClass()) || message instanceof CharSequence) {
-            String s = message.toString();
-            // sized exactly: the frame is written as it is
-            int length = ByteBufUtil.utf8Bytes(s);
-            ByteBuf buf = allocator.buffer(length);
+            // sized exactly: the frame is written as it is. String.getBytes is intrinsified, while
+            // ByteBufUtil.utf8Bytes and writeUtf8 loop over charAt, which slows down several times once
+            // any non-Latin-1 String went through charAt (JDK-8364043)
+            byte[] bytes = message.toString().getBytes(StandardCharsets.UTF_8);
+            ByteBuf buf = allocator.buffer(bytes.length);
             try {
-                ByteBufUtil.reserveAndWriteUtf8(buf, s, length);
+                buf.writeBytes(bytes);
             } catch (Throwable e) {
                 buf.release();
                 throw e;

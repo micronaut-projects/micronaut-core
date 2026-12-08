@@ -1,6 +1,8 @@
 package io.micronaut.http.netty.websocket
 
 import io.micronaut.http.MediaType
+import io.netty.buffer.AbstractByteBufAllocator
+import io.netty.buffer.ByteBuf
 import io.netty.buffer.ByteBufAllocator
 import io.netty.buffer.ByteBufUtil
 import io.netty.buffer.UnpooledByteBufAllocator
@@ -43,6 +45,39 @@ class WebSocketMessageEncoderSpec extends Specification {
 
         where:
         text << ['hello', 'gr\u00fc\u00dfe \u20ac \ud83d\ude00', '']
+    }
+
+    void "the buffer is released when writing the text fails"() {
+        given:
+        WebSocketMessageEncoder encoder = new WebSocketMessageEncoder(null)
+        List<ByteBuf> allocated = []
+        ByteBufAllocator allocator = new AbstractByteBufAllocator(false) {
+            @Override
+            protected ByteBuf newHeapBuffer(int initialCapacity, int maxCapacity) {
+                // cannot grow, so the write fails
+                ByteBuf buf = UnpooledByteBufAllocator.DEFAULT.heapBuffer(1, 1)
+                allocated << buf
+                return buf
+            }
+
+            @Override
+            protected ByteBuf newDirectBuffer(int initialCapacity, int maxCapacity) {
+                return newHeapBuffer(initialCapacity, maxCapacity)
+            }
+
+            @Override
+            boolean isDirectBufferPooled() {
+                return false
+            }
+        }
+
+        when:
+        encoder.encodeMessage("hello", MediaType.TEXT_PLAIN_TYPE, allocator)
+
+        then:
+        thrown(IndexOutOfBoundsException)
+        allocated.size() == 1
+        allocated[0].refCnt() == 0
     }
 
     void "a byte array is a binary frame"() {
