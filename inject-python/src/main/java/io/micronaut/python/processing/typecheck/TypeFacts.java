@@ -243,11 +243,8 @@ public final class TypeFacts {
                 ClassElement boxedSource = resolveClass(box(from));
                 return boxedSource == null || target == null || boxedSource.isAssignable(target);
             }
-            if (!PRIMITIVES.contains(from) && source == null) {
-                // an unknown reference never causes a report, whatever it is passed to
-                return true;
-            }
-            return false;
+            // an unknown reference never causes a report, whatever it is passed to
+            return !PRIMITIVES.contains(from) && source == null;
         }
         if (source == null || target == null) {
             // an unknown side never causes a report

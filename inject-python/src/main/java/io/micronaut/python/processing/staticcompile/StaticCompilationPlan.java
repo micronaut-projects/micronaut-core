@@ -201,7 +201,7 @@ public record StaticCompilationPlan(List<StaticCompilationDecision> decisions,
         // the index by class is derived from the entries: two maps of the same entries are equal
         @Override
         public boolean equals(@Nullable Object o) {
-            return o == this || ordered.equals(o);
+            return o == this || o instanceof Map<?, ?> other && ordered.equals(other);
         }
 
         @Override
