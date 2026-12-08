@@ -229,7 +229,12 @@ class ExchangeRetryTest {
     @Test
     void isDisabledByDefault() throws Exception {
         try (ServerUnderTest server = server();
-             ApplicationContext clients = clientsWithDefaults(List.of(uri(server)));
+             // no retry setting at all: the service client must not retry by default
+             ApplicationContext clients = ApplicationContext.run(Map.of(
+                 "spec.name", SPEC_NAME + "-client",
+                 "micronaut.http.services." + SERVICE + ".urls", List.of(uri(server).toString()),
+                 "micronaut.http.services." + SERVICE + ".read-timeout", "30s"
+             ));
              HttpClient client = client(clients)) {
             String id = id();
             HttpClientResponseException e = Assertions.assertThrows(HttpClientResponseException.class,
@@ -591,28 +596,16 @@ class ExchangeRetryTest {
     }
 
     private static ApplicationContext clients(List<URI> urls, Map<String, Object> extra) {
-        Map<String, Object> properties = clientProperties(urls);
-        properties.put("micronaut.http.services." + SERVICE + ".retry.enabled", true);
-        properties.put("micronaut.http.services." + SERVICE + ".retry.policy", "fast");
-        properties.putAll(extra);
-        return ApplicationContext.run(properties);
-    }
-
-    /**
-     * A client whose retry is left to its defaults: the retry is not enabled, and no policy is set.
-     */
-    private static ApplicationContext clientsWithDefaults(List<URI> urls) {
-        return ApplicationContext.run(clientProperties(urls));
-    }
-
-    private static Map<String, Object> clientProperties(List<URI> urls) {
         Map<String, Object> properties = new HashMap<>();
         properties.put("spec.name", SPEC_NAME + "-client");
         properties.put("micronaut.retry.policies.fast.delay", "10ms");
         properties.put("micronaut.retry.policies.fast.attempts", 5);
         properties.put("micronaut.http.services." + SERVICE + ".urls", urls.stream().map(URI::toString).toList());
         properties.put("micronaut.http.services." + SERVICE + ".read-timeout", "30s");
-        return properties;
+        properties.put("micronaut.http.services." + SERVICE + ".retry.enabled", true);
+        properties.put("micronaut.http.services." + SERVICE + ".retry.policy", "fast");
+        properties.putAll(extra);
+        return ApplicationContext.run(properties);
     }
 
     private static HttpClient client(ApplicationContext context) {
