@@ -15,7 +15,7 @@ The annotation processor option `micronaut.python.compile.static` selects the mo
 |Mode |Effect
 
 |`off`
-|Nothing is compiled unless switched on by a decorator (the default). When no `CompileStatic` decorator appears in the sources, the planner and type checker are skipped and no report is written.
+|Nothing is compiled unless switched on by a decorator (the default). When no `CompileStatic` decorator appears in the sources, the planner is skipped and no report is written. The type checker still runs when <<typeChecking, type checking>> is enabled on its own, by `micronaut.python.typecheck` set to `warn` or `error` or by a `TypeChecked` decorator.
 
 |`annotated`
 |Only the scopes carrying `CompileStatic` are compiled (the same scopes as `off`), but the planner and type checker always run across every source and write the report when configured (marking undecorated functions `EXCLUDED`).
@@ -280,7 +280,7 @@ Start with `summary.txt`. Each function has one of these outcomes:
 |The function is not eligible, for example a constructor or async function.
 
 |`CANDIDATE`
-|The body passes every check the planner makes; a code generator would compile it (promoted to `COMPILED` during code generation).
+|Planning could not complete because the function's syntax tree or type information was unavailable, so the body was never lowered and runs in Python. This is uncommon in a normal build.
 |===
 
 For a compiled method, check the call counts as well as the outcome. A bridge call enters Python; a Java call invokes a Java target; a helper call preserves an operation's Python semantics. For example, `PricingService.total` above can read the cached `self.rate` without a bridge call.

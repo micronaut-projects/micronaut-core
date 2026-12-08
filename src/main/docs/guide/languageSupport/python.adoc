@@ -4,7 +4,7 @@ During compilation, Micronaut reads Python classes, type hints, decorators, and 
 
 == Dependencies
 
-Add the runtime and compiler dependencies to your project (or create a project with the Pyronaut CLI / build tooling, which configures Python compilation and curated `pyronaut.*` import mappers):
+Add the runtime and compiler dependencies to your project (or create a project with the `pyronaut` CLI, which configures Python compilation and curated `pyronaut.*` import mappers):
 
 dependency:io.micronaut:micronaut-context-python[scope="implementation"]
 dependency:io.micronaut:micronaut-inject-python[scope="annotationProcessor"]
@@ -12,6 +12,20 @@ dependency:io.micronaut:micronaut-inject-python[scope="annotationProcessor"]
 For Netty-backed `asyncio` coroutine execution and networking, include `micronaut-context-python-netty` (see <<asyncioRuntime>>):
 
 dependency:io.micronaut:micronaut-context-python-netty[scope="runtimeOnly"]
+
+The dependencies alone do not compile Python sources: `javac` does not read `src/main/python`, and the annotation processor only processes Python sources named by a generated entry point. Python sources are compiled by `io.micronaut.python.compiler.PyronautCompiler`, which generates that entry point for the source directory it is given and runs the annotation processor over it. The `pyronaut` CLI invokes it for you; a build of your own invokes it with the Python source directory, the compile class path (including `micronaut-inject-python` and any other annotation processors, which are also read from `annotationProcessorPath`) and an output directory:
+
+[source,java]
+----
+PyronautCompiler.builder()
+    .pythonSrc("src/main/python")
+    .classpath(compileClasspath)
+    .targetDir(new File("build/classes/python/main"))
+    .build()
+    .compile();
+----
+
+Add the output directory to the run-time class path of the application, as you would the output of `javac`.
 
 == Configuration
 
