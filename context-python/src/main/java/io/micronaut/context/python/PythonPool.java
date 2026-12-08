@@ -107,6 +107,7 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
     private final ApplicationContext applicationContext;
     private final GraalPyContextConfiguration contextConfiguration;
     private final @Nullable Duration warnThreshold;
+    private final @Nullable Duration maxWait;
 
     private final Context primaryContext;
     private final PythonApplicationRuntime runtime;
@@ -129,6 +130,8 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
     private final AtomicLong waits = new AtomicLong();
     private final AtomicLong totalWaitNanos = new AtomicLong();
     private final AtomicLong maxWaitNanos = new AtomicLong();
+    private int activeContexts;
+    private int waitingThreads;
     private final AtomicBoolean gracefulShutdownStarted = new AtomicBoolean();
     private final CompletableFuture<Void> gracefulShutdown = new CompletableFuture<>();
     private final int targetSize;
@@ -167,6 +170,7 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
         this.contextConfiguration = contextConfiguration;
         int configuredPoolSize = configuration.size();
         this.warnThreshold = configuration.warnWait();
+        this.maxWait = configuration.maxWait();
         this.targetSize = configuration.enabled() ? (configuredPoolSize > 0 ? configuredPoolSize : computeDefaultSize()) : 0;
         this.prestart = prestartCount(configuration.prestart(), targetSize,
             applicationContext.getEnvironment().getActiveNames().contains(Environment.TEST));
@@ -443,6 +447,9 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
     void release(Context c) {
         boolean closeNow;
         synchronized (this) {
+            if (activeContexts > 0) {
+                activeContexts--;
+            }
             if (closed) {
                 // The pool is closing or closed. A context still tracked in pooledContexts is closed by
                 // closePool once idle; one that was already removed would otherwise leak.
@@ -861,47 +868,79 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
         long start = System.nanoTime();
         long lastWarned = start;
         borrows.incrementAndGet();
+        long maxWaitNanosLimit = maxWait != null && maxWait.isPositive() ? maxWait.toNanos() : 0L;
         boolean waited = false;
         synchronized (this) {
-            while (true) {
-                if (closed) {
-                    throw new IllegalStateException("Pool closed");
-                }
-                Context polled = pooledQueue.poll();
-                if (polled != null) {
-                    if (!pooled) {
-                        size.decrementAndGet();
-                        pooledContexts.remove(polled);
+            boolean countingWait = false;
+            try {
+                while (true) {
+                    if (closed) {
+                        throw new IllegalStateException("Pool closed");
                     }
-                    recordWait(start, waited);
-                    return polled;
-                }
-                if (creatingContext == null && (!pooled || size.get() < targetSize)) {
-                    // Serialize creation to bound the transient CPU and memory cost of GraalPy startup.
-                    creatingContext = Thread.currentThread();
-                    break;
-                }
-                waited = true;
-                try {
-                    // Another thread is creating a context; wait for it or for a release.
-                    if (warnThreshold == null || !warnThreshold.isPositive() || !LOG.isWarnEnabled()) {
-                        wait();
-                    } else {
-                        long now = System.nanoTime();
-                        Duration timeUntilWarn = Duration.ofNanos(lastWarned + warnThreshold.toNanos() - now);
-                        if (!timeUntilWarn.isPositive()) {
-                            LOG.warn("No available Python contexts; waiting {} so far (pool target: {}, current: {}, queue: {})", Duration.ofNanos(now - start), targetSize, size.get(), pooledQueue.size());
-                            lastWarned = now;
-                            timeUntilWarn = warnThreshold;
+                    Context polled = pooledQueue.poll();
+                    if (polled != null) {
+                        if (!pooled) {
+                            size.decrementAndGet();
+                            pooledContexts.remove(polled);
+                        } else {
+                            activeContexts++;
                         }
-                        // Object.wait expects whole milliseconds plus the remaining nanoseconds.
-                        wait(timeUntilWarn.toMillis(), timeUntilWarn.toNanosPart() % 1_000_000);
+                        recordWait(start, waited);
+                        return polled;
                     }
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    throw new IllegalStateException("Interrupted while waiting for a Python context", e);
+                    if (creatingContext == null && (!pooled || size.get() < targetSize)) {
+                        // Serialize creation to bound the transient CPU and memory cost of GraalPy startup.
+                        creatingContext = Thread.currentThread();
+                        break;
+                    }
+                    long waitNanos = 0L;
+                    if (maxWaitNanosLimit > 0L) {
+                        long remainingNanos = maxWaitNanosLimit - (System.nanoTime() - start);
+                        if (remainingNanos <= 0L) {
+                            recordWait(start, waited);
+                            throw new IllegalStateException("Timed out after " + maxWait + " waiting for a Python context (pool target: "
+                                + targetSize + ", current: " + size.get() + ", queue: " + pooledQueue.size() + ")");
+                        }
+                        waitNanos = remainingNanos;
+                    }
+                    waited = true;
+                    if (!countingWait) {
+                        waitingThreads++;
+                        countingWait = true;
+                    }
+                    try {
+                        // Another thread is creating a context; wait for it or for a release.
+                        if (warnThreshold != null && warnThreshold.isPositive() && LOG.isWarnEnabled()) {
+                            long now = System.nanoTime();
+                            long warnNanos = lastWarned + warnThreshold.toNanos() - now;
+                            if (warnNanos <= 0L) {
+                                LOG.warn("No available Python contexts; waiting {} so far (pool target: {}, current: {}, queue: {})", Duration.ofNanos(now - start), targetSize, size.get(), pooledQueue.size());
+                                lastWarned = now;
+                                warnNanos = warnThreshold.toNanos();
+                            }
+                            waitNanos = waitNanos > 0L ? Math.min(waitNanos, warnNanos) : warnNanos;
+                        }
+                        if (waitNanos > 0L) {
+                            // Object.wait(0, 0) means wait forever; ensure at least 1ns when a bounded wait is requested.
+                            long millis = waitNanos / 1_000_000L;
+                            int nanosPart = (int) (waitNanos % 1_000_000L);
+                            if (millis == 0L && nanosPart == 0) {
+                                nanosPart = 1;
+                            }
+                            wait(millis, nanosPart);
+                        } else {
+                            wait();
+                        }
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        throw new IllegalStateException("Interrupted while waiting for a Python context", e);
+                    }
+                    // We were notified, retry polling after checking the closed state.
                 }
-                // We were notified, retry polling after checking the closed state.
+            } finally {
+                if (countingWait) {
+                    waitingThreads--;
+                }
             }
         }
         recordWait(start, waited);
@@ -933,13 +972,18 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
     @Override
     public PythonPoolStatistics statistics() {
         int idle;
+        int active;
+        int waiting;
         boolean poolClosed;
         synchronized (this) {
             idle = pooledQueue.size();
+            active = activeContexts;
+            waiting = waitingThreads;
             poolClosed = closed;
         }
         return new PythonPoolStatistics(targetSize > 0, targetSize, size.get(), idle, eventLoopContexts.size(),
-            borrows.get(), waits.get(), totalWaitNanos.get() / 1_000_000, maxWaitNanos.get() / 1_000_000, poolClosed);
+            borrows.get(), waits.get(), totalWaitNanos.get() / 1_000_000, maxWaitNanos.get() / 1_000_000, poolClosed,
+            active, waiting);
     }
 
     private @Nullable Context createBorrowedPooledContext(boolean pooled) {
@@ -960,6 +1004,7 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
                 if (pooled) {
                     pooledContexts.add(c);
                     size.incrementAndGet();
+                    activeContexts++;
                 }
                 return c;
             }

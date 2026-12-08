@@ -32,6 +32,7 @@ import java.util.List;
  * @param maxEventLoopContexts The most Netty event loops that get a dedicated asyncio context; {@code 0}, the default, gives every event loop one. Event loops beyond the cap run Python through the shared pool and block while a coroutine runs.
  * @param ignoreDependencies The singleton Python dependencies of pooled types not to warn about, by simple or qualified type name; {@code *} warns about none. Read when the Python sources are processed, not at run time: Pyronaut passes it to the compiler as the {@code micronaut.python.pool.ignoreDependencies} annotation processor option.
  * @param prestart   The number of pooled contexts to create on a background thread once the application has started, so that the first requests find a context ready instead of waiting for one to initialize. Defaults to {@code 1}, or to {@code 0} in the {@code test} environment; {@code 0} turns it off. At most {@code size} contexts are created.
+ * @param maxWait    The maximum amount of time a caller waits to borrow a pooled context before failing; {@code null} (the default), zero, or a negative duration waits indefinitely (since 5.3.1).
  */
 @ConfigurationProperties(PythonPoolConfiguration.PREFIX)
 @Experimental
@@ -41,7 +42,8 @@ public record PythonPoolConfiguration(
     @Bindable(defaultValue = "2s") @Nullable Duration warnWait,
     @Bindable(defaultValue = "0") int maxEventLoopContexts,
     @Nullable List<String> ignoreDependencies,
-    @Nullable Integer prestart
+    @Nullable Integer prestart,
+    @Nullable Duration maxWait
 ) {
     /** The configuration prefix. */
     public static final String PREFIX = "micronaut.python.pool";
@@ -55,7 +57,7 @@ public record PythonPoolConfiguration(
      * @param maxEventLoopContexts The most Netty event loops that get a dedicated asyncio context
      */
     public PythonPoolConfiguration(boolean enabled, int size, @Nullable Duration warnWait, int maxEventLoopContexts) {
-        this(enabled, size, warnWait, maxEventLoopContexts, null, null);
+        this(enabled, size, warnWait, maxEventLoopContexts, null, null, null);
     }
 
     /**
@@ -68,6 +70,21 @@ public record PythonPoolConfiguration(
      * @param ignoreDependencies The singleton Python dependencies of pooled types not to warn about
      */
     public PythonPoolConfiguration(boolean enabled, int size, @Nullable Duration warnWait, int maxEventLoopContexts, @Nullable List<String> ignoreDependencies) {
-        this(enabled, size, warnWait, maxEventLoopContexts, ignoreDependencies, null);
+        this(enabled, size, warnWait, maxEventLoopContexts, ignoreDependencies, null, null);
+    }
+
+    /**
+     * The configuration without a borrow timeout limit.
+     *
+     * @param enabled Whether pooling is enabled
+     * @param size The size of the pool
+     * @param warnWait The amount of time to wait for a pooled context before a warning is printed
+     * @param maxEventLoopContexts The most Netty event loops that get a dedicated asyncio context
+     * @param ignoreDependencies The singleton Python dependencies of pooled types not to warn about
+     * @param prestart The number of pooled contexts to pre-start once started
+     * @since 5.3.1
+     */
+    public PythonPoolConfiguration(boolean enabled, int size, @Nullable Duration warnWait, int maxEventLoopContexts, @Nullable List<String> ignoreDependencies, @Nullable Integer prestart) {
+        this(enabled, size, warnWait, maxEventLoopContexts, ignoreDependencies, prestart, null);
     }
 }
