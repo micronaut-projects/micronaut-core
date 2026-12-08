@@ -42,8 +42,8 @@ public final class PythonHttpConversion {
 
     private static final boolean REACTOR_AVAILABLE = ClassUtils.isPresent("reactor.core.publisher.Mono", PythonHttpConversion.class.getClassLoader());
     /**
-     * The attribute holding the streamed body a response was given by its conversion: a published response
-     * is emitted again on each subscription, and its converted body must not be wrapped once more.
+     * The attribute holding the {@link ConvertedBody} of a streamed response: a published response is
+     * emitted again on each subscription, and its converted body must not be wrapped once more.
      */
     private static final String CONVERTED_BODY_ATTRIBUTE = PythonHttpConversion.class.getName() + ".converted-body";
 
@@ -258,28 +258,36 @@ public final class PythonHttpConversion {
             return (HttpResponse<T>) response;
         }
         if (response instanceof MutableHttpResponse<?> mutableResponse) {
-            boolean streamed = rawBody instanceof Publisher<?>;
-            if (streamed && mutableResponse.getAttribute(CONVERTED_BODY_ATTRIBUTE).orElse(null) == rawBody) {
-                // its items are converted already: it is only adapted to the publisher type this caller declares
-                if (!Publisher.class.isAssignableFrom(bodyType) || bodyType.isInstance(rawBody)) {
+            // the items of a body converted by an earlier caller are converted already: each caller adapts
+            // the converted source, never the narrower body another caller left on the shared response
+            Publisher<?> convertedSource = mutableResponse.getAttribute(CONVERTED_BODY_ATTRIBUTE, ConvertedBody.class)
+                .filter(converted -> converted.body() == rawBody)
+                .map(ConvertedBody::source)
+                .orElse(null);
+            if (rawBody instanceof Publisher<?> publisher && isStreamedBodyType(bodyType)) {
+                // a streamed body: its items reach the encoder as the elements of a publisher route do, and
+                // the item type the route declares is erased, so they are converted as items of Object; a
+                // body of Object is the body of a response a publisher emitted, found to be streamed only now
+                Publisher<?> source = convertedSource != null ? convertedSource : convertPublisher(publisher, Object.class);
+                T adapted = convertReactive(source, bodyType);
+                if (adapted == null || adapted == rawBody) {
                     return (HttpResponse<T>) response;
                 }
-                T adapted = convertReactive(rawBody, bodyType);
                 MutableHttpResponse<T> converted = mutableResponse.body(adapted);
-                converted.setAttribute(CONVERTED_BODY_ATTRIBUTE, adapted);
+                converted.setAttribute(CONVERTED_BODY_ATTRIBUTE, new ConvertedBody(source, adapted));
                 return converted;
             }
-            T convertedBody = convertResponseBody(rawBody, bodyType);
+            T convertedBody = convertResponseBody(convertedSource != null ? convertedSource : rawBody, bodyType);
             if (convertedBody == null) {
                 return (HttpResponse<T>) response;
             }
-            MutableHttpResponse<T> converted = mutableResponse.body(convertedBody);
-            if (streamed && convertedBody != rawBody) {
-                converted.setAttribute(CONVERTED_BODY_ATTRIBUTE, convertedBody);
-            }
-            return converted;
+            return mutableResponse.body(convertedBody);
         }
         return (HttpResponse<T>) response;
+    }
+
+    private static boolean isStreamedBodyType(Class<?> bodyType) {
+        return Object.class.equals(bodyType) || Publisher.class.isAssignableFrom(bodyType);
     }
 
     private static <T> @Nullable T convertPublishedValue(@Nullable Object item, Class<T> itemType) {
@@ -320,12 +328,6 @@ public final class PythonHttpConversion {
     }
 
     private static <T> @Nullable T convertResponseBody(Object rawBody, Class<T> bodyType) {
-        if (rawBody instanceof Publisher<?> publisher && (Object.class.equals(bodyType) || Publisher.class.isAssignableFrom(bodyType))) {
-            // a streamed body: its items reach the encoder as the elements of a publisher route do, and
-            // the item type the route declares is erased, so they are converted as items of Object; a
-            // body of Object is the body of a response a publisher emitted, found to be streamed only now
-            return convertReactive(convertPublisher(publisher, Object.class), bodyType);
-        }
         if (Object.class.equals(bodyType)) {
             @SuppressWarnings("unchecked")
             T converted = (T) PythonConversion.convertObjectResponseBody(rawBody);
@@ -355,6 +357,15 @@ public final class PythonHttpConversion {
             throw new IllegalArgumentException("Cannot convert the response body of type [" + rawBody.getClass().getName()
                 + "] to the declared body type [" + bodyType.getName() + "]: " + e.getMessage(), e);
         }
+    }
+
+    /**
+     * The streamed body of a response after its conversion.
+     *
+     * @param source The publisher of converted items, copied while the call holds the Python context
+     * @param body The body last set on the response: the source adapted to the publisher type a caller declared
+     */
+    private record ConvertedBody(Publisher<?> source, Object body) {
     }
 
     /**

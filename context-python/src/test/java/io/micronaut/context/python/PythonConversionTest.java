@@ -880,7 +880,7 @@ class PythonConversionTest {
     @Test
     void testConvertHttpResponseAdaptsAConvertedStreamedBodyToEachDeclaredPublisherType() {
         AtomicInteger subscriptions = new AtomicInteger();
-        Publisher<Object> source = Flux.<Object>just("a")
+        Publisher<Object> source = Flux.<Object>just("a", "b")
             .doOnSubscribe(ignored -> subscriptions.incrementAndGet());
         HttpResponse<?> shared = HttpResponse.ok(source);
 
@@ -893,9 +893,32 @@ class PythonConversionTest {
         assertNotNull(mono);
         assertEquals("a", mono.block());
         HttpResponse<Publisher> again = PythonHttpConversion.convertHttpResponse(shared, Publisher.class);
-        assertSame(mono, again.body(), "a Mono is a Publisher: kept as it is");
-        assertNotNull(streamed);
-        assertEquals(1, subscriptions.get());
+        // the narrower Mono is not kept: a later caller gets the converted source back, with every item
+        assertSame(streamed, again.body());
+        assertEquals(List.of("a", "b"), Flux.from(again.body()).collectList().block());
+        assertEquals(2, subscriptions.get());
+    }
+
+    @Test
+    void testConvertHttpResponseGivesAnObjectCallerEveryItemAfterAMonoCaller() {
+        HttpResponse<?> shared = HttpResponse.ok(Flux.<Object>just("a", "b"));
+
+        PythonHttpConversion.convertHttpResponse(shared, Mono.class);
+        HttpResponse<Object> asObject = PythonHttpConversion.convertHttpResponse(shared, Object.class);
+
+        assertEquals(List.of("a", "b"), Flux.from((Publisher<?>) asObject.body()).collectList().block());
+    }
+
+    @Test
+    void testConvertHttpResponseFailsForAScalarTypeAfterAStreamedConversion() {
+        HttpResponse<?> shared = HttpResponse.ok(Flux.<Object>just(1, 2));
+
+        PythonHttpConversion.convertHttpResponse(shared, Publisher.class);
+
+        // a streamed body is not an Integer: the mismatch fails as it does for the first caller
+        assertThrows(IllegalArgumentException.class, () -> PythonHttpConversion.convertHttpResponse(shared, Integer.class));
+        assertThrows(IllegalArgumentException.class,
+            () -> PythonHttpConversion.convertHttpResponse(HttpResponse.ok(Flux.<Object>just(1, 2)), Integer.class));
     }
 
     @Test
