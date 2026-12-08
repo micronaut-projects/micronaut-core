@@ -63,8 +63,7 @@ public final class StubIrInspector {
                 || hasFixedInStatement(forRange.body());
             case Ir.ForEach forEach -> hasFixedInExpression(forEach.iterable())
                 || hasFixedInStatement(forEach.body());
-            case Ir.Break ignored -> false;
-            case Ir.Continue ignored -> false;
+            case Ir.Break _, Ir.Continue _ -> false;
             case Ir.Throw throwStmt -> hasFixedInExpression(throwStmt.exception());
             case Ir.Try tryStmt -> {
                 if (hasFixedInStatement(tryStmt.body())) {
@@ -105,11 +104,7 @@ public final class StubIrInspector {
         }
         return switch (expression) {
             case Ir.SelfProperty selfProperty -> selfProperty.fixed();
-            case Ir.Const ignored -> false;
-            case Ir.Param ignored -> false;
-            case Ir.LocalRef ignored -> false;
-            case Ir.ModuleAttribute ignored -> false;
-            case Ir.StaticField ignored -> false;
+            case Ir.Const _, Ir.Param _, Ir.LocalRef _, Ir.ModuleAttribute _, Ir.StaticField _ -> false;
             case Ir.InvokeJava invokeJava -> hasFixedInExpression(invokeJava.receiver())
                 || hasFixedInExpressions(invokeJava.arguments());
             case Ir.InvokeSibling invokeSibling -> hasFixedInExpressions(invokeSibling.arguments());
