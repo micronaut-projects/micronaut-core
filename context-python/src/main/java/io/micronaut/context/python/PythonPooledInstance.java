@@ -231,7 +231,13 @@ public final class PythonPooledInstance {
     public Value in(Context context) {
         Publication existing = instances.get(context);
         if (existing != null) {
-            return existing.value;
+            if (!existing.state.isDropped()) {
+                return existing.value;
+            }
+            // a late publisher stored this into a state the context was reset from, and has not yet seen
+            // that and released it: it is not this caller's instance. Remove that publication only, never a
+            // replacement another caller has published since
+            instances.remove(context, existing);
         }
         if (valueFactory != null) {
             Value produced = valueFactory.apply(context);
@@ -267,13 +273,37 @@ public final class PythonPooledInstance {
     private Value publish(Context context, Value instance) {
         PythonContextRegistry.ContextState state = PythonContextRegistry.state(context);
         Publication publication = new Publication(instance, state);
-        Publication prior = instances.putIfAbsent(context, publication);
-        if (prior != null) {
-            return prior.value;
+        Publication stored = store(context, publication);
+        if (stored != publication) {
+            return stored.value;
         }
         state.pooledHolders.add(this);
         releaseIfDropped(state, context, publication);
         return instance;
+    }
+
+    /**
+     * Stores a publication for a context unless one of a live state is there already.
+     *
+     * <p>A publication of a dropped state found in the way is not an earlier winner: a late publisher
+     * stored it after the context was reset, and releases it only once it sees the state dropped. Until
+     * then it is removed here, by identity so a replacement is never dropped, and the store retried.
+     *
+     * @param context The context
+     * @param publication The publication to store
+     * @return The publication now stored: the given one, or the earlier one of a live state
+     */
+    Publication store(Context context, Publication publication) {
+        while (true) {
+            Publication prior = instances.putIfAbsent(context, publication);
+            if (prior == null) {
+                return publication;
+            }
+            if (!prior.state.isDropped()) {
+                return prior;
+            }
+            instances.remove(context, prior);
+        }
     }
 
     /**
