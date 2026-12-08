@@ -28,8 +28,11 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -127,6 +130,72 @@ class PythonPooledInstanceLifetimeTest {
 
             assertEquals(shared, holder.in(context));
             assertEquals(2, constructed.get(), "the replacement was evicted and the bean constructed a third time");
+            PythonContextRegistry.unregisterContext(context);
+            assertEquals(0, holder.contextCount());
+        }
+    }
+
+    @Test
+    void aCallerAfterAResetIsNotHandedTheInstanceALatePublisherStored() {
+        try (Context context = Context.create()) {
+            AtomicInteger constructed = new AtomicInteger();
+            PythonPooledInstance holder = PythonPooledInstance.producedBy(
+                "Test", ctx -> ctx.asValue("instance " + constructed.incrementAndGet())
+            );
+            // the old publisher built its instance and looked up the state of the time
+            PythonContextRegistry.ContextState dropped = PythonContextRegistry.state(context);
+            Value stale = context.asValue("stale");
+            PythonPooledInstance.Publication late = new PythonPooledInstance.Publication(stale, dropped);
+            // the context is reset before that publisher stores the instance
+            PythonContextRegistry.unregisterContext(context);
+            // the old publisher stores it: nothing is in the way, and clear() ran before, so nothing will forget it
+            assertSame(late, holder.store(context, late));
+
+            // a caller that starts after the reset reads the holder before the old publisher releases its entry
+            Value fresh = holder.in(context);
+            assertNotEquals(stale, fresh, "a caller after the reset was handed the instance of the dropped state");
+            assertEquals(1, constructed.get());
+
+            // the old publisher resumes, sees its state dropped and releases its own entry, which is gone already
+            holder.releaseIfDropped(dropped, context, late);
+
+            assertEquals(fresh, holder.in(context), "the replacement was evicted");
+            assertEquals(1, constructed.get(), "the bean was constructed again");
+            PythonContextRegistry.unregisterContext(context);
+            assertEquals(0, holder.contextCount());
+        }
+    }
+
+    @Test
+    void aPublisherAfterAResetDoesNotDeferToTheInstanceALatePublisherStored() {
+        try (Context context = Context.create()) {
+            PythonContextRegistry.ContextState dropped = PythonContextRegistry.state(context);
+            Value stale = context.asValue("stale");
+            PythonPooledInstance.Publication late = new PythonPooledInstance.Publication(stale, dropped);
+            PythonContextRegistry.unregisterContext(context);
+            AtomicReference<PythonPooledInstance> self = new AtomicReference<>();
+            AtomicInteger constructed = new AtomicInteger();
+            PythonPooledInstance holder = PythonPooledInstance.producedBy(
+                "Test", ctx -> {
+                    // the caller after the reset found nothing and builds its instance; meanwhile the old
+                    // publisher stores its own, so the caller's store collides with it
+                    PythonPooledInstance h = Objects.requireNonNull(self.get());
+                    assertSame(late, h.store(ctx, late));
+                    return ctx.asValue("instance " + constructed.incrementAndGet());
+                }
+            );
+            self.set(holder);
+
+            Value fresh = holder.in(context);
+            assertNotEquals(stale, fresh, "a publisher after the reset deferred to the instance of the dropped state");
+            PythonPooledInstance.Publication stored = Objects.requireNonNull(holder.publication(context));
+            assertSame(fresh, stored.value);
+            assertSame(PythonContextRegistry.existingState(context), stored.state);
+
+            holder.releaseIfDropped(dropped, context, late);
+
+            assertEquals(fresh, holder.in(context), "the replacement was evicted");
+            assertEquals(1, constructed.get(), "the bean was constructed again");
             PythonContextRegistry.unregisterContext(context);
             assertEquals(0, holder.contextCount());
         }
