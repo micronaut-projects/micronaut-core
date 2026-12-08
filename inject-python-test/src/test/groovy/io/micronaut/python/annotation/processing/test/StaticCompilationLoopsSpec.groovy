@@ -261,6 +261,7 @@ class Loops:
         results[StaticCompilationMode.OFF].raised_zero == -1
         results[StaticCompilationMode.OFF].floats == 3.5d
         results[StaticCompilationMode.OFF].run_appends == 4      // Python goes on over the elements the body appends
+        results[StaticCompilationMode.OFF].appends == 4          // over a Java list too, which it iterates by index
         results[StaticCompilationMode.OFF].grows_items == 4
         results[StaticCompilationMode.OFF].pairs == 3
         results[StaticCompilationMode.OFF].reserved_each == 3

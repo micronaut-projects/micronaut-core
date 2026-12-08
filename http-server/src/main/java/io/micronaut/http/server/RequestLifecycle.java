@@ -101,6 +101,10 @@ import java.util.function.Supplier;
 @Internal
 public class RequestLifecycle {
     private static final Logger LOG = LoggerFactory.getLogger(RequestLifecycle.class);
+    private static final BiFunction<HttpRequest<?>, PropagatedContext, ExecutionFlow<HttpResponse<?>>> UNEXPECTED_FILTER_TARGET =
+        (httpRequest, propagatedContext) -> {
+            throw new IllegalStateException("Should not be called");
+        };
 
     private final RouteExecutor routeExecutor;
     private final boolean multipartEnabled;
@@ -122,8 +126,7 @@ public class RequestLifecycle {
      */
     protected RequestLifecycle(RouteExecutor routeExecutor) {
         this.routeExecutor = Objects.requireNonNull(routeExecutor, "routeExecutor");
-        Optional<Boolean> isMultiPartEnabled = routeExecutor.serverConfiguration.getMultipart().getEnabled();
-        this.multipartEnabled = isMultiPartEnabled.isEmpty() || isMultiPartEnabled.get();
+        this.multipartEnabled = routeExecutor.multipartEnabled;
     }
 
     /**
@@ -174,6 +177,18 @@ public class RequestLifecycle {
     }
 
     /**
+     * The {@link LoopbackHostCheck} of a request, before its filters run. A server that checks the requests as they
+     * arrive, with the configuration of the server that received them, returns {@code null}.
+     *
+     * @param request The request
+     * @return The refusal of the request, or {@code null} to proceed
+     * @since 5.3.0
+     */
+    protected @Nullable HttpResponse<?> checkLoopbackHost(HttpRequest<?> request) {
+        return LoopbackHostCheck.check(request, routeExecutor.serverConfiguration);
+    }
+
+    /**
      * Execute this request normally.
      *
      * @param request The request
@@ -182,6 +197,11 @@ public class RequestLifecycle {
     protected final ExecutionFlow<HttpResponse<?>> normalFlow(@Nullable HttpRequest<?> request) {
         try {
             Objects.requireNonNull(request, "request");
+            // before the filters and the routing: a refused request reaches nothing of the application
+            HttpResponse<?> misdirected = checkLoopbackHost(request);
+            if (misdirected != null) {
+                return ExecutionFlow.just(misdirected);
+            }
             if (!multipartEnabled) {
                 MediaType contentType = request.getContentType().orElse(null);
                 if (contentType != null &&
@@ -592,12 +612,7 @@ public class RequestLifecycle {
         try {
             PropagatedContext propagatedContext = PropagatedContext.get();
             List<GenericHttpFilter> preMatchingFilters = routeExecutor.router.findPreMatchingFilters(request);
-            FilterRunner filterRunner = new LifecycleFilterRunner(preMatchingFilters, null, new BiFunction<HttpRequest<?>, PropagatedContext, ExecutionFlow<HttpResponse<?>>>() {
-                @Override
-                public ExecutionFlow<HttpResponse<?>> apply(HttpRequest<?> httpRequest, PropagatedContext propagatedContext) {
-                    throw new IllegalStateException("Should not be called");
-                }
-            }) {
+            FilterRunner filterRunner = new LifecycleFilterRunner(preMatchingFilters, null, UNEXPECTED_FILTER_TARGET) {
 
                 @Nullable
                 UriRouteMatch<Object, Object> routeMatch;

@@ -245,6 +245,7 @@ httpServer:
     nettyExtensions: Netty Transport and Codec Extensions
     listener: Advanced Listener Configuration
     proxyProtocol: PROXY Protocol Support
+    loopbackHostCheck: Host Check on Loopback Listeners
     corsCrossOriginEmbedderPolicy: Cross-Origin-Embedder-Policy
     corsCrossOriginResourcePolicy: Cross-Origin-Resource-Policy
     cors:
@@ -259,6 +260,7 @@ httpServer:
       corsAllowPrivateNetwork: Allow Private Network
       corsMaxAge: Max Age
       corsMultipleHeaderValues: Multiple Header Values
+      corsOriginCheck: Requests from Other Origins
     https: Securing the Server with HTTPS
     dualProtocol: Enabling HTTP and HTTPS
     accessLogger: Enabling Access Logger

@@ -177,4 +177,354 @@ class Greeting:
         cleanup:
         context?.close()
     }
+
+    void "pooled class extending a Python class inherits its methods"() {
+        given: "the base is not pooled and its stub has no constructor without arguments to call implicitly"
+        def python = '''
+from jakarta.inject import Singleton
+from micronaut.context.annotation import Executable
+from micronaut.context.python.scope import ContextPooled
+
+@Singleton
+class Base:
+    def __init__(self, prefix: str = "base"):
+        self.prefix = prefix
+
+    @Executable
+    def describe(self) -> str:
+        return self.prefix + ":" + type(self).__name__
+
+@ContextPooled
+class PooledChild(Base):
+    def __init__(self):
+        super().__init__("child")
+
+    @Executable
+    def own(self) -> str:
+        return "own:" + self.describe()
+'''
+        Map<String, Object> props = ["micronaut.python.pool.size": 2]
+        def context = buildContext(python, true, props)
+
+        when:
+        def baseClass = context.classLoader.loadClass("python.Base")
+        def childClass = context.classLoader.loadClass("python.PooledChild")
+        def child = context.getBean(childClass)
+
+        then: "the inherited bridge method reaches the pooled object, not an object of the base"
+        baseClass.isInstance(child)
+        (1..10).every { baseClass.getMethod("describe").invoke(child) == "child:PooledChild" }
+        (1..10).every { childClass.getMethod("own").invoke(child) == "own:child:PooledChild" }
+
+        cleanup:
+        context?.close()
+    }
+
+    void "pooled class extending a Serdeable dataclass is constructed"() {
+        given: "the base is introspected and its stub reads the properties of the value it wraps; the pooled class excludes them, as it has none of its own"
+        def python = '''
+from dataclasses import dataclass
+from micronaut.context.annotation import BeanProperties, Executable
+from micronaut.context.python.scope import ContextPooled
+from micronaut.python.compiler import Serdeable
+
+@Serdeable
+@dataclass
+class Settings:
+    name: str = "base"
+    retries: int = 3
+
+    @Executable
+    def describe(self) -> str:
+        return self.name + ":" + str(self.retries) + ":" + type(self).__name__
+
+@ContextPooled
+@BeanProperties(excludes=["name", "retries"])
+class PooledSettings(Settings):
+    def __init__(self):
+        super().__init__("pooled", 5)
+
+    @Executable
+    def own(self) -> str:
+        return "own:" + self.describe()
+'''
+        Map<String, Object> props = ["micronaut.python.pool.size": 2]
+        def context = buildContext(python, true, props)
+
+        when:
+        def baseClass = context.classLoader.loadClass("python.Settings")
+        def childClass = context.classLoader.loadClass("python.PooledSettings")
+        def child = context.getBean(childClass)
+
+        then: "the inherited bridge method reaches the pooled object"
+        baseClass.isInstance(child)
+        (1..10).every { baseClass.getMethod("describe").invoke(child) == "pooled:5:PooledSettings" }
+        (1..10).every { childClass.getMethod("own").invoke(child) == "own:pooled:5:PooledSettings" }
+
+        cleanup:
+        context?.close()
+    }
+
+    void "pooled class inheriting the properties of a Serdeable dataclass is rejected"() {
+        when:
+        buildContext('''
+from dataclasses import dataclass
+from micronaut.context.python.scope import ContextPooled
+from micronaut.python.compiler import Serdeable
+
+@Serdeable
+@dataclass
+class Settings:
+    name: str = "base"
+
+@ContextPooled
+class PooledSettings(Settings):
+    pass
+''', true, ["micronaut.python.pool.size": 2])
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("@Pooled does not support introspected bean properties on Python classes.")
+        e.message.contains("PooledSettings")
+    }
+
+    void "pooled class bridges inherited methods so a context-bound argument is converted under the lease of the call"() {
+        given: "the inherited method takes a wrapper of a Python object of whichever context created it"
+        def python = '''
+from dataclasses import dataclass
+from jakarta.inject import Singleton
+from micronaut.context.annotation import Executable
+from micronaut.context.python.scope import ContextPooled
+from micronaut.python.compiler import Serdeable
+
+@Serdeable
+@dataclass
+class Item:
+    name: str = ""
+
+@Singleton
+class Base:
+    @Executable
+    def make(self, name: str) -> Item:
+        return Item(name)
+
+    @Executable
+    def describe(self, item: Item) -> str:
+        import time
+        time.sleep(0.01)
+        return item.name + ":" + type(self).__name__
+
+@ContextPooled
+class PooledChild(Base):
+    pass
+'''
+        Map<String, Object> props = ["micronaut.python.pool.size": 2]
+        def context = buildContext(python, true, props)
+        def executor = Executors.newFixedThreadPool(4)
+        warmPool(context, executor, 2)
+
+        when:
+        def baseClass = context.classLoader.loadClass("python.Base")
+        def itemClass = context.classLoader.loadClass("python.Item")
+        def childClass = context.classLoader.loadClass("python.PooledChild")
+        def child = context.getBean(childClass)
+        def make = baseClass.getMethod("make", String)
+        def describe = baseClass.getMethod("describe", itemClass)
+        def results = (1..40).collect { i ->
+            executor.submit {
+                def item = make.invoke(child, "item" + i)
+                describe.invoke(child, item)
+            }
+        }.collect { it.get(30, TimeUnit.SECONDS) }
+
+        then: "the pooled class declares bridges for the inherited methods, which run on the pooled object"
+        childClass.getDeclaredMethod("make", String) != null
+        childClass.getDeclaredMethod("describe", itemClass) != null
+        results == (1..40).collect { "item" + it + ":PooledChild" }
+
+        cleanup:
+        executor?.shutdownNow()
+        context?.close()
+    }
+
+    void "pooled class bridges inherited methods so a slotted context-bound argument is converted without waiting for the context of another call"() {
+        given: "the argument is a slotted dataclass, which cannot keep the back-reference of a handed-over object"
+        def python = '''
+from dataclasses import dataclass
+from jakarta.inject import Singleton
+from micronaut.context.annotation import Executable
+from micronaut.context.python.scope import ContextPooled
+from micronaut.python.compiler import Serdeable
+
+@Serdeable
+@dataclass(slots=True)
+class Item:
+    name: str = ""
+
+@Singleton
+class Base:
+    @Executable
+    def make(self, name: str) -> Item:
+        return Item(name)
+
+    @Executable
+    def describe(self, item: Item) -> str:
+        import time
+        time.sleep(0.01)
+        return item.name + ":" + type(self).__name__
+
+@ContextPooled
+class PooledChild(Base):
+    pass
+'''
+        Map<String, Object> props = ["micronaut.python.pool.size": 2]
+        def context = buildContext(python, true, props)
+        def executor = Executors.newFixedThreadPool(4)
+        warmPool(context, executor, 2)
+
+        when:
+        def baseClass = context.classLoader.loadClass("python.Base")
+        def itemClass = context.classLoader.loadClass("python.Item")
+        def childClass = context.classLoader.loadClass("python.PooledChild")
+        def child = context.getBean(childClass)
+        def make = baseClass.getMethod("make", String)
+        def describe = baseClass.getMethod("describe", itemClass)
+        def results = (1..40).collect { i ->
+            executor.submit {
+                def item = make.invoke(child, "item" + i)
+                describe.invoke(child, item)
+            }
+        }.collect { it.get(30, TimeUnit.SECONDS) }
+
+        then: "the pooled class declares bridges for the inherited methods, which run on the pooled object"
+        childClass.getDeclaredMethod("make", String) != null
+        childClass.getDeclaredMethod("describe", itemClass) != null
+        results == (1..40).collect { "item" + it + ":PooledChild" }
+
+        cleanup:
+        executor?.shutdownNow()
+        context?.close()
+    }
+
+    void "pooled class extending an introspected class with a computed property and a required dependency is constructed"() {
+        given: "the stub of the base has no constructor without arguments, and the pooled class excludes the property"
+        def python = '''
+from micronaut.context.annotation import BeanProperties, Executable
+from micronaut.context.python.scope import ContextPooled
+from micronaut.core.annotation import Introspected
+
+@ContextPooled
+class Greeter:
+    def greeting(self) -> str:
+        return "hello"
+
+@Introspected
+class Base:
+    def __init__(self, greeter: Greeter):
+        self._greeter = greeter
+
+    @property
+    def label(self) -> str:
+        return self._greeter.greeting() + ":" + type(self).__name__
+
+    @Executable
+    def describe(self) -> str:
+        return self.label
+
+@ContextPooled
+@BeanProperties(excludes=["label"])
+class PooledChild(Base):
+    def __init__(self, greeter: Greeter):
+        super().__init__(greeter)
+
+    @Executable
+    def own(self) -> str:
+        return "own:" + self.describe()
+'''
+        Map<String, Object> props = ["micronaut.python.pool.size": 2]
+        def context = buildContext(python, true, props)
+
+        when:
+        def baseClass = context.classLoader.loadClass("python.Base")
+        def childClass = context.classLoader.loadClass("python.PooledChild")
+        def child = context.getBean(childClass)
+
+        then:
+        baseClass.isInstance(child)
+        (1..10).every { baseClass.getMethod("describe").invoke(child) == "hello:PooledChild" }
+        (1..10).every { childClass.getMethod("own").invoke(child) == "own:hello:PooledChild" }
+
+        cleanup:
+        context?.close()
+    }
+
+    void "pooled class spreads the varargs of inherited and declared methods as the bridge of the base class does"() {
+        given: "a base declaring *args, keyword-only and **kwargs parameters, extended by pooled classes with and without constructor arguments"
+        def python = '''
+from jakarta.inject import Singleton
+from micronaut.context.annotation import Executable
+from micronaut.context.python.scope import ContextPooled
+
+@ContextPooled
+class Prefix:
+    def value(self) -> str:
+        return ">"
+
+@Singleton
+class Base:
+    @Executable
+    def count(self, label: str, *values: int) -> str:
+        return label + ":" + str(len(values)) + ":" + str(sum(values)) + ":" + type(self).__name__
+
+    @Executable
+    def tag(self, label: str, *, suffix: str = "!", **options) -> str:
+        return label + suffix + str(len(options))
+
+@ContextPooled
+class PooledChild(Base):
+    @Executable
+    def own(self, label: str, *values: str) -> str:
+        return label + ":" + ",".join(values)
+
+@ContextPooled
+class PooledWithArgs(Base):
+    def __init__(self, prefix: Prefix):
+        self._prefix = prefix
+
+    @Executable
+    def own(self, label: str, *values: str) -> str:
+        return self._prefix.value() + label + ":" + ",".join(values)
+'''
+        Map<String, Object> props = ["micronaut.python.pool.size": 2]
+        def context = buildContext(python, true, props)
+
+        when:
+        def baseClass = context.classLoader.loadClass("python.Base")
+        def count = baseClass.methods.find { it.name == "count" }
+        def tag = baseClass.methods.find { it.name == "tag" }
+        def values = [2, 3].asType(count.parameterTypes[1])
+        def noValues = [].asType(count.parameterTypes[1])
+        def plain = context.getBeansOfType(baseClass).find { it.getClass() == baseClass }
+        def beans = ["PooledChild", "PooledWithArgs"].collect { context.getBean(context.classLoader.loadClass("python." + it)) }
+
+        then: "the plain stub spreads the trailing array into *args"
+        count.invoke(plain, "n", values) == "n:2:5:Base"
+        tag.invoke(plain, "t") == "t!0"
+
+        and: "so do the pooled bridges of the inherited method, called through a reference of the base type"
+        beans.every { bean ->
+            (1..10).every {
+                count.invoke(bean, "n", values) == "n:2:5:" + bean.getClass().simpleName
+                    && count.invoke(bean, "n", noValues) == "n:0:0:" + bean.getClass().simpleName
+                    && tag.invoke(bean, "t") == "t!0"
+            }
+        }
+
+        and: "and the pooled bridges of methods the pooled classes declare"
+        beans[0].getClass().methods.find { it.name == "own" }.invoke(beans[0], "o", ["a", "b"] as String[]) == "o:a,b"
+        beans[1].getClass().methods.find { it.name == "own" }.invoke(beans[1], "o", ["a", "b"] as String[]) == ">o:a,b"
+
+        cleanup:
+        context?.close()
+    }
 }

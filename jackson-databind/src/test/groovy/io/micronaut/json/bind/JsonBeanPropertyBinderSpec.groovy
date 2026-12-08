@@ -24,6 +24,14 @@ import io.micronaut.context.ApplicationContext
 import io.micronaut.core.annotation.Introspected
 import io.micronaut.core.convert.ConversionService
 import io.micronaut.core.convert.exceptions.ConversionErrorException
+import io.micronaut.context.BeanProvider
+import io.micronaut.jackson.databind.JacksonDatabindMapper
+import io.micronaut.json.JsonConfiguration
+import tools.jackson.core.JsonGenerator
+import tools.jackson.databind.ObjectMapper
+import tools.jackson.databind.SerializationContext
+import tools.jackson.databind.ValueSerializer
+import tools.jackson.databind.module.SimpleModule
 import spock.lang.AutoCleanup
 import spock.lang.Shared
 import spock.lang.Specification
@@ -111,6 +119,28 @@ class JsonBeanPropertyBinderSpec extends Specification {
 
         String getFirstName() {
             return firstName
+        }
+    }
+
+    void 'a flat form value is written through the serializers of the mapper'() {
+        given:
+        def objectMapper = context.getBean(ObjectMapper).rebuild().addModule(new SimpleModule() {
+            {
+                addSerializer(String, new UpperCaseSerializer())
+            }
+        }).build()
+        def binder = new JsonBeanPropertyBinder(new JacksonDatabindMapper(objectMapper), context.getBean(JsonConfiguration),
+            { throw new UnsupportedOperationException() } as BeanProvider<JsonBeanPropertyBinderExceptionHandler>)
+
+        expect:
+        binder.bind(new Publisher(), ['name': 'Blah']).name == 'BLAH'
+        binder.bind(new Author(), ['name': 'Blah', 'publisher.name': 'Blah']).publisher.name == 'BLAH'
+    }
+
+    static class UpperCaseSerializer extends ValueSerializer<String> {
+        @Override
+        void serialize(String value, JsonGenerator gen, SerializationContext ctxt) {
+            gen.writeString(value.toUpperCase(Locale.ROOT))
         }
     }
 

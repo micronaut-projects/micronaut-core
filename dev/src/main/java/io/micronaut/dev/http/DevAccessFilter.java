@@ -66,7 +66,7 @@ import java.util.List;
 public final class DevAccessFilter implements Ordered {
 
     static final String HOST_REFUSED = "Development mode: this host is not allowed. Use localhost, or add the host to "
-        + io.micronaut.dev.manifest.DevManifest.ALLOWED_HOSTS + ".\n";
+        + "micronaut.server.allowed-hosts-on-loopback.\n";
     static final String TOKEN_NEEDED = "Development mode: this page needs the access token of this launch. Open the link the "
         + "launcher logged at startup (it ends with ?" + DevAccess.TOKEN_PARAMETER + "=...), or send the token in the "
         + DevAccess.TOKEN_HEADER + " header.\n";
