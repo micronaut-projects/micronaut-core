@@ -33,11 +33,29 @@ final class PythonRuntimeModuleTest {
     );
 
     @Test
-    void loadingTheModuleLeavesAsyncioUnimported() {
+    void loadingTheModuleLeavesAsyncioAndHotPatchUnimported() {
         try (Context context = Context.newBuilder(PYTHON).allowAllAccess(true).build()) {
             PythonContextRuntime.helper(context, "__micronaut_import_module");
             assertTrue(context.eval(PYTHON, "import sys; 'micronaut_runtime' in sys.modules").asBoolean());
             assertFalse(context.eval(PYTHON, "import sys; 'asyncio' in sys.modules").asBoolean());
+            assertFalse(context.eval(PYTHON, "import sys; 'micronaut_hot_patch' in sys.modules").asBoolean());
+        }
+    }
+
+    @Test
+    void scopedProxyReusesGeneratedProxyClassPerTargetClass() {
+        try (Context context = Context.newBuilder(PYTHON).allowAllAccess(true).build()) {
+            Value targetClass = context.eval(PYTHON, """
+                class Service:
+                    def value(self):
+                        return 42
+                Service
+                """);
+            Value createProxy = PythonContextRuntime.helper(context, "__micronaut_create_scoped_proxy");
+            Value supplier = context.eval(PYTHON, "lambda: None");
+            Value first = createProxy.execute(targetClass, supplier);
+            Value second = createProxy.execute(targetClass, supplier);
+            assertTrue(context.eval(PYTHON, "lambda a, b: type(a) is type(b)").execute(first, second).asBoolean());
         }
     }
 
