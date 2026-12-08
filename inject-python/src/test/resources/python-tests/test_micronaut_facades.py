@@ -129,6 +129,100 @@ class FacadeScopeTest(unittest.TestCase):
         self.assertNotIn("return HttpResponse.ok\n", code)
         self.assertIn("return HttpResponse.ok('x')", code)
 
+    def test_generic_method_signature_sees_the_class_body(self):
+        # PEP 695: the type parameter scope of a method sees the names of the class it is defined in
+        code, _ = rewrite(
+            "from pyronaut.http import ok\n"
+            "class C:\n"
+            "    ok = int\n"
+            "    def f[T: ok](self, x: ok) -> ok:\n"
+            "        return ok('x')\n"
+            "    class D[U: ok](ok):\n"
+            "        pass\n")
+        self.assertIn("def f[T: ok](self, x: ok) -> ok:", code)
+        self.assertIn("class D[U: ok](ok):", code)
+        self.assertIn("return HttpResponse.ok('x')", code)
+
+    def test_generic_method_body_does_not_see_the_class_body(self):
+        result = run(
+            "from pyronaut.http import ok\n"
+            "class C:\n"
+            "    ok = int\n"
+            "    def f[T](self):\n"
+            "        return ok('x')\n"
+            "result = C().f()\n")
+        self.assertEqual(('ok', 'x'), result)
+
+    def test_a_global_declaration_bypasses_enclosing_type_parameters(self):
+        result = run(
+            "from pyronaut.http import ok\n"
+            "def outer[ok]():\n"
+            "    def inner():\n"
+            "        global ok\n"
+            "        return ok('x')\n"
+            "    return inner()\n"
+            "result = outer()\n")
+        self.assertEqual(('ok', 'x'), result)
+
+    def test_a_global_declaration_bypasses_enclosing_functions(self):
+        result = run(
+            "from pyronaut.http import ok\n"
+            "def outer():\n"
+            "    ok = 1\n"
+            "    def middle():\n"
+            "        global ok\n"
+            "        def inner():\n"
+            "            return ok('x')\n"
+            "        return inner()\n"
+            "    class C:\n"
+            "        global ok\n"
+            "        value = ok('y')\n"
+            "    return middle(), C.value\n"
+            "result = outer()\n")
+        self.assertEqual((('ok', 'x'), ('ok', 'y')), result)
+
+    def test_a_global_declaration_in_a_class_body_does_not_reach_its_methods(self):
+        result = run(
+            "from pyronaut.http import ok\n"
+            "def outer():\n"
+            "    ok = 'local'\n"
+            "    class C:\n"
+            "        global ok\n"
+            "        def m(self):\n"
+            "            return ok\n"
+            "    return C().m()\n"
+            "result = outer()\n")
+        self.assertEqual('local', result)
+
+    def test_a_nonlocal_declaration_keeps_the_enclosing_binding(self):
+        result = run(
+            "from pyronaut.http import ok\n"
+            "def outer():\n"
+            "    ok = 'local'\n"
+            "    def inner():\n"
+            "        nonlocal ok\n"
+            "        return ok\n"
+            "    return inner()\n"
+            "result = outer()\n")
+        self.assertEqual('local', result)
+
+
+class _HttpResponse:
+    @staticmethod
+    def ok(value):
+        return 'ok', value
+
+
+def run(source):
+    """Rewrites the source, then runs it with the facade's Java types stubbed; returns what it binds to result."""
+    code, _ = rewrite(source)
+    tree = ast.parse(code)
+    tree.body = [statement for statement in tree.body
+                 if not (isinstance(statement, ast.ImportFrom) and statement.module.startswith('micronaut.'))]
+    namespace = {'HttpResponse': _HttpResponse}
+    exec(compile(tree, '<rewritten>', 'exec'), namespace)
+    return namespace['result']
+
 
 if __name__ == '__main__':
     unittest.main()

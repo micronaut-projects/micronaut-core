@@ -15,7 +15,7 @@ no facade.
 """
 import ast
 import keyword
-from typing import Dict, List, Optional, Set
+from typing import Dict, List, Optional, Set, Tuple
 
 TYPE_KINDS = frozenset({'ANNOTATION', 'INTERFACE', 'CLASS', 'ENUM'})
 GENERATED_PREFIX = '_facade_'
@@ -155,14 +155,25 @@ def _bound_by(node: ast.AST, names: Set[str]):
 
 def scope_bindings(body: List[ast.AST]) -> Set[str]:
     """The names the statements of one scope bind, minus those declared global or nonlocal."""
+    return scope_declarations(body)[0]
+
+
+def scope_declarations(body: List[ast.AST]) -> Tuple[Set[str], Set[str]]:
+    """
+    The names the statements of one scope bind, minus those declared global or nonlocal, and the names they
+    declare global, without entering nested scopes.
+    """
     names: Set[str] = set()
-    declared: Set[str] = set()
+    declared_global: Set[str] = set()
+    declared_nonlocal: Set[str] = set()
     pending = list(body)
     while pending:
         node = pending.pop()
         _bound_by(node, names)
-        if isinstance(node, (ast.Global, ast.Nonlocal)):
-            declared.update(node.names)
+        if isinstance(node, ast.Global):
+            declared_global.update(node.names)
+        elif isinstance(node, ast.Nonlocal):
+            declared_nonlocal.update(node.names)
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             # the decorators, defaults and annotations belong to this scope, the body does not
             pending.extend(node.decorator_list)
@@ -175,7 +186,7 @@ def scope_bindings(body: List[ast.AST]) -> Set[str]:
         if isinstance(node, SCOPE_NODES):
             continue
         pending.extend(ast.iter_child_nodes(node))
-    return names - declared
+    return names - declared_global - declared_nonlocal, declared_global
 
 
 def type_parameter_names(node: ast.AST) -> Set[str]:
@@ -438,6 +449,11 @@ class _ImportPass(ast.NodeTransformer):
         return []
 
 
+FUNCTION_SCOPE = 'function'
+CLASS_SCOPE = 'class'
+ANNOTATION_SCOPE = 'annotation'
+
+
 class _ReferencePass(ast.NodeTransformer):
     """
     Rewrites the references to facade members, following Python's scopes: a name a function, a lambda, a
@@ -447,21 +463,28 @@ class _ReferencePass(ast.NodeTransformer):
 
     def __init__(self, rewriter: FacadeImportRewriter):
         self.rewriter = rewriter
-        # the enclosing scopes, innermost last: (is a class body, the names it binds)
+        # the enclosing scopes, innermost last: (FUNCTION_SCOPE, CLASS_SCOPE or ANNOTATION_SCOPE, the names it
+        # binds, the names it declares global)
         self.scopes: List[tuple] = []
 
     def shadowed(self, name: str) -> bool:
-        for index in range(len(self.scopes) - 1, -1, -1):
-            class_body, names = self.scopes[index]
-            # a class body's names are visible in the class body only, not in the functions nested in it
-            if class_body and index != len(self.scopes) - 1:
+        # a class body's names are visible in the class body, and in the annotation scopes (PEP 695 type
+        # parameters) directly within it, not in the functions or classes nested in it
+        class_visible = True
+        for kind, names, declared_global in reversed(self.scopes):
+            if kind == CLASS_SCOPE and not class_visible:
                 continue
+            if name in declared_global:
+                # global skips the enclosing functions and type parameters, down to the module
+                break
             if name in names:
                 return True
+            if kind != ANNOTATION_SCOPE:
+                class_visible = False
         return name in self.rewriter.module_rebound
 
-    def _in_scope(self, class_body: bool, names: Set[str], visit):
-        self.scopes.append((class_body, names))
+    def _in_scope(self, kind: str, names: Set[str], visit, declared_global: Set[str] = frozenset()):
+        self.scopes.append((kind, names, declared_global))
         try:
             return visit()
         finally:
@@ -498,6 +521,8 @@ class _ReferencePass(ast.NodeTransformer):
         """
         Visits what the PEP 695 type parameters of a function or class are visible in: their own bounds and
         defaults, and the signature, bases and body. A type parameter shadows the facade member of its name there.
+        Like the class body it is directly within, if any, the bounds, signature and bases see that body's names
+        (PEP 695 annotation scope); the body of a method does not.
         """
         names = type_parameter_names(node)
         if not names:
@@ -506,7 +531,7 @@ class _ReferencePass(ast.NodeTransformer):
         def visit_with_type_parameters():
             node.type_params = self._visit_list(node.type_params)
             return visit()
-        return self._in_scope(False, names, visit_with_type_parameters)
+        return self._in_scope(ANNOTATION_SCOPE, names, visit_with_type_parameters)
 
     def _visit_function(self, node):
         node.decorator_list = self._visit_list(node.decorator_list)
@@ -516,8 +541,9 @@ class _ReferencePass(ast.NodeTransformer):
             self._visit_annotations(node.args)
             if node.returns is not None:
                 node.returns = self.visit(node.returns)
-            names = parameter_names(node.args) | scope_bindings(node.body)
-            node.body = self._in_scope(False, names, lambda: self._visit_list(node.body))
+            names, declared_global = scope_declarations(node.body)
+            names |= parameter_names(node.args)
+            node.body = self._in_scope(FUNCTION_SCOPE, names, lambda: self._visit_list(node.body), declared_global)
         self._in_type_parameter_scope(node, visit_signature_and_body)
         return node
 
@@ -526,7 +552,7 @@ class _ReferencePass(ast.NodeTransformer):
 
     def visit_Lambda(self, node: ast.Lambda):
         self._visit_arguments(node.args)
-        node.body = self._in_scope(False, parameter_names(node.args), lambda: self.visit(node.body))
+        node.body = self._in_scope(FUNCTION_SCOPE, parameter_names(node.args), lambda: self.visit(node.body))
         return node
 
     def visit_ClassDef(self, node: ast.ClassDef):
@@ -535,7 +561,8 @@ class _ReferencePass(ast.NodeTransformer):
         def visit_bases_and_body():
             node.bases = self._visit_list(node.bases)
             node.keywords = self._visit_list(node.keywords)
-            node.body = self._in_scope(True, scope_bindings(node.body), lambda: self._visit_list(node.body))
+            names, declared_global = scope_declarations(node.body)
+            node.body = self._in_scope(CLASS_SCOPE, names, lambda: self._visit_list(node.body), declared_global)
         self._in_type_parameter_scope(node, visit_bases_and_body)
         return node
 
@@ -544,7 +571,7 @@ class _ReferencePass(ast.NodeTransformer):
         for generator in node.generators:
             for target in ast.walk(generator.target):
                 _bound_by(target, names)
-        return self._in_scope(False, names, lambda: self.generic_visit(node))
+        return self._in_scope(FUNCTION_SCOPE, names, lambda: self.generic_visit(node))
 
     visit_ListComp = _visit_comprehension
     visit_SetComp = _visit_comprehension
