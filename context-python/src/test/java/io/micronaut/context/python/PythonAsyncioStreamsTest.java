@@ -405,6 +405,35 @@ final class PythonAsyncioStreamsTest {
     }
 
     @Test
+    void aCallbackQueuedDuringAReadyStreamWithUnboundedDemandRunsBeforeTheStreamEnds() throws Exception {
+        Publisher<?> publisher = publisher("""
+            import asyncio
+            from micronaut_asyncio import as_publisher
+            produced = []
+            seen_by_callback = []
+            async def ready():
+                # queued on the loop before the first item: it must not wait for the whole stream
+                asyncio.get_running_loop().call_soon(lambda: seen_by_callback.append(len(produced)))
+                for value in range(1000):
+                    produced.append(value)
+                    yield value
+            as_publisher(ready)
+            """);
+        ProbeSubscriber probe = new ProbeSubscriber();
+        publisher.subscribe(probe);
+        assertTrue(probe.subscribed.await(5, TimeUnit.SECONDS));
+        probe.subscription.request(Long.MAX_VALUE);
+        assertTrue(probe.terminated.await(30, TimeUnit.SECONDS));
+        assertTrue(probe.completed.get());
+        assertEquals(1000, probe.items.size());
+        awaitReleased();
+        Value seen = context.getBindings(PYTHON).getMember("seen_by_callback");
+        assertEquals(1, seen.getArraySize());
+        int producedBeforeCallback = seen.getArrayElement(0).asInt();
+        assertTrue(producedBeforeCallback < 1000, "the queued callback waited for the whole ready stream");
+    }
+
+    @Test
     void zeroDemandNeverAdvancesTheGeneratorAndIncrementalDemandProducesExactlyThatMany() throws Exception {
         Publisher<?> publisher = publisher("""
             from micronaut_asyncio import as_publisher

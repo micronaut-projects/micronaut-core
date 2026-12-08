@@ -15,6 +15,7 @@
  */
 package io.micronaut.context.python;
 
+import io.micronaut.context.python.netty.NettyPythonEventLoop;
 import io.micronaut.context.python.netty.NettyPythonEventLoopProvider;
 import io.micronaut.core.propagation.PropagatedContext;
 import io.micronaut.core.propagation.PropagatedContextElement;
@@ -44,17 +45,50 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
 import static io.micronaut.context.python.PythonContextRuntime.PYTHON;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 final class NettyPythonAsyncioRuntimeTest {
+
+    @Test
+    void terminatingANettyLoopFreesItsAdmissionSlotForItsReplacement() throws Exception {
+        DefaultEventLoop first = new DefaultEventLoop();
+        DefaultEventLoop replacement = new DefaultEventLoop();
+        NettyPythonEventLoopProvider provider = new NettyPythonEventLoopProvider();
+        PythonAsyncioRuntime.setEventLoopProviders(List.of(provider));
+        PythonAsyncioRuntime.setMaxEventLoops(1);
+        try {
+            PythonEventLoop admitted = provider.call(first, PythonAsyncioRuntime::currentEventLoopForContext);
+            assertSame(first, ((NettyPythonEventLoop) admitted).eventLoop());
+            assertNull(provider.call(replacement, PythonAsyncioRuntime::currentEventLoopForContext), "the only slot is in use");
+
+            // termination listeners run in the order they were added: this one runs after the runtime's
+            CountDownLatch terminated = new CountDownLatch(1);
+            first.terminationFuture().addListener(future -> terminated.countDown());
+            first.shutdownGracefully(0, 0, TimeUnit.SECONDS);
+            assertTrue(terminated.await(10, TimeUnit.SECONDS));
+
+            PythonEventLoop replacing = provider.call(replacement, PythonAsyncioRuntime::currentEventLoopForContext);
+            assertNotNull(replacing, "the terminated loop still holds its slot");
+            assertSame(replacement, ((NettyPythonEventLoop) replacing).eventLoop());
+        } finally {
+            PythonAsyncioRuntime.setMaxEventLoops(0);
+            PythonAsyncioRuntime.setEventLoopProviders(List.of());
+            first.shutdownGracefully(0, 0, TimeUnit.SECONDS);
+            replacement.shutdownGracefully(0, 0, TimeUnit.SECONDS).await(10, TimeUnit.SECONDS);
+        }
+    }
 
     @Test
     void nettyBackedRuntimeRunsSleepAndCallbacksOnEventLoop() throws Exception {

@@ -547,10 +547,24 @@ public final class PythonAsyncioRuntime {
             });
             return true;
         }
-        if (runtimeState.refusedLoops().add(eventLoop)) {
+        Set<PythonEventLoop> refused = runtimeState.refusedLoops();
+        if (refused.add(eventLoop)) {
             LOG.warn("Event loop {} gets no dedicated Python context: the {} allowed by micronaut.python.pool.max-event-loop-contexts are in use; its requests run Python through the shared pool", eventLoop, maxEventLoops);
+            // a loop refused until it terminates is never admitted, so nothing else would forget it
+            eventLoop.onTermination(() -> refused.remove(eventLoop));
         }
         return false;
+    }
+
+    /**
+     * Whether an event loop was refused a dedicated context by the settings in effect and has not
+     * terminated since.
+     *
+     * @param eventLoop The event loop
+     * @return {@code true} when the loop is remembered as refused
+     */
+    static boolean isRefused(PythonEventLoop eventLoop) {
+        return state().refusedLoops().contains(eventLoop);
     }
 
     /**

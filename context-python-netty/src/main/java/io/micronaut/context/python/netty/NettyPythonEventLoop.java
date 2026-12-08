@@ -160,6 +160,17 @@ public final class NettyPythonEventLoop implements PythonEventLoop {
         return System.nanoTime() / 1_000_000_000.0d;
     }
 
+    /**
+     * Runs the listener once the underlying Netty event loop has terminated, or soon after this call
+     * when it already has.
+     *
+     * @param listener The termination listener.
+     */
+    @Override
+    public void onTermination(Runnable listener) {
+        eventLoop.terminationFuture().addListener(future -> listener.run());
+    }
+
     @Override
     public boolean equals(Object object) {
         return object instanceof NettyPythonEventLoop other && eventLoop == other.eventLoop && support == other.support;

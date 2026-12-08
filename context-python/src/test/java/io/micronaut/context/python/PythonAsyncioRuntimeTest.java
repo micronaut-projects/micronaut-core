@@ -2481,17 +2481,35 @@ final class PythonAsyncioRuntimeTest {
     }
 
     @Test
-    void cachedAsyncioHelpersReuseSameFunctionInstances() {
+    void theBridgeEntryPointsResolveTheirHelpersOncePerContext() throws Exception {
+        PythonAsyncioRuntime.setEventLoopProviders(List.of());
         try (Context context = Context.newBuilder(PYTHON).allowAllAccess(true).build()) {
-            Value firstScheduler = PythonAsyncioRuntime.asyncioHelper(context, "__micronaut_asyncio_to_completion_stage");
-            Value secondScheduler = PythonAsyncioRuntime.asyncioHelper(context, "__micronaut_asyncio_to_completion_stage");
-            Value firstFactory = PythonAsyncioRuntime.asyncioHelper(context, "__micronaut_completion_stage_awaitable");
-            Value secondFactory = PythonAsyncioRuntime.asyncioHelper(context, "__micronaut_completion_stage_awaitable");
-            Value firstCompleter = PythonAsyncioRuntime.asyncioHelper(context, "__micronaut_complete_completion_stage_awaitable");
-            Value secondCompleter = PythonAsyncioRuntime.asyncioHelper(context, "__micronaut_complete_completion_stage_awaitable");
-            assertSame(firstScheduler, secondScheduler);
-            assertSame(firstFactory, secondFactory);
-            assertSame(firstCompleter, secondCompleter);
+            Map<String, Value> helpers = PythonContextRegistry.state(context).helpers;
+            String schedulerKey = "micronaut_asyncio.__micronaut_asyncio_to_completion_stage";
+            String factoryKey = "micronaut_asyncio.__micronaut_completion_stage_awaitable";
+            String completerKey = "micronaut_asyncio.__micronaut_complete_completion_stage_awaitable";
+
+            // an awaitable of a completed stage resolves the scheduler and the factory, and is completed at once
+            Value awaitable = PythonAsyncioRuntime.toAwaitable(context, CompletableFuture.completedFuture("first"));
+            Value scheduler = helpers.get(schedulerKey);
+            Value factory = helpers.get(factoryKey);
+            Value completer = helpers.get(completerKey);
+            assertTrue(scheduler != null && factory != null && completer != null, "the bridge resolved its helpers uncached: " + helpers.keySet());
+
+            Value wait = context.eval(PYTHON, """
+                async def wait(awaitable):
+                    return await awaitable
+                wait
+                """);
+            CompletionStage<?> first = PythonAsyncioRuntime.toCompletionStage(wait.execute(awaitable));
+            assertEquals("first", first.toCompletableFuture().get(10, TimeUnit.SECONDS));
+            CompletionStage<?> second = PythonAsyncioRuntime.toCompletionStage(
+                wait.execute(PythonAsyncioRuntime.toAwaitable(context, CompletableFuture.completedFuture("second"))));
+            assertEquals("second", second.toCompletableFuture().get(10, TimeUnit.SECONDS));
+
+            assertSame(scheduler, helpers.get(schedulerKey));
+            assertSame(factory, helpers.get(factoryKey));
+            assertSame(completer, helpers.get(completerKey));
         }
     }
 
@@ -2513,6 +2531,114 @@ final class PythonAsyncioRuntimeTest {
             PythonAsyncioRuntime.setMaxEventLoops(0);
             PythonAsyncioRuntime.setEventLoopProviders(List.of());
         }
+    }
+
+    @Test
+    void aLoopRefusedUntilItTerminatesIsForgotten() {
+        RecordingEventLoop admittedLoop = new RecordingEventLoop();
+        RecordingEventLoop refusedLoop = new RecordingEventLoop();
+        AtomicReference<RecordingEventLoop> activeLoop = new AtomicReference<>(admittedLoop);
+        PythonAsyncioRuntime.setEventLoopProviders(List.of(() -> Optional.ofNullable(activeLoop.get())));
+        PythonAsyncioRuntime.setMaxEventLoops(1);
+        try {
+            assertSame(admittedLoop, PythonAsyncioRuntime.currentEventLoopForContext());
+            activeLoop.set(refusedLoop);
+            assertNull(PythonAsyncioRuntime.currentEventLoopForContext());
+            assertTrue(PythonAsyncioRuntime.isRefused(refusedLoop));
+
+            refusedLoop.terminate();
+            assertFalse(PythonAsyncioRuntime.isRefused(refusedLoop), "a terminated loop stays remembered as refused");
+        } finally {
+            PythonAsyncioRuntime.setMaxEventLoops(0);
+            PythonAsyncioRuntime.setEventLoopProviders(List.of());
+        }
+    }
+
+    @Test
+    void aCallSoonTheLoopRefusesNeverRunsWhenALaterDispatchIsAccepted() throws Exception {
+        RecordingEventLoop eventLoop = new RecordingEventLoop();
+        PythonAsyncioRuntime.setEventLoopProviders(List.of(() -> Optional.of(eventLoop)));
+        try (Context context = Context.newBuilder(PYTHON).allowAllAccess(true).build()) {
+            Value callSoon = callSoonProbe(context, eventLoop);
+            eventLoop.callbacksToReject.set(1);
+            assertEquals("refused", callSoon.getArrayElement(0).execute("refused").asString());
+            assertEquals(0, eventLoop.taskCount());
+
+            assertEquals("accepted", callSoon.getArrayElement(0).execute("accepted").asString());
+            assertEquals(1, eventLoop.taskCount());
+            eventLoop.runNext();
+            assertEquals(List.of("accepted"), PythonConversion.convertValue(callSoon.getArrayElement(1).execute(), List.class));
+            assertEquals(0, eventLoop.taskCount());
+        } finally {
+            PythonAsyncioRuntime.setEventLoopProviders(List.of());
+        }
+    }
+
+    @Test
+    void aCallSoonOfAnotherThreadDuringARefusedDispatchStillRuns() throws Exception {
+        RecordingEventLoop eventLoop = new RecordingEventLoop();
+        PythonAsyncioRuntime.setEventLoopProviders(List.of(() -> Optional.of(eventLoop)));
+        try (Context context = Context.newBuilder(PYTHON).allowAllAccess(true).build()) {
+            Value callSoon = callSoonProbe(context, eventLoop);
+            CountDownLatch refusing = new CountDownLatch(1);
+            CountDownLatch refuse = new CountDownLatch(1);
+            eventLoop.callbacksToReject.set(1);
+            eventLoop.beforeRejecting = () -> {
+                refusing.countDown();
+                try {
+                    refuse.await(10, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            };
+            AtomicReference<String> first = new AtomicReference<>();
+            AtomicReference<String> second = new AtomicReference<>();
+            Thread refused = new Thread(() -> first.set(callSoon.getArrayElement(0).execute("refused").asString()), "refused-caller");
+            refused.start();
+            assertTrue(refusing.await(10, TimeUnit.SECONDS));
+            Thread concurrent = new Thread(() -> second.set(callSoon.getArrayElement(0).execute("concurrent").asString()), "concurrent-caller");
+            concurrent.start();
+            // let the second caller reach the loop while the first dispatch is still pending
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+            while (concurrent.getState() != Thread.State.WAITING && concurrent.getState() != Thread.State.BLOCKED
+                && concurrent.getState() != Thread.State.TERMINATED && System.nanoTime() < deadline) {
+                Thread.onSpinWait();
+            }
+            refuse.countDown();
+            refused.join(TimeUnit.SECONDS.toMillis(10));
+            concurrent.join(TimeUnit.SECONDS.toMillis(10));
+
+            assertEquals("refused", first.get());
+            assertEquals("accepted", second.get());
+            assertEquals(1, eventLoop.taskCount(), "the accepted call_soon has no drain");
+            eventLoop.runNext();
+            assertEquals(List.of("concurrent"), PythonConversion.convertValue(callSoon.getArrayElement(1).execute(), List.class));
+        } finally {
+            PythonAsyncioRuntime.setEventLoopProviders(List.of());
+        }
+    }
+
+    /**
+     * A Python function scheduling a name with {@code call_soon} on the asyncio loop of a Java loop,
+     * and one returning the names that ran.
+     */
+    private static Value callSoonProbe(Context context, RecordingEventLoop eventLoop) {
+        PythonAsyncioRuntime.asyncioHelper(context, "as_publisher");
+        Value pyLoop = context.getBindings(PYTHON).getMember("__micronaut_asyncio_module")
+            .getMember("__micronaut_install_asyncio_event_loop")
+            .execute(eventLoop, TimeUnit.NANOSECONDS);
+        return context.eval(PYTHON, """
+            order = []
+            def make_probe(loop):
+                def call_soon(name):
+                    try:
+                        loop.call_soon(order.append, name)
+                    except BaseException:
+                        return "refused"
+                    return "accepted"
+                return call_soon, lambda: list(order)
+            make_probe
+            """).execute(pyLoop);
     }
 
     @Test
@@ -2587,6 +2713,10 @@ final class PythonAsyncioRuntimeTest {
         /** The threads that queued a Python callback: guest code ran on them. */
         private final List<String> callbackThreads = new CopyOnWriteArrayList<>();
         private final List<Runnable> terminationListeners = new CopyOnWriteArrayList<>();
+        /** The number of the next callback dispatches to refuse, as a loop briefly unable to queue work does. */
+        private final AtomicInteger callbacksToReject = new AtomicInteger();
+        /** Runs in a dispatch about to be refused, so a test can hold it. */
+        private volatile Runnable beforeRejecting;
         private volatile boolean rejecting;
         private boolean inEventLoop;
 
@@ -2617,6 +2747,13 @@ final class PythonAsyncioRuntimeTest {
         @Override
         public void executeCallback(Value callback) {
             callbackThreads.add(Thread.currentThread().getName());
+            if (callbacksToReject.getAndUpdate(count -> Math.max(0, count - 1)) > 0) {
+                Runnable hold = beforeRejecting;
+                if (hold != null) {
+                    hold.run();
+                }
+                throw new RejectedExecutionException("The event loop refused the dispatch");
+            }
             execute(callback::executeVoid);
         }
 

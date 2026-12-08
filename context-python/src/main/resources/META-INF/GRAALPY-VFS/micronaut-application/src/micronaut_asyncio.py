@@ -569,7 +569,8 @@ class _MicronautAsyncioEventLoop(asyncio.AbstractEventLoop):
         self._exception_handler = None
         self._ready = collections.deque()
         self._drain_scheduled = False
-        self._schedule_lock = threading.Lock()
+        # reentrant: a Java loop may run the drain it is handed on the dispatching thread
+        self._schedule_lock = threading.RLock()
 
     def _run_handle(self, handle):
         old_loop = events._get_running_loop()
@@ -582,16 +583,13 @@ class _MicronautAsyncioEventLoop(asyncio.AbstractEventLoop):
             events._set_running_loop(old_loop)
 
     def _drain_ready(self):
+        # the handles ready now run in this turn; one they queue runs in a drain of its own, next turn
         with self._schedule_lock:
-            ntodo = len(self._ready)
-            if ntodo == 0:
-                self._drain_scheduled = False
-                return
-            batch = [self._ready.popleft() for _ in range(ntodo)]
-            reschedule = bool(self._ready)
-            self._drain_scheduled = reschedule
-        if reschedule:
-            self._java_loop.executeCallback(self._drain_ready)
+            batch = list(self._ready)
+            self._ready.clear()
+            self._drain_scheduled = False
+        if not batch:
+            return
         old_loop = events._get_running_loop()
         events._set_running_loop(self)
         try:
@@ -632,16 +630,21 @@ class _MicronautAsyncioEventLoop(asyncio.AbstractEventLoop):
         handle = _MicronautAsyncioHandle(callback, args, context)
         with self._schedule_lock:
             self._ready.append(handle)
-            schedule = not self._drain_scheduled
-            if schedule:
-                self._drain_scheduled = True
-        if schedule:
-            # executeCallback runs the Python callable inside an execution frame of this context
+            if self._drain_scheduled:
+                return handle
+            self._drain_scheduled = True
+            # dispatched under the lock: a caller on another thread joins a drain the Java loop accepted
+            # or dispatches one of its own, so no queued handle is left without a drain, and the handle
+            # of a call the Java loop refused is taken back, never to run in a later drain
             try:
+                # executeCallback runs the Python callable inside an execution frame of this context
                 self._java_loop.executeCallback(self._drain_ready)
             except BaseException:
-                with self._schedule_lock:
-                    self._drain_scheduled = False
+                self._drain_scheduled = False
+                try:
+                    self._ready.remove(handle)
+                except ValueError:
+                    pass
                 raise
         return handle
 
@@ -1402,6 +1405,9 @@ def _micronaut_complete_future(future, value, throwable):
 
 _AsyncioStreams = java.type("io.micronaut.context.python.PythonAsyncioStreams")
 _MAX_DEMAND = (1 << 63) - 1
+# the items one advance of a generator stream delivers before it hands the loop back: a generator
+# whose __anext__ never suspends would otherwise hold the loop for as long as the demand lasts
+_GENERATOR_ITEMS_PER_TURN = 64
 _COMPLETED = object()
 
 
@@ -1548,7 +1554,8 @@ class _MicronautGeneratorDriver:
     """Advances one async iterator for one Java subscription, on the loop, only with demand.
 
     Demand arithmetic saturates; the iterator is opened on the first positive demand and advanced
-    by at most one ``__anext__`` at a time. Cancellation cancels the running advance and then
+    by at most one ``__anext__`` at a time, by a task that hands the loop back every
+    ``_GENERATOR_ITEMS_PER_TURN`` items and continues in a new one. Cancellation cancels the running advance and then
     closes the iterator on the loop; a ``None`` element, an exception and exhaustion each end the
     stream with exactly one terminal signal, after which the Java side is told the iterator has
     been released.
@@ -1615,7 +1622,8 @@ class _MicronautGeneratorDriver:
                 self._java.error(exc)
                 self._release()
                 return
-        while self._demand > 0 and not self._done and not self._cancelled:
+        delivered = 0
+        while self._demand > 0 and not self._done and not self._cancelled and delivered < _GENERATOR_ITEMS_PER_TURN:
             try:
                 item = await self._iterator.__anext__()
             except StopAsyncIteration:
@@ -1648,6 +1656,7 @@ class _MicronautGeneratorDriver:
                 self._release()
                 return
             self._demand -= 1
+            delivered += 1
             self._java.next(item)
             if self._java.isDone():
                 # the subscriber cancelled from onNext, or refused the element
