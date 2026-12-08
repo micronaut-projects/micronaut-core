@@ -2804,6 +2804,7 @@ public class ConnectionManager {
                 // the event loop belongs to the group of the channel, which closes it
                 //noinspection AutoCloseableResource
                 if (!channel.eventLoop().inEventLoop()) {
+                    //noinspection AutoCloseableResource
                     channel.eventLoop().execute(this::windDownConnection);
                     return;
                 }
