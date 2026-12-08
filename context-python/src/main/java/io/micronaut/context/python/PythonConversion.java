@@ -885,19 +885,42 @@ public final class PythonConversion {
                 return targetType.cast(hostObject);
             }
         }
-        T enumValue = convertEnumValue(value, targetType);
-        if (enumValue != null) {
-            return enumValue;
+        if (targetType == String.class) {
+            return (T) (value.isString() ? value.asString() : value.as(String.class));
         }
-        T mappedWrapper = convertMappedWrapper(value, targetType);
-        if (mappedWrapper != null) {
-            return mappedWrapper;
+        if (targetType.isPrimitive() || isStandardNonWrapperTarget(targetType)) {
+            return value.as(targetType);
+        }
+        if (targetType.isEnum()) {
+            T enumValue = convertEnumValue(value, targetType);
+            if (enumValue != null) {
+                return enumValue;
+            }
+        }
+        if (!isPlainContainerInterface(targetType)) {
+            T mappedWrapper = convertMappedWrapper(value, targetType);
+            if (mappedWrapper != null) {
+                return mappedWrapper;
+            }
         }
         Object container = convertNestedContainer(value, targetType);
         if (container != null) {
             return (T) container;
         }
         return value.as(targetType);
+    }
+
+    private static boolean isPlainContainerInterface(Class<?> targetType) {
+        return targetType == List.class || targetType == Set.class || targetType == Map.class
+            || targetType == Collection.class || targetType == Iterable.class;
+    }
+
+    private static boolean isStandardNonWrapperTarget(Class<?> targetType) {
+        return targetType != Object.class
+            && Modifier.isFinal(targetType.getModifiers())
+            && targetType.getPackageName().startsWith("java.")
+            && !ValueCoercible.class.isAssignableFrom(targetType)
+            && !ProxyObject.class.isAssignableFrom(targetType);
     }
 
     /**

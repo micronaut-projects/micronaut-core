@@ -515,15 +515,25 @@ public final class GraalPyHostAccessFactory {
      * exact number of seconds
      */
     private static boolean isConvertibleDateTime(Value value) {
-        if (isNaive(value)) {
+        Value tzinfo = value.getMember("tzinfo");
+        if (tzinfo == null || tzinfo.isNull()) {
             return true;
         }
-        try {
-            PythonConversion.convertDateTime(value);
+        Value offset = value.invokeMember("utcoffset");
+        if (offset == null || offset.isNull()) {
             return true;
-        } catch (RuntimeException e) {
+        }
+        Value microseconds = offset.getMember("microseconds");
+        if (microseconds == null || !microseconds.fitsInLong() || microseconds.asLong() != 0L) {
             return false;
         }
+        Value days = offset.getMember("days");
+        Value seconds = offset.getMember("seconds");
+        if (days == null || seconds == null || !days.fitsInLong() || !seconds.fitsInLong()) {
+            return false;
+        }
+        long totalSeconds = days.asLong() * 86_400L + seconds.asLong();
+        return totalSeconds >= -18L * 3_600L && totalSeconds <= 18L * 3_600L;
     }
 
     /**

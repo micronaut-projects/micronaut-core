@@ -183,6 +183,23 @@ class PythonAwareDateTimeConversionTest {
         assertEquals("instant:2026-10-07T12:00:00Z", eval("api.describe(datetime.datetime(2026, 10, 7, 12, tzinfo=datetime.timezone.utc))").asString());
     }
 
+    @Test
+    void subSecondAwareDatetimeIsRejectedBeforeIsoformatConversion() {
+        Value subSecond = eval("""
+            class SubSecondZone(datetime.tzinfo):
+                def utcoffset(self, dt):
+                    return datetime.timedelta(seconds=3600, microseconds=500)
+                def dst(self, dt):
+                    return datetime.timedelta(0)
+                def tzname(self, dt):
+                    return 'SUB'
+
+            datetime.datetime(2026, 10, 7, 12, tzinfo=SubSecondZone())
+            """);
+        Value kept = subSecond.as(Value.class);
+        assertEquals(subSecond, kept);
+    }
+
     private void assertConvertsTo(Value isoformat, Object java, String expected) {
         Value value = context.asValue(PythonCoercion.coerceToContext(PythonCoercion.pythonDateTime(java), context));
         Value result = isoformat.execute(value);

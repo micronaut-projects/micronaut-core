@@ -27,12 +27,15 @@ import io.micronaut.core.beans.BeanProperty;
 import io.micronaut.core.convert.ConversionService;
 import java.lang.reflect.Array;
 import java.math.BigDecimal;
+import java.math.BigInteger;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.time.OffsetDateTime;
+import java.time.Period;
+import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
 import java.util.ArrayList;
@@ -218,6 +221,10 @@ public final class PythonCoercion {
         return withContextConversion(context, () -> coerceToContext0(value, context));
     }
 
+    private static @Nullable Object coerceNestedToContext(@Nullable Object value, Context context) {
+        return isInteropPrimitive(value) ? value : coerceToContext0(value, context);
+    }
+
     private static @Nullable Object coerceToContext0(@Nullable Object value, Context context) {
         Object standardType = coerceStandardTypeToContext(value, context);
         if (standardType != value) {
@@ -232,7 +239,7 @@ public final class PythonCoercion {
             int length = Array.getLength(value);
             Object[] result = new Object[length];
             for (int i = 0; i < length; i++) {
-                result[i] = coerceToContext(Array.get(value, i), context);
+                result[i] = coerceNestedToContext(Array.get(value, i), context);
             }
             return result;
         }
@@ -309,7 +316,7 @@ public final class PythonCoercion {
             case List<?> list -> {
                 List<@Nullable Object> result = new ArrayList<>(list.size());
                 for (Object element : list) {
-                    result.add(coerceToContext(element, context));
+                    result.add(coerceNestedToContext(element, context));
                 }
                 yield result;
             }
@@ -317,8 +324,8 @@ public final class PythonCoercion {
                 Map<Object, Object> result = new LinkedHashMap<>(map.size());
                 for (Map.Entry<?, ?> entry : map.entrySet()) {
                     result.put(
-                        coerceToContext(entry.getKey(), context),
-                        coerceToContext(entry.getValue(), context)
+                        coerceNestedToContext(entry.getKey(), context),
+                        coerceNestedToContext(entry.getValue(), context)
                     );
                 }
                 yield result;
@@ -326,7 +333,7 @@ public final class PythonCoercion {
             case Set<?> set -> {
                 Set<@Nullable Object> result = new HashSet<>();
                 for (Object element : set) {
-                    result.add(coerceToContext(element, context));
+                    result.add(coerceNestedToContext(element, context));
                 }
                 yield result;
             }
@@ -500,7 +507,10 @@ public final class PythonCoercion {
      * @return The coerced value
      */
     static @Nullable Object viewValue(@Nullable Object value, Context context) {
-        return pythonCollectionElement(value, context);
+        if (isInteropPrimitive(value)) {
+            return value;
+        }
+        return withContextConversion(context, () -> pythonCollectionElement(value, context));
     }
 
     private static @Nullable Object pythonCollectionElement(@Nullable Object element, Context context) {
@@ -510,7 +520,7 @@ public final class PythonCoercion {
         if (element instanceof Map<?, ?> map && (isPlainCollection(map) || map instanceof PythonCollectionView)) {
             return pythonDict(map, context);
         }
-        return coerceToContext(element, context);
+        return coerceNestedToContext(element, context);
     }
 
     /**
@@ -544,14 +554,14 @@ public final class PythonCoercion {
             return null;
         }
         if (declaredType == null) {
-            return coerceToContext(value, context);
+            return coerceToContext0(value, context);
         }
         Object standardType = coerceStandardTypeToContext(value, context);
         if (standardType != value) {
             return standardType;
         }
         if (declaredType.isArray() && value.getClass().isArray()) {
-            return coerceToContext(value, context);
+            return coerceToContext0(value, context);
         }
         return switch (value) {
             case PooledValueCoercible pooledValueCoercible ->
@@ -559,17 +569,17 @@ public final class PythonCoercion {
             case ValueCoercible _, Value _ -> coerceToContext0(value, context);
             case InterceptedProxy<?> proxy when isPythonInterfaceProxy(proxy) -> interceptedTargetValue(proxy, context);
             case List<?> _ when List.class.equals(declaredType) ->
-                coerceToContext(value, context);
+                coerceToContext0(value, context);
             case Map<?, ?> _ when Map.class.equals(declaredType) ->
-                coerceToContext(value, context);
+                coerceToContext0(value, context);
             case Set<?> _ when Set.class.equals(declaredType) ->
-                coerceToContext(value, context);
+                coerceToContext0(value, context);
             // a parameter declared as a Collection or an Iterable receives Python objects, as a List one does,
             // and a plain JDK collection of another kind (an ArrayDeque, say) a list of them
             case Collection<?> collection when Collection.class.equals(declaredType) || Iterable.class.equals(declaredType) ->
                 collection instanceof List<?> || collection instanceof Set<?> || !isPlainCollection(collection)
-                    ? coerceToContext(value, context)
-                    : withContextConversion(context, () -> copyCollection(new ArrayList<>(collection), context));
+                    ? coerceToContext0(value, context)
+                    : copyCollection(new ArrayList<>(collection), context);
             default -> value;
         };
     }
@@ -819,8 +829,12 @@ public final class PythonCoercion {
     }
 
     private static boolean isImmutableValue(Object value) {
-        return value instanceof String || value instanceof Number || value instanceof Boolean
-            || value instanceof Character || value instanceof Enum<?> || value instanceof UUID;
+        return value instanceof String
+            || value instanceof Number && (value instanceof Integer || value instanceof Long || value instanceof Double || value instanceof Float || value instanceof Short || value instanceof Byte || value instanceof BigDecimal || value instanceof BigInteger)
+            || value instanceof Boolean || value instanceof Character || value instanceof Enum<?> || value instanceof UUID
+            || value instanceof LocalDate || value instanceof LocalTime || value instanceof LocalDateTime
+            || value instanceof OffsetDateTime || value instanceof ZonedDateTime || value instanceof Instant
+            || value instanceof Duration || value instanceof Period || value instanceof ZoneOffset || value instanceof ZoneId;
     }
 
     /**
