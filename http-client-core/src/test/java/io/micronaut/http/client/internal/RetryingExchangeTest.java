@@ -44,12 +44,17 @@ import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.function.IntFunction;
 
@@ -345,6 +350,73 @@ class RetryingExchangeTest {
         result.cancel();
         Thread.sleep(300);
         assertTrue(loadBalancer.outcomes.isEmpty(), "no timeout was reported: " + loadBalancer.outcomes);
+    }
+
+    @Test
+    void cancellingTheExchangeCancelsTheSecondTimerWhenTheFirstTimerIsArmedLate() throws Exception {
+        TestRetry retry = new TestRetry();
+        retry.attemptTimeout = Duration.ofMillis(500);
+        RecordingLoadBalancer loadBalancer = new RecordingLoadBalancer();
+        CountDownLatch firstTimerHeld = new CountDownLatch(1);
+        CountDownLatch releaseFirstTimer = new CountDownLatch(1);
+        CountDownLatch secondTimerArmed = new CountDownLatch(1);
+        CountDownLatch failFirstAttempt = new CountDownLatch(1);
+        ExecutorService failing = Executors.newSingleThreadExecutor();
+        long timeoutNanos = TimeUnit.MILLISECONDS.toNanos(500);
+        // the timer of the first attempt is armed only once the second attempt has armed its own
+        ScheduledThreadPoolExecutor scheduler = new ScheduledThreadPoolExecutor(1) {
+            private final AtomicInteger calls = new AtomicInteger();
+
+            @Override
+            public ScheduledFuture<?> schedule(Runnable command, long delay, TimeUnit unit) {
+                int call = calls.incrementAndGet();
+                if (call == 1) {
+                    firstTimerHeld.countDown();
+                    try {
+                        releaseFirstTimer.await();
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
+                ScheduledFuture<?> scheduled = super.schedule(command, delay, unit);
+                if (call > 1 && unit.toNanos(delay) == timeoutNanos) {
+                    secondTimerArmed.countDown();
+                }
+                return scheduled;
+            }
+        };
+        AtomicReference<ExecutionFlow<String>> started = new AtomicReference<>();
+        Thread starter = new Thread(() -> started.set(new RetryingExchange<String>(retry, REQUEST, PropagatedContext.getOrEmpty(), scheduler,
+            number -> REQUEST, attempt -> {
+                attempt.selected(new LoadBalancerSelection(loadBalancer, ServiceInstance.of("svc", URI.create("http://host" + attempt.number()))));
+                if (attempt.number() == 1) {
+                    // the first attempt fails after its timer is held
+                    return ExecutionFlow.<String>async(failing, () -> {
+                        try {
+                            failFirstAttempt.await();
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                        }
+                        return ExecutionFlow.error(new ResponseClosedException("closed"));
+                    });
+                }
+                return new NeverCompleting<>();
+            }, response -> { }, ReadTimeoutException::new, LoggerFactory.getLogger(RetryingExchangeTest.class), true).start()));
+        try {
+            starter.start();
+            assertTrue(firstTimerHeld.await(10, TimeUnit.SECONDS));
+            failFirstAttempt.countDown();
+            assertTrue(secondTimerArmed.await(10, TimeUnit.SECONDS));
+            releaseFirstTimer.countDown();
+            starter.join(10_000);
+            started.get().cancel();
+            Thread.sleep(700);
+            assertTrue(loadBalancer.outcomes.isEmpty(), "no timeout was reported: " + loadBalancer.outcomes);
+        } finally {
+            releaseFirstTimer.countDown();
+            scheduler.shutdownNow();
+            failing.shutdownNow();
+        }
     }
 
     @Test

@@ -27,6 +27,7 @@ import io.micronaut.http.annotation.Body;
 import io.micronaut.http.annotation.ClientFilter;
 import io.micronaut.http.annotation.Controller;
 import io.micronaut.http.annotation.Get;
+import io.micronaut.http.annotation.Part;
 import io.micronaut.http.annotation.Post;
 import io.micronaut.http.annotation.Put;
 import io.micronaut.http.annotation.QueryValue;
@@ -62,6 +63,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
@@ -111,9 +113,12 @@ class ExchangeRetryTest {
             MultipartBody.Builder builder = MultipartBody.builder()
                 .addPart("file", "file.txt", MediaType.TEXT_PLAIN_TYPE, new ByteArrayInputStream("data".getBytes(StandardCharsets.UTF_8)), 4);
             HttpClientResponseException e = assertThrows(HttpClientResponseException.class,
-                () -> Mono.from(client.exchange(HttpRequest.PUT("/netty-retry/multipart/" + id, builder), String.class)).block());
+                () -> Mono.from(client.exchange(HttpRequest.PUT("/netty-retry/multipart/" + id, builder)
+                    .contentType(MediaType.MULTIPART_FORM_DATA_TYPE), String.class)).block());
             assertEquals(503, e.code());
             assertEquals(1, Flaky.calls(id));
+            // the file part was delivered once, with the bytes of the original stream
+            assertEquals(List.of("data"), Flaky.PARTS.get(id));
         }
     }
 
@@ -262,6 +267,34 @@ class ExchangeRetryTest {
     }
 
     @Test
+    void aLateEndOfTheBodyOfAnEarlierAttemptDoesNotChangeTheHeadersOfTheNextOne() {
+        try (ApplicationContext clients = clients(List.of(url()), Map.of(
+            "micronaut.http.services." + SERVICE + ".retry.max-attempts", 2,
+            "micronaut.http.services." + SERVICE + ".retry.attempt-timeout", "400ms"
+        )); HttpClient client = client(clients)) {
+            String id = id();
+            // the body of the first attempt ends only after the second attempt has its headers, and
+            // the body of the second stalls: it times out with its own headers received
+            Thread releaser = new Thread(() -> {
+                try {
+                    while (Flaky.calls(id) < 2) {
+                        Thread.sleep(10);
+                    }
+                    Thread.sleep(150);
+                    Flaky.LATE.computeIfAbsent(id, k -> new CompletableFuture<>()).complete(null);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            });
+            releaser.start();
+            ReadTimeoutException e = assertThrows(ReadTimeoutException.class,
+                () -> Mono.from(client.exchange(HttpRequest.GET("/netty-retry/late/" + id), String.class)).block());
+            assertTrue(e.isHeadersReceived());
+            assertEquals(2, Flaky.calls(id));
+        }
+    }
+
+    @Test
     void isDisabledByDefault() {
         // no retry setting at all
         try (ApplicationContext clients = ApplicationContext.run(Map.of(
@@ -359,6 +392,8 @@ class ExchangeRetryTest {
         static final Map<String, List<String>> CALLS = new ConcurrentHashMap<>();
         static final Map<String, List<Long>> PROBES = new ConcurrentHashMap<>();
         static final Map<String, List<String>> COOKIES = new ConcurrentHashMap<>();
+        static final Map<String, List<String>> PARTS = new ConcurrentHashMap<>();
+        static final Map<String, CompletableFuture<Void>> LATE = new ConcurrentHashMap<>();
 
         static int calls(String id) {
             return CALLS.getOrDefault(id, List.of()).size();
@@ -404,9 +439,10 @@ class ExchangeRetryTest {
             return body;
         }
 
-        @Put(value = "/multipart/{id}", produces = MediaType.TEXT_PLAIN)
-        HttpResponse<String> multipart(String id) {
+        @Put(value = "/multipart/{id}", consumes = MediaType.MULTIPART_FORM_DATA, produces = MediaType.TEXT_PLAIN)
+        HttpResponse<String> multipart(String id, @Part("file") String file) {
             record(id);
+            PARTS.computeIfAbsent(id, k -> new CopyOnWriteArrayList<>()).add(file);
             return HttpResponse.<String>status(HttpStatus.SERVICE_UNAVAILABLE).body("down");
         }
 
@@ -433,6 +469,17 @@ class ExchangeRetryTest {
         @Get(value = "/stall/{id}", produces = MediaType.TEXT_PLAIN)
         Flux<String> stall(String id) {
             record(id);
+            return Flux.concat(Flux.just("start"), Flux.never());
+        }
+
+        @Get(value = "/late/{id}", produces = MediaType.TEXT_PLAIN)
+        Flux<String> late(String id) {
+            int call = record(id);
+            if (call == 1) {
+                // the body of the first attempt ends when the test releases it
+                CompletableFuture<Void> release = LATE.computeIfAbsent(id, k -> new CompletableFuture<>());
+                return Flux.concat(Flux.just("start"), Flux.<String>never().takeUntilOther(Mono.fromFuture(release)));
+            }
             return Flux.concat(Flux.just("start"), Flux.never());
         }
 

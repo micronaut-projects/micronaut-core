@@ -28,6 +28,7 @@ import io.micronaut.http.body.DirectByteBodyAccess;
 import io.micronaut.http.body.stream.AvailableByteArrayBody;
 import io.micronaut.http.client.multipart.MultipartBody;
 import io.micronaut.http.cookie.Cookie;
+import io.micronaut.http.cookie.Cookies;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 import reactor.core.publisher.Flux;
@@ -101,6 +102,16 @@ class ExchangeAttemptsTest {
         copy.cookies(java.util.Set.of(Cookie.of("id", "third")));
         assertEquals("filter=2; id=third", copy.getHeaders().get(HttpHeaders.COOKIE));
         assertEquals("id=first; id=second", request.getHeaders().get(HttpHeaders.COOKIE), "the request of the caller is unchanged");
+    }
+
+    @Test
+    void aFilterReadsTheCookiesOfTheAttemptIncludingTheCallersAndTheFirstFilters() {
+        MutableHttpRequest<?> copy = ExchangeAttempts.copyForAttempt(HttpRequest.GET("/x").header(HttpHeaders.COOKIE, "id=first"));
+        // the first filter adds one, then the second filter reads what the attempt sends
+        copy.cookie(Cookie.of("filter", "2"));
+        Cookies cookies = copy.getCookies();
+        assertEquals("first", cookies.get("id", Cookie.class).orElseThrow().getValue());
+        assertEquals("2", cookies.get("filter", Cookie.class).orElseThrow().getValue());
     }
 
     @Test

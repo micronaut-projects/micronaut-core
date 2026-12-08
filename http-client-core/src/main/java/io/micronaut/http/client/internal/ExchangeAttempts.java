@@ -33,8 +33,11 @@ import io.micronaut.http.body.ByteBody;
 import io.micronaut.http.body.DirectByteBodyAccess;
 import io.micronaut.http.cookie.ClientCookieEncoder;
 import io.micronaut.http.cookie.Cookie;
+import io.micronaut.http.cookie.Cookies;
 import io.micronaut.http.client.exceptions.HttpClientException;
 import io.micronaut.http.client.multipart.MultipartBody;
+import io.micronaut.http.simple.cookies.SimpleCookie;
+import io.micronaut.http.simple.cookies.SimpleCookies;
 import org.jspecify.annotations.Nullable;
 
 import java.io.InputStream;
@@ -205,19 +208,51 @@ public final class ExchangeAttempts {
         public MutableHttpRequest<Object> cookie(Cookie cookie) {
             MutableHttpHeaders headers = getHeaders();
             List<String> pairs = new ArrayList<>();
-            for (String header : headers.getAll(HttpHeaders.COOKIE)) {
-                for (String pair : header.split(";")) {
-                    String trimmed = pair.strip();
-                    int eq = trimmed.indexOf('=');
-                    String name = eq < 0 ? trimmed : trimmed.substring(0, eq);
-                    if (!trimmed.isEmpty() && !name.equals(cookie.getName())) {
-                        pairs.add(trimmed);
-                    }
+            for (String pair : cookiePairs(headers)) {
+                if (!cookieName(pair).equals(cookie.getName())) {
+                    pairs.add(pair);
                 }
             }
             pairs.add(ClientCookieEncoder.INSTANCE.encode(cookie));
             headers.set(HttpHeaders.COOKIE, String.join("; ", pairs));
             return this;
+        }
+
+        /**
+         * The cookies of the {@code Cookie} header this request sends. The delegate, a Netty
+         * request, does not implement them, and a copy does not fill its own cookie map, so they
+         * are read from the header: the first pair of a repeated name is the one returned.
+         */
+        @Override
+        public Cookies getCookies() {
+            SimpleCookies cookies = new SimpleCookies(ConversionService.SHARED);
+            for (String pair : cookiePairs(getHeaders())) {
+                int eq = pair.indexOf('=');
+                String value = eq < 0 ? "" : pair.substring(eq + 1).strip();
+                String name = cookieName(pair);
+                if (cookies.get(name, Cookie.class).isEmpty()) {
+                    cookies.put(name, new SimpleCookie(name, value));
+                }
+            }
+            return cookies;
+        }
+
+        private static List<String> cookiePairs(HttpHeaders headers) {
+            List<String> pairs = new ArrayList<>();
+            for (String header : headers.getAll(HttpHeaders.COOKIE)) {
+                for (String pair : header.split(";")) {
+                    String trimmed = pair.strip();
+                    if (!trimmed.isEmpty()) {
+                        pairs.add(trimmed);
+                    }
+                }
+            }
+            return pairs;
+        }
+
+        private static String cookieName(String pair) {
+            int eq = pair.indexOf('=');
+            return (eq < 0 ? pair : pair.substring(0, eq)).strip();
         }
 
         @Override
