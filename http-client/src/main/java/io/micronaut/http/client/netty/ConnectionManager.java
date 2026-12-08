@@ -2826,6 +2826,8 @@ public class ConnectionManager {
             @Nullable
             Future<?> retainOrClose() {
                 try {
+                    // the event loop belongs to the group of the channel, which closes it
+                    //noinspection AutoCloseableResource
                     return channel.eventLoop().submit(() -> {
                         // offered only under the identity it was made with, if that is still the client's
                         String client = retainedClient;
