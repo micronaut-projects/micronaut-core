@@ -381,7 +381,8 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
         }
         Context created = null;
         try {
-            created = createBorrowedPooledContext(true);
+            // idle until borrowed: not counted as active
+            created = createBorrowedPooledContext(true, false);
             if (created != null) {
                 warmUp(created);
             }
@@ -894,6 +895,9 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
                         break;
                     }
                     long waitNanos = 0L;
+                    // max-wait bounds how long a borrow blocks without a context, as BlockingQueue.poll(timeout)
+                    // does: a context released or a creation slot freed by the time a timed-out waiter has
+                    // re-entered the monitor is granted above, rather than failing next to it
                     if (maxWaitNanosLimit > 0L) {
                         long remainingNanos = maxWaitNanosLimit - (System.nanoTime() - start);
                         if (remainingNanos <= 0L) {
@@ -946,7 +950,7 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
         recordWait(start, waited);
         assert creatingContext == Thread.currentThread();
         try {
-            Context created = createBorrowedPooledContext(pooled);
+            Context created = createBorrowedPooledContext(pooled, pooled);
             if (created == null) {
                 throw new IllegalStateException("Pool closed");
             }
@@ -986,7 +990,13 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
             active, waiting);
     }
 
-    private @Nullable Context createBorrowedPooledContext(boolean pooled) {
+    /**
+     * @param pooled When {@code true}, the context is counted towards {@link #size} and included in {@link #pooledContexts}
+     * @param borrowed When {@code true}, the context goes straight to a borrower and is counted as active;
+     *                 a pre-started context goes to the idle queue instead
+     * @return The created context, or {@code null} if the pool closed meanwhile
+     */
+    private @Nullable Context createBorrowedPooledContext(boolean pooled, boolean borrowed) {
         assert Thread.currentThread() == creatingContext;
 
         if (closed) {
@@ -1004,7 +1014,9 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
                 if (pooled) {
                     pooledContexts.add(c);
                     size.incrementAndGet();
-                    activeContexts++;
+                    if (borrowed) {
+                        activeContexts++;
+                    }
                 }
                 return c;
             }

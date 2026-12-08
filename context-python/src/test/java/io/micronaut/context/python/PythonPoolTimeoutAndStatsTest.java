@@ -16,6 +16,8 @@
 package io.micronaut.context.python;
 
 import io.micronaut.context.ApplicationContext;
+import org.graalvm.polyglot.Context;
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
@@ -25,6 +27,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -40,6 +43,9 @@ final class PythonPoolTimeoutAndStatsTest {
         ))) {
             PythonPool pool = context.getBean(PythonPool.class);
             PythonPoolEndpoint endpoint = new PythonPoolEndpoint(pool);
+            // build the only context before the contention: a cold GraalPy context can take longer to
+            // start than the deadlines below, which are about the borrow, not about startup
+            pool.withContext(ctx -> null);
 
             CountDownLatch holderEntered = new CountDownLatch(1);
             CountDownLatch releaseHolder = new CountDownLatch(1);
@@ -56,7 +62,7 @@ final class PythonPoolTimeoutAndStatsTest {
                 return "ok";
             }));
             holder.start();
-            assertTrue(holderEntered.await(5, TimeUnit.SECONDS));
+            assertTrue(holderEntered.await(120, TimeUnit.SECONDS));
 
             PythonPoolStatistics whileHeld = endpoint.statistics();
             assertEquals(1, whileHeld.activeContexts());
@@ -103,7 +109,7 @@ final class PythonPoolTimeoutAndStatsTest {
             assertEquals(0, after.waitingThreads());
             assertEquals(1, after.idleContexts());
             assertTrue(after.waits() >= 1);
-            assertTrue(after.borrows() >= 3);
+            assertTrue(after.borrows() >= 4);
             assertTrue(maxWaitingSeen <= 1);
         }
     }
@@ -117,6 +123,9 @@ final class PythonPoolTimeoutAndStatsTest {
         ))) {
             PythonPool pool = context.getBean(PythonPool.class);
             PythonPoolEndpoint endpoint = new PythonPoolEndpoint(pool);
+            // build the only context before the contention: a cold GraalPy context can take longer to
+            // start than the deadlines below, which are about the borrow, not about startup
+            pool.withContext(ctx -> null);
 
             CountDownLatch holderEntered = new CountDownLatch(1);
             CountDownLatch allowRelease = new CountDownLatch(1);
@@ -132,7 +141,7 @@ final class PythonPoolTimeoutAndStatsTest {
                 return null;
             }));
             holder.start();
-            assertTrue(holderEntered.await(5, TimeUnit.SECONDS));
+            assertTrue(holderEntered.await(120, TimeUnit.SECONDS));
 
             Thread waiter = new Thread(() -> {
                 pool.withContext(ctx -> "served");
@@ -157,6 +166,61 @@ final class PythonPoolTimeoutAndStatsTest {
             assertEquals(0, idle.activeContexts());
             assertEquals(0, idle.waitingThreads());
             assertEquals(1, idle.idleContexts());
+        }
+    }
+
+    /**
+     * A context released after {@code max-wait} expired, while the waiter is reacquiring the pool to
+     * fail, is handed to that waiter rather than failing it next to an idle context: {@code max-wait}
+     * bounds how long a borrow blocks without a context, as {@code BlockingQueue.poll(timeout)} does.
+     */
+    @Test
+    void contextReleasedAsMaxWaitExpiresServesTheWaiter() throws Exception {
+        long maxWaitMillis = 100;
+        try (ApplicationContext context = ApplicationContext.run(Map.of(
+            PythonPoolConfiguration.PREFIX + ".size", 1,
+            PythonPoolConfiguration.PREFIX + ".prestart", 0,
+            PythonPoolConfiguration.PREFIX + ".max-wait", maxWaitMillis + "ms"
+        ))) {
+            PythonPool pool = context.getBean(PythonPool.class);
+            Context held = pool.borrow();
+
+            AtomicReference<@Nullable Object> waiterResult = new AtomicReference<>();
+            Thread waiter = new Thread(() -> {
+                try {
+                    waiterResult.set(pool.withContext(ctx -> "served"));
+                } catch (Throwable t) {
+                    waiterResult.set(t);
+                }
+            });
+            waiter.start();
+            // the count is raised in the same hold of the monitor as the wait, so once it is seen the
+            // waiter is in wait() with its deadline already running
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(120);
+            while (pool.statistics().waitingThreads() < 1) {
+                assertTrue(System.nanoTime() < deadline, "the borrow must wait for the held context");
+                Thread.onSpinWait();
+            }
+            long expired = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(maxWaitMillis);
+            synchronized (pool) {
+                // holding the monitor past max-wait: the waiter's timed wait ends and it blocks re-entering
+                while (System.nanoTime() < expired) {
+                    TimeUnit.NANOSECONDS.sleep(Math.max(1L, expired - System.nanoTime()));
+                }
+                while (waiter.getState() != Thread.State.BLOCKED) {
+                    assertTrue(System.nanoTime() < deadline, "the waiter must time out and re-enter the pool");
+                    Thread.onSpinWait();
+                }
+                pool.release(held);
+            }
+            waiter.join(TimeUnit.SECONDS.toMillis(120));
+            assertFalse(waiter.isAlive());
+            assertEquals("served", waiterResult.get());
+
+            PythonPoolStatistics after = pool.statistics();
+            assertEquals(0, after.activeContexts());
+            assertEquals(0, after.waitingThreads());
+            assertEquals(1, after.idleContexts());
         }
     }
 
