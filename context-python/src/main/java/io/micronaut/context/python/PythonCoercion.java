@@ -237,7 +237,7 @@ public final class PythonCoercion {
                 return value;
             }
             int length = Array.getLength(value);
-            Object[] result = new Object[length];
+            @Nullable Object[] result = new @Nullable Object[length];
             for (int i = 0; i < length; i++) {
                 result[i] = coerceNestedToContext(Array.get(value, i), context);
             }
@@ -321,7 +321,7 @@ public final class PythonCoercion {
                 yield result;
             }
             case Map<?, ?> map -> {
-                Map<Object, Object> result = new LinkedHashMap<>(map.size());
+                Map<@Nullable Object, @Nullable Object> result = new LinkedHashMap<>(map.size());
                 for (Map.Entry<?, ?> entry : map.entrySet()) {
                     result.put(
                         coerceNestedToContext(entry.getKey(), context),
@@ -830,11 +830,12 @@ public final class PythonCoercion {
 
     private static boolean isImmutableValue(Object value) {
         return value instanceof String
-            || value instanceof Number && (value instanceof Integer || value instanceof Long || value instanceof Double || value instanceof Float || value instanceof Short || value instanceof Byte || value instanceof BigDecimal || value instanceof BigInteger)
+            || value instanceof Integer || value instanceof Long || value instanceof Double || value instanceof Float
+            || value instanceof Short || value instanceof Byte || value instanceof BigDecimal || value instanceof BigInteger
             || value instanceof Boolean || value instanceof Character || value instanceof Enum<?> || value instanceof UUID
             || value instanceof LocalDate || value instanceof LocalTime || value instanceof LocalDateTime
             || value instanceof OffsetDateTime || value instanceof ZonedDateTime || value instanceof Instant
-            || value instanceof Duration || value instanceof Period || value instanceof ZoneOffset || value instanceof ZoneId;
+            || value instanceof Duration || value instanceof Period || value instanceof ZoneId;
     }
 
     /**
@@ -958,7 +959,7 @@ public final class PythonCoercion {
         return withContextConversion(context, operation);
     }
 
-    private static <T> T withContextConversion(Context context, Supplier<T> operation) {
+    private static <T extends @Nullable Object> T withContextConversion(Context context, Supplier<T> operation) {
         if (CURRENT_CONTEXT_CONVERSION.isBound() && CURRENT_CONTEXT_CONVERSION.get().context.equals(context)) {
             return operation.get();
         }
