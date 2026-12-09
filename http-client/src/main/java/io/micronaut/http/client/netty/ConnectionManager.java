@@ -1031,8 +1031,7 @@ public class ConnectionManager {
         if (!cache.isCurrent(route)) {
             // the route was looked up before the origin advertised another alternative, or the alternative
             // was marked broken: it must not retire the pool of the current one, the request goes over TCP
-            return ExecutionFlow.error(new UnprocessedRequestException(UnprocessedRequestException.Reason.POOL_ACQUIRE,
-                "The HTTP/3 alternative " + route.host() + ":" + route.port() + " is no longer used", new AltSvcRetiredException()));
+            return ExecutionFlow.error(alternativeRetired(route));
         }
         PoolHolder existing = altSvcPools.get(route.origin());
         if (existing != null && !route.equals(existing.altSvcRoute)) {
@@ -1098,6 +1097,17 @@ public class ConnectionManager {
     }
 
     /**
+     * The failure of a request whose alternative is no longer used: it is sent over TCP.
+     *
+     * @param route The route of the alternative
+     * @return The failure
+     */
+    private static UnprocessedRequestException alternativeRetired(AltSvcCache.Route route) {
+        return new UnprocessedRequestException(UnprocessedRequestException.Reason.POOL_ACQUIRE,
+            "The HTTP/3 alternative " + route.host() + ":" + route.port() + " is no longer used", new AltSvcRetiredException());
+    }
+
+    /**
      * Retires the pool of an alternative that is no longer used: requests that wait for it are
      * sent over TCP instead, and its connections close once their requests are done.
      *
@@ -1108,8 +1118,7 @@ public class ConnectionManager {
         if (pool != null && route.equals(pool.altSvcRoute) && altSvcPools.remove(route.origin(), pool)) {
             // before the sweep: a connection that is established after it closes itself
             pool.retired = true;
-            pool.pool.shutdown(() -> new UnprocessedRequestException(UnprocessedRequestException.Reason.POOL_ACQUIRE,
-                "The HTTP/3 alternative " + route.host() + ":" + route.port() + " is no longer used", new AltSvcRetiredException()));
+            pool.pool.shutdown(() -> alternativeRetired(route));
             pool.pool.forEachConnection(c -> ((PoolHolder.ConnectionHolder) c).windDownConnection());
         }
     }
