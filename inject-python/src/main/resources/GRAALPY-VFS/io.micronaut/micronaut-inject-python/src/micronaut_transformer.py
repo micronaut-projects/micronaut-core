@@ -1218,11 +1218,16 @@ class MicronautTransformer(ast.NodeTransformer):
                 self.class_enclosing = enclosing_class[:3] + (_declared_in_scope(node, ast.Global),)
             try:
                 self._visit_field(node, 'body')
+                self._sync_class_globals()
+                class_globals = self.class_enclosing[3]
+                after_class = (set(self.build_call_names), set(self.build_modules))
             finally:
                 self.class_enclosing = enclosing_class
         else:
             if enclosing_class is not None:
-                # a function in a class body reads the names of the scope enclosing the class, never the class's
+                # a function in a class body reads the names of the scope enclosing the class, never the class's,
+                # but for those the class declares global and has bound by then
+                self._sync_class_globals()
                 self.build_call_names, self.build_modules = set(enclosing_class[0]), set(enclosing_class[1])
             self.class_enclosing = None
             own = _scope_bindings(node.body if isinstance(node.body, list) else [node.body], function_scope=True,
@@ -1258,6 +1263,14 @@ class MicronautTransformer(ast.NodeTransformer):
                 self.imports_before_definition = enclosing_imports
                 self.class_enclosing = enclosing_class
         self.build_call_names, self.build_modules = enclosing
+        if isinstance(node, ast.ClassDef) and class_globals:
+            # the statements after the class read what it bound of the names it declares global: where they are
+            # the module's, as the class left them, and otherwise not as a build name
+            self._forget_build_names(class_globals)
+            if enclosing_class is None and len(self.enclosing_scopes) == 1:
+                self.build_call_names |= after_class[0] & class_globals
+                self.build_modules |= {module for module in after_class[1]
+                                       if module.split('.')[0] in class_globals}
         return node
 
     def _binds_only_to_build(self, name: str, module: bool) -> bool:
@@ -1438,11 +1451,30 @@ class MicronautTransformer(ast.NodeTransformer):
         the module's: a build name there, as the class statement ran, is one again.
         """
         self._forget_build_names(names)
-        if self.class_enclosing is not None and self.class_enclosing[2]:
+        if self.class_enclosing is not None and self.class_enclosing[2] and self.enclosing_scopes:
             calls, modules, _, declared_global = self.class_enclosing
-            names = names - declared_global
-            self.build_call_names |= calls & names
-            self.build_modules |= {module for module in modules if module.split('.')[0] in names}
+            module_scope = self.enclosing_scopes[0]
+            # the module's binding may have changed since the class statement ran where anything rebinds it (a
+            # function the class body calls that declares it global): the read is then of what it is now
+            restored = names - declared_global
+            self.build_call_names |= {name for name in calls & restored if not module_scope.rebinds(name, False)}
+            self.build_modules |= {module for module in modules if module.split('.')[0] in restored
+                                   and not module_scope.rebinds(module.split('.')[0], True)}
+
+    def _sync_class_globals(self):
+        """
+        What a class body binds of the names it declares global is the module's: the build names of the scope
+        enclosing the class, which its functions read, follow it where that scope is the module, and forget it where
+        it is not.
+        """
+        calls, modules, at_module, declared_global = self.class_enclosing
+        for name in declared_global:
+            calls.discard(name)
+            modules.difference_update({module for module in modules if module.split('.')[0] == name})
+            if at_module:
+                if name in self.build_call_names:
+                    calls.add(name)
+                modules.update(module for module in self.build_modules if module.split('.')[0] == name)
 
     def _forget_build_names(self, names: set):
         self.build_call_names.difference_update(names)

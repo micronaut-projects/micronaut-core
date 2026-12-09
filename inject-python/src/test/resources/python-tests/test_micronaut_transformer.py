@@ -630,6 +630,58 @@ class RuntimeTransformerTest(unittest.TestCase):
         exec(compile(code, "<test>", "exec"), namespace)
         self.assertEqual('ok', namespace["Holder"].marker)
 
+    def test_del_in_a_class_body_exposes_the_module_s_binding_as_it_is_then(self):
+        code = self._runtime_code(
+            "from pyronaut.build import Dependency as configure\n"
+            "events = []\n"
+            "def rebind():\n"
+            "    global configure\n"
+            "    configure = events.append\n"
+            "class Holder:\n"
+            "    from pyronaut.build import AppConfig as configure\n"
+            "    rebind()\n"
+            "    del configure\n"
+            "    configure('ready')\n"
+        )
+        namespace = {}
+        exec(compile(code, "<test>", "exec"), namespace)
+        self.assertEqual(['ready'], namespace["events"])
+
+    def test_what_a_class_body_binds_of_a_name_it_declares_global_is_the_module_s(self):
+        code = self._runtime_code(
+            "class Holder:\n"
+            "    global configure\n"
+            "    from pyronaut.build import Dependency as configure\n"
+            "    def method(self):\n"
+            "        configure(build_only())\n"
+            "        return 'called'\n"
+            "result = Holder().method()\n"
+            "configure(build_only())\n"
+            "def later():\n"
+            "    configure(build_only())\n"
+            "    return 'later'\n"
+            "later_result = later()\n"
+        )
+        self.assertNotIn("build_only", code)
+        namespace = {}
+        exec(compile(code, "<test>", "exec"), namespace)
+        self.assertEqual(('called', 'later'), (namespace["result"], namespace["later_result"]))
+        # one it rebinds otherwise is not a build name for its functions, nor after it
+        code = self._runtime_code(
+            "from pyronaut.build import Dependency as configure\n"
+            "events = []\n"
+            "class Holder:\n"
+            "    global configure\n"
+            "    configure = events.append\n"
+            "    def method(self):\n"
+            "        configure('method')\n"
+            "Holder().method()\n"
+            "configure('module')\n"
+        )
+        namespace = {}
+        exec(compile(code, "<test>", "exec"), namespace)
+        self.assertEqual(['method', 'module'], namespace["events"])
+
     def test_a_class_body_s_bindings_leave_the_build_names_of_its_functions_alone(self):
         binders = {
             "an except target in a sibling handler": "    try:\n"
