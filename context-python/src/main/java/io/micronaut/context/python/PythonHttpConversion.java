@@ -324,8 +324,9 @@ public final class PythonHttpConversion {
         if (converted.body() == body) {
             return adaptedResponse(response, adaptedBodyOf(response, converted, bodyType));
         }
-        // a response adapted earlier, given to its caller: kept when it already carries the declared type
-        return bodyType.isInstance(body) ? response : adaptedResponse(response, adaptedBodyOf(response, converted, bodyType));
+        // a response adapted earlier, given to its caller and handed back, as a route holding it does: a fresh
+        // copy again, carrying its body when that is of the declared type, as the server changes what it serves
+        return adaptedResponse(response, bodyType.isInstance(body) ? body : adaptedBodyOf(response, converted, bodyType));
     }
 
     /**

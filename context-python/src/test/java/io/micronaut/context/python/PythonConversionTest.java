@@ -921,8 +921,28 @@ class PythonConversionTest {
         HttpResponse<Mono> again = PythonHttpConversion.convertHttpResponse(shared, Mono.class);
         assertFalse((Object) again == asMono, "the server changes the response it serves: each caller gets its own");
         assertSame(asMono.body(), again.body());
-        assertSame(asPublisher, PythonHttpConversion.convertHttpResponse(asPublisher, Publisher.class));
+        HttpResponse<Publisher> reconverted = PythonHttpConversion.convertHttpResponse(asPublisher, Publisher.class);
+        assertFalse((Object) reconverted == asPublisher, "an adapted response handed back is copied again");
+        assertSame(asPublisher.body(), reconverted.body());
         assertThrows(IllegalArgumentException.class, () -> PythonHttpConversion.convertHttpResponse(asPublisher, Integer.class));
+    }
+
+    @Test
+    void testConvertHttpResponseServesAnAlreadyConvertedResponseOnEveryRequest() {
+        // a route holding a response converted earlier hands it back on every request
+        HttpResponse<Mono> converted = PythonHttpConversion.convertHttpResponse(HttpResponse.ok(Mono.just("a")), Mono.class);
+        Mono<?> body = converted.body();
+
+        for (int request = 1; request <= 2; request++) {
+            HttpResponse<Mono> served = PythonHttpConversion.convertHttpResponse(converted, Mono.class);
+            assertFalse((Object) served == converted, "request " + request + " is served a response of its own");
+            Mono<?> servedBody = served.body();
+            assertNotNull(servedBody);
+            // as RouteResult.singleBodyResponse does: the server writes the emitted value onto the response it serves
+            ((MutableHttpResponse<Object>) (MutableHttpResponse<?>) served).body(servedBody.block());
+            assertEquals("a", served.body());
+            assertSame(body, converted.body(), "request " + request + " leaves the held response its publisher");
+        }
     }
 
     @Test
