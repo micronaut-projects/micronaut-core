@@ -352,5 +352,28 @@ class CompiledPythonClassImportTest(unittest.TestCase):
         self.assertEqual(["lib.greeting.Greeter", "lib.Greeter"], asked)
 
 
+class EnumBaseBindingsTest(unittest.TestCase):
+    SOURCE = (
+        "import enum\n"
+        "from enum import Enum, IntEnum\n"
+        + "".join(f"name{index} = {index}\n" for index in range(50))
+        + "class Plain:\n"
+        "    class Inner(IntEnum):\n"
+        "        A = 1\n"
+        "class Status(Enum, metaclass=Meta):\n"
+        "    OK = 1\n"
+        "class Kind(enum.Enum, helper(name3)):\n"
+        "    A = 1\n"
+    )
+
+    def test_a_class_records_only_the_bindings_of_the_names_its_bases_read(self):
+        visitor, _ = visit(self.SOURCE)
+        records = {node.name: bindings for node, bindings in visitor._enum_bindings_cache[1].values()}
+        self.assertNotIn("Plain", records)
+        self.assertEqual({"IntEnum": "enum.IntEnum"}, records["Inner"])
+        self.assertEqual({"Enum": "enum.Enum"}, records["Status"])
+        self.assertEqual({"enum": "enum", "name3": ""}, records["Kind"])
+
+
 if __name__ == "__main__":
     unittest.main()

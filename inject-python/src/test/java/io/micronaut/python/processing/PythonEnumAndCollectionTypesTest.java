@@ -232,6 +232,84 @@ final class PythonEnumAndCollectionTypesTest {
     }
 
     @Test
+    void aFunctionThatRebindsAGlobalNameRebindsItOnlyForTheClassesAfterItsDefinition() {
+        PythonAstParser parser = new PythonAstParser();
+        try (PythonEnvironment environment = parser.parse("""
+            from enum import Enum
+
+            class Status(Enum):
+                OK = 1
+
+            def rebind():
+                global Enum
+                Enum = int
+
+            class Later(Enum):
+                LATE = 1
+
+            from enum import Enum
+
+            class Reimported(Enum):
+                AGAIN = 1
+            """)) {
+            assertTrue(environment.classes().get("Status").isEnum());
+            // rebind() may have run before either class statement after it
+            assertFalse(environment.classes().get("Later").isEnum());
+            assertFalse(environment.classes().get("Reimported").isEnum());
+        } finally {
+            parser.close();
+        }
+    }
+
+    @Test
+    void aBaseEveryPathBindsToASupportedEnumBaseIsAnEnumBase() {
+        PythonAstParser parser = new PythonAstParser();
+        try (PythonEnvironment environment = parser.parse("""
+            import sys
+
+            try:
+                from enum import StrEnum as Base
+            except ImportError:
+                from enum import Enum as Base
+
+            class Status(Base):
+                OK = "ok"
+
+            if sys.version_info >= (3, 11):
+                from enum import StrEnum as Text
+            else:
+                from enum import Enum as Text
+
+            class Color(Text):
+                RED = "red"
+
+            if sys.version_info >= (3, 11):
+                from enum import IntEnum as Number
+            else:
+                Number = int
+
+            class Code(Number):
+                OK = 200
+
+            try:
+                from enum import Enum as Kind
+            except ImportError:
+                from enum import Flag as Kind
+
+            class Mode(Kind):
+                READ = 1
+            """)) {
+            assertTrue(environment.classes().get("Status").isEnum());
+            assertEquals(List.of("OK"), environment.classes().get("Status").values());
+            assertTrue(environment.classes().get("Color").isEnum());
+            assertFalse(environment.classes().get("Code").isEnum());
+            assertFalse(environment.classes().get("Mode").isEnum());
+        } finally {
+            parser.close();
+        }
+    }
+
+    @Test
     void unboundNamesAreNotEnumBasesWithoutAStarImportOfEnum() {
         PythonAstParser parser = new PythonAstParser();
         try (PythonEnvironment environment = parser.parse("""

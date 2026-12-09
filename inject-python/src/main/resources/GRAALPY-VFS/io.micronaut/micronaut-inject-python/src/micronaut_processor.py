@@ -6,7 +6,7 @@ import sys
 import os
 import re
 import java
-from collections import OrderedDict
+from collections import ChainMap, OrderedDict
 
 from micronaut_facades import SCOPE_NODES, _bound_by, scope_bindings
 
@@ -1672,7 +1672,11 @@ class MicronautAstVisitor(ast.NodeVisitor):
                 return True
         return False
 
-    _ENUM_BASES = frozenset(f'enum.{name}' for name in _ENUM_BASE_NAMES)
+    # A name that every path binds to one of the supported enum bases, though not the same one on each: the
+    # generated Java enum is the same for each of them, its constants the class's members.
+    _ANY_ENUM_BASE = 'enum.*'
+
+    _ENUM_BASES = frozenset(f'enum.{name}' for name in _ENUM_BASE_NAMES) | {_ANY_ENUM_BASE}
 
     # the compound statements whose blocks may run in part, more than once or not at all
     _ENUM_BINDING_BRANCHES = (ast.If, ast.For, ast.AsyncFor, ast.While, ast.With, ast.AsyncWith,
@@ -1680,53 +1684,60 @@ class MicronautAstVisitor(ast.NodeVisitor):
 
     def _enum_bindings_at(self, node):
         """
-        What the names a class statement reads its bases from are bound to where it runs: ``enum.<member>``
+        What the names the bases of a class statement read are bound to where it runs: ``enum.<member>``
         for a name an import from the enum module binds, ``enum`` for a name ``import enum`` binds, and an
-        empty string for a name bound in any other way. Computed once per module, in source order.
+        empty string for a name bound in any other way; an unbound name is left out. Computed once per
+        module, in source order; a class without bases records nothing.
         """
         tree = self.module_node
         cached = getattr(self, "_enum_bindings_cache", None)
         if cached is None or cached[0] is not tree:
             recorded = {}
-            final = {}
             if tree is not None:
-                self._record_enum_bindings(tree.body, final, None, recorded)
-                # a function or a class body that declares a name global may rebind it whenever it runs
-                rebound = {name for scope in ast.walk(tree) if isinstance(scope, ast.Global) for name in scope.names}
-                for bindings in [bindings for _, bindings in recorded.values()] + [final]:
-                    bindings.update(dict.fromkeys(rebound, ''))
-            cached = (tree, recorded, final)
+                self._record_enum_bindings(tree.body, {}, None, recorded, set())
+            cached = (tree, recorded)
             self._enum_bindings_cache = cached
         recorded = cached[1].get(id(node))
-        return recorded[1] if recorded is not None and recorded[0] is node else cached[2]
+        return recorded[1] if recorded is not None and recorded[0] is node else {}
 
-    def _record_enum_bindings(self, statements, bindings, module_bindings, recorded):
+    def _record_enum_bindings(self, statements, bindings, module_bindings, recorded, rebound):
         """
         Walks the statements of one scope in source order, updating its bindings and recording for each class
-        statement the bindings its bases read. A class body is a scope of its own: a name it does not bind
-        (yet) is the module's.
+        statement the bindings of the names its bases read. A class body is a scope of its own: a name it does
+        not bind (yet) is the module's. A name a function declares global may be rebound whenever the function
+        runs, so for every class statement after the definition: ``rebound`` collects them as the walk goes.
         """
         if module_bindings is None:
             module_bindings = bindings
         for statement in statements:
             if isinstance(statement, ast.ClassDef):
-                recorded[id(statement)] = (statement, dict(bindings))
-                self._record_enum_bindings(statement.body, dict(module_bindings), module_bindings, recorded)
+                read = {name.id for base in statement.bases for name in ast.walk(base) if isinstance(name, ast.Name)}
+                if read:
+                    recorded[id(statement)] = (statement, {
+                        name: '' if name in rebound else bindings[name]
+                        for name in read if name in bindings or name in rebound
+                    })
+                # the body runs once, now, over the module's bindings as they stand
+                self._record_enum_bindings(statement.body, ChainMap({}, module_bindings), module_bindings, recorded, rebound)
                 bindings[statement.name] = ''
             elif isinstance(statement, (ast.Import, ast.ImportFrom)):
                 bindings.update(self._enum_import_bindings(statement))
             elif isinstance(statement, self._ENUM_BINDING_BRANCHES):
                 # after a block that may not run, or may stop part of the way through, a name keeps a binding
-                # only where every binding it may have is that one
+                # only where every binding it may have is that one, or is an enum base where every one is
                 possible = {}
                 for name, value in self._enum_bindings_in(statement):
                     possible.setdefault(name, set()).add(value)
                 for name, values in possible.items():
                     if name in bindings:
                         values.add(bindings[name])
-                    bindings[name] = values.pop() if len(values) == 1 else ''
+                    if len(values) == 1:
+                        bindings[name] = values.pop()
+                    else:
+                        bindings[name] = self._ANY_ENUM_BASE if values <= self._ENUM_BASES else ''
             else:
                 bindings.update(dict.fromkeys(scope_bindings([statement]), ''))
+            rebound.update(name for node in ast.walk(statement) if isinstance(node, ast.Global) for name in node.names)
 
     def _enum_bindings_in(self, statement):
         """The names the blocks of a compound statement bind in its scope, each with what one binding binds it to."""
