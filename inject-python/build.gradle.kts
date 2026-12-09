@@ -79,3 +79,7 @@ tasks.withType<Checkstyle>().configureEach {
     // a worker of its own: in a shared Checkstyle worker the large stub generator exhausts the default heap
     maxHeapSize = "1g"
 }
+tasks.withType<Test>().configureEach {
+    // the site-packages of an environment with pytest, for the tests of pytest's assertion rewriting
+    providers.gradleProperty("pytest-path").orNull?.let { systemProperty("micronaut.test.pytest.path", it) }
+}

@@ -55,6 +55,7 @@ import java.io.IOException;
 import java.io.PrintWriter;
 import java.io.StringWriter;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.IdentityHashMap;
@@ -171,6 +172,8 @@ public final class PythonAstParser {
     private final Context context;
     private final Value runtimeAstCompiler;
     private PythonImportMappings importMappings;
+    private List<Path> pytestRoots = List.of();
+    private boolean pytestRewriteDefined;
     // The trees of the last transform(), kept so the model and the runtime bytecode come from them
     // without a second parse. They hold one AST per source until the next transform() or close().
     private final IdentityHashMap<TransformResult, TransformArtifacts> transformArtifacts = new IdentityHashMap<>();
@@ -228,6 +231,18 @@ public final class PythonAstParser {
      */
     public void importMappings(PythonImportMappings importMappings) {
         this.importMappings = importMappings;
+    }
+
+    /**
+     * Sets the directories pytest is imported from to rewrite the {@code assert} statements of the
+     * test modules in their runtime bytecode, none to leave them as they are (see
+     * {@link PytestAssertionRewriting}).
+     *
+     * @param roots The directories pytest is installed in
+     * @since 5.3.0
+     */
+    public void pytestRoots(List<Path> roots) {
+        this.pytestRoots = List.copyOf(roots);
     }
 
     /**
@@ -1084,8 +1099,18 @@ public final class PythonAstParser {
                 return e.getMessage();
             }
         });
+        boolean rewriteAsserts = !pytestRoots.isEmpty();
+        if (rewriteAsserts) {
+            if (!pytestRewriteDefined) {
+                context.eval(PytestAssertionRewriting.SOURCE);
+                pytestRewriteDefined = true;
+            }
+            bindings.putMember("pytest_roots", pytestRoots.stream().map(Path::toString).toArray(String[]::new));
+            bindings.putMember("callback_read_pytest_source", PytestAssertionRewriting.reader(pytestRoots));
+        }
         List<TransformResult> results = new ArrayList<>();
         for (Source source : pythonSource) {
+            bindings.putMember("pytest_rewrite", rewriteAsserts && PytestAssertionRewriting.isTestModule(source));
             bindings.putMember("src", source.getCharacters());
             bindings.putMember("source_path", sourcePathOf(source));
             String sourceRoot = sourceRootOf(srcDirs, source);
@@ -1292,14 +1317,22 @@ public final class PythonAstParser {
                 python_source_dirs=python_source_dirs
             )
             transformed_runtime_tree = runtime_transformer.visit(executable_runtime_tree)
-            if runtime_transformer.modified:
+            runtime_required = runtime_transformer.modified
+            if runtime_required:
                 ast.fix_missing_locations(transformed_runtime_tree)
+            # pytest's import hook would compile the test module again, without the runtime transforms, so its
+            # assertion rewriting is applied here and the bytecode carries both (see PytestAssertionRewriting)
+            if pytest_rewrite and any(isinstance(node, ast.Assert) for node in ast.walk(transformed_runtime_tree)):
+                rewrite_asserts = _mn_pytest_rewrite_asserts(pytest_roots, callback_read_pytest_source)
+                if rewrite_asserts is not None:
+                    rewrite_asserts(transformed_runtime_tree, str(src).encode('utf-8'), source_path, None)
+                    runtime_required = True
             {
                 "tree": transformed_tree,
                 "code": lambda tree=transformed_tree: unparse(tree),
                 "runtimeCode": diagnostic_runtime_code,
                 "runtimeTree": transformed_runtime_tree,
-                "runtimeRequired": runtime_transformer.modified,
+                "runtimeRequired": runtime_required,
                 "decorators": transformer.get_generated_decorator_code(),
                 "javaClassImports": transformer.get_java_class_imports(),
                 "exportedTypes": transformer.get_exported_types(),
