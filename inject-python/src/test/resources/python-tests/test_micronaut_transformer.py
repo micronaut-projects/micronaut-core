@@ -1020,6 +1020,99 @@ class RuntimeTransformerTest(unittest.TestCase):
                 self.assertEqual(not removed_after, "Dependency('after')" in code, code)
                 exec(compile(code, "<test>", "exec"), {})
 
+    def test_an_except_target_is_unbound_on_every_way_out_of_its_handler(self):
+        # the handler binds len, the builtin, to a build call and leaves: the call reading len after it reads the
+        # builtin again, and stays (None: not run, a read of the unbound local fails in Python too)
+        handler = (
+            "try:\n"
+            "    raise ValueError\n"
+            "except ValueError as len:\n"
+            "    from pyronaut.build import Dependency as len\n"
+            "    {exit}\n"
+        )
+
+        def indented(text, prefix):
+            return ''.join(prefix + line + '\n' for line in text.split('\n') if line)
+
+        rows = {
+            "a break": (
+                "for i in range(1):\n"
+                + indented(handler.format(exit="break"), "    ")
+                + "else:\n"
+                  "    from pyronaut.build import Dependency as len\n"
+                  "len('after')\n", True),
+            "a break through a finally": (
+                "for i in range(1):\n"
+                "    try:\n"
+                + indented(handler.format(exit="break"), "        ")
+                + "    finally:\n"
+                  "        pass\n"
+                  "else:\n"
+                  "    from pyronaut.build import Dependency as len\n"
+                  "len('after')\n", True),
+            "a continue": (
+                "from pyronaut.build import Dependency as len\n"
+                "for i in range(2):\n"
+                "    len('after')\n"
+                + indented(handler.format(exit="continue"), "    "), True),
+            "a return through a finally": (
+                "def run():\n"
+                "    from pyronaut.build import Dependency as len\n"
+                "    try:\n"
+                + indented(handler.format(exit="return 'returned'"), "        ")
+                + "    finally:\n"
+                  "        len('after')\n", False),
+        }
+        for name, (source, run) in rows.items():
+            with self.subTest(name):
+                code = self._runtime_code(source)
+                self.assertIn("len('after')", code)
+                if run:
+                    exec(compile(code, "<test>", "exec"), {})
+
+    def test_a_class_body_reads_the_names_it_declares_global_from_the_module(self):
+        # (source, the calls kept, what they record)
+        rows = {
+            "a module callback, a build alias of the enclosing class, an import that does not run": (
+                "events = []\n"
+                "configure = events.append\n"
+                "class Outer:\n"
+                "    from pyronaut.build import Dependency as configure\n"
+                "    class Inner:\n"
+                "        global configure\n"
+                "        if len(''):\n"
+                "            from pyronaut.build import AppConfig as configure\n"
+                "        configure('inner')\n"
+                "configure('after')\n", ['inner', 'after']),
+            "a module callback, a build alias of the enclosing class, no binding": (
+                "events = []\n"
+                "configure = events.append\n"
+                "class Outer:\n"
+                "    from pyronaut.build import Dependency as configure\n"
+                "    class Inner:\n"
+                "        global configure\n"
+                "        configure('inner')\n", ['inner']),
+            "a module build alias, a callback of the enclosing class, an import that does not run": (
+                "from pyronaut.build import Dependency as configure\n"
+                "events = []\n"
+                "class Outer:\n"
+                "    configure = events.append\n"
+                "    class Inner:\n"
+                "        global configure\n"
+                "        if len(''):\n"
+                "            from pyronaut.build import AppConfig as configure\n"
+                "        configure(build_only())\n"
+                "configure(build_only())\n", []),
+        }
+        for name, (source, recorded) in rows.items():
+            with self.subTest(name):
+                code = self._runtime_code(source)
+                self.assertEqual(len(recorded), code.count("configure('"), code)
+                self.assertNotIn("build_only", code)
+                namespace = {}
+                exec(compile(code, "<test>", "exec"), namespace)
+                self.assertEqual(recorded, namespace["events"])
+
     def test_a_class_body_s_bindings_leave_the_build_names_of_its_functions_alone(self):
         binders = {
             "an except target in a sibling handler": "    try:\n"

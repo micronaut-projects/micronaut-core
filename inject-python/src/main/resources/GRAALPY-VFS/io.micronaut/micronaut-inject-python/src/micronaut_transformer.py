@@ -1129,8 +1129,9 @@ class MicronautTransformer(ast.NodeTransformer):
         # binds in a scope that the scope must declare global, by the id of its node
         self.scope_node = None
         self.scope_globals: dict = {}
-        # the loops of the scope enclosing the node visited, innermost last: the states at their breaks, and the
-        # _block_rebindings of the finally blocks a break in them runs
+        # the loops of the scope enclosing the node visited, innermost last: the states at their breaks, and what a
+        # break in them runs on its way out, outermost first: ('finally', the _block_rebindings of a finally block)
+        # and ('unbind', the target of the except handler it leaves)
         self.loop_contexts: list = []
 
     def _span_of(self, node):
@@ -1250,12 +1251,15 @@ class MicronautTransformer(ast.NodeTransformer):
         if isinstance(node, ast.If):
             return self._visit_branches(node)
         if isinstance(node, ast.Break) and self.loop_contexts:
-            # the statements after the loop run with what is bound here, and with what a finally between the break
-            # and the loop may bind
+            # the statements after the loop run with what is bound here, as the handlers the break leaves unbind their
+            # targets and the finally blocks it runs may bind, innermost first
             loop = self.loop_contexts[-1]
             state = self._build_state()
-            for rebindings in loop['finally']:
-                self._forget_rebindings(rebindings)
+            for kind, exit_effect in reversed(loop['exits']):
+                if kind == 'unbind':
+                    self._unbind_build_names(exit_effect)
+                else:
+                    self._forget_rebindings(exit_effect)
             loop['breaks'].append(self._build_state())
             self._set_build_state(state)
             return node
@@ -1293,11 +1297,20 @@ class MicronautTransformer(ast.NodeTransformer):
         if isinstance(node, ast.Match):
             return self._visit_match(node)
         if isinstance(node, ast.ExceptHandler) and node.name:
-            # except E as name binds the name for the handler's body, and unbinds it after
+            # except E as name binds the name for the handler's body, and unbinds it however the body ends: a break
+            # unbinds it on its way out of the loop too (a continue reaches the loop's head, where the target is
+            # forgotten, as a raise or a return reaches a finally block)
             if node.type is not None:
                 node.type = self.visit(node.type)
             self._forget_build_names({node.name})
-            node.body = self._visit_statements(node.body)
+            loop_exits = self.loop_contexts[-1]['exits'] if self.loop_contexts else None
+            if loop_exits is not None:
+                loop_exits.append(('unbind', {node.name}))
+            try:
+                node.body = self._visit_statements(node.body)
+            finally:
+                if loop_exits is not None:
+                    loop_exits.pop()
             self._unbind_build_names({node.name})
             return node
         if isinstance(node, ast.ImportFrom) and (node.module != PYRONAUT_BUILD_MODULE or node.level != 0):
@@ -1342,7 +1355,10 @@ class MicronautTransformer(ast.NodeTransformer):
                 self.class_enclosing = (set(self.build_call_names), set(self.build_modules),
                                         len(self.enclosing_scopes) == 1, _declared_in_scope(node, ast.Global))
             else:
+                # the enclosing class's bindings of the names it declares global are the module's by now
+                self._sync_class_globals()
                 self.class_enclosing = enclosing_class[:3] + (_declared_in_scope(node, ast.Global),)
+            self._read_class_globals()
             enclosing_scope_node = self.scope_node
             self.scope_node = node
             enclosing_loops = self.loop_contexts
@@ -1619,7 +1635,7 @@ class MicronautTransformer(ast.NodeTransformer):
             self._forget_build_names(_stored_names(node.target))
         self._forget_rebindings(self._block_rebindings(_reaching_loop_head(node.body)[0]))
         entry = self._build_state()
-        loop = {'breaks': [], 'finally': []}
+        loop = {'breaks': [], 'exits': []}
         self.loop_contexts.append(loop)
         try:
             node.body = self._visit_statements(node.body)
@@ -1642,9 +1658,9 @@ class MicronautTransformer(ast.NodeTransformer):
         stopped_rebindings = self._block_rebindings(node.body + node.orelse + node.handlers)
         finally_rebindings = self._block_rebindings(node.finalbody)
         # a break in the body, else or a handler runs finally before it leaves the loop
-        loop_finally = self.loop_contexts[-1]['finally'] if node.finalbody and self.loop_contexts else None
-        if loop_finally is not None:
-            loop_finally.append(finally_rebindings)
+        loop_exits = self.loop_contexts[-1]['exits'] if node.finalbody and self.loop_contexts else None
+        if loop_exits is not None:
+            loop_exits.append(('finally', finally_rebindings))
         try:
             node.body = self._visit_statements(node.body)
             after_body = self._build_state()
@@ -1661,8 +1677,8 @@ class MicronautTransformer(ast.NodeTransformer):
             node.handlers = handlers
             self._meet_build_states(ends)
         finally:
-            if loop_finally is not None:
-                loop_finally.pop()
+            if loop_exits is not None:
+                loop_exits.pop()
         if not node.finalbody:
             return node
         completed = self._build_state()
@@ -1717,6 +1733,18 @@ class MicronautTransformer(ast.NodeTransformer):
             self.build_call_names |= {name for name in calls & restored if not writes.rebinds(name, False)}
             self.build_modules |= {module for module in modules if module.split('.')[0] in restored
                                    and not writes.rebinds(module, True)}
+
+    def _read_class_globals(self):
+        """
+        A class body reads the names it declares global from the module, not from the scope enclosing it (a class
+        nested in a class binding the name itself): where that scope reads the module's, as the bindings of the scope
+        enclosing the outermost class hold them, and otherwise not as a build name.
+        """
+        calls, modules, _, declared_global = self.class_enclosing
+        self._forget_build_names(declared_global)
+        module_names = {name for name in declared_global if self._reads_module_name(name)}
+        self.build_call_names |= calls & module_names
+        self.build_modules |= {module for module in modules if module.split('.')[0] in module_names}
 
     def _sync_class_globals(self):
         """
