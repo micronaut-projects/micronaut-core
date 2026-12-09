@@ -90,7 +90,7 @@ public final class PythonPublishers {
      * @param <R> The mapped item type
      * @return A publisher of the mapped items, or {@code null} when the items are not known yet or one maps to {@code null}
      */
-    public static <T, R> @Nullable Publisher<R> mapKnownItems(Publisher<T> publisher, Function<T, R> mapper) {
+    public static <T, R> @Nullable Publisher<R> mapKnownItems(Publisher<T> publisher, Function<T, @Nullable R> mapper) {
         List<T> items = knownItems(publisher).orElse(null);
         if (items == null) {
             return null;
@@ -99,7 +99,7 @@ public final class PythonPublishers {
         List<R> mapped = new ArrayList<>(items.size());
         try {
             for (T item : items) {
-                R result = mapper.apply(item);
+                @Nullable R result = mapper.apply(item);
                 if (result == null) {
                     return null;
                 }
@@ -251,7 +251,7 @@ public final class PythonPublishers {
             if (publisher instanceof Fuseable.ScalarCallable<?> scalar) {
                 // a constant: Mono.just, Flux.just(item), Mono.empty; an error throws and stays lazy
                 try {
-                    Object item = scalar.call();
+                    @Nullable Object item = scalar.call();
                     return Optional.of(item == null ? List.of() : List.of((T) item));
                 } catch (Exception e) {
                     return Optional.empty();
