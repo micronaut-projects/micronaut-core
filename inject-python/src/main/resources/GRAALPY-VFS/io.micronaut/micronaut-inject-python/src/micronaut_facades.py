@@ -306,6 +306,9 @@ class FacadeImportRewriter:
         self.bound_names: Set[str] = set()
         # the names the module binds at module level besides its facade imports
         self.module_rebound: Set[str] = set()
+        # the facade names a read was left as written for where it may find the module binding (a class body that
+        # may not have bound the name yet): the module keeps the binding the facade import makes
+        self.kept_global_reads: Set[str] = set()
         self.star_imports_java = False
 
     # ----------------------------------------------------------------------------------------------------
@@ -318,6 +321,7 @@ class FacadeImportRewriter:
         self.module_rebound = module_rebindings(tree, self.facades)
         _ImportPass(self).visit(tree)
         _ReferencePass(self).visit(tree)
+        _InitialBindingPass(self).visit(tree)
         if self.generated_imports:
             insert_at = 0
             for index, statement in enumerate(tree.body):
@@ -418,6 +422,25 @@ class FacadeImportRewriter:
         return ast.Attribute(value=owner, attr=member.member_name, ctx=ast.Load())
 
 
+class _InitialBinding(ast.Pass):
+    """
+    Where a facade import binds a name the rewrite replaces: the module keeps the binding when the name may be
+    read as written while it still holds what the import bound (the name is rebound at run time, by a ``global``
+    declaration or a later statement, or a class body may not have bound it yet). The binding is the assignment of
+    the member (``ok = HttpResponse.ok``), or the facade import itself for a facade module.
+    """
+
+    _fields = ()
+
+    def __init__(self, local_name: str, member: Optional[FacadeMember] = None, statement: Optional[ast.stmt] = None,
+                 always: bool = False):
+        super().__init__()
+        self.local_name = local_name
+        self.member = member
+        self.statement = statement
+        self.always = always
+
+
 class _ImportPass(ast.NodeTransformer):
     """Rewrites the facade imports, recording what each binds."""
 
@@ -438,35 +461,41 @@ class _ImportPass(ast.NodeTransformer):
             for alias in node.names:
                 if alias.name == '*':
                     for member in facade.members.values():
-                        # a name the module binds itself shadows the one a star import binds
-                        if member.name not in rewriter.module_rebound:
+                        if member.name in rewriter.module_rebound:
+                            # a name the module binds itself shadows the one a star import binds, once it runs
+                            replacements.extend(self._bind_rebound(member, node))
+                        else:
                             replacements.extend(self._bind(member.name, member, node))
                     continue
                 member = facade.members.get(alias.name)
                 if member is None:
                     rewriter.error(f"Cannot import [{alias.name}] from [{node.module}]: {rewriter.unknown_member(facade, alias.name)}", node)
                     continue
-                replacements.extend(self._bind(alias.asname or alias.name, member, node))
+                replacements.extend(self._bind(alias.asname or alias.name, member, node, alias))
             return replacements or None
         # from pyronaut import http: the module of a facade imported by name
         kept = []
+        initial_bindings = []
         for alias in node.names:
             full_name = f'{node.module}.{alias.name}'
             if alias.name != '*' and rewriter.facades.get(full_name) is not None:
                 facade = rewriter.usable_facade(full_name, statement, node)
                 if facade is not None:
-                    rewriter.module_bindings[alias.asname or alias.name] = facade.name
+                    local_name = alias.asname or alias.name
+                    rewriter.module_bindings[local_name] = facade.name
+                    initial_bindings.append(self._initial_binding(local_name, ast.ImportFrom(module=node.module, names=[alias], level=0), node))
             else:
                 kept.append(alias)
         if len(kept) == len(node.names):
             return node
         if not kept:
-            return None
-        return ast.copy_location(ast.ImportFrom(module=node.module, names=kept, level=0), node)
+            return initial_bindings or None
+        return [ast.copy_location(ast.ImportFrom(module=node.module, names=kept, level=0), node)] + initial_bindings
 
     def visit_Import(self, node: ast.Import):
         rewriter = self.rewriter
         kept = []
+        initial_bindings = []
         for alias in node.names:
             if rewriter.facades.get(alias.name) is None:
                 kept.append(alias)
@@ -476,30 +505,65 @@ class _ImportPass(ast.NodeTransformer):
                 continue
             if alias.asname:
                 rewriter.module_bindings[alias.asname] = facade.name
+                local_name = alias.asname
             else:
                 # import pyronaut.http binds pyronaut, whose attributes lead to the facade
-                root = alias.name.split('.')[0]
-                rewriter.module_bindings.setdefault(root, root)
+                local_name = alias.name.split('.')[0]
+                rewriter.module_bindings.setdefault(local_name, local_name)
                 rewriter.unbound_facade_names[alias.name.rsplit('.', 1)[-1]] = alias.name
+            initial_bindings.append(self._initial_binding(local_name, ast.Import(names=[alias]), node))
         if len(kept) == len(node.names):
             return node
         if not kept:
-            return None
-        return ast.copy_location(ast.Import(names=kept), node)
+            return initial_bindings or None
+        return [ast.copy_location(ast.Import(names=kept), node)] + initial_bindings
 
-    def _bind(self, local_name: str, member: FacadeMember, node: ast.AST) -> List[ast.stmt]:
+    def _initial_binding(self, local_name: str, statement: ast.stmt, node: ast.AST, always: bool = False) -> _InitialBinding:
+        return ast.copy_location(_InitialBinding(local_name, statement=ast.copy_location(statement, node), always=always), node)
+
+    def _bind(self, local_name: str, member: FacadeMember, node: ast.AST, alias: Optional[ast.alias] = None) -> List[ast.stmt]:
         rewriter = self.rewriter
         if member.kind in TYPE_KINDS:
-            rewriter.type_locals.setdefault(member.binary_name, local_name)
+            if local_name not in rewriter.module_rebound:
+                # a name the module rebinds cannot stand for the type elsewhere
+                rewriter.type_locals.setdefault(member.binary_name, local_name)
             return [ast.copy_location(import_of_type(member.binary_name, local_name), node)]
         if member.kind == 'MODULE':
             facade = rewriter.facades.facade(member.binary_name)
-            if facade is not None:
-                rewriter.module_bindings[local_name] = facade.name
-            return []
+            if facade is None:
+                return []
+            rewriter.module_bindings[local_name] = facade.name
+            if alias is None:
+                alias = ast.alias(name=member.name, asname=None if local_name == member.name else local_name)
+            return [self._initial_binding(local_name, ast.ImportFrom(module=node.module, names=[alias], level=0), node)]
         # a static method or enum constant: references become attributes of the imported declaring type
         rewriter.member_bindings[local_name] = member
-        return []
+        return [ast.copy_location(_InitialBinding(local_name, member=member), node)]
+
+    def _bind_rebound(self, member: FacadeMember, node: ast.ImportFrom) -> List[ast.stmt]:
+        """What a star import binds under a name the module rebinds: the member, until the rebinding runs."""
+        if member.kind in TYPE_KINDS:
+            return [ast.copy_location(import_of_type(member.binary_name, member.name), node)]
+        if member.kind == 'MODULE':
+            statement = ast.ImportFrom(module=node.module, names=[ast.alias(name=member.name)], level=0)
+            return [self._initial_binding(member.name, statement, node, always=True)]
+        return [ast.copy_location(_InitialBinding(member.name, member=member, always=True), node)]
+
+
+class _InitialBindingPass(ast.NodeTransformer):
+    """Replaces each initial binding with the binding where the module needs it, and drops it elsewhere."""
+
+    def __init__(self, rewriter: FacadeImportRewriter):
+        self.rewriter = rewriter
+
+    def visit__InitialBinding(self, node: _InitialBinding):
+        rewriter = self.rewriter
+        if not (node.always or node.local_name in rewriter.module_rebound or node.local_name in rewriter.kept_global_reads):
+            return None
+        if node.statement is not None:
+            return node.statement
+        target = ast.Name(id=node.local_name, ctx=ast.Store())
+        return ast.copy_location(ast.Assign(targets=[target], value=rewriter.reference_to(node.member)), node)
 
 
 FUNCTION_SCOPE = 'function'
@@ -534,10 +598,32 @@ class _Scope:
             return True
         return name in self.bound or name in self.maybe_bound
 
+    def certainly_binds_before(self, name: str, timing: str) -> bool:
+        """Whether the class body has certainly bound a name when an expression of the current statement is evaluated."""
+        return timing == EAGER and name in self.bound
+
+    def state(self) -> Tuple[Set[str], Set[str]]:
+        return set(self.bound), set(self.maybe_bound)
+
+    def restore(self, state: Tuple[Set[str], Set[str]]):
+        self.bound, self.maybe_bound = set(state[0]), set(state[1])
+
     def completed(self, statement: ast.stmt):
         certain, possible, unbound = statement_bindings(statement)
         self.bound = (self.bound - unbound) | (certain & self.names)
         self.maybe_bound = (self.maybe_bound - unbound - certain) | (possible & self.names)
+
+    def binds(self, names: Set[str]):
+        """The names are bound from here on (a ``for`` or ``with`` target, an ``except`` name, a case's captures)."""
+        names = names & self.names
+        self.bound |= names
+        self.maybe_bound -= names
+
+    def may_bind(self, names: Set[str]):
+        """The names may be bound or unbound from here on (a compound statement, an earlier loop iteration, ...)."""
+        names = names & self.names
+        self.bound -= names
+        self.maybe_bound |= names
 
 
 class _ReferencePass(ast.NodeTransformer):
@@ -566,6 +652,9 @@ class _ReferencePass(ast.NodeTransformer):
                 break
             if scope.kind == CLASS_SCOPE and name in scope.names:
                 if scope.binds_before(name, self.timing):
+                    if not scope.certainly_binds_before(name, self.timing):
+                        # left as written, the read may still find the module binding
+                        self.rewriter.kept_global_reads.add(name)
                     return True
                 # not bound yet: a class body, and an annotation scope in it, look the name up in the module
                 # next, not in the enclosing functions
@@ -669,12 +758,129 @@ class _ReferencePass(ast.NodeTransformer):
         return node
 
     def _visit_class_body(self, body: List[ast.stmt], scope: _Scope) -> List[ast.stmt]:
-        # the statements of a class body run in order: each sees the names the ones before it bound
+        return self._visit_suite(body, scope)
+
+    def _visit_suite(self, body: List[ast.stmt], scope: _Scope) -> List[ast.stmt]:
+        """
+        Visits a suite of a class body, the body itself or one nested in a compound statement: its statements run
+        in order, so each sees the names the ones before it bound.
+        """
         result = []
         for statement in body:
-            result.extend(self._visit_list([statement]))
-            scope.completed(statement)
+            visit_compound = self._CLASS_COMPOUND_STATEMENTS.get(type(statement))
+            if visit_compound is not None:
+                before = scope.state()
+                visit_compound(self, statement, scope)
+                # what the compound statement bound depends on the path it took
+                scope.restore(before)
+                scope.may_bind(_scope_names([statement])[0])
+                result.append(statement)
+            else:
+                result.extend(self._visit_list([statement]))
+                scope.completed(statement)
         return result
+
+    def _visit_header(self, node: ast.expr, scope: _Scope) -> ast.expr:
+        """An expression of a compound statement's header; an assignment expression in it may bind a name."""
+        visited = self.visit(node)
+        scope.may_bind(_scope_names([node])[0])
+        return visited
+
+    def _visit_target(self, node: ast.expr, scope: _Scope) -> ast.expr:
+        visited = self.visit(node)
+        names: Set[str] = set()
+        for child in ast.walk(node):
+            _bound_by(child, names)
+        scope.binds(names)
+        return visited
+
+    def _class_if(self, node: ast.If, scope: _Scope):
+        node.test = self._visit_header(node.test, scope)
+        before = scope.state()
+        node.body = self._visit_suite(node.body, scope)
+        scope.restore(before)
+        node.orelse = self._visit_suite(node.orelse, scope)
+
+    def _class_for(self, node, scope: _Scope):
+        node.iter = self._visit_header(node.iter, scope)
+        before = scope.state()
+        # an iteration sees what the iterations before it bound or deleted
+        scope.may_bind(_scope_names(node.body)[0])
+        node.target = self._visit_target(node.target, scope)
+        node.body = self._visit_suite(node.body, scope)
+        scope.restore(before)
+        scope.may_bind(_scope_names([node.target] + node.body)[0])
+        node.orelse = self._visit_suite(node.orelse, scope)
+
+    def _class_while(self, node: ast.While, scope: _Scope):
+        before = scope.state()
+        # the test runs again after each iteration, which sees what the iterations before it bound or deleted
+        scope.may_bind(_scope_names([node.test] + node.body)[0])
+        node.test = self._visit_header(node.test, scope)
+        node.body = self._visit_suite(node.body, scope)
+        scope.restore(before)
+        scope.may_bind(_scope_names([node.test] + node.body)[0])
+        node.orelse = self._visit_suite(node.orelse, scope)
+
+    def _class_try(self, node, scope: _Scope):
+        before = scope.state()
+        node.body = self._visit_suite(node.body, scope)
+        after_body = scope.state()
+        for handler in node.handlers:
+            # a handler runs after any part of the body
+            scope.restore(before)
+            scope.may_bind(_scope_names(node.body)[0])
+            if handler.type is not None:
+                handler.type = self._visit_header(handler.type, scope)
+            if handler.name:
+                scope.binds({handler.name})
+            handler.body = self._visit_suite(handler.body, scope)
+        scope.restore(after_body)
+        node.orelse = self._visit_suite(node.orelse, scope)
+        # the final suite runs after any part of the rest
+        scope.restore(before)
+        scope.may_bind(_scope_names(node.body + node.handlers + node.orelse)[0])
+        node.finalbody = self._visit_suite(node.finalbody, scope)
+
+    def _class_with(self, node, scope: _Scope):
+        for item in node.items:
+            item.context_expr = self._visit_header(item.context_expr, scope)
+            if item.optional_vars is not None:
+                item.optional_vars = self._visit_target(item.optional_vars, scope)
+        node.body = self._visit_suite(node.body, scope)
+
+    def _class_match(self, node, scope: _Scope):
+        node.subject = self._visit_header(node.subject, scope)
+        before = scope.state()
+        # a pattern that fails to match may have bound some of its names
+        captures: Set[str] = set()
+        for case in node.cases:
+            for child in ast.walk(case.pattern):
+                _bound_by(child, captures)
+        for case in node.cases:
+            scope.restore(before)
+            scope.may_bind(captures)
+            case.pattern = self.visit(case.pattern)
+            names: Set[str] = set()
+            for child in ast.walk(case.pattern):
+                _bound_by(child, names)
+            scope.binds(names)
+            if case.guard is not None:
+                case.guard = self._visit_header(case.guard, scope)
+            case.body = self._visit_suite(case.body, scope)
+
+    _CLASS_COMPOUND_STATEMENTS = {
+        ast.If: _class_if,
+        ast.For: _class_for,
+        ast.AsyncFor: _class_for,
+        ast.While: _class_while,
+        ast.Try: _class_try,
+        ast.With: _class_with,
+        ast.AsyncWith: _class_with,
+        ast.Match: _class_match,
+    }
+    if hasattr(ast, 'TryStar'):
+        _CLASS_COMPOUND_STATEMENTS[ast.TryStar] = _class_try
 
     def visit_AnnAssign(self, node: ast.AnnAssign):
         node.target = self.visit(node.target)

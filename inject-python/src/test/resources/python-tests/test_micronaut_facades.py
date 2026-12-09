@@ -250,7 +250,7 @@ class FacadeScopeTest(unittest.TestCase):
             "        return ok(123)\n"
             "    return inner()\n"
             "result = outer()\n")
-        self.assertNotIn("HttpResponse.ok", code)
+        self.assertNotIn("return HttpResponse.ok", code)
         self.assertEqual('123', run(
             "from pyronaut.http import ok\n"
             "def outer():\n"
@@ -305,10 +305,165 @@ class FacadeScopeTest(unittest.TestCase):
         self.assertEqual('local', result)
 
 
+class FacadeRebindingTest(unittest.TestCase):
+    """A facade name rebound at run time is the facade until the rebinding runs, and the new value after it."""
+
+    def test_a_global_reassignment_keeps_the_facade_until_it_runs(self):
+        result = run(
+            "from pyronaut.http import ok\n"
+            "def rebind():\n"
+            "    global ok\n"
+            "    ok = str\n"
+            "def respond():\n"
+            "    return ok('y')\n"
+            "before = ok('x')\n"
+            "from_function = respond()\n"
+            "rebind()\n"
+            "result = (before, from_function, ok(123), respond.__globals__['ok'] is str)\n")
+        self.assertEqual((('ok', 'x'), ('ok', 'y'), '123', True), result)
+
+    def test_a_global_reassignment_never_run_keeps_the_facade(self):
+        result = run(
+            "from pyronaut.http import ok\n"
+            "def rebind():\n"
+            "    global ok\n"
+            "    ok = str\n"
+            "result = ok('x')\n")
+        self.assertEqual(('ok', 'x'), result)
+
+    def test_a_later_module_binding_keeps_the_facade_before_it(self):
+        result = run(
+            "from pyronaut.http import ok\n"
+            "before = ok('x')\n"
+            "ok = str\n"
+            "result = (before, ok(1))\n")
+        self.assertEqual((('ok', 'x'), '1'), result)
+
+    def test_a_later_definition_after_a_star_import_keeps_the_facade_before_it(self):
+        result = run(
+            "from pyronaut.http import *\n"
+            "before = status(1)\n"
+            "def status(code):\n"
+            "    return code\n"
+            "result = (before, status(2), ok('x'))\n")
+        self.assertEqual((('status', 1), 2, ('ok', 'x')), result)
+
+    def test_a_facade_module_reassigned_through_global_keeps_its_import(self):
+        code, _ = rewrite(
+            "from pyronaut import http\n"
+            "def rebind():\n"
+            "    global http\n"
+            "    http = None\n"
+            "result = http.ok('x')\n")
+        self.assertIn("from pyronaut import http", code)
+        self.assertIn("result = http.ok('x')", code)
+
+
+class FacadeClassSuiteOrderTest(unittest.TestCase):
+    """The statements of a nested suite of a class body run in order: a binding stops the rewrite of later reads."""
+
+    def test_a_binding_earlier_in_an_if_suite(self):
+        code, _ = rewrite(
+            "from pyronaut.http import ok\n"
+            "class C:\n"
+            "    if True:\n"
+            "        ok = str\n"
+            "        result = ok(123)\n")
+        self.assertNotIn("HttpResponse.ok(123)", code)
+        self.assertEqual('123', run(
+            "from pyronaut.http import ok\n"
+            "class C:\n"
+            "    if True:\n"
+            "        ok = str\n"
+            "        result = ok(123)\n"
+            "result = C.result\n"))
+
+    def test_an_else_suite_does_not_see_the_if_suite(self):
+        result = run(
+            "from pyronaut.http import ok\n"
+            "flag = False\n"
+            "class C:\n"
+            "    if flag:\n"
+            "        ok = str\n"
+            "    else:\n"
+            "        value = ok('x')\n"
+            "result = C.value\n")
+        self.assertEqual(('ok', 'x'), result)
+
+    def test_a_conditional_binding_not_taken_falls_back_to_the_facade(self):
+        result = run(
+            "from pyronaut.http import ok\n"
+            "class C:\n"
+            "    if False:\n"
+            "        ok = int\n"
+            "    value = ok('x')\n"
+            "result = C.value\n")
+        self.assertEqual(('ok', 'x'), result)
+
+    def test_loops_see_the_bindings_of_earlier_iterations(self):
+        result = run(
+            "from pyronaut.http import ok\n"
+            "class C:\n"
+            "    values = []\n"
+            "    for i in range(2):\n"
+            "        values.append(ok(i))\n"
+            "        ok = str\n"
+            "    del ok\n"
+            "    n = 0\n"
+            "    while n < 2:\n"
+            "        values.append(ok(n))\n"
+            "        ok = str\n"
+            "        values.append(ok(n))\n"
+            "        n += 1\n"
+            "result = C.values\n")
+        self.assertEqual([('ok', 0), '1', ('ok', 0), '0', '1', '1'], result)
+
+    def test_try_with_and_match_suites(self):
+        result = run(
+            "import contextlib\n"
+            "from pyronaut.http import ok\n"
+            "class C:\n"
+            "    try:\n"
+            "        ok = str\n"
+            "        in_try = ok(1)\n"
+            "        raise ValueError\n"
+            "    except ValueError:\n"
+            "        in_handler = ok(2)\n"
+            "    finally:\n"
+            "        in_finally = ok(3)\n"
+            "    del ok\n"
+            "    with contextlib.nullcontext():\n"
+            "        ok = str\n"
+            "        in_with = ok(4)\n"
+            "    del ok\n"
+            "    match 1:\n"
+            "        case 1:\n"
+            "            ok = str\n"
+            "            in_match = ok(5)\n"
+            "    del ok\n"
+            "    after = ok('x')\n"
+            "result = (C.in_try, C.in_handler, C.in_finally, C.in_with, C.in_match, C.after)\n")
+        self.assertEqual(('1', '2', '3', '4', '5', ('ok', 'x')), result)
+
+    def test_a_deletion_earlier_in_a_suite_restores_the_facade(self):
+        code, _ = rewrite(
+            "from pyronaut.http import ok\n"
+            "class C:\n"
+            "    ok = str\n"
+            "    if True:\n"
+            "        del ok\n"
+            "        value = ok('x')\n")
+        self.assertIn("value = HttpResponse.ok('x')", code)
+
+
 class _HttpResponse:
     @staticmethod
     def ok(value):
         return 'ok', value
+
+    @staticmethod
+    def status(value):
+        return 'status', value
 
 
 def run(source):
@@ -317,7 +472,7 @@ def run(source):
     tree = ast.parse(code)
     tree.body = [statement for statement in tree.body
                  if not (isinstance(statement, ast.ImportFrom) and statement.module.startswith('micronaut.'))]
-    namespace = {'HttpResponse': _HttpResponse}
+    namespace = {'HttpResponse': _HttpResponse, '_facade_HttpResponse': _HttpResponse}
     exec(compile(tree, '<rewritten>', 'exec'), namespace)
     return namespace['result']
 
