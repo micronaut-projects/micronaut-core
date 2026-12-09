@@ -33,6 +33,7 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Function;
 import org.graalvm.polyglot.Value;
@@ -103,10 +104,7 @@ public final class PythonHttpConversion {
     @SuppressWarnings("unchecked")
     public static <T> Publisher<T> convertPublisher(Publisher<?> publisher, Class<T> itemType) {
         Publisher<Object> items = (Publisher<Object>) publisher;
-        // the conversion a response carrying its streamed body itself was emitted by: only this publisher
-        // replaying it gives it its streamed body back, never a publisher the route returns it in afresh
-        Object emission = new Object();
-        Function<Object, @Nullable T> mapper = item -> convertPublishedValue(item, itemType, emission);
+        Function<Object, @Nullable T> mapper = item -> convertPublishedValue(item, itemType);
         // the items a publisher already holds are copied now, while the call holds the Python context
         Publisher<T> copied = PythonPublishers.mapKnownItems(items, mapper);
         if (copied == null) {
@@ -116,7 +114,7 @@ public final class PythonHttpConversion {
             // the publisher holds the converted responses and emits them to every subscriber, and the server
             // changes the response it serves (it writes the value of a single publisher body onto it): each
             // subscription is emitted copies of its own, carrying the converted bodies
-            return PythonPublishers.map(copied, item -> itemType.cast(copyOfResponse(item, itemType, emission)));
+            return PythonPublishers.map(copied, item -> itemType.cast(copyOfResponse(item, itemType)));
         }
         return copied;
     }
@@ -126,11 +124,11 @@ public final class PythonHttpConversion {
      * one with a publisher body. A response owning a byte body is emitted as it is, as a copy would lose
      * the bytes and leave them unclosed, and so is a response whose copy is not of the declared item type.
      */
-    private static @Nullable Object copyOfResponse(Object item, Class<?> itemType, Object emission) {
-        if (item instanceof MutableHttpResponse<?> response && restoreServedStreamedBody(response, emission)) {
+    private static @Nullable Object copyOfResponse(Object item, Class<?> itemType) {
+        if (item instanceof MutableHttpResponse<?> response && restoreServedStreamedBody(response)) {
             // a response of a type of its own, onto which the server wrote the value of its streamed body:
             // converted again, its streamed body runs again for this subscription
-            return convertPublishedValue(response, itemType, emission);
+            return convertPublishedValue(response, itemType);
         }
         if (item instanceof MutableHttpResponse<?> response
             && !(item instanceof ByteBodyHttpResponse<?>)
@@ -388,7 +386,13 @@ public final class PythonHttpConversion {
     private static StreamedBody createStreamedBody(MutableHttpResponse<?> response, Publisher<?> body) {
         @SuppressWarnings("unchecked")
         Publisher<Object> items = (Publisher<Object>) body;
-        Function<Object, @Nullable Object> mapper = item -> convertPublishedValue(item, Object.class);
+        // the value the body emitted last: the server writes it onto a response it cannot be given a copy of
+        AtomicReference<@Nullable Object> lastEmitted = new AtomicReference<>();
+        Function<Object, @Nullable Object> mapper = item -> {
+            Object converted = convertPublishedValue(item, Object.class);
+            lastEmitted.set(converted);
+            return converted;
+        };
         Publisher<Object> copied = PythonPublishers.mapKnownItems(items, mapper);
         ReentrantLock lock = streamedBodyLock(response);
         lock.lock();
@@ -398,7 +402,7 @@ public final class PythonHttpConversion {
                 return existing;
             }
             Publisher<?> source = copied != null ? copied : PythonPublishers.map(items, mapper);
-            StreamedBody created = new StreamedBody(body, source, new ConcurrentHashMap<>());
+            StreamedBody created = new StreamedBody(body, source, new ConcurrentHashMap<>(), lastEmitted);
             response.setAttribute(STREAMED_BODY_ATTRIBUTE, created);
             return created;
         } finally {
@@ -454,14 +458,13 @@ public final class PythonHttpConversion {
      * type can be made, so the server writes the value of a single publisher onto the response itself.
      *
      * @param response The response
-     * @param emission The conversion of the publisher emitting it
      */
-    private static void markServedStreamedBody(MutableHttpResponse<?> response, Object emission) {
+    private static void markServedStreamedBody(MutableHttpResponse<?> response) {
         ReentrantLock lock = streamedBodyLock(response);
         lock.lock();
         try {
             response.getAttribute(STREAMED_BODY_ATTRIBUTE, StreamedBody.class)
-                .ifPresent(streamed -> response.setAttribute(SERVED_STREAMED_BODY_ATTRIBUTE, new ServedStreamedBody(streamed, emission)));
+                .ifPresent(streamed -> response.setAttribute(SERVED_STREAMED_BODY_ATTRIBUTE, streamed));
         } finally {
             lock.unlock();
         }
@@ -469,31 +472,30 @@ public final class PythonHttpConversion {
 
     /**
      * Gives a response that carried its converted streamed body itself its streamed body back, when the
-     * server replaced it by the value it emitted: the publisher holding the response emits it again, and the
-     * body is to run again for that subscription. Only the publisher that emitted it gives it back: a route
-     * returning the response afresh, in a publisher of its own, serves the body it set, and the mark is dropped.
+     * server replaced it by the value the body emitted: the response is emitted again, by the publisher that
+     * held it or by one the route returns it in afresh, and the body is to run again for that subscription.
+     * A body the route set in the meantime is not the value the body emitted: it is served, and the mark is
+     * dropped.
      *
      * @param response The response
-     * @param emission The conversion of the publisher emitting it now
      * @return Whether the response was given its streamed body back
      */
-    @SuppressWarnings({"unchecked", "ReferenceEquality"}) // the same conversion, not an equal one
-    private static boolean restoreServedStreamedBody(MutableHttpResponse<?> response, @Nullable Object emission) {
+    @SuppressWarnings({"unchecked", "ReferenceEquality"}) // the value the server wrote, not an equal one
+    private static boolean restoreServedStreamedBody(MutableHttpResponse<?> response) {
         ReentrantLock lock = streamedBodyLock(response);
         lock.lock();
         try {
-            ServedStreamedBody served = response.getAttribute(SERVED_STREAMED_BODY_ATTRIBUTE, ServedStreamedBody.class).orElse(null);
+            StreamedBody served = response.getAttribute(SERVED_STREAMED_BODY_ATTRIBUTE, StreamedBody.class).orElse(null);
             if (served == null) {
                 return false;
             }
-            if (served.emission() != emission) {
-                response.removeAttribute(SERVED_STREAMED_BODY_ATTRIBUTE, ServedStreamedBody.class);
-                return false;
-            }
             Object current = response.getBody().orElse(null);
-            if (current == null || !(current instanceof Publisher<?>) && !served.streamed().owns(current)) {
-                ((MutableHttpResponse<Object>) response).body(served.streamed().body());
+            if (current == null || current == served.lastEmitted().get()) {
+                ((MutableHttpResponse<Object>) response).body(served.body());
                 return true;
+            }
+            if (!served.owns(current)) {
+                response.removeAttribute(SERVED_STREAMED_BODY_ATTRIBUTE, StreamedBody.class);
             }
             return false;
         } finally {
@@ -545,17 +547,6 @@ public final class PythonHttpConversion {
     }
 
     private static <T> @Nullable T convertPublishedValue(@Nullable Object item, Class<T> itemType) {
-        return convertPublishedValue(item, itemType, null);
-    }
-
-    /**
-     * @param item The item
-     * @param itemType The declared item type
-     * @param emission The conversion of the publisher emitting the item, or null for an item emitted once
-     * @param <T> The item type
-     * @return The converted item
-     */
-    private static <T> @Nullable T convertPublishedValue(@Nullable Object item, Class<T> itemType, @Nullable Object emission) {
         if (item == null) {
             return null;
         }
@@ -567,16 +558,14 @@ public final class PythonHttpConversion {
         if (item instanceof HttpResponse<?> response && HttpResponse.class.isAssignableFrom(itemType)) {
             // a Java response is already of the item type, but its body may still be a view of a Python value
             if (response instanceof MutableHttpResponse<?> mutable) {
-                restoreServedStreamedBody(mutable, emission);
+                restoreServedStreamedBody(mutable);
             }
             HttpResponse<?> converted = convertHttpResponse(response, Object.class);
             Object convertedBody = converted.getBody().orElse(null);
             if (!itemType.isInstance(converted) && convertedBody != null && response instanceof MutableHttpResponse<?> mutable) {
                 // a response type of its own, which the copy carrying a streamed body is not: the response
                 // carries the converted body itself, and is given its streamed body back when emitted again
-                if (emission != null) {
-                    markServedStreamedBody(mutable, emission);
-                }
+                markServedStreamedBody(mutable);
                 return itemType.cast(((MutableHttpResponse<Object>) mutable).body(convertedBody));
             }
             return itemType.cast(converted);
@@ -638,23 +627,15 @@ public final class PythonHttpConversion {
     }
 
     /**
-     * The streamed body of a response that carried its converted body itself, and the conversion of the
-     * publisher that emitted it.
-     *
-     * @param streamed The streamed body
-     * @param emission The conversion of the publisher
-     */
-    private record ServedStreamedBody(StreamedBody streamed, Object emission) {
-    }
-
-    /**
      * The conversion of the streamed body of a response.
      *
      * @param body The streamed body of the response, as Python gave it
      * @param source The publisher of converted items, copied while the call holds the Python context
      * @param adaptedBodies The source adapted to each declared body type
+     * @param lastEmitted The value the body emitted last
      */
-    private record StreamedBody(Publisher<?> body, Publisher<?> source, Map<Class<?>, Object> adaptedBodies) {
+    private record StreamedBody(Publisher<?> body, Publisher<?> source, Map<Class<?>, Object> adaptedBodies,
+                                AtomicReference<@Nullable Object> lastEmitted) {
 
         /**
          * Whether a body is the streamed body or one of its adapted bodies.

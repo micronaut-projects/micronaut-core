@@ -984,13 +984,24 @@ class PythonConversionTest {
         }
         assertEquals(2, runs.get());
 
+        // a route returning the same response in a fresh publisher on each request: the value the server wrote on
+        // the last request is not the route's, and the deferred body runs again
+        for (int request = 3; request <= 4; request++) {
+            CustomResponse response = Mono.from(PythonHttpConversion.convertPublisher(Mono.just(deferred), CustomResponse.class)).block();
+            assertSame(deferred, response, "the declared response type is kept");
+            Object value = Mono.from((Publisher<?>) response.body()).block();
+            assertEquals("run " + request, value);
+            response.body(value);
+        }
+        assertEquals(4, runs.get());
+
         // the route sets a body of its own on the response and returns it afresh: that body is served, not the
         // streamed body an earlier publisher emitted it with
         deferred.body("updated");
         CustomResponse updated = Mono.from(PythonHttpConversion.convertPublisher(Mono.just(deferred), CustomResponse.class)).block();
         assertSame(deferred, updated);
         assertEquals("updated", updated.body());
-        assertEquals(2, runs.get(), "the earlier streamed body does not run again");
+        assertEquals(4, runs.get(), "the earlier streamed body does not run again");
         // replaying the earlier publisher no longer gives the response that body back either
         assertEquals("updated", Mono.from(served).block().body());
     }
