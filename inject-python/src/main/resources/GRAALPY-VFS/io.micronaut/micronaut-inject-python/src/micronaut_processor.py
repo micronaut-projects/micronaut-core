@@ -1,5 +1,6 @@
 import ast
 import builtins
+import enum
 import keyword
 import sys
 import os
@@ -7,7 +8,7 @@ import re
 import java
 from collections import OrderedDict
 
-from micronaut_facades import SCOPE_NODES
+from micronaut_facades import SCOPE_NODES, _bound_by, scope_bindings
 
 PYTHON_KEYWORD_METHOD_ALIASES = {
     f"{name}_": name
@@ -1657,67 +1658,109 @@ class MicronautAstVisitor(ast.NodeVisitor):
         Determine if the given ClassDef node represents an enum class: a base bound to
         enum.Enum, IntEnum, StrEnum or ReprEnum by an import of the enum module, under its own
         name, an alias, a star import (``from enum import *``) or through the module
-        (``enum.Enum``, ``import enum as e``). A name the module binds in any other way, an
-        assignment (``IntEnum = int``), a definition or another import, is not the enum module's.
+        (``enum.Enum``, ``import enum as e``). A base reads the binding in effect where the class
+        statement runs: a name the scope binds in any other way before it, an assignment
+        (``IntEnum = int``), a definition or another import, is not the enum module's.
         """
-        members, modules, star, other = self._enum_module_bindings()
+        bindings = self._enum_bindings_at(node)
         for base in node.bases:
             if isinstance(base, ast.Name):
-                if base.id in other:
-                    continue
-                if members.get(base.id, base.id if star else None) in self._ENUM_BASE_NAMES:
+                if bindings.get(base.id) in self._ENUM_BASES:
                     return True
             elif (isinstance(base, ast.Attribute) and base.attr in self._ENUM_BASE_NAMES
-                  and isinstance(base.value, ast.Name) and base.value.id in modules and base.value.id not in other):
+                  and isinstance(base.value, ast.Name) and bindings.get(base.value.id) == 'enum'):
                 return True
         return False
 
-    def _enum_module_bindings(self):
+    _ENUM_BASES = frozenset(f'enum.{name}' for name in _ENUM_BASE_NAMES)
+
+    # the compound statements whose blocks may run in part, more than once or not at all
+    _ENUM_BINDING_BRANCHES = (ast.If, ast.For, ast.AsyncFor, ast.While, ast.With, ast.AsyncWith,
+                              ast.Try, ast.TryStar, ast.Match)
+
+    def _enum_bindings_at(self, node):
         """
-        How the module binds names at module level, computed once per module: the names an import from the
-        enum module binds (name -> member), the names ``import enum`` binds, whether it star-imports enum,
-        and the names bound in any other way.
+        What the names a class statement reads its bases from are bound to where it runs: ``enum.<member>``
+        for a name an import from the enum module binds, ``enum`` for a name ``import enum`` binds, and an
+        empty string for a name bound in any other way. Computed once per module, in source order.
         """
         tree = self.module_node
         cached = getattr(self, "_enum_bindings_cache", None)
-        if cached is not None and cached[0] is tree:
-            return cached[1]
-        members, modules, other = {}, set(), set()
-        star = False
-        pending = list(tree.body) if tree is not None else []
+        if cached is None or cached[0] is not tree:
+            recorded = {}
+            final = {}
+            if tree is not None:
+                self._record_enum_bindings(tree.body, final, None, recorded)
+                # a function or a class body that declares a name global may rebind it whenever it runs
+                rebound = {name for scope in ast.walk(tree) if isinstance(scope, ast.Global) for name in scope.names}
+                for bindings in [bindings for _, bindings in recorded.values()] + [final]:
+                    bindings.update(dict.fromkeys(rebound, ''))
+            cached = (tree, recorded, final)
+            self._enum_bindings_cache = cached
+        recorded = cached[1].get(id(node))
+        return recorded[1] if recorded is not None and recorded[0] is node else cached[2]
+
+    def _record_enum_bindings(self, statements, bindings, module_bindings, recorded):
+        """
+        Walks the statements of one scope in source order, updating its bindings and recording for each class
+        statement the bindings its bases read. A class body is a scope of its own: a name it does not bind
+        (yet) is the module's.
+        """
+        if module_bindings is None:
+            module_bindings = bindings
+        for statement in statements:
+            if isinstance(statement, ast.ClassDef):
+                recorded[id(statement)] = (statement, dict(bindings))
+                self._record_enum_bindings(statement.body, dict(module_bindings), module_bindings, recorded)
+                bindings[statement.name] = ''
+            elif isinstance(statement, (ast.Import, ast.ImportFrom)):
+                bindings.update(self._enum_import_bindings(statement))
+            elif isinstance(statement, self._ENUM_BINDING_BRANCHES):
+                # after a block that may not run, or may stop part of the way through, a name keeps a binding
+                # only where every binding it may have is that one
+                possible = {}
+                for name, value in self._enum_bindings_in(statement):
+                    possible.setdefault(name, set()).add(value)
+                for name, values in possible.items():
+                    if name in bindings:
+                        values.add(bindings[name])
+                    bindings[name] = values.pop() if len(values) == 1 else ''
+            else:
+                bindings.update(dict.fromkeys(scope_bindings([statement]), ''))
+
+    def _enum_bindings_in(self, statement):
+        """The names the blocks of a compound statement bind in its scope, each with what one binding binds it to."""
+        found = []
+        pending = [statement]
         while pending:
-            statement = pending.pop()
-            if isinstance(statement, ast.ImportFrom):
-                from_enum = statement.module == 'enum' and statement.level == 0
-                for alias in statement.names:
-                    if alias.name == '*':
-                        star = star or from_enum
-                    elif from_enum:
-                        members[alias.asname or alias.name] = alias.name
-                    else:
-                        other.add(alias.asname or alias.name)
+            node = pending.pop()
+            if isinstance(node, (ast.Import, ast.ImportFrom)):
+                found.extend(self._enum_import_bindings(node).items())
                 continue
-            if isinstance(statement, ast.Import):
-                for alias in statement.names:
-                    if alias.name == 'enum':
-                        modules.add(alias.asname or alias.name)
-                    else:
-                        other.add(alias.asname or alias.name.split('.')[0])
-                continue
-            if isinstance(statement, ast.Name) and isinstance(statement.ctx, (ast.Store, ast.Del)):
-                other.add(statement.id)
-            elif isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-                other.add(statement.name)
-            elif isinstance(statement, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)) and statement.name:
-                other.add(statement.name)
-            elif isinstance(statement, ast.MatchMapping) and statement.rest:
-                other.add(statement.rest)
-            if not isinstance(statement, SCOPE_NODES):
+            names = set()
+            _bound_by(node, names)
+            found.extend((name, '') for name in names)
+            if not isinstance(node, SCOPE_NODES):
                 # the body of a definition, a lambda or a comprehension binds names of its own scope
-                pending.extend(ast.iter_child_nodes(statement))
-        bindings = (members, modules, star, other)
-        self._enum_bindings_cache = (tree, bindings)
-        return bindings
+                pending.extend(ast.iter_child_nodes(node))
+        return found
+
+    @staticmethod
+    def _enum_import_bindings(statement):
+        """What an import binds its names to: a member of the enum module, the module, or neither."""
+        bound = {}
+        if isinstance(statement, ast.ImportFrom):
+            from_enum = statement.module == 'enum' and statement.level == 0
+            for alias in statement.names:
+                if alias.name == '*':
+                    if from_enum:
+                        bound.update({name: f'enum.{name}' for name in enum.__all__})
+                else:
+                    bound[alias.asname or alias.name] = f'enum.{alias.name}' if from_enum else ''
+        else:
+            for alias in statement.names:
+                bound[alias.asname or alias.name.split('.')[0]] = 'enum' if alias.name == 'enum' else ''
+        return bound
 
     def _extract_enum_values(self, node):
         """

@@ -162,6 +162,76 @@ final class PythonEnumAndCollectionTypesTest {
     }
 
     @Test
+    void aBaseResolvesToTheBindingInEffectWhereTheClassIsDefined() {
+        PythonAstParser parser = new PythonAstParser();
+        try (PythonEnvironment environment = parser.parse("""
+            from enum import Enum as Base
+
+            class Status(Base):
+                OK = 1
+
+            from enum import Flag as Base
+
+            class Mode(Base):
+                READ = 1
+                WRITE = 2
+
+            IntEnum = int
+
+            class Number(IntEnum):
+                ONE = 1
+
+            from enum import IntEnum
+
+            class Code(IntEnum):
+                OK = 200
+
+            from enum import *
+
+            class Permission(Base):
+                READ = 1
+            """)) {
+            assertTrue(environment.classes().get("Status").isEnum());
+            assertFalse(environment.classes().get("Mode").isEnum());
+            assertFalse(environment.classes().get("Number").isEnum());
+            assertTrue(environment.classes().get("Code").isEnum());
+            assertFalse(environment.classes().get("Permission").isEnum());
+        } finally {
+            parser.close();
+        }
+    }
+
+    @Test
+    void aNestedClassResolvesItsBasesInTheEnclosingClassBodyThenTheModule() {
+        PythonAstParser parser = new PythonAstParser();
+        try (PythonEnvironment environment = parser.parse("""
+            from enum import Enum, StrEnum
+
+            def rebind():
+                global StrEnum
+                StrEnum = str
+
+            class Outer:
+                class Before(Enum):
+                    A = 1
+
+                Enum = int
+
+                class After(Enum):
+                    B = 2
+
+                class Unknown(StrEnum):
+                    C = "c"
+            """)) {
+            assertTrue(environment.classes().get("Outer$Before").isEnum());
+            assertFalse(environment.classes().get("Outer$After").isEnum());
+            assertFalse(environment.classes().get("Outer$Unknown").isEnum());
+        } finally {
+            parser.close();
+        }
+    }
+
+    @Test
     void unboundNamesAreNotEnumBasesWithoutAStarImportOfEnum() {
         PythonAstParser parser = new PythonAstParser();
         try (PythonEnvironment environment = parser.parse("""

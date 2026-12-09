@@ -579,6 +579,24 @@ def _stored_names(target) -> set:
     return {n.id for n in ast.walk(target) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
 
 
+_BLOCK_NODES = (ast.stmt, ast.excepthandler, ast.match_case)
+
+
+def _breaks_out_of(body: list) -> bool:
+    """Whether a loop body has a break of the loop itself: not one of a loop it holds, unless in that loop's else."""
+    pending = list(body)
+    while pending:
+        node = pending.pop()
+        if isinstance(node, ast.Break):
+            return True
+        if isinstance(node, (ast.For, ast.AsyncFor, ast.While)):
+            pending.extend(node.orelse)
+        elif not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            # a break is a statement, so only the blocks of a statement, a handler or a case may hold one
+            pending.extend(child for child in ast.iter_child_nodes(node) if isinstance(child, _BLOCK_NODES))
+    return False
+
+
 def _dotted_name(node) -> str | None:
     if isinstance(node, ast.Name):
         return node.id
@@ -903,7 +921,12 @@ class MicronautTransformer(ast.NodeTransformer):
         entry = self._build_state()
         node.body = self._visit_statements(node.body)
         self._meet_build_states([entry, self._build_state()])
+        # a break may leave the body after any statement of any iteration, which a name the body binds anywhere
+        # is not a build name at, and skips else
+        at_break = self._build_state()
         node.orelse = self._visit_statements(node.orelse)
+        if _breaks_out_of(node.body):
+            self._meet_build_states([at_break, self._build_state()])
         return node
 
     def _visit_try(self, node):
@@ -943,17 +966,24 @@ class MicronautTransformer(ast.NodeTransformer):
         return node
 
     def _visit_match(self, node: ast.Match):
-        """No case may match, and a pattern that fails may bind some of its names: a case runs with none of them."""
+        """
+        No case may match, and a pattern that fails may bind some of its names: a case runs with none of them. A guard
+        that fails keeps what it binds (a walrus), so the cases after it, and the statements after the match when no
+        case matches, run with what it may have bound.
+        """
         node.subject = self.visit(node.subject)
         self._forget_build_names(scope_bindings([case.pattern for case in node.cases]))
         entry = self._build_state()
-        ends = [entry]
+        ends = []
         for case in node.cases:
             self._set_build_state(entry)
             if case.guard is not None:
                 case.guard = self.visit(case.guard)
+                self._meet_build_states([entry, self._build_state()])
+                entry = self._build_state()
             case.body = self._visit_statements(case.body)
             ends.append(self._build_state())
+        ends.append(entry)
         self._meet_build_states(ends)
         return node
 

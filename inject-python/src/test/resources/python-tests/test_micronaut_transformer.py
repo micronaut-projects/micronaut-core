@@ -358,6 +358,82 @@ class RuntimeTransformerTest(unittest.TestCase):
         exec(compile(code, "<test>", "exec"), namespace)
         self.assertEqual(['second'], namespace["calls"])
 
+    def test_a_build_import_in_the_else_of_a_loop_that_breaks_leaves_a_callback_bound(self):
+        source = (
+            "calls = []\n"
+            "def configure(value):\n"
+            "    calls.append(value)\n"
+            "for item in [1]:\n"
+            "    break\n"
+            "else:\n"
+            "    from pyronaut.build import Dependency as configure\n"
+            "configure('after for')\n"
+            "while True:\n"
+            "    if True:\n"
+            "        break\n"
+            "else:\n"
+            "    from pyronaut.build import Dependency as configure\n"
+            "configure('after while')\n"
+            "for item in [1]:\n"
+            "    for other in [1]:\n"
+            "        pass\n"
+            "    else:\n"
+            "        break\n"
+            "else:\n"
+            "    from pyronaut.build import Dependency as configure\n"
+            "configure('after nested else')\n"
+        )
+        code = self._runtime_code(source)
+        for call in ('after for', 'after while', 'after nested else'):
+            self.assertIn(f"configure('{call}')", code)
+        namespace = {}
+        exec(compile(code, "<test>", "exec"), namespace)
+        self.assertEqual(['after for', 'after while', 'after nested else'], namespace["calls"])
+
+    def test_a_break_of_an_inner_loop_does_not_skip_the_else_of_the_outer_loop(self):
+        source = (
+            "for item in items:\n"
+            "    for other in item:\n"
+            "        break\n"
+            "    def inner():\n"
+            "        while True:\n"
+            "            break\n"
+            "else:\n"
+            "    from pyronaut.build import Dependency as configure\n"
+            "configure('org:artifact:1.0')\n"
+        )
+        self.assertNotIn("org:artifact", self._runtime_code(source))
+
+    def test_a_guard_that_fails_after_rebinding_a_build_name_leaves_the_rebinding_to_later_cases(self):
+        source = (
+            "from pyronaut.build import Dependency as configure\n"
+            "calls = []\n"
+            "match value:\n"
+            "    case _ if (configure := calls.append) and False:\n"
+            "        pass\n"
+            "    case _:\n"
+            "        configure('ready')\n"
+            "match value:\n"
+            "    case 1 if (configure := calls.append) and False:\n"
+            "        from pyronaut.build import Dependency as configure\n"
+            "configure('after match')\n"
+            "from pyronaut.build import Dependency as configure\n"
+            "match value:\n"
+            "    case [configure] if False:\n"
+            "        pass\n"
+            "    case _:\n"
+            "        pass\n"
+            "configure('org:artifact:1.0')\n"
+        )
+        code = self._runtime_code(source)
+        self.assertIn("configure('ready')", code)
+        self.assertIn("configure('after match')", code)
+        # a capture pattern that may have bound before its guard failed makes the name no longer a build name
+        self.assertIn("configure('org:artifact:1.0')", code)
+        namespace = {"value": 1}
+        exec(compile(code, "<test>", "exec"), namespace)
+        self.assertEqual(['ready', 'after match'], namespace["calls"])
+
     def test_a_build_import_that_always_runs_still_removes_the_calls_after_it(self):
         source = (
             "try:\n"
