@@ -555,6 +555,18 @@ def __micronaut_python_dict(keys, values):
     return dict(zip(keys, values))
 
 
+def __micronaut_python_dict_of_distinct_keys(keys, values):
+    """
+    A dict of the keys and values of a Java map, or None when a key is unhashable or two keys are equal
+    in Python (Integer 1 and Long 1): the map then stays a Java map rather than losing an entry.
+    """
+    try:
+        result = dict(zip(keys, values))
+    except TypeError:
+        return None
+    return result if len(result) == len(keys) else None
+
+
 def __micronaut_to_python_standard_type(kind, value, nanos=0, zone=None):
     if kind == "decimal":
         # imported on first use: importing decimal with this module made the imports of a nested

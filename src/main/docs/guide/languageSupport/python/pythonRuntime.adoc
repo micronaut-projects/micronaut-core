@@ -34,11 +34,15 @@ graalpy:
       engine.CompilerThreads: 4
 ----
 
+== Context settings
+
+Settings of the GraalPy context builder are configured under `graalpy.context`, for example `graalpy.context.allow-create-thread` or `graalpy.context.allow-io`. The framework sets some of them on every context because the Python runtime depends on them, and refuses them at startup rather than ignoring them: `allow-experimental-options`, `allow-create-process`, `allow-environment-access`, `allow-value-sharing`, `allow-polyglot-access`, `allow-host-class-lookup`, `engine` and `log-handler`. Narrow the classes Python can look up with `graalpy.context.host-class-lookup`, described below. To change the builder in another way, implement `io.micronaut.context.python.GraalPyContextCustomizer` and register it in `META-INF/services/io.micronaut.context.python.GraalPyContextCustomizer`; customizers run after the framework's settings, each time a context is built.
+
 == Host class lookup
 
 Python code can look up any class the application class loader can load, through `java.type("...")` and `from ... import ...`. That is the default and needs no configuration: the application's own packages, the JDK, Micronaut and every library on the classpath are visible.
 
-Applications that run Python code they trust less than their Java code can narrow that surface with `graalpy.context.host-class-lookup`. The setting is opt-in; when it is set, only the listed packages (and their subpackages) are visible, plus the JDK, Jakarta and `io.micronaut` packages the generated Python code depends on. List the application's own packages, since the generated Python code looks up the application's Java classes by name, and every library package the Python code uses:
+Applications can narrow the libraries Python code can look up with `graalpy.context.host-class-lookup`. The setting is opt-in; when it is set, only the listed packages (and their subpackages) are visible, plus the packages whose names start with `java.`, `jakarta.` or `io.micronaut.`, which the generated Python code depends on. Other JDK packages, such as `javax.crypto`, need an entry of their own. List the application's own packages, since the generated Python code looks up the application's Java classes by name, and every library package the Python code uses:
 
 [configuration]
 ----
@@ -57,3 +61,5 @@ An entry matches by name:
 * an array matches when its element type does: `com.example.Foo[]` and `com.example.Foo[][]` are visible when `com.example.Foo` is. The JVM descriptor form, such as `[B` or `[Lcom.example.Foo;`, matches the same way. Listing an array name such as `byte[]` is not needed.
 
 A lookup outside the configured packages raises a Python `KeyError` for `java.type` or an `ImportError` for an import. Leave the setting unset to keep the default, unrestricted lookup.
+
+WARNING: `host-class-lookup` is not a sandbox, and Python code that is not trusted must not run in the application. The `java.`, `jakarta.` and `io.micronaut.` packages stay visible, `java.lang.Runtime` and `java.lang.ProcessBuilder` included. The context also lets Python start processes (`subprocess`, `os.system`), read the environment of the application process, and call the public methods of the Java objects it is handed. These permissions are needed by the Python runtime and cannot be configured under `graalpy.context`. A `GraalPyContextCustomizer` can change them, at the risk of breaking the generated Python code.

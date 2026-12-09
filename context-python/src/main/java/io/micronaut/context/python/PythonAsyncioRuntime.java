@@ -365,8 +365,8 @@ public final class PythonAsyncioRuntime {
         }
         Value future;
         PythonEventLoop eventLoop = currentEventLoop(runtimeState);
-        // guest calls run without the context monitor: GraalPy's GIL serialises them, and a monitor
-        // held while waiting for the GIL deadlocks against a Python thread re-entering the runtime
+        // guest calls take no Java monitor: the GIL already serialises guest code, and a monitor held
+        // across a call would make every other caller wait for as long as the Python code runs
         scheduler(context);
         future = awaitableFactory(context).execute(eventLoop, TimeUnit.NANOSECONDS, EXECUTOR_ADAPTER, stage.toCompletableFuture());
         stage.whenComplete((result, throwable) -> {

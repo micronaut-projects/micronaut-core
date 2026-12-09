@@ -58,6 +58,51 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 final class PythonAsyncioStreamsTest {
 
+    @Test
+    void demandAddedWhileTheDriverIsPublishedBeforeTheIncrementReachesItOnce() {
+        // the adder reads no driver, then the driver is published and drains nothing, then the
+        // adder counts its demand: the adder must pass it on itself
+        assertDemandReachesTheDriverOnce(1);
+    }
+
+    @Test
+    void demandAddedWhileTheDriverIsPublishedAfterTheIncrementReachesItOnce() {
+        // the adder counts its demand, then the driver is published and drains it, then the adder
+        // sees the driver: the demand must not be passed on a second time
+        assertDemandReachesTheDriverOnce(2);
+    }
+
+    private static void assertDemandReachesTheDriverOnce(int publishOnRead) {
+        String driver = "driver";
+        List<Long> passed = new ArrayList<>();
+        AtomicInteger reads = new AtomicInteger();
+        // without a loop the creating thread publishes the driver concurrently with request(): this
+        // handoff publishes it at a chosen read of the adder, the exact interleaving of the race. The
+        // first read still sees no driver; a later read sees the one just published
+        PythonAsyncioStreams.DemandHandoff<String> handoff = new PythonAsyncioStreams.DemandHandoff<>() {
+            @Override
+            String driver() {
+                String seen = super.driver();
+                if (reads.incrementAndGet() == publishOnRead) {
+                    long pending = publish(driver);
+                    if (pending > 0) {
+                        passed.add(pending);
+                    }
+                    return publishOnRead == 1 ? seen : super.driver();
+                }
+                return seen;
+            }
+        };
+        handoff.add(5, (current, total) -> {
+            assertEquals(driver, current);
+            passed.add(total);
+        });
+        assertEquals(List.of(5L), passed, "the driver received the requested total exactly once");
+        assertEquals(driver, handoff.driver());
+        handoff.add(3, (current, total) -> passed.add(total));
+        assertEquals(List.of(5L, 3L), passed, "demand after publication goes straight to the driver");
+    }
+
     private ThreadEventLoop eventLoop;
     private Context context;
 
