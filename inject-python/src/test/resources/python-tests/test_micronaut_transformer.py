@@ -1070,6 +1070,44 @@ class RuntimeTransformerTest(unittest.TestCase):
                 if run:
                     exec(compile(code, "<test>", "exec"), {})
 
+    def test_a_break_runs_the_finally_blocks_it_leaves_through(self):
+        # a handler binds dep to a build call and breaks, through a finally: whether dep(build_only()) after the loop,
+        # whose else imports dep too, is removed
+        rows = {
+            "a finally importing dep": ("from pyronaut.build import Dependency as dep\n", True),
+            "a finally importing dep on one path": ("if len(''):\n    from pyronaut.build import Dependency as dep\n",
+                                                    False),
+            "a finally importing dep in both arms of an if": (
+                "if len(''):\n    from pyronaut.build import Dependency as dep\n"
+                "else:\n    from pyronaut.build import AppConfig as dep\n", True),
+            "a finally importing dep, then binding it otherwise": (
+                "from pyronaut.build import Dependency as dep\ndep = print\n", False),
+            "a finally binding dep otherwise, then importing it": (
+                "dep = print\nfrom pyronaut.build import Dependency as dep\n", True),
+            "a finally importing dep in a loop": (
+                "for _ in range(1):\n    from pyronaut.build import Dependency as dep\n", False),
+            "a finally that does not bind dep": ("pass\n", False),
+        }
+        for name, (finally_body, removed) in rows.items():
+            with self.subTest(name):
+                code = self._runtime_code(
+                    "for i in range(1):\n"
+                    "    try:\n"
+                    "        try:\n"
+                    "            raise ValueError\n"
+                    "        except ValueError as dep:\n"
+                    "            from pyronaut.build import Dependency as dep\n"
+                    "            break\n"
+                    "    finally:\n"
+                    + ''.join(f"        {line}\n" for line in finally_body.split('\n') if line)
+                    + "else:\n"
+                      "    from pyronaut.build import Dependency as dep\n"
+                      "dep(build_only())\n"
+                )
+                self.assertEqual(not removed, "build_only" in code, code)
+                if removed:
+                    exec(compile(code, "<test>", "exec"), {})
+
     def test_a_class_body_reads_the_names_it_declares_global_from_the_module(self):
         # (source, the calls kept, what they record)
         rows = {
@@ -1103,6 +1141,38 @@ class RuntimeTransformerTest(unittest.TestCase):
                 "            from pyronaut.build import AppConfig as configure\n"
                 "        configure(build_only())\n"
                 "configure(build_only())\n", []),
+            "a parameter of the enclosing function, a build alias the enclosing class binds globally": (
+                "events = []\n"
+                "def define(configure):\n"
+                "    class Outer:\n"
+                "        global configure\n"
+                "        from pyronaut.build import Dependency as configure\n"
+                "        class Inner:\n"
+                "            global configure\n"
+                "            configure(build_only())\n"
+                "    configure('parameter')\n"
+                "define(events.append)\n", ['parameter']),
+            "a build alias of the enclosing function, a callback the enclosing class binds globally": (
+                "events = []\n"
+                "def define():\n"
+                "    from pyronaut.build import Dependency as configure\n"
+                "    class Outer:\n"
+                "        global configure\n"
+                "        configure = events.append\n"
+                "        class Inner:\n"
+                "            global configure\n"
+                "            configure('inner')\n"
+                "    configure(build_only())\n"
+                "define()\n", ['inner']),
+            "a parameter of the enclosing function, no module binding": (
+                "events = []\n"
+                "def define(configure):\n"
+                "    class Outer:\n"
+                "        class Inner:\n"
+                "            global configure\n"
+                "            configure('inner')\n"
+                "configure = events.append\n"
+                "define(None)\n", ['inner']),
         }
         for name, (source, recorded) in rows.items():
             with self.subTest(name):
