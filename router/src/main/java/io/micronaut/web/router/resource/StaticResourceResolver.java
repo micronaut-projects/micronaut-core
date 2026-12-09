@@ -354,9 +354,11 @@ public class StaticResourceResolver {
                 continue;
             }
             String decoded = decodeSegment(segment);
-            if (decoded == null) {
+            if (decoded == null && !hasMalformedEscape(segment)) {
                 return false;
             }
+            // a malformed escape, e.g. a literal percent sign, decodes to nothing: only a literal
+            // segment of the mapping that is spelled the same way matches it
             rawSegments.add(segment);
             decodedSegments.add(decoded);
         }
@@ -372,7 +374,7 @@ public class StaticResourceResolver {
             String pattern = patterns[p];
             for (int s = segments; s >= 0; s--) {
                 if (pattern.equals("**")) {
-                    matches[p][s] = matches[p + 1][s] || (s < segments && matches[p][s + 1]);
+                    matches[p][s] = matches[p + 1][s] || (s < segments && decodedSegments.get(s) != null && matches[p][s + 1]);
                 } else {
                     matches[p][s] = matches[p][s] || s < segments && matches[p + 1][s + 1]
                         && matchesSegment(pattern, rawSegments.get(s), decodedSegments.get(s));
@@ -382,11 +384,22 @@ public class StaticResourceResolver {
         return matches[0][0];
     }
 
-    private static boolean matchesSegment(String pattern, String rawSegment, String decodedSegment) {
+    private static boolean matchesSegment(String pattern, String rawSegment, @Nullable String decodedSegment) {
         if (pattern.indexOf('*') < 0 && pattern.indexOf('?') < 0) {
-            return rawSegment.equals(pattern) || normalizeEscapes(rawSegment).equals(uriSpelling(pattern));
+            return rawSegment.equals(pattern) || decodedSegment != null && normalizeEscapes(rawSegment).equals(uriSpelling(pattern));
         }
-        return PathMatcher.ANT.matches("/" + pattern, "/" + decodedSegment);
+        return decodedSegment != null && PathMatcher.ANT.matches("/" + pattern, "/" + decodedSegment);
+    }
+
+    private static boolean hasMalformedEscape(String rawSegment) {
+        int percent = rawSegment.indexOf('%');
+        while (percent >= 0) {
+            if (hexValue(rawSegment, percent + 1) < 0) {
+                return true;
+            }
+            percent = rawSegment.indexOf('%', percent + 1);
+        }
+        return false;
     }
 
     private static boolean isStarsOnly(String pattern) {

@@ -61,6 +61,10 @@ class StaticResourceResolverRequestSpec extends Specification {
         '/{docs}/**'      | '/docs/index.html'            | false
         '/team files/**'  | '/team%20files/index.html'    | true
         '/team files/**'  | '/team+files/index.html'      | false
+        '/100%/**'        | '/100%/index.html'           | true
+        '/100%/**'        | '/100%25/index.html'         | true
+        '/100%/**'        | '/100%2525/index.html'       | false
+        '/100%/**'        | '/100%/%zz.html'             | false
         '/a/**/b/**'      | '/a/x/y/b/z'                  | true
         '/a/**/b/**'      | '/a/x/y/%62/z'                | false
     }
