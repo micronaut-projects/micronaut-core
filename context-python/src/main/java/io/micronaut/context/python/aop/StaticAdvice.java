@@ -355,9 +355,13 @@ public final class StaticAdvice<T> {
 
     /**
      * The interceptors a method's calls run through, compared by identity.
+     * <p>
+     * A class rather than a record: a record's {@code equals} would compare the array by
+     * reference while reading as value-based (java:S6218).
      *
      * @param <T> The type of the advised bean
      */
+    @SuppressWarnings("java:S6206")
     private static final class PreparedChain<T> {
         private final Interceptor<T, Object>[] chain;
 
@@ -372,9 +376,12 @@ public final class StaticAdvice<T> {
 
     /**
      * An executable method and the names of its parameter types, compared by identity.
+     * <p>
+     * A class rather than a record, for the same reason as {@link PreparedChain}.
      *
      * @param <T> The type of the advised bean
      */
+    @SuppressWarnings("java:S6206")
     private static final class PreparedExecutableMethod<T> {
         private final ExecutableMethod<T, Object> method;
         private final String[] declaredParameterTypes;
