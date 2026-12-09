@@ -1738,17 +1738,17 @@ class MicronautAstVisitor(ast.NodeVisitor):
             self._bind_other_names([statement.test], local)
             # an absent else is a path that leaves every binding in place
             ends = [walk(arm, dict(local)) for arm in (statement.body, statement.orelse)]
-            self._join_enum_bindings(local, module, rebound, ends)
+            self._join_enum_bindings(local, ends)
         elif isinstance(statement, (ast.Try, ast.TryStar)):
             # a handler runs from wherever the body stopped; an exception it raises leaves the statement, and so
             # does one the else block raises
-            raised = self._enum_bindings_anywhere(statement.body, local, module, rebound)
+            raised = self._enum_bindings_anywhere(statement.body, local)
             ends = [walk(statement.body + statement.orelse, dict(local))]
             for handler in statement.handlers:
                 start = dict(raised)
                 if isinstance(statement, ast.TryStar) and len(ends) > 1:
                     # one exception group may run several except* handlers, each after the ones before it
-                    self._join_enum_bindings(start, module, rebound, [raised] + ends[1:])
+                    self._join_enum_bindings(start, [raised] + ends[1:])
                 if handler.name:
                     start[handler.name] = ''
                 end = walk(handler.body, start)
@@ -1756,14 +1756,14 @@ class MicronautAstVisitor(ast.NodeVisitor):
                     # the name of the exception is deleted when the handler completes
                     end.pop(handler.name, None)
                 ends.append(end)
-            self._join_enum_bindings(local, module, rebound, ends)
+            self._join_enum_bindings(local, ends)
             walk(statement.finalbody, local)
         elif isinstance(statement, ast.Match):
             self._bind_other_names([statement.subject], local)
             # a pattern that fails to match may have bound some of its names, a guard that fails any of its own
             tried = self._enum_bindings_anywhere(
                 [case.pattern for case in statement.cases]
-                + [case.guard for case in statement.cases if case.guard is not None], local, module, rebound)
+                + [case.guard for case in statement.cases if case.guard is not None], local)
             ends = []
             matches_all = False
             for case in statement.cases:
@@ -1773,39 +1773,73 @@ class MicronautAstVisitor(ast.NodeVisitor):
                 matches_all = matches_all or (case.guard is None and self._irrefutable_pattern(case.pattern))
             if not matches_all:
                 ends.append(tried)
-            self._join_enum_bindings(local, module, rebound, ends)
+            self._join_enum_bindings(local, ends)
         elif isinstance(statement, self._ENUM_BINDING_BRANCHES):
             # a loop may run its blocks any number of times and stop at any statement, and a context manager may
             # suppress an exception raised at any statement of its body: each block starts, and the statement
             # ends, with any binding the statement may make
-            anywhere = self._enum_bindings_anywhere([statement], local, module, rebound)
+            anywhere = self._enum_bindings_anywhere([statement], local)
             for block in (statement.body, getattr(statement, 'orelse', [])):
                 walk(block, dict(anywhere))
             local.update(anywhere)
         else:
             self._bind_other_names([statement], local)
 
-    @staticmethod
-    def _enum_binding(name, local, module, rebound):
-        """What a name is bound to where the walk stands, or None where it is unbound."""
-        if module is not None and name in local:
-            return local[name]
-        if name in rebound:
-            return ''
-        return (local if module is None else module).get(name)
+    class _PartlyBound:
+        """
+        A scope's binding of a name on some of the paths to where the walk stands: on the others the scope leaves the
+        name unbound, and a read of it finds what the enclosing scope, or the builtins, give it then.
+        """
+        __slots__ = ('value',)
 
-    def _join_enum_bindings(self, local, module, rebound, ends):
+        def __init__(self, value):
+            self.value = value
+
+    _BUILTIN_NAMES = frozenset(dir(builtins))
+
+    def _enum_binding(self, name, local, module, rebound):
+        """What a name is bound to where the walk stands, or None where it is unbound."""
+        entry = local.get(name)
+        if module is not None:
+            # a class body reads its own binding, else the module's, as the module's stands now
+            if isinstance(entry, str):
+                return entry
+            enclosing = self._enum_binding(name, module, None, rebound)
+        elif name in rebound:
+            return ''
+        elif isinstance(entry, str):
+            return entry
+        else:
+            # a builtin is none of the enum module's
+            enclosing = '' if name in self._BUILTIN_NAMES else None
+        if entry is None or enclosing is None:
+            return enclosing if entry is None else entry.value
+        return self._join_enum_values({entry.value, enclosing})
+
+    def _join_enum_bindings(self, local, ends):
         """Sets ``local`` to the bindings where the paths that end with the bindings ``ends`` meet."""
-        joined = {}
-        for name in set().union(*ends):
-            values = set()
-            for end in ends:
-                value = end.get(name) if module is None else self._enum_binding(name, end, module, rebound)
-                if value is not None:
-                    values.add(value)
-            joined[name] = self._join_enum_values(values)
+        joined = {name: self._join_enum_entries([end.get(name) for end in ends]) for name in set().union(*ends)}
         local.clear()
         local.update(joined)
+
+    def _join_enum_entries(self, entries):
+        """
+        One entry for a name a scope binds as ``entries`` do on the paths that meet: None where a path leaves it
+        unbound, a :class:`_PartlyBound` where some path may.
+        """
+        values = set()
+        partly = False
+        for entry in entries:
+            if isinstance(entry, str):
+                values.add(entry)
+            else:
+                partly = True
+                if entry is not None:
+                    values.add(entry.value)
+        if not values:
+            return None
+        value = self._join_enum_values(values)
+        return self._PartlyBound(value) if partly else value
 
     def _join_enum_values(self, values):
         """
@@ -1816,18 +1850,15 @@ class MicronautAstVisitor(ast.NodeVisitor):
             return next(iter(values))
         return self._ANY_ENUM_BASE if values <= self._ENUM_BASES else ''
 
-    def _enum_bindings_anywhere(self, nodes, local, module, rebound):
+    def _enum_bindings_anywhere(self, nodes, local):
         """``local`` updated with what the walk may have bound having stopped anywhere in ``nodes``."""
         possible = {}
         for node in nodes:
             for name, value in self._enum_bindings_in(node):
-                possible.setdefault(name, set()).add(value)
+                possible.setdefault(name, []).append(value)
         anywhere = dict(local)
         for name, values in possible.items():
-            current = self._enum_binding(name, local, module, rebound)
-            if current is not None:
-                values.add(current)
-            anywhere[name] = self._join_enum_values(values)
+            anywhere[name] = self._join_enum_entries([local.get(name)] + values)
         return anywhere
 
     @staticmethod

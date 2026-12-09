@@ -449,6 +449,79 @@ final class PythonEnumAndCollectionTypesTest {
     }
 
     @Test
+    void aClassBodyThatBindsANameOnSomePathsReadsTheModulesBindingOnTheOthers() {
+        PythonAstParser parser = new PythonAstParser();
+        try (PythonEnvironment environment = parser.parse("""
+            import sys
+            from enum import Enum as Base
+
+            class Kept:
+                if sys.version_info >= (3, 11):
+                    from enum import StrEnum as Base
+
+                class Status(Base):
+                    OK = "ok"
+
+            class Outer:
+                if sys.version_info >= (3, 11):
+                    from enum import Enum as Base
+
+                def rebind():
+                    global Base
+                    Base = int
+
+                rebind()
+
+                class Status(Base):
+                    OK = 1
+            """)) {
+            // the class's StrEnum on one path, the module's Enum on the other
+            assertTrue(environment.classes().get("Kept$Status").isEnum());
+            assertEquals(List.of("OK"), environment.classes().get("Kept$Status").values());
+            // where the import is skipped, Base is the module's, which rebind() has made int
+            assertFalse(environment.classes().get("Outer$Status").isEnum());
+        } finally {
+            parser.close();
+        }
+    }
+
+    @Test
+    void aNameBoundOnlyOnSomePathsReadsTheBuiltinOnTheOthers() {
+        PythonAstParser parser = new PythonAstParser();
+        try (PythonEnvironment environment = parser.parse("""
+            import sys
+
+            if sys.version_info >= (3, 11):
+                from enum import IntEnum as int
+
+            class Status(int):
+                OK = 1
+
+            if sys.version_info >= (3, 11):
+                from enum import IntEnum as Code
+
+            class Number(Code):
+                ONE = 1
+
+            class Holder:
+                if sys.version_info >= (3, 11):
+                    from enum import StrEnum as str
+
+                class Text(str):
+                    A = "a"
+            """)) {
+            // where the import is skipped, int is the builtin
+            assertFalse(environment.classes().get("Status").isEnum());
+            // where the import is skipped, Code is unbound and the class statement fails
+            assertTrue(environment.classes().get("Number").isEnum());
+            assertEquals(List.of("ONE"), environment.classes().get("Number").values());
+            assertFalse(environment.classes().get("Holder$Text").isEnum());
+        } finally {
+            parser.close();
+        }
+    }
+
+    @Test
     void unboundNamesAreNotEnumBasesWithoutAStarImportOfEnum() {
         PythonAstParser parser = new PythonAstParser();
         try (PythonEnvironment environment = parser.parse("""
