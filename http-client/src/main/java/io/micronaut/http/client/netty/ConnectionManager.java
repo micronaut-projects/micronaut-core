@@ -265,7 +265,7 @@ public class ConnectionManager {
      * Runs the lookups of the HTTP/3 alternatives, see {@link #MAX_RESOLUTION_THREADS}. It is shut down by
      * {@link #shutdown()} and made again by {@link #start()}.
      */
-    private volatile ExecutorService resolutionExecutor;
+    private final AtomicReference<ExecutorService> resolutionExecutor = new AtomicReference<>(newResolutionExecutor());
     /**
      * The {@link HttpClientConfiguration#getDnsResolutionMode() DNS resolution mode} {@link #resolverGroup} was made
      * from, or {@code null} if the group was given to the builder, such as a named {@link AddressResolverGroup} bean.
@@ -339,7 +339,6 @@ public class ConnectionManager {
         this.shutdownGroup = from.shutdownGroup;
         this.resolverGroup = from.resolverGroup;
         this.resolverGroupMode = from.resolverGroupMode;
-        this.resolutionExecutor = newResolutionExecutor();
         this.threadFactory = from.threadFactory;
         this.socketChannelFactory = from.socketChannelFactory;
         this.udpChannelFactory = from.udpChannelFactory;
@@ -411,7 +410,6 @@ public class ConnectionManager {
         }
 
         this.resolverGroup = builder.resolverGroup == null ? getResolver(configuration.getDnsResolutionMode()) : builder.resolverGroup;
-        this.resolutionExecutor = newResolutionExecutor();
         this.resolverGroupMode = builder.resolverGroup == null ? configuration.getDnsResolutionMode() : null;
         this.retainedConnections = builder.retainedConnections;
 
@@ -617,13 +615,19 @@ public class ConnectionManager {
     public final void start() {
         if (running.compareAndSet(false, true)) {
             drain.set(null);
-            resolutionExecutor = newResolutionExecutor();
+            if (lookupExecutor().isShutdown()) {
+                resolutionExecutor.set(newResolutionExecutor());
+            }
             // only need to start new group if it's managed by us
             if (shutdownGroup) {
                 group = createEventLoopGroup(configuration, threadFactory);
                 initBootstrap(); // rebuild bootstrap with new group
             }
         }
+    }
+
+    private ExecutorService lookupExecutor() {
+        return Objects.requireNonNull(resolutionExecutor.get());
     }
 
     /**
@@ -733,7 +737,7 @@ public class ConnectionManager {
             }
             sslContextWrapperProxy.clear();
             resolverGroup.close();
-            resolutionExecutor.shutdownNow();
+            lookupExecutor().shutdownNow();
             CompletableFuture<@Nullable Void> draining = drain.get();
             if (draining != null) {
                 // nothing is left to wait for
@@ -2048,7 +2052,7 @@ public class ConnectionManager {
                 }));
             };
             try {
-                resolutionExecutor.execute(lookup);
+                lookupExecutor().execute(lookup);
             } catch (RejectedExecutionException e) {
                 // the lookups are bounded, see MAX_RESOLUTION_THREADS: the alternative fails as one that does not connect
                 InitialConnectionErrorHandler.setFailureCause(ch, e);
