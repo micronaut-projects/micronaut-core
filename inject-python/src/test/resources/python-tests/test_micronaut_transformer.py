@@ -275,6 +275,66 @@ class RuntimeTransformerTest(unittest.TestCase):
         self.assertIn("def setup():\n    pass", code)
         exec(compile(code, "<test>", "exec"), {})
 
+    def test_a_function_reads_a_build_name_from_the_nearest_scope_binding_it(self):
+        # outer's import binds the name inner reads, which the module's definition does not
+        code = self._runtime_code(
+            "events = []\n"
+            "def configure(value):\n"
+            "    return value\n"
+            "def outer():\n"
+            "    from pyronaut.build import Dependency as configure\n"
+            "    def inner():\n"
+            "        configure(events.append('evaluated'))\n"
+            "    inner()\n"
+            "    return inner\n"
+            "outer()()\n"
+        )
+        self.assertNotIn("events.append", code)
+        namespace = {}
+        exec(compile(code, "<test>", "exec"), namespace)
+        self.assertEqual([], namespace["events"])
+
+    def test_an_annotation_without_a_value_does_not_rebind_a_build_name_for_a_function(self):
+        code = self._runtime_code(
+            "from pyronaut.build import Dependency\n"
+            "events = []\n"
+            "Dependency: object\n"
+            "def setup():\n"
+            "    Dependency(events.append('evaluated'))\n"
+            "setup()\n"
+        )
+        namespace = {}
+        exec(compile(code, "<test>", "exec"), namespace)
+        self.assertEqual([], namespace["events"])
+        # in a function the annotation makes the name the function's own, which nothing binds
+        code = self._runtime_code(
+            "from pyronaut.build import Dependency\n"
+            "events = []\n"
+            "def outer():\n"
+            "    Dependency: object\n"
+            "    def inner():\n"
+            "        Dependency(events.append('evaluated'))\n"
+            "    return inner\n"
+        )
+        namespace = {}
+        exec(compile(code, "<test>", "exec"), namespace)
+        with self.assertRaises(NameError):
+            namespace["outer"]()()
+
+    def test_a_wildcard_import_may_rebind_a_build_name(self):
+        code = self._runtime_code(
+            "from pyronaut.build import Dependency as setitem\n"
+            "from operator import *\n"
+            "def store(mapping):\n"
+            "    setitem(mapping, 'key', 'value')\n"
+            "mapping = {}\n"
+            "store(mapping)\n"
+            "setitem(mapping, 'direct', 1)\n"
+        )
+        namespace = {}
+        exec(compile(code, "<test>", "exec"), namespace)
+        self.assertEqual({'key': 'value', 'direct': 1}, namespace["mapping"])
+
     def test_calls_of_the_same_name_not_bound_to_pyronaut_build_are_kept(self):
         # the application's own AppConfig and Dependency are not the build tools'
         source = (
