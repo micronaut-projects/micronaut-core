@@ -198,6 +198,83 @@ class RuntimeTransformerTest(unittest.TestCase):
         self.assertIn("configure('assigned')", code)
         self.assertIn("AppConfig('defined')", code)
 
+    def test_a_build_name_the_module_rebinds_before_a_function_runs_is_called_in_it(self):
+        code = self._runtime_code(
+            "from pyronaut.build import Dependency as configure\n"
+            "calls = []\n"
+            "def setup():\n"
+            "    configure('ready')\n"
+            "configure = calls.append\n"
+            "setup()\n"
+        )
+        namespace = {}
+        exec(compile(code, "<test>", "exec"), namespace)
+        self.assertEqual(['ready'], namespace["calls"])
+
+    def test_a_build_name_bound_anywhere_else_is_called_in_a_function(self):
+        rebindings = {
+            "an import": "from collections import deque as configure\n",
+            "a definition": "def configure(name):\n    return name\n",
+            "a class": "class configure:\n    pass\n",
+            "a loop target": "for configure in []:\n    pass\n",
+            "a walrus": "if (configure := print):\n    pass\n",
+            "a walrus in a comprehension": "names = [(configure := name) for name in ['a']]\n",
+            "a global in a function": "def rebind():\n    global configure\n    configure = print\n",
+            "an except target": "try:\n    pass\nexcept Exception as configure:\n    pass\n",
+            "a deletion": "del configure\n",
+            "a switch import": "from pyronaut.build import CompileStatic as configure\n",
+        }
+        for kind, rebinding in rebindings.items():
+            with self.subTest(kind):
+                code = self._runtime_code(
+                    "from pyronaut.build import Dependency as configure\n"
+                    "def setup():\n"
+                    "    configure('ready')\n"
+                    + rebinding
+                )
+                self.assertIn("configure('ready')", code)
+        # a function the call is in reads the enclosing function's name, which that function may rebind later
+        code = self._runtime_code(
+            "from pyronaut.build import Dependency as configure\n"
+            "def outer(calls):\n"
+            "    def setup():\n"
+            "        configure('ready')\n"
+            "    configure = calls.append\n"
+            "    setup()\n"
+            "def nested(calls):\n"
+            "    configure = None\n"
+            "    def setup():\n"
+            "        configure('nested')\n"
+            "    def rebind():\n"
+            "        nonlocal configure\n"
+            "        configure = calls.append\n"
+            "    rebind()\n"
+            "    setup()\n"
+            "calls = []\n"
+            "outer(calls)\n"
+            "nested(calls)\n"
+        )
+        namespace = {}
+        exec(compile(code, "<test>", "exec"), namespace)
+        self.assertEqual(['ready', 'nested'], namespace["calls"])
+
+    def test_a_build_name_the_module_never_rebinds_is_a_build_call_in_a_function(self):
+        code = self._runtime_code(
+            "from pyronaut.build import Dependency as configure\n"
+            "import pyronaut.build\n"
+            "import pyronaut.build as pb\n"
+            "def setup():\n"
+            "    configure('org:artifact:1.0')\n"
+            "    pyronaut.build.Dependency('org:other:1.0')\n"
+            "    pb.MavenRepository('https://repo.example')\n"
+            "setup()\n"
+        )
+        self.assertNotIn("org:artifact", code)
+        self.assertNotIn("org:other", code)
+        self.assertNotIn("https://repo.example", code)
+        self.assertIn("def setup():\n    pass", code)
+        exec(compile(code, "<test>", "exec"), {})
+
     def test_calls_of_the_same_name_not_bound_to_pyronaut_build_are_kept(self):
         # the application's own AppConfig and Dependency are not the build tools'
         source = (
