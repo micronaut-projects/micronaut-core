@@ -682,6 +682,61 @@ class RuntimeTransformerTest(unittest.TestCase):
         exec(compile(code, "<test>", "exec"), namespace)
         self.assertEqual(['method', 'module'], namespace["events"])
 
+    def test_a_class_body_s_global_binding_leaves_a_function_s_own_alone(self):
+        code = self._runtime_code(
+            "def outer():\n"
+            "    from pyronaut.build import Dependency as configure\n"
+            "    events = []\n"
+            "    class Holder:\n"
+            "        global configure\n"
+            "        configure = events.append\n"
+            "        def method(self):\n"
+            "            configure(build_only())\n"
+            "    Holder().method()\n"
+            "    configure(build_only())\n"
+            "    return events\n"
+            "result = outer()\n"
+            "configure('module')\n"
+        )
+        self.assertNotIn("build_only", code)
+        namespace = {}
+        exec(compile(code, "<test>", "exec"), namespace)
+        self.assertEqual(['module'], namespace["result"])
+
+    def test_an_unaliased_build_import_in_a_class_body_declaring_pyronaut_global_binds_the_module_s(self):
+        code = self._runtime_code(
+            "class Holder:\n"
+            "    global pyronaut\n"
+            "    import pyronaut.build\n"
+            "    def method(self):\n"
+            "        @pyronaut.build.CompileStatic\n"
+            "        def compiled():\n"
+            "            return 'method'\n"
+            "        return compiled()\n"
+            "@pyronaut.build.CompileStatic\n"
+            "def compiled():\n"
+            "    return 'module'\n"
+            "result = compiled(), Holder().method()\n"
+        )
+        namespace = {}
+        exec(compile(code, "<test>", "exec"), namespace)
+        self.assertEqual(('module', 'method'), namespace["result"])
+
+    def test_del_in_a_class_body_reads_the_module_s_binding_before_what_the_module_runs_after_it(self):
+        code = self._runtime_code(
+            "from pyronaut.build import Dependency as configure\n"
+            "class Holder:\n"
+            "    configure = 1\n"
+            "    del configure\n"
+            "    configure(build_only())\n"
+            "    marker = 'ok'\n"
+            "configure = len\n"
+        )
+        self.assertNotIn("build_only", code)
+        namespace = {}
+        exec(compile(code, "<test>", "exec"), namespace)
+        self.assertEqual('ok', namespace["Holder"].marker)
+
     def test_a_class_body_s_bindings_leave_the_build_names_of_its_functions_alone(self):
         binders = {
             "an except target in a sibling handler": "    try:\n"
