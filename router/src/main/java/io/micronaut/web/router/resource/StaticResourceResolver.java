@@ -348,7 +348,7 @@ public class StaticResourceResolver {
     static boolean matchesRawPath(String mapping, String rawPath) {
         String[] patterns = StringUtils.tokenizeToStringArray(mapping, "/");
         List<String> rawSegments = new ArrayList<>();
-        List<String> decodedSegments = new ArrayList<>();
+        List<@Nullable String> decodedSegments = new ArrayList<>();
         for (String segment : rawPath.split("/")) {
             if (segment.isEmpty()) {
                 continue;
