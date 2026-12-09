@@ -16,6 +16,7 @@
 package io.micronaut.python.processing.staticcompile;
 
 import io.micronaut.core.annotation.Experimental;
+import io.micronaut.core.annotation.Internal;
 import io.micronaut.sourcegen.model.ClassTypeDef;
 import io.micronaut.sourcegen.model.ExpressionDef;
 import io.micronaut.sourcegen.model.StatementDef;
@@ -225,6 +226,7 @@ public final class StaticBodyGenerator {
      * @param body The body
      * @return The names
      */
+    @Internal
     public static Set<String> namesOf(Ir.CompiledBody body) {
         Set<String> names = new HashSet<>(body.parameterNames());
         collectNames(body.body(), names);

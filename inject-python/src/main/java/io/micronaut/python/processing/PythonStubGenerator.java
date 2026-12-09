@@ -140,8 +140,10 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
     private static final String GENERATED_PROPERTY_MEMBERS = "io.micronaut.context.python.ValueCoercible$GeneratedPropertyMembers";
     private static final String GENERATED_PROPERTY_MEMBERS_CANONICAL = "io.micronaut.context.python.ValueCoercible.GeneratedPropertyMembers";
     private static final String MEMBER_PRE_DESTROY = "preDestroy";
+    @Internal
     public static final String COMPILED_FROM = "Compiled from ";
     private static final String PUT_MEMBER = "putMember";
+    @Internal
     public static final String CLASS_FIELD = "class";
     public static final TypeDef POLYGLOT_CONTEXT = TypeDef.of(Context.class);
     public static final VariableDef.StaticField CLASS_OBJECT = ClassTypeDef.of(Object.class).getStaticField(CLASS_FIELD, TypeDef.CLASS);
@@ -172,11 +174,14 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
     private static final String SERIAL_VERSION_UID = "serialVersionUID";
     private static final String CONTEXT_POOLED_ANNOTATION = "io.micronaut.context.python.scope.ContextPooled";
     private static final String AS_OBJECT_METHOD = "asObject";
+    @Internal
     public static final String CONVERT_VALUE = "convertValue";
     private static final String EQUALS_METHOD = "equals";
+    @Internal
     public static final String TO_STRING_METHOD = "toString";
     private static final String PYTHON_STR_METHOD = "__str__";
     private static final String PYTHON_REPR_METHOD = "__repr__";
+    @Internal
     public static final String TO_STRING_METHOD_KEY = TO_STRING_METHOD + "()";
     private static final String AS_STRING_METHOD = "asString";
     private static final String VALUE_PARAMETER = "value";
@@ -214,6 +219,7 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
     public static final ClassTypeDef PYTHON_EXCEPTIONS = ClassTypeDef.of("io.micronaut.context.python.PythonExceptions");
     public static final ClassTypeDef PYTHON_HTTP_CONVERSION = ClassTypeDef.of("io.micronaut.context.python.PythonHttpConversion");
     public static final ClassTypeDef PYTHON_INVOCATION = ClassTypeDef.of("io.micronaut.context.python.PythonInvocation");
+    @Internal
     public static final ClassTypeDef PYTHON_STATIC = ClassTypeDef.of("io.micronaut.context.python.PythonStatic");
     /**
      * The name of the nested class through which the Python side of a compiled method calls its Java body.
@@ -225,6 +231,7 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
     private static final String STATIC_ADVICE_BIND = "bindStaticAdvice";
     // the parameter of a compiled delegate method carrying the Python object, prefixed with underscores
     // until it is none of the names the compiled body uses
+    @Internal
     public static final String COMPILED_SELF = "__mnSelf";
     // the Python object a stub extending a Python class stub last bound to the compiled bodies of its classes
     private static final String COMPILED_BOUND_FIELD = "graalpyInternalCompiledValue";
@@ -240,6 +247,7 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
     private static final ClassTypeDef JAVA_BASE_MEMBERS = ClassTypeDef.of("io.micronaut.context.python.ValueCoercible.JavaBaseMembers");
     private static final String INVOKE_JAVA_BASE_METHOD = "micronautInvokeJavaBaseMethod";
     private static final String INVOKE_PYTHON_METHOD = "invokePythonMethod";
+    @Internal
     public static final String CONVERT_METHOD = "convert";
     public static final ClassTypeDef PYTHON_CLASS_REFERENCE = ClassTypeDef.of("io.micronaut.context.python.PythonContextRuntime.PythonClassReference");
     public static final ClassTypeDef PYTHON_CLASS_ANNOTATION = ClassTypeDef.of("io.micronaut.context.python.annotation.PythonClass");
@@ -269,6 +277,7 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
     private static final String CONVERT_PUBLISHER = "convertPublisher";
     private static final String GET_MEMBER = "getMember";
     private static final String MAP_OF = "mapOf";
+    @Internal
     public static final String ENUM_VALUE = "enumValue";
     private static final String TARGET_VALUE = "targetValue";
     private static final String REMEMBER_POOLED_VALUE = "rememberPooledValue";

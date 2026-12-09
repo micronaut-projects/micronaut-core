@@ -720,8 +720,11 @@ final class PythonPooledStubGenerator {
             methodBuilder.addParameter(ParameterDef.builder(parameter.getName(), parameterType).build());
         }
 
-        // the arguments of an interface's method are passed positionally, *args collecting them
-        boolean spreadsVarargs = implemented == null && spreadsVarargs(methodElement, element);
+        // the arguments of an interface's method are passed positionally, *args collecting them: the trailing
+        // array of the interface's method (String... parts) is spread when *args stands in its position
+        boolean spreadsVarargs = implemented == null
+            ? spreadsVarargs(methodElement, element)
+            : spreadsTrailingArray(implemented, methodElement);
         builder.addMethod(methodBuilder.build(((aThis, methodParameters) -> {
             // a parameter injected with a bean (ctx: ApplicationContext = Inject()): the bean the setter stored
             List<ExpressionDef> parameterExpressions = pythonArguments(methodElement, methodParameters, spreadsVarargs,
@@ -827,6 +830,25 @@ final class PythonPooledStubGenerator {
             return bridgeReturnValue(allClasses, methodElement, invoked);
         })));
 
+    }
+
+    /**
+     * Whether the bridge of a Java interface method spreads its trailing array into the positional arguments of
+     * the Python method implementing it: the Python method declares {@code *args} in the position of the array,
+     * as the plain stub does, see {@link PythonStubGenerator#spreadsVarargs}. A fixed-arity Java method
+     * ({@code accept(T, U)} implemented by {@code def accept(self, *values)}) passes its arguments as they are.
+     *
+     * @param implemented  The Java interface method
+     * @param pythonMethod The Python method implementing it
+     * @return Whether to spread the trailing array
+     */
+    private static boolean spreadsTrailingArray(MethodElement implemented, MethodElement pythonMethod) {
+        ParameterElement[] parameters = implemented.getParameters();
+        return parameters.length > 0
+            && parameters[parameters.length - 1].getType().isArray()
+            && pythonMethod instanceof PythonMethodElement python
+            && python.isVarArgs()
+            && python.getParameters().length == parameters.length;
     }
 
     /**
