@@ -611,6 +611,63 @@ class RuntimeTransformerTest(unittest.TestCase):
             with self.subTest(source):
                 self.assertIn("print('ready')", self._runtime_code(source))
 
+    def test_del_in_a_class_body_exposes_the_module_s_build_name_again(self):
+        code = self._runtime_code(
+            "from pyronaut.build import Dependency\n"
+            "class Holder:\n"
+            "    from pyronaut.build import AppConfig as Dependency\n"
+            "    del Dependency\n"
+            "    Dependency(build_only())\n"
+            "    try:\n"
+            "        raise KeyError\n"
+            "    except KeyError as Dependency:\n"
+            "        pass\n"
+            "    Dependency(build_only())\n"
+            "    marker = 'ok'\n"
+        )
+        self.assertNotIn("build_only", code)
+        namespace = {}
+        exec(compile(code, "<test>", "exec"), namespace)
+        self.assertEqual('ok', namespace["Holder"].marker)
+
+    def test_a_class_body_s_bindings_leave_the_build_names_of_its_functions_alone(self):
+        binders = {
+            "an except target in a sibling handler": "    try:\n"
+                                                     "        raise KeyError\n"
+                                                     "    except KeyError:\n"
+                                                     "        def method(self):\n"
+                                                     "            print(build_only())\n"
+                                                     "            return 'called'\n"
+                                                     "    except ValueError as print:\n"
+                                                     "        pass\n",
+            "an assignment": "    print = 1\n",
+            "an import": "    import os as print\n",
+            "a loop target": "    for print in []:\n"
+                             "        pass\n",
+            "a with target": "    with contextlib.nullcontext() as print:\n"
+                             "        pass\n",
+            "a walrus": "    value = (print := 1)\n",
+            "a del": "    print = 1\n"
+                     "    del print\n",
+        }
+        method = ("    def method(self):\n"
+                  "        print(build_only())\n"
+                  "        return 'called'\n")
+        for kind, binder in binders.items():
+            with self.subTest(kind):
+                code = self._runtime_code(
+                    "import contextlib\n"
+                    "from pyronaut.build import Dependency as print\n"
+                    "class Holder:\n"
+                    + binder
+                    + ("" if "def method" in binder else method)
+                    + "result = Holder().method()\n"
+                )
+                self.assertNotIn("build_only", code)
+                namespace = {}
+                exec(compile(code, "<test>", "exec"), namespace)
+                self.assertEqual('called', namespace["result"])
+
     def test_a_walrus_in_a_lambda_in_a_comprehension_binds_the_lambda_s_name(self):
         code = self._runtime_code(
             "from pyronaut.build import Dependency\n"

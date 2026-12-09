@@ -838,15 +838,16 @@ def _imports_run_before_definitions(module: ast.Module) -> dict:
                 # try, and what they import before it, but what a del before them may have unbound; the statements
                 # after the try run once finally completes after the body and else, or a handler, did
                 ends = [walk(statement.body + statement.orelse, guaranteed, module_scope)]
-                raised = _without(guaranteed, _deleted_names(statement.body))
+                # in a class body, a del and an except target unbind the class's name, not the module's
+                unbound = _deleted_names if module_scope else (lambda nodes: set())
+                raised = _without(guaranteed, unbound(statement.body))
                 # except E as name unbinds the name when the handler completes
-                caught = {handler.name for handler in statement.handlers if handler.name}
+                caught = {handler.name for handler in statement.handlers if handler.name and module_scope}
                 ends.extend(_without(walk(handler.body, _without(raised, caught), module_scope), caught)
                             for handler in statement.handlers)
-                stopped = _without(guaranteed, _deleted_names(statement.body + statement.orelse + statement.handlers)
-                                   | caught)
+                stopped = _without(guaranteed, unbound(statement.body + statement.orelse + statement.handlers) | caught)
                 finally_imports = walk(statement.finalbody, stopped, module_scope)
-                guaranteed = (_without(frozenset.intersection(*ends), _deleted_names(statement.finalbody))
+                guaranteed = (_without(frozenset.intersection(*ends), unbound(statement.finalbody))
                               | finally_imports)
             elif isinstance(statement, (ast.For, ast.AsyncFor, ast.While, ast.With, ast.AsyncWith, ast.Match)):
                 # a loop's blocks may not run, a context manager may suppress an exception that stops its body, and
@@ -1013,6 +1014,9 @@ class MicronautTransformer(ast.NodeTransformer):
         # the build imports run before the module defined the outermost function enclosing the node visited
         self.imports_before_definitions: dict = {}
         self.imports_before_definition = frozenset()
+        # in a class body, the build names of the scope enclosing the class as the class statement ran, and whether
+        # that scope is the module's
+        self.class_enclosing = None
 
     def _span_of(self, node):
         """
@@ -1132,7 +1136,7 @@ class MicronautTransformer(ast.NodeTransformer):
         if isinstance(node, ast.Delete):
             # del name unbinds it: a read after it is of the enclosing scope's, or a builtin
             visited = super().visit(node)
-            self._forget_build_names(_deleted_names(node.targets))
+            self._unbind_build_names(_deleted_names(node.targets))
             return visited
         if isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign, ast.NamedExpr)):
             # the value is evaluated before the targets are bound: pyronaut = pyronaut.build.X reads the build
@@ -1167,7 +1171,7 @@ class MicronautTransformer(ast.NodeTransformer):
                 node.type = self.visit(node.type)
             self._forget_build_names({node.name})
             node.body = self._visit_statements(node.body)
-            self._forget_build_names({node.name})
+            self._unbind_build_names({node.name})
             return node
         if isinstance(node, ast.ImportFrom) and (node.module != PYRONAUT_BUILD_MODULE or node.level != 0):
             # another import of the same name rebinds it (visit_Import tracks the names of an import alias by alias)
@@ -1202,10 +1206,25 @@ class MicronautTransformer(ast.NodeTransformer):
             else:
                 self._visit_field(node, field)
         enclosing = (set(self.build_call_names), set(self.build_modules))
+        enclosing_class = self.class_enclosing
         if isinstance(node, ast.ClassDef):
-            # a class body runs now, with the build names as they stand
-            self._visit_field(node, 'body')
+            # a class body runs now, with the build names as they stand; what it binds is the class's: the functions
+            # in it, and a name it unbinds, read the scope enclosing the class
+            # (a name the class declares global is the module's: unbinding it unbinds the module's)
+            if enclosing_class is None:
+                self.class_enclosing = (set(self.build_call_names), set(self.build_modules),
+                                        len(self.enclosing_scopes) == 1, _declared_in_scope(node, ast.Global))
+            else:
+                self.class_enclosing = enclosing_class[:3] + (_declared_in_scope(node, ast.Global),)
+            try:
+                self._visit_field(node, 'body')
+            finally:
+                self.class_enclosing = enclosing_class
         else:
+            if enclosing_class is not None:
+                # a function in a class body reads the names of the scope enclosing the class, never the class's
+                self.build_call_names, self.build_modules = set(enclosing_class[0]), set(enclosing_class[1])
+            self.class_enclosing = None
             own = _scope_bindings(node.body if isinstance(node.body, list) else [node.body], function_scope=True,
                                   eager_annotations=self.eager_annotations)
             own.declared_global = _declared_in_scope(node, ast.Global)
@@ -1237,6 +1256,7 @@ class MicronautTransformer(ast.NodeTransformer):
             finally:
                 self.enclosing_scopes.pop()
                 self.imports_before_definition = enclosing_imports
+                self.class_enclosing = enclosing_class
         self.build_call_names, self.build_modules = enclosing
         return node
 
@@ -1411,6 +1431,18 @@ class MicronautTransformer(ast.NodeTransformer):
         ends.append(entry)
         self._meet_build_states(ends)
         return node
+
+    def _unbind_build_names(self, names: set):
+        """
+        A del, or the end of a handler, unbinds the names. In a class body at module level a read of one then finds
+        the module's: a build name there, as the class statement ran, is one again.
+        """
+        self._forget_build_names(names)
+        if self.class_enclosing is not None and self.class_enclosing[2]:
+            calls, modules, _, declared_global = self.class_enclosing
+            names = names - declared_global
+            self.build_call_names |= calls & names
+            self.build_modules |= {module for module in modules if module.split('.')[0] in names}
 
     def _forget_build_names(self, names: set):
         self.build_call_names.difference_update(names)
