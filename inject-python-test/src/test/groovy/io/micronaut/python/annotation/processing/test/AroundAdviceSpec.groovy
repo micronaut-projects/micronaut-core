@@ -1110,6 +1110,96 @@ class Caller:
         context?.close()
     }
 
+    void "test a Python caller of an advised method reads every element of an iterator or generator that boxing consumed"() {
+        given:
+        // the Java types: boxing copies a java.lang.Iterable<String> into a list, and leaves a java.util.Iterator lazy
+        def pythonCode = '''
+from java.lang import Iterable
+from java.util import Iterator
+
+from jakarta.inject import Singleton
+from micronaut.aop import InterceptorBean, MethodInvocationContext, Around
+from micronaut.context.annotation import Executable
+import java
+
+@Around
+def Passing(func):
+    return func
+
+MethodInterceptor = java.type("io.micronaut.aop.MethodInterceptor")
+
+@InterceptorBean(Passing)
+class PassingInterceptor(MethodInterceptor):
+    def intercept(self, context : MethodInvocationContext):
+        return context.proceed()
+
+ITEMS = ["e", "f"]
+ROWS = ["g"]
+
+@Singleton
+class Advised:
+    @Passing
+    @Executable
+    def names(self) -> Iterable[str]:
+        return iter(("a", "b"))
+
+    @Passing
+    @Executable
+    def generated(self) -> Iterable[str]:
+        yield "c"
+        yield "d"
+
+    @Passing
+    @Executable
+    def listed(self) -> list[str]:
+        return ITEMS
+
+    @Passing
+    @Executable
+    def iterable(self) -> Iterable[str]:
+        return ROWS
+
+    @Passing
+    @Executable
+    def lazy(self) -> Iterator[str]:
+        return iter(("h", "i"))
+
+@Singleton
+class Caller:
+    def __init__(self, advised: Advised):
+        self.advised = advised
+
+    @Executable
+    def run(self) -> str:
+        names = self.advised.names()
+        first = next(names)
+        second = next(names)
+        lazy = self.advised.lazy()
+        return "|".join([
+            first + "," + second,
+            ",".join(self.advised.generated()),
+            str(self.advised.listed() is ITEMS),
+            str(self.advised.iterable() is ROWS),
+            next(lazy) + "," + next(lazy),
+        ])
+'''
+        def context = buildContext(pythonCode)
+        def advised = getBean(context, "python.Advised")
+        def caller = getBean(context, "python.Caller")
+
+        expect: "the caller reads both items of the iterator and of the generator, and a list comes back as the same object"
+        caller.run() == "a,b|c,d|True|True|h,i"
+
+        and: "a Java caller receives the elements"
+        advised.getClass().getMethod("names").returnType == Iterable
+        advised.getClass().getMethod("lazy").returnType == Iterator
+        advised.names() as List == ["a", "b"]
+        advised.generated() as List == ["c", "d"]
+
+        cleanup:
+        context?.close()
+    }
+
 
     void "test an advised Python method sees its arguments as the interceptors left them, and they see its changes"() {
         given:

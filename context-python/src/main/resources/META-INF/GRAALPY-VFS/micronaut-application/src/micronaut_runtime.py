@@ -994,6 +994,11 @@ def __micronaut_await_stage(stage, to_awaitable):
     return _MicronautStageAwaitable(stage, to_awaitable)
 
 
+def __micronaut_materialize_iterator(iterator):
+    """The elements of an iterator the Java proxy creator boxes into a Java collection, which consumes it."""
+    return list(iterator)
+
+
 def __micronaut_bind_self_invocations(target, names, overrides):
     """Make the intercepted methods of a proxied bean dispatch through the interceptor chain when called on ``self``.
 

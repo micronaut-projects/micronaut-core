@@ -100,6 +100,7 @@ public final class PythonProxyCreator implements RuntimeProxyCreator {
     private static final String IS_COROUTINE_FUNCTION = "__micronaut_is_coroutine_function";
     private static final String IS_ASYNC_GENERATOR_FUNCTION = "__micronaut_is_async_generator_function";
     private static final String AWAIT_STAGE = "__micronaut_await_stage";
+    private static final String MATERIALIZE_ITERATOR = "__micronaut_materialize_iterator";
     private static final String INTERCEPTED_CALL = "__micronaut_intercepted_call";
 
     /**
@@ -697,12 +698,19 @@ public final class PythonProxyCreator implements RuntimeProxyCreator {
                         && Publisher.class.isAssignableFrom(executableMethod.getReturnType().getType())) {
                         return PythonPublishers.doOnTerminate(generatorPublisher(result), follow);
                     }
-                    Object boxed = box(executableMethod.getReturnType().asArgument(), result);
+                    Argument<?> returnType = executableMethod.getReturnType().asArgument();
+                    Value source = result;
+                    boolean consumed = boxesElements(returnType) && result.isIterator();
+                    if (consumed) {
+                        // boxing would consume the iterator: box its elements, which the caller then reads
+                        source = PythonContextRuntime.helper(result.getContext(), MATERIALIZE_ITERATOR).execute(result);
+                    }
+                    Object boxed = box(returnType, source);
                     if (deferred) {
                         // calling the function only created the coroutine: its body changes the arguments as it runs
                         boxed = followOnCompletion(boxed, follow);
                     }
-                    originalResult.set(boxed, result);
+                    originalResult.set(boxed, source, consumed);
                     return boxed;
                 };
             }
@@ -721,6 +729,18 @@ public final class PythonProxyCreator implements RuntimeProxyCreator {
     }
 
     /**
+     * Whether {@link #box(Argument, Value)} reads the elements of a value of the type into a new Java
+     * collection or array, which consumes an iterator or a generator.
+     */
+    private static boolean boxesElements(Argument<?> argument) {
+        Class<?> type = argument.getType();
+        if (Iterable.class.isAssignableFrom(type)) {
+            return argument.getFirstTypeVariable().orElse(Argument.OBJECT_ARGUMENT) != Argument.OBJECT_ARGUMENT;
+        }
+        return type.isArray() && type != byte[].class;
+    }
+
+    /**
      * The result of the original Python function of an advised method, as the terminal interceptor of
      * one call boxed it, to hand the Python value back when the chain returns it unchanged.
      */
@@ -729,25 +749,37 @@ public final class PythonProxyCreator implements RuntimeProxyCreator {
         private BoxedValue boxed;
         @Nullable
         private Value python;
+        /**
+         * Whether the function returned an iterator that boxing consumed, and {@link #python} is the
+         * list of its elements.
+         */
+        private boolean consumed;
 
-        void set(@Nullable Object boxed, Value python) {
+        void set(@Nullable Object boxed, Value python, boolean consumed) {
             this.boxed = BoxedValue.of(boxed);
             this.python = python;
+            this.consumed = consumed;
         }
 
         /**
          * The value the Python caller receives for the result of the chain: the value the original
          * function returned when no interceptor replaced it, so the caller gets what it would without
-         * advice (the same object, a {@code dict} in its order, {@code None}); a generated wrapper as the
-         * host object it is, as Java hands one to Python, so writes reach the state Java holds; anything
-         * else converted to the context of the caller.
+         * advice (the same object, a {@code dict} in its order, {@code None}), or an iterator over the
+         * elements of the iterator or generator it returned when boxing consumed that; a generated wrapper
+         * as the host object it is, as Java hands one to Python, so writes reach the state Java holds;
+         * anything else converted to the context of the caller.
          */
         Object toPython(@Nullable Object result, Context context) {
             Value original = python;
             BoxedValue boxedResult = boxed;
-            if (original != null && boxedResult != null && boxedResult.isUnchanged(result)
-                && context.equals(original.getContext())) {
-                return original;
+            if (original != null && boxedResult != null && boxedResult.isUnchanged(result)) {
+                if (context.equals(original.getContext())) {
+                    return consumed ? original.getIterator() : original;
+                }
+                if (consumed) {
+                    Value elements = context.asValue(PythonCoercion.coerceAdvisedValue(result, context, null));
+                    return elements.hasIterator() ? elements.getIterator() : elements;
+                }
             }
             if (result instanceof ValueCoercible) {
                 return result;
