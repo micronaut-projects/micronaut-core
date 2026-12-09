@@ -326,6 +326,45 @@ class Picker(GenericArrayPicking):
         context?.close()
     }
 
+    void "a generic Java method returning an array it was given keeps the elements Python did not assign, a nested array among them"() {
+        given:
+        def context = buildContext("""
+from jakarta.inject import Singleton
+from micronaut.context.python.scope import ContextPooled
+from io.micronaut.python.annotation.processing.test import GenericArrayCopying
+
+@ContextPooled
+@Singleton
+class Copier(GenericArrayCopying):
+    def copy(self, input):
+        if len(input) > 1:
+            input[1] = "assigned"
+        return input
+""", true, ["micronaut.python.pool.size": 2])
+        GenericArrayCopying copying = context.getBean(GenericArrayCopying)
+        String[] inner = ["x"] as String[]
+        Object[] items = [inner] as Object[]
+        Object[] both = [inner, "left"] as Object[]
+
+        when:
+        Object[] returned = copying.copy(items)
+        Object[] assigned = copying.copy(both)
+
+        then: 'the array passed, its nested String[] the same object, not the Object[] copy Python saw'
+        returned.is(items)
+        items[0].is(inner)
+        inner.getClass() == String[].class
+        inner as List == ["x"]
+
+        and: 'beside the slot Python assigned'
+        assigned.is(both)
+        both[0].is(inner)
+        both[1] == "assigned"
+
+        cleanup:
+        context?.close()
+    }
+
     void "a generic Java method whose array parameter is named as a local of the bridge is bridged by a pooled class"() {
         given:
         def context = buildContext("""

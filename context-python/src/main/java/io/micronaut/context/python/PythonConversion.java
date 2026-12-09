@@ -1026,22 +1026,30 @@ public final class PythonConversion {
     }
 
     /**
-     * Writes the elements of the copy an array argument reached Python as to the array, all of them or, when one
-     * cannot be held by its component type, none.
+     * Writes what Python assigned to the copy an array argument reached Python as to the array: the slots Python
+     * assigned, all of them or, when one cannot be held by its component type, none. A slot Python left as it was
+     * keeps the element of the array, which the copy holds a conversion of (a nested {@code String[]} as an
+     * {@code Object[]}).
      *
      * @param array The array argument
+     * @param made The copy as it was made, before the call
      * @param copy The copy Python returned
      * @return Whether the elements were written
      */
-    static boolean writeElements(Object array, Object[] copy) {
+    static boolean writeElements(Object array, @Nullable Object[] made, Object[] copy) {
         int length = Array.getLength(array);
-        if (length != copy.length) {
+        if (length != copy.length || length != made.length) {
             return false;
         }
         Class<?> componentType = array.getClass().getComponentType();
         @Nullable Object[] elements = new Object[length];
+        boolean[] assigned = new boolean[length];
         for (int i = 0; i < length; i++) {
             Object element = copy[i];
+            if (element == made[i]) {
+                continue;
+            }
+            assigned[i] = true;
             if (element == null) {
                 if (componentType.isPrimitive()) {
                     return false;
@@ -1060,7 +1068,9 @@ public final class PythonConversion {
         }
         try {
             for (int i = 0; i < length; i++) {
-                Array.set(array, i, elements[i]);
+                if (assigned[i]) {
+                    Array.set(array, i, elements[i]);
+                }
             }
         } catch (IllegalArgumentException e) {
             return false;

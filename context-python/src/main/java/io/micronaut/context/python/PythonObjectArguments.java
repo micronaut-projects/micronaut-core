@@ -85,12 +85,19 @@ final class PythonObjectArguments {
 
     private final Context context;
     private final Object[] arguments;
+    /**
+     * The copies the array arguments reached Python as, as they were made, so that what Python returns of them
+     * is written back to the arrays slot by slot only where Python assigned; {@code null} for none.
+     */
+    private final @Nullable Object @Nullable [] arrayCopies;
     private final List<SyncedWrapper> writtenBack;
     private final AtomicBoolean synced = new AtomicBoolean();
 
-    private PythonObjectArguments(Context context, Object[] arguments, List<SyncedWrapper> writtenBack) {
+    private PythonObjectArguments(Context context, Object[] arguments, @Nullable Object @Nullable [] arrayCopies,
+                                  List<SyncedWrapper> writtenBack) {
         this.context = context;
         this.arguments = arguments;
+        this.arrayCopies = arrayCopies;
         this.writtenBack = writtenBack;
     }
 
@@ -105,7 +112,7 @@ final class PythonObjectArguments {
      */
     static PythonObjectArguments of(Context context, Object[] arguments, boolean coerceAll) {
         if (!coerceAll && firstWrapper(arguments) < 0) {
-            return new PythonObjectArguments(context, arguments, List.of());
+            return new PythonObjectArguments(context, arguments, null, List.of());
         }
         return PythonCoercion.withConversionScope(context, () -> {
             handOverWrappers(context, arguments);
@@ -141,7 +148,7 @@ final class PythonObjectArguments {
                     }
                 }
             }
-            return new PythonObjectArguments(context, pythonArguments, writtenBack);
+            return new PythonObjectArguments(context, pythonArguments, arrayCopies(arguments, pythonArguments), writtenBack);
         });
     }
 
@@ -295,16 +302,37 @@ final class PythonObjectArguments {
      * @return The result, or the array argument it is the copy of
      */
     Value passedBack(Value result, Object[] passed) {
-        if (arguments == passed || !result.isHostObject() || !(result.asHostObject() instanceof Object[] returned)) {
+        if (arrayCopies == null || !result.isHostObject() || !(result.asHostObject() instanceof Object[] returned)) {
             return result;
         }
         for (int i = 0; i < arguments.length && i < passed.length; i++) {
             Object argument = passed[i];
-            if (arguments[i] == returned && argument != returned && argument != null && argument.getClass().isArray()) {
-                return PythonConversion.writeElements(argument, returned) ? context.asValue(argument) : result;
+            if (arguments[i] == returned && arrayCopies[i] instanceof Object[] made && argument != null) {
+                return PythonConversion.writeElements(argument, made, returned) ? context.asValue(argument) : result;
             }
         }
         return result;
+    }
+
+    /**
+     * Snapshots of the copies the array arguments of a call reach Python as.
+     *
+     * @param passed The arguments the caller passed
+     * @param pythonArguments The arguments converted to the context
+     * @return The snapshots by argument, or {@code null} when no argument is a copied array
+     */
+    private static @Nullable Object @Nullable [] arrayCopies(Object[] passed, Object[] pythonArguments) {
+        @Nullable Object[] copies = null;
+        for (int i = 0; i < passed.length && i < pythonArguments.length; i++) {
+            Object argument = passed[i];
+            if (pythonArguments[i] instanceof Object[] copy && copy != argument && argument != null && argument.getClass().isArray()) {
+                if (copies == null) {
+                    copies = new Object[passed.length];
+                }
+                copies[i] = copy.clone();
+            }
+        }
+        return copies;
     }
 
     /**
