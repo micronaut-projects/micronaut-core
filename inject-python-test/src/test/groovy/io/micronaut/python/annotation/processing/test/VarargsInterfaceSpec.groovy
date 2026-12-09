@@ -278,13 +278,17 @@ class Picker(GenericArrayPicking):
         GenericArrayPicking picking = context.getBean(GenericArrayPicking)
         Double[] right = [2.5d] as Double[]
 
-        expect: 'the right comes back a Double[], which a caller choosing T = Number and one choosing Comparable<?> assign alike'
+        expect: 'the right comes back as the Double[] it is, which a caller choosing T = Number and one choosing Comparable<?> assign alike'
         Number[] numbers = GenericArrayCopyingCaller.secondNumbers(picking, [1] as Integer[], right)
-        numbers.getClass() == Double[].class
-        numbers as List == [2.5d]
+        numbers.is(right)
         Comparable<?>[] comparables = GenericArrayCopyingCaller.secondComparables(picking, [1] as Integer[], right)
-        comparables.getClass() == Double[].class
-        comparables as List == [2.5d]
+        comparables.is(right)
+
+        and: 'a Double[] holding only null is the right, not taken for the Integer[] its null would fit: a Double can be written into it'
+        Double[] nulls = [null] as Double[]
+        Number[] written = GenericArrayCopyingCaller.secondNumbersWritten(picking, [1] as Integer[], nulls, 3.5d)
+        written.is(nulls)
+        written as List == [3.5d]
 
         cleanup:
         context?.close()

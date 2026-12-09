@@ -941,6 +941,11 @@ public final class PythonConversion {
      * Python returned as it is comes back a {@code Double[]}, which a caller choosing {@code Number} or
      * {@code Comparable<?>} assigns alike. Only when no argument's class holds the elements is the array of the
      * most specific class they share used.
+     * <p>
+     * An array argument reaches Python as an {@code Object[]} copy holding the same elements. When Python returns
+     * that copy unchanged, as {@code return right} does, the argument it was made from is returned, as the same
+     * method in Java or Python returns the object it was given: its component type is kept, so a {@code Double[]}
+     * holding only {@code null} is not taken for the {@code Integer[]} beside it.
      *
      * @param value The Python result
      * @param erased The class of the erased array the bridge declares
@@ -953,6 +958,10 @@ public final class PythonConversion {
         if (isNone(value)) {
             return null;
         }
+        Object passed = passedArray(value, arrays);
+        if (passed != null) {
+            return passed;
+        }
         for (Object array : arrays) {
             if (array == null) {
                 continue;
@@ -964,6 +973,38 @@ public final class PythonConversion {
             }
         }
         return convertValue(value, commonArrayClass(erased, arrays));
+    }
+
+    /**
+     * The argument whose copy Python returned unchanged: the one argument holding the very elements of the returned
+     * {@code Object[]}. When none does, or several do (two arrays of the same cached values), there is none.
+     */
+    private static @Nullable Object passedArray(Value value, @Nullable Object... arrays) {
+        if (!value.isHostObject() || !(value.asHostObject() instanceof Object[] returned)) {
+            return null;
+        }
+        Object passed = null;
+        for (Object array : arrays) {
+            if (array instanceof Object[] candidate && sameElements(candidate, returned)) {
+                if (passed != null) {
+                    return null;
+                }
+                passed = candidate;
+            }
+        }
+        return passed;
+    }
+
+    private static boolean sameElements(Object[] first, Object[] second) {
+        if (first.length != second.length) {
+            return false;
+        }
+        for (int i = 0; i < first.length; i++) {
+            if (first[i] != second[i]) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**

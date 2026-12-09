@@ -49,6 +49,19 @@ public final class GenericArrayCopyingCaller {
      * @param picking The picker
      * @param left The integers
      * @param right The doubles
+     * @param written The double written into the first element of the array picked
+     * @return The array picked, as the Number[] javac casts it to, once written to
+     */
+    public static Number[] secondNumbersWritten(GenericArrayPicking picking, Integer[] left, Double[] right, Double written) {
+        Number[] picked = picking.<Number>second(left, right);
+        picked[0] = written;
+        return picked;
+    }
+
+    /**
+     * @param picking The picker
+     * @param left The integers
+     * @param right The doubles
      * @return The array picked, as the Comparable[] javac casts it to
      */
     public static Comparable<?>[] secondComparables(GenericArrayPicking picking, Integer[] left, Double[] right) {
