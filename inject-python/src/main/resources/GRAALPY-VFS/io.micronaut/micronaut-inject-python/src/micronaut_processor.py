@@ -8,7 +8,7 @@ import re
 import java
 from collections import OrderedDict
 
-from micronaut_facades import SCOPE_NODES, _bound_by, scope_bindings
+from micronaut_facades import SCOPE_NODES, _bound_by, matches_every_subject, scope_bindings
 
 PYTHON_KEYWORD_METHOD_ALIASES = {
     f"{name}_": name
@@ -1765,13 +1765,11 @@ class MicronautAstVisitor(ast.NodeVisitor):
                 [case.pattern for case in statement.cases]
                 + [case.guard for case in statement.cases if case.guard is not None], local)
             ends = []
-            matches_all = False
             for case in statement.cases:
                 start = dict(tried)
                 self._bind_other_names([case.pattern] + ([case.guard] if case.guard is not None else []), start)
                 ends.append(walk(case.body, start))
-                matches_all = matches_all or (case.guard is None and self._irrefutable_pattern(case.pattern))
-            if not matches_all:
+            if not matches_every_subject(statement):
                 ends.append(tried)
             self._join_enum_bindings(local, ends)
         elif isinstance(statement, self._ENUM_BINDING_BRANCHES):
@@ -1878,12 +1876,6 @@ class MicronautAstVisitor(ast.NodeVisitor):
             elif not isinstance(node, SCOPE_NODES):
                 pending.extend(ast.iter_child_nodes(node))
         return frozenset(names)
-
-    def _irrefutable_pattern(self, pattern):
-        """Whether a match pattern matches every subject: a wildcard or a capture, alone or as an alternative."""
-        if isinstance(pattern, ast.MatchAs):
-            return pattern.pattern is None or self._irrefutable_pattern(pattern.pattern)
-        return isinstance(pattern, ast.MatchOr) and any(self._irrefutable_pattern(p) for p in pattern.patterns)
 
     def _enum_bindings_in(self, statement):
         """The names a node and the nodes in it bind in its scope, each with what one binding binds it to."""

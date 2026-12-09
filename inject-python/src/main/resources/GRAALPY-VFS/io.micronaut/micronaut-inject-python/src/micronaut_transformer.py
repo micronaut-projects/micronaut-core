@@ -6,7 +6,8 @@ import os
 import re
 import warnings
 import java
-from micronaut_facades import SCOPE_NODES, FacadeRegistry, _bound_by, runtime_facade_annotation_names, scope_bindings
+from micronaut_facades import (SCOPE_NODES, FacadeRegistry, _bound_by, matches_every_subject,
+                               runtime_facade_annotation_names, scope_bindings)
 
 PYTHON_KEYWORD_METHOD_ALIASES = {
     f"{name}_": name
@@ -745,12 +746,12 @@ def _declared_writes(root, kind, eager_annotations: bool) -> _ScopeBindings:
     return writes
 
 
-def _class_global_writes(statements: list, eager_annotations: bool) -> set:
+def _class_global_writes(statements: list, eager_annotations: bool) -> _ScopeBindings:
     """
-    The names the class bodies in statements, outside the functions in them, declare global and bind: they run with
-    the statements, and bind the module's.
+    What the class bodies in statements, outside the functions in them, bind of the names they declare global, by kind
+    as _scope_bindings has it: they run with the statements, and bind the module's.
     """
-    names: set = set()
+    writes = _ScopeBindings(set(), set(), set())
     pending = list(statements)
     while pending:
         node = pending.pop()
@@ -759,9 +760,22 @@ def _class_global_writes(statements: list, eager_annotations: bool) -> set:
         if isinstance(node, ast.ClassDef):
             declared = _declared_in_scope(node, ast.Global)
             if declared:
-                names |= declared & _scope_bindings(node.body, False, eager_annotations).bound
+                written = _scope_bindings(node.body, False, eager_annotations)
+                writes.bound.update(declared & written.bound)
+                writes.calls.update(declared & written.calls)
+                writes.modules.update(declared & written.modules)
         pending.extend(ast.iter_child_nodes(node))
-    return names
+    return writes
+
+
+def _scope_nodes(statements: list):
+    """The nodes of statements in their scope: not those in the bodies of the functions and classes in them."""
+    pending = list(statements)
+    while pending:
+        node = pending.pop()
+        yield node
+        if not isinstance(node, SCOPE_NODES):
+            pending.extend(ast.iter_child_nodes(node))
 
 
 def _function_global_writes(module: ast.Module, eager_annotations: bool) -> _ScopeBindings:
@@ -883,6 +897,12 @@ def _imports_run_before_definitions(module: ast.Module) -> dict:
                 finally_imports = walk(statement.finalbody, stopped, module_scope)
                 guaranteed = (_without(frozenset.intersection(*ends), unbound(statement.finalbody))
                               | finally_imports)
+            elif isinstance(statement, ast.Match) and matches_every_subject(statement):
+                # a case always runs: what every case imports is guaranteed after the match
+                define([statement.subject] + [case.guard for case in statement.cases if case.guard is not None],
+                       guaranteed)
+                guaranteed = frozenset.intersection(*(walk(case.body, guaranteed, module_scope)
+                                                      for case in statement.cases))
             elif isinstance(statement, (ast.For, ast.AsyncFor, ast.While, ast.With, ast.AsyncWith, ast.Match)):
                 # a loop's blocks may not run, a context manager may suppress an exception that stops its body, and
                 # no case may match: what they import is guaranteed only in them, and what a del in them, in an
@@ -1199,9 +1219,10 @@ class MicronautTransformer(ast.NodeTransformer):
                     item.optional_vars = self.visit(item.optional_vars)
                     self._forget_build_names(_stored_names(item.optional_vars))
             entry = self._build_state()
+            rebindings = self._block_rebindings(node.body)
             node.body = self._visit_statements(node.body)
             # the context manager may suppress an exception the body raises part of the way through it
-            self._leave_partial_block(entry, node.body)
+            self._leave_partial_block(entry, rebindings)
             return node
         if isinstance(node, (ast.Try, ast.TryStar)):
             return self._visit_try(node)
@@ -1322,8 +1343,11 @@ class MicronautTransformer(ast.NodeTransformer):
                 self.build_call_names |= after_class[0] & module_names
                 self.build_modules |= {module for module in after_class[1] if module.split('.')[0] in module_names}
             else:
-                # in a class body, not as a build name
-                self._forget_build_names(class_globals)
+                # a class body reads what a class nested in it binds of a global name where it binds none itself: the
+                # name stays a build name where it is one before and after the nested class
+                self._forget_build_kinds(class_globals - after_class[0],
+                                         {name for name in class_globals
+                                          if not any(module.split('.')[0] == name for module in after_class[1])})
         return node
 
     def _declare_global_in_scope(self, name: str):
@@ -1459,26 +1483,49 @@ class MicronautTransformer(ast.NodeTransformer):
         """The build names bound on every one of the paths the states end."""
         self._set_build_state(tuple(set.intersection(*parts) for parts in zip(*states)))
 
-    def _forget_block_bindings(self, statements: list):
+    def _block_rebindings(self, statements: list) -> tuple:
         """
-        Forgets what a block binds anywhere in it: in its scope, and in the module, the names a class body in it, not
-        in a function, declares global and binds.
+        What a block may bind anywhere in it to something else than a build name of its kind (a value, a del, an
+        except target), read before the block is visited, which rewrites its build imports: the names it rebinds from
+        a build call, those it rebinds from pyronaut.build, the same of the module's names, and whether it holds a
+        wildcard import of another module, which may bind any name. A name it binds only to build names of the kind
+        stays one all through it, as it is one before it. The block binds what its scope's statements bind, and, where
+        the scope reads the module's name, what a class body in it, not in a function, declares global and binds; so
+        do the module's bindings a class body reads.
         """
-        self._forget_build_names(scope_bindings(statements))
+        function_scope = self.class_enclosing is None and len(self.enclosing_scopes) > 1
+        own = _scope_bindings(statements, function_scope, self.eager_annotations)
         written = _class_global_writes(statements, self.eager_annotations)
-        if not written:
-            return
-        self._forget_build_names(written)
-        if self.class_enclosing is not None:
-            calls, modules = self.class_enclosing[:2]
-            forgotten = {name for name in written if self._reads_module_name(name)}
-            calls.difference_update(forgotten)
-            modules.difference_update({module for module in modules if module.split('.')[0] in forgotten})
+        global_calls = {name for name in written.calls if self._reads_module_name(name)}
+        global_modules = {name for name in written.modules if self._reads_module_name(name)}
+        wildcard = any(_is_wildcard_import(node) for node in _scope_nodes(statements))
+        return own.calls | global_calls, own.modules | global_modules, global_calls, global_modules, wildcard
 
-    def _leave_partial_block(self, entry: tuple, statements: list):
-        """After a block that may stop at any of its statements: what is a build name before it, all through it."""
+    def _forget_rebindings(self, rebindings: tuple):
+        """Forgets the build names a block may rebind (_block_rebindings)."""
+        calls, modules, global_calls, global_modules, wildcard = rebindings
+        if wildcard:
+            self.build_call_names.clear()
+            self.build_modules.clear()
+        self._forget_build_kinds(calls, modules)
+        if self.class_enclosing is not None:
+            enclosing_calls, enclosing_modules = self.class_enclosing[:2]
+            enclosing_calls.difference_update(global_calls)
+            enclosing_modules.difference_update({module for module in enclosing_modules
+                                                 if module.split('.')[0] in global_modules})
+
+    def _forget_build_kinds(self, calls: set, modules: set):
+        """Forgets the build calls bound by the names ``calls``, and pyronaut.build bound by the names ``modules``."""
+        self.build_call_names.difference_update(calls)
+        self.build_modules = {module for module in self.build_modules if module.split('.')[0] not in modules}
+
+    def _leave_partial_block(self, entry: tuple, rebindings: tuple):
+        """
+        After a block that may stop at any of its statements: what is a build name before it, all through it (the
+        block's _block_rebindings).
+        """
         self._meet_build_states([entry, self._build_state()])
-        self._forget_block_bindings(statements)
+        self._forget_rebindings(rebindings)
 
     def _visit_loop(self, node):
         """
@@ -1492,7 +1539,7 @@ class MicronautTransformer(ast.NodeTransformer):
             node.iter = self.visit(node.iter)
             node.target = self.visit(node.target)
             self._forget_build_names(_stored_names(node.target))
-        self._forget_block_bindings(node.body)
+        self._forget_rebindings(self._block_rebindings(node.body))
         entry = self._build_state()
         node.body = self._visit_statements(node.body)
         self._meet_build_states([entry, self._build_state()])
@@ -1511,9 +1558,12 @@ class MicronautTransformer(ast.NodeTransformer):
         ``finally``, which may run after any of them, leaves it one.
         """
         entry = self._build_state()
+        body_rebindings = self._block_rebindings(node.body)
+        stopped_rebindings = self._block_rebindings(node.body + node.orelse + node.handlers)
+        finally_rebindings = self._block_rebindings(node.finalbody)
         node.body = self._visit_statements(node.body)
         after_body = self._build_state()
-        self._leave_partial_block(entry, node.body)
+        self._leave_partial_block(entry, body_rebindings)
         handler_entry = self._build_state()
         self._set_build_state(after_body)
         node.orelse = self._visit_statements(node.orelse)
@@ -1529,21 +1579,22 @@ class MicronautTransformer(ast.NodeTransformer):
             return node
         completed = self._build_state()
         # finally also runs after an exception any of the other blocks raises part of the way through it
-        self._leave_partial_block(entry, node.body + node.orelse + handlers)
+        self._leave_partial_block(entry, stopped_rebindings)
         self._meet_build_states([completed, self._build_state()])
         node.finalbody = self._visit_statements(node.finalbody)
         after_finally = self._build_state()
         # the statements after the try run only once finally completes after the other blocks completed
         self._set_build_state(completed)
-        self._forget_block_bindings(node.finalbody)
+        self._forget_rebindings(finally_rebindings)
         self._set_build_state(tuple(kept | bound for kept, bound in zip(self._build_state(), after_finally)))
         return node
 
     def _visit_match(self, node: ast.Match):
         """
-        No case may match, and a pattern that fails may bind some of its names: a case runs with none of them. A guard
-        that fails keeps what it binds (a walrus), so the cases after it, and the statements after the match when no
-        case matches, run with what it may have bound.
+        No case may match, unless one with an irrefutable pattern and no guard always runs, and a pattern that fails
+        may bind some of its names: a case runs with none of them. A guard that fails keeps what it binds (a walrus),
+        so the cases after it, and the statements after the match when no case matches, run with what it may have
+        bound.
         """
         node.subject = self.visit(node.subject)
         self._forget_build_names(scope_bindings([case.pattern for case in node.cases]))
@@ -1557,7 +1608,8 @@ class MicronautTransformer(ast.NodeTransformer):
                 entry = self._build_state()
             case.body = self._visit_statements(case.body)
             ends.append(self._build_state())
-        ends.append(entry)
+        if not matches_every_subject(node):
+            ends.append(entry)
         self._meet_build_states(ends)
         return node
 

@@ -806,6 +806,124 @@ class RuntimeTransformerTest(unittest.TestCase):
                 exec(compile(code, "<test>", "exec"), namespace)
                 self.assertEqual(['ready'], namespace["events"])
 
+    # what a class body declaring configure global binds of it, and the control flow constructs it runs in: whether
+    # every path through the construct runs the class; the call after the construct is removed only where every path
+    # leaves configure a build call
+    _GLOBAL_WRITES = {
+        "a build alias": "from pyronaut.build import AppConfig as configure",
+        "a value": "configure = events.append",
+        "a del": "del configure",
+    }
+    _CONSTRUCTS = {
+        "if": ("if flag:\n{block}", False),
+        "if and else": ("if flag:\n{block}else:\n{block}", True),
+        "for": ("for _ in items:\n{block}", False),
+        "while": ("while flag:\n{block}    break\n", False),
+        "try and except": ("try:\n    check()\n{block}except KeyError:\n    pass\n", False),
+        "try and finally": ("try:\n    check()\nfinally:\n{block}", True),
+        "with": ("with contextlib.suppress(KeyError):\n    check()\n{block}", False),
+        "match": ("match flag:\n    case True:\n{inner}", False),
+        "match with a guarded wildcard": ("match flag:\n    case True:\n{inner}    case _ if flag:\n{inner}", False),
+        "match with a wildcard": ("match flag:\n    case True:\n{inner}    case _:\n{inner}", True),
+        "match with a capture": ("match flag:\n    case True:\n{inner}    case other:\n{inner}", True),
+    }
+
+    def _global_write_construct(self, construct, write, indent=''):
+        lines = ["class Writer:", "    global configure", "    " + write]
+        block = ''.join(f"    {line}\n" for line in lines)
+        inner = ''.join(f"        {line}\n" for line in lines)
+        text = construct.format(block=block, inner=inner)
+        return ''.join(f"{indent}{line}\n" for line in text.split('\n') if line)
+
+    def test_a_class_body_s_global_writes_merge_like_any_binding_in_the_module(self):
+        prelude = "import contextlib\nevents = []\nflag = True\nitems = [1]\ndef check():\n    pass\n"
+        entries = {
+            "a build alias": "from pyronaut.build import Dependency as configure\n",
+            "a value": "configure = events.append\n",
+        }
+        scopes = {
+            "the module": ("", "", ""),
+            "a function reading the module's": ("def run():\n", "    ", "run()\n"),
+        }
+        for (scope, (header, indent, footer)), (entry_name, entry), (write_name, write), \
+                (construct_name, (construct, every_path)) in (
+                (s, e, w, c) for s in scopes.items() for e in entries.items() for w in self._GLOBAL_WRITES.items()
+                for c in self._CONSTRUCTS.items()):
+            with self.subTest(scope=scope, entry=entry_name, write=write_name, construct=construct_name):
+                code = self._runtime_code(prelude + entry + header
+                                          + self._global_write_construct(construct, write, indent)
+                                          + f"{indent}configure('after')\n" + footer)
+                removed = write_name == "a build alias" and (entry_name == "a build alias" or every_path)
+                self.assertEqual(not removed, "configure('after')" in code, code)
+                if write_name != "a del":
+                    exec(compile(code, "<test>", "exec"), {})
+
+    def test_a_class_body_s_global_writes_leave_a_function_s_own_name_alone(self):
+        for (write_name, write), (construct_name, (construct, _)) in (
+                (w, c) for w in self._GLOBAL_WRITES.items() for c in self._CONSTRUCTS.items()):
+            with self.subTest(write=write_name, construct=construct_name):
+                code = self._runtime_code(
+                    "import contextlib\n"
+                    "events = []\n"
+                    "configure = events.append\n"
+                    "def check():\n"
+                    "    pass\n"
+                    "def run(flag, items):\n"
+                    "    from pyronaut.build import Dependency as configure\n"
+                    + self._global_write_construct(construct, write, indent='    ')
+                    + "    configure(build_only())\n"
+                      "    return 'ran'\n"
+                      "result = run(True, [1])\n"
+                )
+                self.assertNotIn("build_only", code)
+                namespace = {}
+                exec(compile(code, "<test>", "exec"), namespace)
+                self.assertEqual('ran', namespace["result"])
+
+    def test_a_match_a_case_of_which_always_runs_has_no_path_where_none_matches(self):
+        for name, (last_case, removed) in {
+            "a wildcard": ("case _:", True),
+            "a capture": ("case other:", True),
+            "an alternative with a wildcard": ("case 2 | _:", True),
+            "a guarded wildcard": ("case _ if len(''):", False),
+            "a literal": ("case 2:", False),
+        }.items():
+            for scope, indent in (("the module", ''), ("a class body", '    '), ("a function", '    ')):
+                with self.subTest(last_case=name, scope=scope):
+                    header = {"the module": "", "a class body": "class Holder:\n",
+                              "a function": "def run():\n"}[scope]
+                    footer = "run()\n" if scope == "a function" else ""
+                    code = self._runtime_code(
+                        "events = []\n"
+                        "configure = events.append\n"
+                        + header
+                        + f"{indent}match len(''):\n"
+                          f"{indent}    case 1:\n"
+                          f"{indent}        from pyronaut.build import Dependency as configure\n"
+                          f"{indent}    {last_case}\n"
+                          f"{indent}        from pyronaut.build import AppConfig as configure\n"
+                          f"{indent}configure('after')\n"
+                        + footer
+                    )
+                    self.assertEqual(not removed, "configure('after')" in code, code)
+                    if removed or scope != "a function":
+                        # (in a function, no case matching leaves the function's own name unbound)
+                        exec(compile(code, "<test>", "exec"), {})
+
+    def test_a_builtin_name_every_case_of_a_match_that_always_runs_imports_is_a_build_name_after_it(self):
+        for last_case, removed in (("case _:", True), ("case 2:", False)):
+            with self.subTest(last_case):
+                code = self._runtime_code(
+                    "match len(''):\n"
+                    "    case 1:\n"
+                    "        from pyronaut.build import Dependency as print\n"
+                    f"    {last_case}\n"
+                    "        from pyronaut.build import AppConfig as print\n"
+                    "def setup():\n"
+                    "    print('after')\n"
+                )
+                self.assertEqual(not removed, "print('after')" in code, code)
+
     def test_a_class_body_s_bindings_leave_the_build_names_of_its_functions_alone(self):
         binders = {
             "an except target in a sibling handler": "    try:\n"
