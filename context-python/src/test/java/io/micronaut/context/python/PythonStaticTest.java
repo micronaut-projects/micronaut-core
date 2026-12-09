@@ -399,6 +399,18 @@ final class PythonStaticTest {
     }
 
     @Test
+    void javaSetsCompareAsPythonSetsInEitherOrder() {
+        // Set.of(1, 1L) holds two Python-equal elements: it is Python's {1}, which is not {1, 2} and is {1}
+        Set<Object> duplicated = Set.of(1, 1L);
+        assertFalse(PythonStatic.contains(List.of(Set.of(1, 2)), duplicated));
+        assertFalse(PythonStatic.contains(List.of(duplicated), Set.of(1, 2)));
+        assertTrue(PythonStatic.contains(List.of(Set.of(1)), duplicated));
+        assertTrue(PythonStatic.contains(List.of(duplicated), Set.of(true)));
+        assertFalse(PythonStatic.contains(List.of(Set.of(1, 2, 3)), Set.of(1, 2)));
+        assertFalse(PythonStatic.contains(List.of(Set.of(1, 2)), Set.of(1, 2, 3)));
+    }
+
+    @Test
     void membershipOfAKeyLeavesAnAccessOrderedMapAsItIs() {
         // a lookup of the value would move the key to the end, and fail the iterator walking the map
         Map<Object, Object> accessOrdered = new LinkedHashMap<>(16, 0.75f, true);

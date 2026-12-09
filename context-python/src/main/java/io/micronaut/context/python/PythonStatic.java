@@ -1287,6 +1287,10 @@ public final class PythonStatic {
      * {@code limit} combinations
      */
     private static List<?> @Nullable [] elementForms(Tuple tuple, int limit) {
+        // counted first: the forms of a nested tuple are made only when the lookup tries them
+        if (formCount(tuple, limit) > limit) {
+            return null;
+        }
         List<?>[] forms = new List<?>[tuple.size()];
         long combinations = 1;
         for (int i = 0; i < forms.length; i++) {
@@ -1301,6 +1305,29 @@ public final class PythonStatic {
             forms[i] = elementForms;
         }
         return forms;
+    }
+
+    /**
+     * The number of forms of a value a lookup of a tuple tries, counted without making them.
+     *
+     * @return The number, or a number above {@code limit} once it exceeds it
+     */
+    private static long formCount(@Nullable Object element, int limit) {
+        if (element instanceof Tuple tuple) {
+            long count = 1;
+            for (Object nested : tuple) {
+                count *= formCount(nested, limit);
+                if (count > limit) {
+                    return count;
+                }
+            }
+            return count;
+        }
+        if (element == null || !PythonNumbers.isPythonNumber(element)) {
+            return 1;
+        }
+        List<?> forms = tupleElementForms(element, limit);
+        return forms == null ? (long) limit + 1 : forms.size();
     }
 
     /**
@@ -1399,15 +1426,9 @@ public final class PythonStatic {
             return true;
         }
         if (left instanceof Set<?> leftSet && right instanceof Set<?> rightSet) {
-            if (leftSet.size() != rightSet.size()) {
-                return false;
-            }
-            for (Object leftElement : leftSet) {
-                if (findKey(rightSet, leftElement) == ABSENT) {
-                    return false;
-                }
-            }
-            return true;
+            // each holds every element of the other: a Java set may hold elements Python holds equal,
+            // Set.of(1, 1L) is Python's {1}, so the sizes and one direction alone tell nothing
+            return holdsEvery(rightSet, leftSet) && holdsEvery(leftSet, rightSet);
         }
         if (left instanceof Map<?, ?> leftMap && right instanceof Map<?, ?> rightMap) {
             if (leftMap.size() != rightMap.size()) {
@@ -1422,6 +1443,15 @@ public final class PythonStatic {
             return true;
         }
         return Objects.equals(left, right);
+    }
+
+    private static boolean holdsEvery(Set<?> set, Set<?> elements) {
+        for (Object element : elements) {
+            if (findKey(set, element) == ABSENT) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**
