@@ -598,6 +598,8 @@ class _ScopeBindings:
         self.bound = bound
         # the names it binds other than to a build call of pyronaut.build, and other than to pyronaut.build itself
         self.calls = calls
+        # the paths read as pyronaut.build (_track_build_module_import: a name bound to it, or pyronaut.build after an
+        # unaliased import) it may bind to something else: the build module and the pyronaut package are two bindings
         self.modules = modules
         # a function's own global and nonlocal declarations: the names it reads from the module, or from a function
         # enclosing it, as do the functions nested in it
@@ -609,6 +611,7 @@ class _ScopeBindings:
         self.build_imports: dict = {}
 
     def rebinds(self, name: str, module: bool) -> bool:
+        """Whether the scope may bind a build call's name (``module``: the path pyronaut.build is read through) otherwise."""
         return name in (self.modules if module else self.calls)
 
     def wildcard_may_rebind(self, name: str, module: bool, position: int) -> bool:
@@ -641,6 +644,11 @@ def _comprehension_walrus_targets(comprehension) -> set:
     return names
 
 
+def _module_paths(name: str) -> set:
+    """The paths a name may read pyronaut.build through: the name, and pyronaut.build where it is pyronaut."""
+    return {name, PYRONAUT_BUILD_MODULE} if name == PYRONAUT_BUILD_MODULE.split('.')[0] else {name}
+
+
 def _scope_bindings(body: list, function_scope: bool, eager_annotations: bool = True) -> _ScopeBindings:
     """
     What one scope's statements bind: a walrus in a comprehension binds its name in the scope; the decorators, bases,
@@ -663,7 +671,7 @@ def _scope_bindings(body: list, function_scope: bool, eager_annotations: bool = 
                 else:
                     name = alias.asname or alias.name
                     bound.add(name)
-                    modules.add(name)
+                    modules.update(_module_paths(name))
                     if alias.name not in PYRONAUT_BUILD_CALLS:
                         calls.add(name)
             continue
@@ -675,9 +683,15 @@ def _scope_bindings(body: list, function_scope: bool, eager_annotations: bool = 
                 name = alias.asname or alias.name.split('.')[0]
                 bound.add(name)
                 calls.add(name)
-                # import pyronaut.build binds it; import pyronaut.http binds pyronaut to the same package
-                if alias.name != PYRONAUT_BUILD_MODULE and (alias.asname is not None or name != 'pyronaut'):
+                if alias.asname is not None and alias.name == PYRONAUT_BUILD_MODULE:
+                    # binds the name to the build module: pyronaut.build read through it is not
+                    modules.update(_module_paths(name) - {name})
+                elif alias.asname is None and name == PYRONAUT_BUILD_MODULE.split('.')[0]:
+                    # import pyronaut.build, or pyronaut.http, binds pyronaut to the package, through which
+                    # pyronaut.build stays the build module, and which the build module bound to pyronaut is not
                     modules.add(name)
+                else:
+                    modules.update(_module_paths(name))
             continue
         if isinstance(node, ast.AnnAssign):
             if node.value is not None:
@@ -699,7 +713,7 @@ def _scope_bindings(body: list, function_scope: bool, eager_annotations: bool = 
             _bound_by(node, names)
         bound.update(names)
         calls.update(names)
-        modules.update(names)
+        modules.update(*(_module_paths(name) for name in names))
         if isinstance(node, _COMPREHENSION_NODES):
             continue
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
@@ -742,7 +756,7 @@ def _declared_writes(root, kind, eager_annotations: bool) -> _ScopeBindings:
         written = _scope_bindings(node.body, not isinstance(node, ast.ClassDef), eager_annotations)
         writes.bound.update(declared & written.bound)
         writes.calls.update(declared & written.calls)
-        writes.modules.update(declared & written.modules)
+        writes.modules.update(module for module in written.modules if module.split('.')[0] in declared)
     return writes
 
 
@@ -763,7 +777,7 @@ def _class_global_writes(statements: list, eager_annotations: bool) -> _ScopeBin
                 written = _scope_bindings(node.body, False, eager_annotations)
                 writes.bound.update(declared & written.bound)
                 writes.calls.update(declared & written.calls)
-                writes.modules.update(declared & written.modules)
+                writes.modules.update(module for module in written.modules if module.split('.')[0] in declared)
         pending.extend(ast.iter_child_nodes(node))
     return writes
 
@@ -967,17 +981,54 @@ def _declared_in_scope(node, kinds) -> set:
 _BLOCK_NODES = (ast.stmt, ast.excepthandler, ast.match_case)
 
 
-def _breaks_out_of(body: list) -> bool:
-    """Whether a loop body has a break of the loop itself: not one of a loop it holds, unless in that loop's else."""
+_LOOP_HEAD_EXITS = (ast.Break, ast.Return, ast.Raise)
+
+
+def _reaching_loop_head(statements: list, reaches: bool = True) -> tuple:
+    """
+    The parts of a loop body (statements, an if's test) that run on a path that may reach the loop's head again,
+    falling through the end of the body or a continue, given whether the path after the statements may (``reaches``);
+    and whether the path from their start may. A break, a return or a raise does not; a statement with blocks other
+    than an if, which an exception may leave at any statement of, runs on one in all its parts where the path after it
+    does, or a continue in it.
+    """
+    parts = []
+    for statement in reversed(statements):
+        if isinstance(statement, ast.Continue):
+            reaches = True
+        elif isinstance(statement, _LOOP_HEAD_EXITS):
+            reaches = False
+        elif isinstance(statement, ast.If):
+            body_parts, body_reaches = _reaching_loop_head(statement.body, reaches)
+            else_parts, else_reaches = _reaching_loop_head(statement.orelse, reaches)
+            parts += body_parts + else_parts
+            reaches = body_reaches or else_reaches
+            if reaches:
+                parts.append(statement.test)
+        elif not isinstance(statement, SCOPE_NODES) and any(isinstance(child, _BLOCK_NODES)
+                                                             for child in ast.iter_child_nodes(statement)):
+            if reaches or _jumps_out_of([statement], ast.Continue):
+                parts.append(statement)
+                reaches = True
+        elif reaches:
+            parts.append(statement)
+    return parts, reaches
+
+
+def _jumps_out_of(body: list, jump) -> bool:
+    """
+    Whether a block has a jump (a break or a continue) of the loop enclosing it: not one of a loop it holds, unless in
+    that loop's else.
+    """
     pending = list(body)
     while pending:
         node = pending.pop()
-        if isinstance(node, ast.Break):
+        if isinstance(node, jump):
             return True
         if isinstance(node, (ast.For, ast.AsyncFor, ast.While)):
             pending.extend(node.orelse)
         elif not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            # a break is a statement, so only the blocks of a statement, a handler or a case may hold one
+            # a jump is a statement, so only the blocks of a statement, a handler or a case may hold one
             pending.extend(child for child in ast.iter_child_nodes(node) if isinstance(child, _BLOCK_NODES))
     return False
 
@@ -1078,6 +1129,9 @@ class MicronautTransformer(ast.NodeTransformer):
         # binds in a scope that the scope must declare global, by the id of its node
         self.scope_node = None
         self.scope_globals: dict = {}
+        # the loops of the scope enclosing the node visited, innermost last: the states at their breaks, and the
+        # _block_rebindings of the finally blocks a break in them runs
+        self.loop_contexts: list = []
 
     def _span_of(self, node):
         """
@@ -1195,6 +1249,16 @@ class MicronautTransformer(ast.NodeTransformer):
                     self._forget_build_names({node.name})
         if isinstance(node, ast.If):
             return self._visit_branches(node)
+        if isinstance(node, ast.Break) and self.loop_contexts:
+            # the statements after the loop run with what is bound here, and with what a finally between the break
+            # and the loop may bind
+            loop = self.loop_contexts[-1]
+            state = self._build_state()
+            for rebindings in loop['finally']:
+                self._forget_rebindings(rebindings)
+            loop['breaks'].append(self._build_state())
+            self._set_build_state(state)
+            return node
         if isinstance(node, ast.Delete):
             # del name unbinds it: a read after it is of the enclosing scope's, or a builtin
             visited = super().visit(node)
@@ -1281,13 +1345,18 @@ class MicronautTransformer(ast.NodeTransformer):
                 self.class_enclosing = enclosing_class[:3] + (_declared_in_scope(node, ast.Global),)
             enclosing_scope_node = self.scope_node
             self.scope_node = node
+            enclosing_loops = self.loop_contexts
+            self.loop_contexts = []
             try:
                 self._visit_field(node, 'body')
                 self._declare_scope_globals(node)
                 self._sync_class_globals()
-                class_globals = self.class_enclosing[3]
-                after_class = (set(self.build_call_names), set(self.build_modules))
+                # what the class, and the classes nested in it, bind of the names they declare global, and the
+                # bindings of the scope enclosing the class as they leave them
+                class_globals = _class_global_writes([node], self.eager_annotations).bound
+                enclosing_after = (set(self.class_enclosing[0]), set(self.class_enclosing[1]))
             finally:
+                self.loop_contexts = enclosing_loops
                 self.class_enclosing = enclosing_class
                 self.scope_node = enclosing_scope_node
         else:
@@ -1320,15 +1389,18 @@ class MicronautTransformer(ast.NodeTransformer):
                 self.build_call_names = {name for name in self.build_call_names
                                          if self._binds_only_to_build(name, module=False)}
                 self.build_modules = {module for module in self.build_modules
-                                      if self._binds_only_to_build(module.split('.')[0], module=True)}
+                                      if self._binds_only_to_build(module, module=True)}
             else:
                 self.enclosing_scopes.append(own)
             enclosing_scope_node = self.scope_node
             self.scope_node = node
+            enclosing_loops = self.loop_contexts
+            self.loop_contexts = []
             try:
                 self._visit_field(node, 'body')
                 self._declare_scope_globals(node)
             finally:
+                self.loop_contexts = enclosing_loops
                 self.enclosing_scopes.pop()
                 self.imports_before_definition = enclosing_imports
                 self.class_enclosing = enclosing_class
@@ -1336,18 +1408,21 @@ class MicronautTransformer(ast.NodeTransformer):
         self.build_call_names, self.build_modules = enclosing
         if isinstance(node, ast.ClassDef) and class_globals:
             if enclosing_class is None:
-                # the statements after the class read what it bound of the names it declares global as the class left
-                # them, where they read the module's: a function binding one itself reads its own
+                # the statements after the class read what it, and the classes nested in it, bound of the names they
+                # declare global as the class body left them, where they read the module's: a function binding one
+                # itself reads its own
                 module_names = {name for name in class_globals if self._reads_module_name(name)}
                 self._forget_build_names(module_names)
-                self.build_call_names |= after_class[0] & module_names
-                self.build_modules |= {module for module in after_class[1] if module.split('.')[0] in module_names}
+                self.build_call_names |= enclosing_after[0] & module_names
+                self.build_modules |= {module for module in enclosing_after[1]
+                                       if module.split('.')[0] in module_names}
             else:
-                # a class body reads what a class nested in it binds of a global name where it binds none itself: the
-                # name stays a build name where it is one before and after the nested class
-                self._forget_build_kinds(class_globals - after_class[0],
-                                         {name for name in class_globals
-                                          if not any(module.split('.')[0] == name for module in after_class[1])})
+                # a class body reads what a class nested in it binds of a global name where it binds none itself: a
+                # path stays a build name where it is one before and after the nested class
+                self._forget_build_kinds(class_globals - enclosing_after[0],
+                                         {module for module in self.build_modules
+                                          if module.split('.')[0] in class_globals
+                                          and module not in enclosing_after[1]})
         return node
 
     def _declare_global_in_scope(self, name: str):
@@ -1390,11 +1465,13 @@ class MicronautTransformer(ast.NodeTransformer):
 
     def _binds_only_to_build(self, name: str, module: bool) -> bool:
         """
-        Whether the nearest enclosing scope that binds a name binds it only to a build call (``module``: to
+        Whether the nearest enclosing scope that binds a name binds it only to a build call (``module``: a path, to
         pyronaut.build). A name a function declares global is the module's, for the functions nested in it too; one
         it declares nonlocal is that of a function enclosing it. A class body is no scope of the functions in it; a
         name no scope binds is a builtin, or unbound.
         """
+        path = name
+        name = path.split('.')[0]
         declared_nonlocal = False
         for scope in reversed(self.enclosing_scopes[1:]):
             if name in scope.declared_global:
@@ -1402,7 +1479,7 @@ class MicronautTransformer(ast.NodeTransformer):
             if name in scope.declared_nonlocal:
                 declared_nonlocal = True
             elif name in scope.bound:
-                return not scope.rebinds(name, module)
+                return not scope.rebinds(path, module)
         else:
             if declared_nonlocal:
                 return False
@@ -1412,7 +1489,7 @@ class MicronautTransformer(ast.NodeTransformer):
         if name in _BUILTIN_NAMES and (name, module) not in self.imports_before_definition:
             # the function may run before the module's build import, when the name is still the builtin
             return False
-        return name in scope.bound and not scope.rebinds(name, module)
+        return name in scope.bound and not scope.rebinds(path, module)
 
     def _visit_field(self, node, field: str):
         """Visits a field of a node as ast.NodeTransformer.generic_visit does."""
@@ -1497,7 +1574,7 @@ class MicronautTransformer(ast.NodeTransformer):
         own = _scope_bindings(statements, function_scope, self.eager_annotations)
         written = _class_global_writes(statements, self.eager_annotations)
         global_calls = {name for name in written.calls if self._reads_module_name(name)}
-        global_modules = {name for name in written.modules if self._reads_module_name(name)}
+        global_modules = {module for module in written.modules if self._reads_module_name(module.split('.')[0])}
         wildcard = any(_is_wildcard_import(node) for node in _scope_nodes(statements))
         return own.calls | global_calls, own.modules | global_modules, global_calls, global_modules, wildcard
 
@@ -1511,13 +1588,12 @@ class MicronautTransformer(ast.NodeTransformer):
         if self.class_enclosing is not None:
             enclosing_calls, enclosing_modules = self.class_enclosing[:2]
             enclosing_calls.difference_update(global_calls)
-            enclosing_modules.difference_update({module for module in enclosing_modules
-                                                 if module.split('.')[0] in global_modules})
+            enclosing_modules.difference_update(global_modules)
 
     def _forget_build_kinds(self, calls: set, modules: set):
-        """Forgets the build calls bound by the names ``calls``, and pyronaut.build bound by the names ``modules``."""
+        """Forgets the build calls bound by the names ``calls``, and pyronaut.build read through the paths ``modules``."""
         self.build_call_names.difference_update(calls)
-        self.build_modules = {module for module in self.build_modules if module.split('.')[0] not in modules}
+        self.build_modules.difference_update(modules)
 
     def _leave_partial_block(self, entry: tuple, rebindings: tuple):
         """
@@ -1530,7 +1606,9 @@ class MicronautTransformer(ast.NodeTransformer):
     def _visit_loop(self, node):
         """
         A loop's body may run any number of times, none included, and an iteration runs after the one before it: a name
-        the body binds anywhere is not a build name at its start, nor after the loop unless it is one before it.
+        the body may rebind on a path back to the loop's head (falling through its end, or a continue) is not a build
+        name at its start, nor where the loop ends without a break, unless it is one before it. A break leaves it
+        with what is bound where it runs.
         """
         if isinstance(node, ast.While):
             node.test = self.visit(node.test)
@@ -1539,16 +1617,18 @@ class MicronautTransformer(ast.NodeTransformer):
             node.iter = self.visit(node.iter)
             node.target = self.visit(node.target)
             self._forget_build_names(_stored_names(node.target))
-        self._forget_rebindings(self._block_rebindings(node.body))
+        self._forget_rebindings(self._block_rebindings(_reaching_loop_head(node.body)[0]))
         entry = self._build_state()
-        node.body = self._visit_statements(node.body)
+        loop = {'breaks': [], 'finally': []}
+        self.loop_contexts.append(loop)
+        try:
+            node.body = self._visit_statements(node.body)
+        finally:
+            self.loop_contexts.pop()
         self._meet_build_states([entry, self._build_state()])
-        # a break may leave the body after any statement of any iteration, which a name the body binds anywhere
-        # is not a build name at, and skips else
-        at_break = self._build_state()
+        # else runs where the loop ends without a break, which skips it
         node.orelse = self._visit_statements(node.orelse)
-        if _breaks_out_of(node.body):
-            self._meet_build_states([at_break, self._build_state()])
+        self._meet_build_states([self._build_state()] + loop['breaks'])
         return node
 
     def _visit_try(self, node):
@@ -1561,20 +1641,28 @@ class MicronautTransformer(ast.NodeTransformer):
         body_rebindings = self._block_rebindings(node.body)
         stopped_rebindings = self._block_rebindings(node.body + node.orelse + node.handlers)
         finally_rebindings = self._block_rebindings(node.finalbody)
-        node.body = self._visit_statements(node.body)
-        after_body = self._build_state()
-        self._leave_partial_block(entry, body_rebindings)
-        handler_entry = self._build_state()
-        self._set_build_state(after_body)
-        node.orelse = self._visit_statements(node.orelse)
-        ends = [self._build_state()]
-        handlers = []
-        for handler in node.handlers:
-            self._set_build_state(handler_entry)
-            handlers.append(self.visit(handler))
-            ends.append(self._build_state())
-        node.handlers = handlers
-        self._meet_build_states(ends)
+        # a break in the body, else or a handler runs finally before it leaves the loop
+        loop_finally = self.loop_contexts[-1]['finally'] if node.finalbody and self.loop_contexts else None
+        if loop_finally is not None:
+            loop_finally.append(finally_rebindings)
+        try:
+            node.body = self._visit_statements(node.body)
+            after_body = self._build_state()
+            self._leave_partial_block(entry, body_rebindings)
+            handler_entry = self._build_state()
+            self._set_build_state(after_body)
+            node.orelse = self._visit_statements(node.orelse)
+            ends = [self._build_state()]
+            handlers = []
+            for handler in node.handlers:
+                self._set_build_state(handler_entry)
+                handlers.append(self.visit(handler))
+                ends.append(self._build_state())
+            node.handlers = handlers
+            self._meet_build_states(ends)
+        finally:
+            if loop_finally is not None:
+                loop_finally.pop()
         if not node.finalbody:
             return node
         completed = self._build_state()
@@ -1628,7 +1716,7 @@ class MicronautTransformer(ast.NodeTransformer):
             restored = names - declared_global
             self.build_call_names |= {name for name in calls & restored if not writes.rebinds(name, False)}
             self.build_modules |= {module for module in modules if module.split('.')[0] in restored
-                                   and not writes.rebinds(module.split('.')[0], True)}
+                                   and not writes.rebinds(module, True)}
 
     def _sync_class_globals(self):
         """

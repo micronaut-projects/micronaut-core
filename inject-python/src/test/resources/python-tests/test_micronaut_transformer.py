@@ -924,6 +924,102 @@ class RuntimeTransformerTest(unittest.TestCase):
                 )
                 self.assertEqual(not removed, "print('after')" in code, code)
 
+    def _run_with_a_pyronaut_package(self, code):
+        """Runs code where pyronaut is a package whose Dependency records its argument; returns what it recorded."""
+        saved = sys.modules.get('pyronaut')
+        package = types.ModuleType('pyronaut')
+        events = []
+        package.Dependency = events.append
+        sys.modules['pyronaut'] = package
+        try:
+            exec(compile(code, "<test>", "exec"), {})
+        finally:
+            if saved is None:
+                sys.modules.pop('pyronaut', None)
+            else:
+                sys.modules['pyronaut'] = saved
+        return events
+
+    def test_the_build_module_and_the_pyronaut_package_are_two_bindings_of_pyronaut(self):
+        # (source, whether the calls are removed, what the package records when they run; None: not run, as a
+        # read of pyronaut.build through the build module fails in Python too)
+        rows = {
+            "a nested class importing the package globally": (
+                "import pyronaut.build as pyronaut\n"
+                "class Holder:\n"
+                "    class Inner:\n"
+                "        global pyronaut\n"
+                "        import pyronaut.build\n"
+                "    pyronaut.Dependency('ready')\n"
+                "pyronaut.Dependency('module')\n", False, ['ready', 'module']),
+            "the package imported at the end of a loop": (
+                "import pyronaut.build as pyronaut\n"
+                "for i in range(2):\n"
+                "    pyronaut.Dependency(i)\n"
+                "    import pyronaut\n", False, [1]),
+            "the build module imported again at the end of a loop": (
+                "import pyronaut.build as pyronaut\n"
+                "for i in range(2):\n"
+                "    pyronaut.Dependency(i)\n"
+                "    import pyronaut.build as pyronaut\n", True, []),
+            "the package imported at the end of a loop reading pyronaut.build": (
+                "import pyronaut.build\n"
+                "for i in range(2):\n"
+                "    pyronaut.build.Dependency(i)\n"
+                "    import pyronaut\n", True, []),
+            "the build module bound to pyronaut at the end of a loop reading pyronaut.build": (
+                "import pyronaut.build\n"
+                "for i in range(2):\n"
+                "    pyronaut.build.Dependency(i)\n"
+                "    import pyronaut.build as pyronaut\n", False, None),
+        }
+        for name, (source, removed, recorded) in rows.items():
+            with self.subTest(name):
+                code = self._runtime_code(source)
+                self.assertEqual(not removed, "Dependency(i)" in code or "Dependency('" in code, code)
+                if recorded is not None:
+                    self.assertEqual(recorded, self._run_with_a_pyronaut_package(code))
+
+    def test_a_loop_forgets_at_its_head_only_what_a_path_back_to_it_binds(self):
+        # what the body runs after Dependency('call'): whether the call is removed, and Dependency('after') after the
+        # loop (None: not checked, a statement with blocks that always breaks counts as one that may not)
+        rows = {
+            "nothing": ("", True, True),
+            "a wildcard import, then break": ("from math import *\nbreak\n", True, False),
+            "a wildcard import, then continue": ("from math import *\ncontinue\n", False, False),
+            "a wildcard import at the end": ("from math import *\n", False, False),
+            "a rebinding, then break": ("Dependency = events.append\nbreak\n", True, False),
+            "a rebinding, then continue": ("Dependency = events.append\ncontinue\n", False, False),
+            "a rebinding at the end": ("Dependency = events.append\n", False, False),
+            "a rebinding, then a conditional break": ("Dependency = events.append\nif i:\n    break\n", False, False),
+            "a rebinding in an arm that breaks": ("if i == 5:\n    Dependency = events.append\n    break\n",
+                                                  True, False),
+            "a rebinding in an arm that continues": ("if i == 5:\n    Dependency = events.append\n    continue\n",
+                                                     False, False),
+            "a rebinding in the finally of a break": ("try:\n    break\nfinally:\n    Dependency = events.append\n",
+                                                      None, False),
+            "a rebinding in a loop it holds, then break": ("for j in range(1):\n    Dependency = events.append\nbreak\n",
+                                                           True, False),
+            "a rebinding, then a continue in a loop it holds": (
+                "Dependency = events.append\nfor j in range(1):\n    continue\nbreak\n", True, False),
+            "a rebinding, then a continue in the else of a loop it holds": (
+                "Dependency = events.append\nfor j in range(1):\n    pass\nelse:\n    continue\nbreak\n", False, False),
+        }
+        for name, (body, removed, removed_after) in rows.items():
+            with self.subTest(name):
+                code = self._runtime_code(
+                    "events = []\n"
+                    "from pyronaut.build import Dependency\n"
+                    "for i in range(2):\n"
+                    "    Dependency('call')\n"
+                    + ''.join(f"    {line}\n" for line in body.split('\n') if line)
+                    + "Dependency('after')\n"
+                )
+                if removed is not None:
+                    self.assertEqual(not removed, "Dependency('call')" in code, code)
+                self.assertEqual(not removed_after, "Dependency('after')" in code, code)
+                exec(compile(code, "<test>", "exec"), {})
+
     def test_a_class_body_s_bindings_leave_the_build_names_of_its_functions_alone(self):
         binders = {
             "an except target in a sibling handler": "    try:\n"
