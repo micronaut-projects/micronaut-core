@@ -19,12 +19,14 @@ import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.async.publisher.Publishers;
 import io.micronaut.core.convert.ConversionService;
 import io.micronaut.core.reflect.ClassUtils;
+import io.micronaut.http.HttpHeaders;
 import io.micronaut.http.HttpResponse;
 import io.micronaut.http.MutableHttpResponse;
 import io.micronaut.http.body.MessageBodyWriter;
 import io.micronaut.http.cookie.Cookie;
 import io.micronaut.http.sse.Event;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
@@ -302,10 +304,12 @@ public final class PythonHttpConversion {
      * Convert a response whose body is streamed. Its items reach the encoder as the elements of a
      * publisher route do, and the item type the route declares is erased, so they are converted as
      * items of Object; a body of Object is the body of a response a publisher emitted, found to be
-     * streamed only now. The items are mapped once, and each declared type is given a response of its
-     * own: a published response is emitted again on each subscription, and a response already given
-     * to one caller keeps its body. The copy is made now: a change the route makes to the response
-     * after returning it does not reach the copy that is served.
+     * streamed only now. The items are mapped once and adapted once for each declared type, and each
+     * caller is given a fresh copy of the response carrying the adapted body: a published or shared
+     * response is converted again for each subscription or request, and the server changes the response
+     * it serves (it writes the value of a single publisher onto it), so a response given to one caller
+     * is never given to another. The copy is made now: a change the route makes to the response after
+     * returning it does not reach the copy that is served.
      *
      * @param response The response
      * @param body The streamed body of the response
@@ -318,10 +322,10 @@ public final class PythonHttpConversion {
                                                                   @Nullable StreamedBody streamedBody, Class<?> bodyType) {
         StreamedBody converted = streamedBody != null ? streamedBody : createStreamedBody(response, body);
         if (converted.body() == body) {
-            return adaptedResponseOf(response, converted, bodyType);
+            return adaptedResponse(response, adaptedBodyOf(response, converted, bodyType));
         }
-        // a response adapted earlier: kept when it already carries the declared type
-        return bodyType.isInstance(body) ? response : adaptedResponse(response, converted, bodyType);
+        // a response adapted earlier, given to its caller: kept when it already carries the declared type
+        return bodyType.isInstance(body) ? response : adaptedResponse(response, adaptedBodyOf(response, converted, bodyType));
     }
 
     /**
@@ -356,25 +360,26 @@ public final class PythonHttpConversion {
     }
 
     /**
-     * The response given for a declared body type, made once whichever caller comes first; made under
-     * the lock of the response, as making the copy runs no Python code.
+     * The converted items adapted to a declared body type, made once whichever caller comes first;
+     * made under the lock of the response, as adapting a publisher runs no Python code.
      *
      * @param response The response
      * @param streamedBody The conversion of its streamed body
      * @param bodyType The declared body type
-     * @return The response every caller declaring the type receives
+     * @return The body every caller declaring the type receives
      */
-    private static MutableHttpResponse<?> adaptedResponseOf(MutableHttpResponse<?> response, StreamedBody streamedBody, Class<?> bodyType) {
-        Map<Class<?>, MutableHttpResponse<?>> adaptations = streamedBody.adaptations();
+    private static Object adaptedBodyOf(MutableHttpResponse<?> response, StreamedBody streamedBody, Class<?> bodyType) {
+        Map<Class<?>, Object> adaptedBodies = streamedBody.adaptedBodies();
         ReentrantLock lock = streamedBodyLock(response);
         lock.lock();
         try {
-            MutableHttpResponse<?> existing = adaptations.get(bodyType);
+            Object existing = adaptedBodies.get(bodyType);
             if (existing != null) {
                 return existing;
             }
-            MutableHttpResponse<?> adapted = adaptedResponse(response, streamedBody, bodyType);
-            adaptations.put(bodyType, adapted);
+            // the source is a publisher, so it adapts to a value
+            Object adapted = Objects.requireNonNull(convertReactive(streamedBody.source(), bodyType));
+            adaptedBodies.put(bodyType, adapted);
             return adapted;
         } finally {
             lock.unlock();
@@ -402,31 +407,29 @@ public final class PythonHttpConversion {
     }
 
     /**
-     * A copy of the response carrying the converted items adapted to the declared type: its status and
-     * reason, its headers (the content type, character encoding, locale and cookies among them), its
-     * cookies where the response keeps them beside its headers, its attributes (the route metadata
-     * among them) and its body writer. A change made to the response after the copy does not reach it.
+     * A fresh copy of the response carrying the adapted body: its status and reason, its cookies, its
+     * headers (the content type, character encoding, locale and every Set-Cookie header among them,
+     * each once), its attributes (the route metadata among them) and its body writer. A change made to
+     * the response after the copy does not reach it.
      *
      * @param response The response
-     * @param streamedBody The conversion of the streamed body
-     * @param bodyType The declared body type
+     * @param body The converted items adapted to the declared type
      * @return The copy
      */
     @SuppressWarnings("unchecked")
-    private static MutableHttpResponse<?> adaptedResponse(MutableHttpResponse<?> response, StreamedBody streamedBody, Class<?> bodyType) {
+    private static MutableHttpResponse<?> adaptedResponse(MutableHttpResponse<?> response, Object body) {
         MutableHttpResponse<Object> copy = HttpResponse.status(response.code(), response.reason());
-        response.getHeaders().forEach((name, values) -> values.forEach(value -> copy.header(name, value)));
-        if (cookiesOf(copy).isEmpty()) {
-            // a response that reads its cookies from its Set-Cookie headers has them now; one that keeps
-            // them beside the headers writes the headers again from its cookies
-            Set<Cookie> cookies = cookiesOf(response);
-            if (!cookies.isEmpty()) {
-                copy.cookies(cookies);
-            }
+        Set<Cookie> cookies = cookiesOf(response);
+        if (!cookies.isEmpty()) {
+            // a response that keeps its cookies beside its headers (SimpleHttpResponse) gets them first; the
+            // Set-Cookie headers this writes are replaced by those of the response, which may hold raw ones
+            copy.cookies(cookies);
+            copy.getHeaders().remove(HttpHeaders.SET_COOKIE);
         }
+        response.getHeaders().forEach((name, values) -> values.forEach(value -> copy.header(name, value)));
         copy.getAttributes().putAll(response.getAttributes());
         response.getBodyWriter().ifPresent(writer -> copy.bodyWriter((MessageBodyWriter<Object>) writer));
-        return copy.body(convertReactive(streamedBody.source(), bodyType));
+        return copy.body(body);
     }
 
     private static Set<Cookie> cookiesOf(HttpResponse<?> response) {
@@ -516,23 +519,23 @@ public final class PythonHttpConversion {
      *
      * @param body The streamed body of the response, as Python gave it
      * @param source The publisher of converted items, copied while the call holds the Python context
-     * @param adaptations The response given for each declared body type, each carrying the source adapted to it
+     * @param adaptedBodies The source adapted to each declared body type
      */
-    private record StreamedBody(Publisher<?> body, Publisher<?> source, Map<Class<?>, MutableHttpResponse<?>> adaptations) {
+    private record StreamedBody(Publisher<?> body, Publisher<?> source, Map<Class<?>, Object> adaptedBodies) {
 
         /**
-         * Whether a body is the streamed body or the body of one of its adapted responses.
+         * Whether a body is the streamed body or one of its adapted bodies.
          *
          * @param candidate The body of a response
-         * @return Whether it is the streamed body or the body of one of its adapted responses
+         * @return Whether it is the streamed body or one of its adapted bodies
          */
         @SuppressWarnings("ReferenceEquality") // the same body, not an equal one
         boolean owns(Object candidate) {
             if (candidate == body) {
                 return true;
             }
-            for (MutableHttpResponse<?> adapted : adaptations.values()) {
-                if (adapted.getBody().orElse(null) == candidate) {
+            for (Object adapted : adaptedBodies.values()) {
+                if (adapted == candidate) {
                     return true;
                 }
             }

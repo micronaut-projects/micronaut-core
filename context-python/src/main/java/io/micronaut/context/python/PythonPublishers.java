@@ -24,6 +24,7 @@ import io.micronaut.core.util.SupplierUtil;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -51,6 +52,15 @@ public final class PythonPublishers {
 
     private static final boolean REACTOR_AVAILABLE = ClassUtils.isPresent("reactor.core.publisher.Mono", PythonPublishers.class.getClassLoader());
     private static final String FLUX_ARRAY = "reactor.core.publisher.FluxArray";
+    /**
+     * The Reactor publishers of a constant item, or none: package private classes, matched by name.
+     */
+    private static final Set<String> CONSTANTS = Set.of(
+        "reactor.core.publisher.MonoJust",
+        "reactor.core.publisher.FluxJust",
+        "reactor.core.publisher.MonoEmpty",
+        "reactor.core.publisher.FluxEmpty"
+    );
 
     private PythonPublishers() {
     }
@@ -77,12 +87,14 @@ public final class PythonPublishers {
 
     /**
      * Map now the items of a publisher whose items are known before it is subscribed: a
-     * {@code Publishers.just}, and with Reactor a scalar publisher ({@code Mono.just},
-     * {@code Flux.just(item)}, {@code Mono.empty}) or an array publisher ({@code Flux.just(a, b)},
-     * {@code Flux.fromArray}). A Python call returns such a publisher with items it has already
-     * made, and mapping them while the call holds its context copies them before the context is
-     * released; the items of any other publisher are known only once it is subscribed, and it is
-     * not subscribed here, so it stays lazy. A Mono or a single publisher stays single.
+     * {@code Publishers.just}, and with Reactor a constant ({@code Mono.just}, {@code Mono.justOrEmpty},
+     * {@code Flux.just(item)}, {@code Mono.empty}, {@code Flux.empty}) or an array publisher
+     * ({@code Flux.just(a, b)}, {@code Flux.fromArray}). A Python call returns such a publisher with
+     * items it has already made, and mapping them while the call holds its context copies them before
+     * the context is released; the items of any other publisher, a {@code Mono.error(Supplier)} or a
+     * {@code Mono.fromCallable} among them, are known only once it is subscribed, and it is not
+     * subscribed here, so it stays lazy. A Mono or a single publisher stays single. When an item fails
+     * to map, the publisher emits the items mapped before it, then the failure.
      *
      * @param publisher The source publisher
      * @param mapper The item mapper
@@ -106,8 +118,9 @@ public final class PythonPublishers {
                 mapped.add(result);
             }
         } catch (RuntimeException e) {
-            // the subscriber receives the failure, as it would from a lazy mapping
-            return REACTOR_AVAILABLE ? Reactor.error(e, single) : Publishers.just(e);
+            // the subscriber receives the items mapped before the failure, then the failure, as it would
+            // from a lazy mapping; a single publisher has no item before its only one
+            return REACTOR_AVAILABLE ? Reactor.failed(mapped, e, single) : Publishers.just(e);
         }
         if (REACTOR_AVAILABLE) {
             return Reactor.of(mapped, single);
@@ -248,8 +261,10 @@ public final class PythonPublishers {
 
         @SuppressWarnings("unchecked")
         static <T> Optional<List<T>> knownItems(Publisher<T> publisher) {
-            if (publisher instanceof Fuseable.ScalarCallable<?> scalar) {
-                // a constant: Mono.just, Flux.just(item), Mono.empty; an error throws and stays lazy
+            String type = publisher.getClass().getName();
+            if (publisher instanceof Fuseable.ScalarCallable<?> scalar && CONSTANTS.contains(type)) {
+                // a constant: Mono.just, Mono.justOrEmpty, Flux.just(item), Mono.empty, Flux.empty; any other
+                // scalar publisher (Mono.error(Supplier), Flux.error(Supplier)) may run code on call(), and stays lazy
                 try {
                     // Mono.empty() returns null from call(), whatever its signature declares
                     return Optional.of(Optional.ofNullable(scalar.call()).map(item -> List.of((T) item)).orElseGet(List::of));
@@ -258,7 +273,7 @@ public final class PythonPublishers {
                 }
             }
             // Flux.just(a, b) and Flux.fromArray: the class is package private, its array is not reachable
-            if (FLUX_ARRAY.equals(publisher.getClass().getName())) {
+            if (FLUX_ARRAY.equals(type)) {
                 return collectNow(publisher);
             }
             return Optional.empty();
@@ -271,8 +286,11 @@ public final class PythonPublishers {
             return Flux.fromIterable(items);
         }
 
-        static <R> Publisher<R> error(Throwable error, boolean single) {
-            return single ? Mono.error(error) : Flux.error(error);
+        static <R> Publisher<R> failed(List<R> mapped, Throwable error, boolean single) {
+            if (single) {
+                return Mono.error(error);
+            }
+            return Flux.fromIterable(mapped).concatWith(Flux.error(error));
         }
 
         /**

@@ -917,8 +917,10 @@ class PythonConversionTest {
         assertEquals("1", asMono.getHeaders().get("X-Shared"));
         assertEquals("1", asPublisher.getHeaders().get("X-Shared"));
         assertEquals(shared.code(), asMono.code());
-        // the same type again is the same response, and an adapted response already carries its type
-        assertSame(asMono, PythonHttpConversion.convertHttpResponse(shared, Mono.class));
+        // the same type again is a fresh response over the same converted body, and an adapted response already carries its type
+        HttpResponse<Mono> again = PythonHttpConversion.convertHttpResponse(shared, Mono.class);
+        assertFalse((Object) again == asMono, "the server changes the response it serves: each caller gets its own");
+        assertSame(asMono.body(), again.body());
         assertSame(asPublisher, PythonHttpConversion.convertHttpResponse(asPublisher, Publisher.class));
         assertThrows(IllegalArgumentException.class, () -> PythonHttpConversion.convertHttpResponse(asPublisher, Integer.class));
     }
@@ -1032,21 +1034,26 @@ class PythonConversionTest {
                         return PythonHttpConversion.convertHttpResponse(shared, type);
                     }));
                 }
-                Set<HttpResponse<?>> asPublisher = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
-                Set<HttpResponse<?>> asMono = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+                Set<Object> asPublisher = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+                Set<Object> asMono = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+                Set<HttpResponse<?>> responses = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
                 for (int i = 0; i < threads; i++) {
-                    (i % 2 == 0 ? asPublisher : asMono).add(futures.get(i).get(30, java.util.concurrent.TimeUnit.SECONDS));
+                    HttpResponse<?> converted = futures.get(i).get(30, java.util.concurrent.TimeUnit.SECONDS);
+                    responses.add(converted);
+                    (i % 2 == 0 ? asPublisher : asMono).add(converted.body());
                 }
 
-                // one conversion of the body, and one response for each declared type, whichever thread came first
+                // one conversion of the body, and one adapted body for each declared type, whichever thread came
+                // first; each caller has a response of its own
                 assertEquals(1, asPublisher.size(), "round " + round);
                 assertEquals(1, asMono.size(), "round " + round);
-                HttpResponse<?> publisherResponse = asPublisher.iterator().next();
-                assertSame(publisherResponse, PythonHttpConversion.convertHttpResponse(shared, Publisher.class));
-                assertSame(publisherResponse.body(), PythonHttpConversion.convertHttpResponse(shared, Object.class).body(),
+                assertEquals(threads, responses.size(), "round " + round);
+                Object publisherBody = asPublisher.iterator().next();
+                assertSame(publisherBody, PythonHttpConversion.convertHttpResponse(shared, Publisher.class).body());
+                assertSame(publisherBody, PythonHttpConversion.convertHttpResponse(shared, Object.class).body(),
                     "every declared type adapts the same converted source");
-                assertEquals(List.of("a", "b"), Flux.from((Publisher<?>) publisherResponse.body()).collectList().block());
-                assertEquals("a", ((Mono<?>) asMono.iterator().next().body()).block());
+                assertEquals(List.of("a", "b"), Flux.from((Publisher<?>) publisherBody).collectList().block());
+                assertEquals("a", ((Mono<?>) asMono.iterator().next()).block());
             }
         } finally {
             executor.shutdownNow();
@@ -1081,6 +1088,91 @@ class PythonConversionTest {
         assertEquals(shared.getHeaders().get(io.micronaut.http.HttpHeaders.CONTENT_LANGUAGE), copy.getHeaders().get(io.micronaut.http.HttpHeaders.CONTENT_LANGUAGE));
         assertEquals("1", copy.getHeaders().get("X-Shared"));
         assertSame(writer, copy.getBodyWriter().orElse(null));
+    }
+
+    @Test
+    void testConvertHttpResponseGivesEachConversionAResponseTheServerMayChange() {
+        HttpResponse<?> shared = HttpResponse.ok(Mono.just("a"));
+
+        MutableHttpResponse<?> first = (MutableHttpResponse<?>) PythonHttpConversion.convertHttpResponse(shared, Mono.class);
+        // the server writes the emitted value of a single publisher onto the response it serves
+        first.body("a");
+        HttpResponse<Mono> second = PythonHttpConversion.convertHttpResponse(shared, Mono.class);
+
+        Object body = second.body();
+        assertTrue(body instanceof Mono<?>, "the second request is served the converted publisher, not the value of the first: " + body);
+        assertEquals("a", ((Mono<?>) body).block());
+    }
+
+    @Test
+    void testConvertPublisherEmitsTheConvertedItemsBeforeAFailedConversion() {
+        Value publisherValue = context.eval("python", """
+            import java
+            Flux = java.type("reactor.core.publisher.Flux")
+            loop = {"name": "loop"}
+            loop["self"] = [loop]
+            Flux.just({"n": [1]}, loop)
+            """);
+
+        Publisher<Object> converted = PythonHttpConversion.convertPublisher(publisherValue, Object.class);
+        context.close();
+
+        List<reactor.core.publisher.Signal<Object>> signals = Flux.from(converted).materialize().collectList().block();
+        assertNotNull(signals);
+        assertEquals(2, signals.size(), signals.toString());
+        assertTrue(signals.get(0).isOnNext());
+        assertEquals(Map.of("n", List.of(1)), signals.get(0).get());
+        assertTrue(signals.get(1).isOnError());
+        assertTrue(signals.get(1).getThrowable() instanceof IllegalArgumentException, signals.toString());
+    }
+
+    @Test
+    void testConvertPublisherReadsOnlyConstantPublishersEagerly() {
+        AtomicInteger runs = new AtomicInteger();
+        List<Publisher<Object>> lazy = List.of(
+            Mono.error(() -> {
+                runs.incrementAndGet();
+                return new IllegalStateException("mono");
+            }),
+            Flux.error(() -> {
+                runs.incrementAndGet();
+                return new IllegalStateException("flux");
+            }),
+            Mono.fromCallable(() -> {
+                runs.incrementAndGet();
+                return "callable";
+            }),
+            Mono.fromSupplier(() -> {
+                runs.incrementAndGet();
+                return "supplier";
+            }));
+
+        List<Publisher<Object>> converted = new ArrayList<>();
+        for (Publisher<Object> publisher : lazy) {
+            converted.add(PythonHttpConversion.convertPublisher(publisher, Object.class));
+        }
+        assertEquals(0, runs.get(), "converting a publisher whose items are computed does not compute them");
+
+        for (Publisher<Object> publisher : converted) {
+            Flux.from(publisher).onErrorResume(e -> Flux.empty()).collectList().block();
+        }
+        assertEquals(lazy.size(), runs.get(), "each runs once, on subscription");
+        assertEquals(List.of("a"), Flux.from(PythonHttpConversion.convertPublisher(Mono.justOrEmpty("a"), Object.class)).collectList().block());
+        assertEquals(List.of(), Flux.from(PythonHttpConversion.convertPublisher(Flux.empty(), Object.class)).collectList().block());
+    }
+
+    @Test
+    void testConvertHttpResponseCopyKeepsEverySetCookieHeaderOnce() {
+        MutableHttpResponse<Publisher<Object>> shared = HttpResponse.<Publisher<Object>>ok((Publisher<Object>) Flux.<Object>just("a"))
+            .cookie(io.micronaut.http.cookie.Cookie.of("session", "s1"))
+            .header(io.micronaut.http.HttpHeaders.SET_COOKIE, "raw=r1; Path=/");
+
+        HttpResponse<Publisher> copy = PythonHttpConversion.convertHttpResponse(shared, Publisher.class);
+
+        assertEquals(shared.getHeaders().getAll(io.micronaut.http.HttpHeaders.SET_COOKIE),
+            copy.getHeaders().getAll(io.micronaut.http.HttpHeaders.SET_COOKIE));
+        assertEquals(2, copy.getHeaders().getAll(io.micronaut.http.HttpHeaders.SET_COOKIE).size());
+        assertNotNull(copy.getCookies().get("session"));
     }
 
     private static void assertCopies(List<?> expected, Publisher<?> publisher) {

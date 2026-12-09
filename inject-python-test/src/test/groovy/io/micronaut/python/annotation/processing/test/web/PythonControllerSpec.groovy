@@ -667,6 +667,7 @@ class StreamedBodies:
         streamedItem == [c: [3]]
 
         and: "subscribing again to the published responses does not wrap the converted body again"
+        // Flux.just holds its response: it is converted once, as the call returns, and emitted again as it is
         resubscribed.is(streamedResponse)
         resubscribedBody.is(streamedBody)
         resubscribedItem == [c: [3]]
@@ -680,6 +681,65 @@ class StreamedBodies:
         cleanup:
         client?.close()
         context?.close()
+    }
+
+    void "test a shared Python response with a publisher body is served on every request"() {
+        given:
+        def context = buildContext('''
+import java
+from micronaut.http import HttpResponse
+from micronaut.http.annotation import Controller, Get
+
+Flux = java.type("reactor.core.publisher.Flux")
+Mono = java.type("reactor.core.publisher.Mono")
+Publisher = java.type("org.reactivestreams.Publisher")
+
+SHARED_MONO = HttpResponse.ok(Mono.just({"a": [1]}))
+SHARED_FLUX = HttpResponse.ok(Flux.just({"b": [2]}, {"c": [3]}))
+
+@Controller("/shared-responses")
+class SharedResponses:
+    @Get("/mono")
+    def mono(self) -> HttpResponse[Mono[dict]]:
+        return SHARED_MONO
+
+    @Get("/flux")
+    def flux(self) -> HttpResponse[Publisher[dict]]:
+        return SHARED_FLUX
+
+''', true)
+
+        def embeddedServer = context.getBean(EmbeddedServer)
+        embeddedServer.start()
+        def client = context.createBean(HttpClient, embeddedServer.URL)
+
+        expect: "the server changes the response it serves, so each request is served a response of its own"
+        client.toBlocking().retrieve("/shared-responses/mono") == '{"a":[1]}'
+        client.toBlocking().retrieve("/shared-responses/mono") == '{"a":[1]}'
+        client.toBlocking().retrieve("/shared-responses/flux") == '[{"b":[2]},{"c":[3]}]'
+        client.toBlocking().retrieve("/shared-responses/flux") == '[{"b":[2]},{"c":[3]}]'
+
+        cleanup:
+        client?.close()
+        context?.close()
+    }
+
+    void "test the copy of a Netty response keeps every Set-Cookie header once"() {
+        given:
+        def response = HttpResponse.ok(reactor.core.publisher.Flux.just("a"))
+            .cookie(io.micronaut.http.cookie.Cookie.of("session", "s1"))
+            .header(HttpHeaders.SET_COOKIE, "raw=r1; Path=/")
+
+        when:
+        def copy = io.micronaut.context.python.PythonHttpConversion.convertHttpResponse(response, org.reactivestreams.Publisher)
+
+        then:
+        response instanceof io.micronaut.http.netty.NettyMutableHttpResponse
+        !copy.is(response)
+        copy.headers.getAll(HttpHeaders.SET_COOKIE) == response.headers.getAll(HttpHeaders.SET_COOKIE)
+        copy.headers.getAll(HttpHeaders.SET_COOKIE).size() == 2
+        copy.getCookie("session").get().value == "s1"
+        copy.getCookie("raw").get().value == "r1"
     }
 
     void "test typed http response whose body does not convert fails instead of serving the raw body"() {
