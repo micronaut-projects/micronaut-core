@@ -251,8 +251,8 @@ public final class PythonPublishers {
             if (publisher instanceof Fuseable.ScalarCallable<?> scalar) {
                 // a constant: Mono.just, Flux.just(item), Mono.empty; an error throws and stays lazy
                 try {
-                    @Nullable Object item = scalar.call();
-                    return Optional.of(item == null ? List.of() : List.of((T) item));
+                    // Mono.empty() returns null from call(), whatever its signature declares
+                    return Optional.of(Optional.ofNullable(scalar.call()).map(item -> List.of((T) item)).orElseGet(List::of));
                 } catch (Exception e) {
                     return Optional.empty();
                 }
