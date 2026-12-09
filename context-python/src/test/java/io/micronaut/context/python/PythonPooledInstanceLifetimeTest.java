@@ -81,6 +81,32 @@ class PythonPooledInstanceLifetimeTest {
     }
 
     @Test
+    void anInstanceBuiltAcrossAResetIsNotKeptForTheStateCreatedSince() {
+        try (Context context = Context.create()) {
+            AtomicInteger constructed = new AtomicInteger();
+            PythonPooledInstance holder = PythonPooledInstance.producedBy(
+                "Test", ctx -> {
+                    Value value = ctx.asValue("instance " + constructed.incrementAndGet());
+                    if (constructed.get() == 1) {
+                        // the context is reset after the factory has built its first value and before it is published
+                        PythonContextRegistry.unregisterContext(ctx);
+                    }
+                    return value;
+                }
+            );
+
+            holder.in(context);
+            Value next = holder.in(context);
+
+            assertEquals(2, constructed.get(), "the value built for the dropped state was kept for the new one");
+            assertEquals("instance 2", next.asString());
+            assertEquals(next, holder.in(context), "the fresh instance should be cached");
+            PythonContextRegistry.unregisterContext(context);
+            assertEquals(0, holder.contextCount());
+        }
+    }
+
+    @Test
     void aLatePublisherOfADroppedStateLeavesTheReplacementInPlace() {
         try (Context context = Context.create()) {
             AtomicInteger constructed = new AtomicInteger();

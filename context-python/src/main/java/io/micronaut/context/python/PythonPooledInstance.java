@@ -205,7 +205,8 @@ public final class PythonPooledInstance {
     @UsedByGeneratedCode
     public static PythonPooledInstance seeded(PythonContextRuntime.PythonClassReference classReference, Value existing) {
         PythonPooledInstance holder = new PythonPooledInstance(classReference, null, null);
-        holder.publish(existing.getContext(), existing);
+        Context context = existing.getContext();
+        holder.publish(context, existing, PythonContextRegistry.state(context));
         return holder;
     }
 
@@ -239,9 +240,12 @@ public final class PythonPooledInstance {
             // replacement another caller has published since
             instances.remove(context, existing);
         }
+        // the state the instance is built for, looked up before construction: a reset while the factory or the
+        // constructor runs drops it, and the instance is then released rather than kept for the state created since
+        PythonContextRegistry.ContextState state = PythonContextRegistry.state(context);
         if (valueFactory != null) {
             Value produced = valueFactory.apply(context);
-            return publish(context, produced);
+            return publish(context, produced, state);
         }
         PythonContextRuntime.PythonClassReference reference = classReference;
         if (constructorArguments == null || reference == null) {
@@ -254,7 +258,7 @@ public final class PythonPooledInstance {
             ? type.newInstance(PythonCoercion.coerceDependenciesToContext(context, constructorArguments))
             : type;
         attachOwner(created);
-        return publish(context, created);
+        return publish(context, created, state);
     }
 
     /**
@@ -268,10 +272,10 @@ public final class PythonPooledInstance {
      *
      * @param context The context
      * @param instance The instance created for it
+     * @param state The state of the context, looked up before the instance was created
      * @return The stored instance, which is an earlier one when two threads raced
      */
-    private Value publish(Context context, Value instance) {
-        PythonContextRegistry.ContextState state = PythonContextRegistry.state(context);
+    private Value publish(Context context, Value instance, PythonContextRegistry.ContextState state) {
         Publication publication = new Publication(instance, state);
         Publication stored = store(context, publication);
         if (stored != publication) {
