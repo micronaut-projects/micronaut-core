@@ -5,9 +5,13 @@ import io.micronaut.inject.qualifiers.Qualifiers;
 import org.graalvm.polyglot.Context;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
@@ -15,6 +19,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import static io.micronaut.context.python.PythonContextRuntime.PYTHON;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 final class PythonPoolShutdownTest {
@@ -93,6 +98,30 @@ final class PythonPoolShutdownTest {
     }
 
     @Test
+    void gracefulShutdownWaitsForAnExecutionThatSpansTheTerminationOfItsLoop() throws Exception {
+        TerminableEventLoop loop = new TerminableEventLoop();
+        try (ApplicationContext applicationContext = ApplicationContext.run(Map.of(
+            "micronaut.python.pool.enabled", true,
+            "micronaut.python.pool.size", 1
+        ))) {
+            PythonPool pool = applicationContext.getBean(PythonPool.class);
+            Context context = pool.getEventLoopContext(loop);
+            CompletionStage<?> shutdown;
+            PythonContextRegistry.enterExecution(context);
+            try {
+                loop.terminate();
+                assertTrue(pool.eventLoopContextsSnapshot().isEmpty(), "the terminated loop keeps its context");
+                shutdown = pool.shutdownGracefully();
+                assertFalse(shutdown.toCompletableFuture().isDone(), "the pool reported drained while its retired context executes");
+            } finally {
+                PythonContextRegistry.exitExecution(context);
+            }
+            shutdown.toCompletableFuture().get(10, TimeUnit.SECONDS);
+            assertThrows(RuntimeException.class, () -> context.eval(PYTHON, "1"), "the retired context is closed once idle");
+        }
+    }
+
+    @Test
     void reusablePrimaryContextSurvivesApplicationClose() {
         PythonContextRuntime.setReuseContext(true);
         Context primary = null;
@@ -112,6 +141,42 @@ final class PythonPoolShutdownTest {
             if (primary != null) {
                 GraalPyContextFactory.closeContext(primary);
             }
+        }
+    }
+
+    /**
+     * A loop nothing runs on, terminated by the test.
+     */
+    private static final class TerminableEventLoop implements PythonEventLoop {
+        final List<Runnable> terminationListeners = new CopyOnWriteArrayList<>();
+
+        @Override
+        public boolean inEventLoop() {
+            return false;
+        }
+
+        @Override
+        public void execute(Runnable runnable) {
+            throw new RejectedExecutionException("not a running loop");
+        }
+
+        @Override
+        public ScheduledFuture<?> schedule(Runnable runnable, long delay, TimeUnit unit) {
+            throw new RejectedExecutionException("not a running loop");
+        }
+
+        @Override
+        public double time() {
+            return 0;
+        }
+
+        @Override
+        public void onTermination(Runnable listener) {
+            terminationListeners.add(listener);
+        }
+
+        void terminate() {
+            terminationListeners.forEach(Runnable::run);
         }
     }
 }

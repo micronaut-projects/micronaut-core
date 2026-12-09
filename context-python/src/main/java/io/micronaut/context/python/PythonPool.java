@@ -115,6 +115,12 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
     private final Queue<Context> pooledQueue = new ArrayDeque<>();
     private final List<Context> pooledContexts = new CopyOnWriteArrayList<>();
     private final Map<PythonEventLoop, Context> eventLoopContexts = new ConcurrentHashMap<>();
+    /**
+     * The contexts of terminated loops that wait to be idle before they close: still contexts of the
+     * pool for its shutdown, which must not report it drained while one executes. Guarded by this for
+     * additions, so a snapshot sees a context either here or in {@link #eventLoopContexts}.
+     */
+    private final java.util.Set<Context> retiringContexts = ConcurrentHashMap.newKeySet();
     private final Map<Context, Map<String, Value>> cache = new ConcurrentHashMap<>();
 
     private final Map<String, Map<String, Object>> scriptInjections = new ConcurrentHashMap<>();
@@ -858,6 +864,9 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
         synchronized (this) {
             // the same monitor as closeContexts' snapshot: a context is closed by the pool or here, never both
             retired = !closed && eventLoopContexts.remove(eventLoop, context);
+            if (retired) {
+                retiringContexts.add(context);
+            }
         }
         if (!retired) {
             return;
@@ -873,6 +882,7 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
             } finally {
                 cache.remove(context);
                 appliedInjections.remove(context);
+                retiringContexts.remove(context);
             }
         });
     }
@@ -1059,10 +1069,12 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
     }
 
     private List<Context> snapshotIncludingPrimary() {
-        List<Context> contexts = new ArrayList<>(pooledContexts.size() + eventLoopContexts.size() + 1);
+        List<Context> contexts = new ArrayList<>(pooledContexts.size() + eventLoopContexts.size() + retiringContexts.size() + 1);
         contexts.add(primaryContext);
         contexts.addAll(pooledContexts);
         contexts.addAll(eventLoopContexts.values());
+        // a retiring context closes by itself once idle, but it is the pool's until then
+        contexts.addAll(retiringContexts);
         return contexts;
     }
 
