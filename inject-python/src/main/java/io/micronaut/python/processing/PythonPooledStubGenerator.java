@@ -65,7 +65,7 @@ import static io.micronaut.python.processing.PythonStubGenerator.PYTHON_CONTEXT_
 import static io.micronaut.python.processing.PythonStubGenerator.FROM_POLYGLOT_VALUE;
 import static io.micronaut.python.processing.PythonStubGenerator.POLYGLOT_VALUE;
 import static io.micronaut.python.processing.PythonStubGenerator.PYTHON_ASYNCIO_RUNTIME;
-import static io.micronaut.python.processing.PythonStubGenerator.resolvedOrFirstBound;
+import static io.micronaut.python.processing.PythonStubGenerator.PYTHON_CONVERSION;
 import static io.micronaut.python.processing.PythonStubGenerator.PYTHON_INVOCATION;
 import static io.micronaut.python.processing.PythonStubGenerator.WITH_VARARGS;
 import static io.micronaut.python.processing.PythonStubGenerator.addReferencedPythonClassReferenceFields;
@@ -351,27 +351,67 @@ final class PythonPooledStubGenerator {
 
     /**
      * The type a type variable stands for at a use site: the {@code T[]} of a {@code Source[str]} is a
-     * {@code String[]}, the variable resolved to {@code String} and the dimensions of the use site kept.
+     * {@code String[]}, and that of a {@code Source<String[]>} a {@code String[][]}; the dimensions of the
+     * placeholder count those of the type it resolves to.
      */
     private static ClassElement withUseSiteDimensions(GenericPlaceholderElement placeholder, ClassElement resolved) {
+        if (resolved.getArrayDimensions() >= placeholder.getArrayDimensions()) {
+            return resolved;
+        }
+        // built up from the component: an array type made from an array type keeps the dimensions it had
         ClassElement type = resolved;
-        if (placeholder.isArray() && !resolved.isArray()) {
-            for (int i = 0; i < placeholder.getArrayDimensions(); i++) {
-                type = type.toArray();
-            }
+        while (type.isArray()) {
+            type = type.fromArray();
+        }
+        for (int i = 0; i < placeholder.getArrayDimensions(); i++) {
+            type = type.toArray();
         }
         return type;
     }
 
+    private static ExpressionDef convertedToArray(ExpressionDef value, TypeDef.Array arrayType) {
+        return PYTHON_CONVERSION.invokeStatic("convertValue", TypeDef.OBJECT, value, ExpressionDef.constant(classLiteralType(arrayType)))
+            .cast(arrayType);
+    }
+
     /**
-     * The type the result of a bridge is converted to, as the bridge declares it: an unresolved {@code T[]}
-     * is an array of the erasure of {@code T}, so a fresh Python list becomes the {@code Object[]} the bridge returns.
+     * The type of the class literal of an array type. Sourcegen writes the literal of an array as its component
+     * and one pair of brackets, whatever its dimensions: the literal of a {@code String[][]} is written as an array
+     * of the class named {@code java.lang.String[]}.
      */
-    private static ClassElement bridgeResultType(ClassElement type) {
-        if (type instanceof GenericPlaceholderElement placeholder && placeholder.isArray()) {
-            return withUseSiteDimensions(placeholder, resolvedOrFirstBound(placeholder));
+    private static TypeDef classLiteralType(TypeDef.Array arrayType) {
+        if (arrayType.dimensions() == 1) {
+            return arrayType;
         }
-        return type;
+        String componentName = switch (arrayType.componentType()) {
+            case TypeDef.Primitive primitive -> primitive.name();
+            case ClassTypeDef classType -> classType.getName();
+            default -> arrayType.componentType().toString();
+        };
+        return ClassTypeDef.of(componentName + "[]".repeat(arrayType.dimensions() - 1)).array();
+    }
+
+    /**
+     * The parameter of a method typed with the array of type variable the method returns ({@code input} of
+     * {@code <T> T[] copy(T[] input)}): the class of the array it is given is the class of the array to return.
+     *
+     * @param method The method
+     * @param returnType The return type of its bridge
+     * @return The index of the parameter, or -1
+     */
+    private static int parameterOfReturnedArrayType(MethodElement method, ClassElement returnType) {
+        if (!(returnType instanceof GenericPlaceholderElement returned) || !returned.isArray() || returned.getResolved().isPresent()) {
+            return -1;
+        }
+        ParameterElement[] parameters = method.getParameters();
+        for (int i = 0; i < parameters.length; i++) {
+            if (parameters[i].getGenericType() instanceof GenericPlaceholderElement placeholder
+                && placeholder.getVariableName().equals(returned.getVariableName())
+                && placeholder.getArrayDimensions() == returned.getArrayDimensions()) {
+                return i;
+            }
+        }
+        return -1;
     }
 
     static ClassDef.ClassDefBuilder generatePooledClass(AbstractPythonClassElement element,
@@ -804,8 +844,24 @@ final class PythonPooledStubGenerator {
                 return invoked;
             }
             if (implemented != null) {
+                int arrayParameter = parameterOfReturnedArrayType(implemented, bridgeReturnType);
+                if (arrayParameter >= 0) {
+                    // the T[] of <T> T[] copy(T[] input) is the class of the array the caller passed (a String[]),
+                    // which a Java caller assigns the result to: a fresh Python list becomes an array of that class
+                    VariableDef.MethodParameter array = methodParameters.get(arrayParameter);
+                    return invoked.newLocal("pythonValue", value -> array.isNonNull().doIfElse(
+                        PYTHON_CONVERSION.invokeStatic("convertValue", TypeDef.OBJECT, value, array.invoke("getClass", TypeDef.CLASS))
+                            .cast(javaReturnType)
+                            .returning(),
+                        convertedToArray(value, (TypeDef.Array) javaReturnType).returning()));
+                }
+                if (javaReturnType instanceof TypeDef.Array arrayReturnType) {
+                    // an array of a type variable: converted to the array the bridge declares, its dimensions
+                    // those of the use site (the String[][] of the T[] of an ArraySource<String[]>)
+                    return convertedToArray(invoked, arrayReturnType).returning();
+                }
                 // converted to the type the interface's method returns (the Python int of a Supplier[int] to an Integer)
-                return returnConvertedValue(allClasses, bridgeResultType(bridgeReturnType), invoked);
+                return returnConvertedValue(allClasses, bridgeReturnType, invoked);
             }
             return bridgeReturnValue(allClasses, methodElement, invoked);
         })));

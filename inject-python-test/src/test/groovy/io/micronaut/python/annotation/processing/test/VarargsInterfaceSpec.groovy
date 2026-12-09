@@ -238,6 +238,30 @@ class Names(ArraySource[str]):
         context?.close()
     }
 
+    void "an inherited Java method returning an array of a type variable resolved to an array is bridged by a pooled class returning both dimensions"() {
+        given:
+        def context = buildContext("""
+from jakarta.inject import Singleton
+from micronaut.context.python.scope import ContextPooled
+from io.micronaut.python.annotation.processing.test import ArrayRows
+
+@ContextPooled
+@Singleton
+class Table(ArrayRows):
+    def values(self):
+        return [["a", "b"], ["c"]]
+""", true, ["micronaut.python.pool.size": 2])
+        ArrayRows rows = context.getBean(ArrayRows)
+
+        expect: 'the T[] of an ArraySource<String[]> is a String[][]'
+        rows.getClass().getMethod("values").returnType == String[][].class
+        String[][] values = rows.values()
+        values.collect { it as List } == [["a", "b"], ["c"]]
+
+        cleanup:
+        context?.close()
+    }
+
     void "a generic Java method returning an array of its type variable is bridged by a pooled class returning the erased array"() {
         given:
         def context = buildContext("""
@@ -260,6 +284,11 @@ class Copier(GenericArrayCopying):
         Object[] copied = copying.copy(input)
         copied.getClass() == Object[].class
         copied as List == ["a", "b"]
+
+        and: 'a Java caller passing a String[] assigns the result to a String[]'
+        String[] strings = GenericArrayCopyingCaller.copyStrings(copying, ["c", "d"] as String[])
+        strings.getClass() == String[].class
+        strings as List == ["c", "d"]
 
         cleanup:
         context?.close()
