@@ -167,7 +167,6 @@ import java.util.OptionalLong;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
-import java.util.concurrent.ExecutorService;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.SynchronousQueue;
@@ -265,7 +264,7 @@ public class ConnectionManager {
      * Runs the lookups of the HTTP/3 alternatives, see {@link #MAX_RESOLUTION_THREADS}. It is shut down by
      * {@link #shutdown()} and made again by {@link #start()}.
      */
-    private final AtomicReference<ExecutorService> resolutionExecutor = new AtomicReference<>(newResolutionExecutor());
+    private final AtomicReference<ResolutionExecutor> resolutionExecutor = new AtomicReference<>(new ResolutionExecutor());
     /**
      * The {@link HttpClientConfiguration#getDnsResolutionMode() DNS resolution mode} {@link #resolverGroup} was made
      * from, or {@code null} if the group was given to the builder, such as a named {@link AddressResolverGroup} bean.
@@ -615,9 +614,8 @@ public class ConnectionManager {
     public final void start() {
         if (running.compareAndSet(false, true)) {
             drain.set(null);
-            //noinspection AutoCloseableResource
             if (lookupExecutor().isShutdown()) {
-                resolutionExecutor.set(newResolutionExecutor());
+                resolutionExecutor.set(new ResolutionExecutor());
             }
             // only need to start new group if it's managed by us
             if (shutdownGroup) {
@@ -627,22 +625,8 @@ public class ConnectionManager {
         }
     }
 
-    private ExecutorService lookupExecutor() {
+    private ResolutionExecutor lookupExecutor() {
         return Objects.requireNonNull(resolutionExecutor.get());
-    }
-
-    /**
-     * A pool of daemon threads for the lookups of the HTTP/3 alternatives. Its threads are bounded by
-     * {@link #MAX_RESOLUTION_THREADS}, and a lookup that finds none free is rejected rather than queued.
-     *
-     * @return The executor
-     */
-    private static ExecutorService newResolutionExecutor() {
-        return new ThreadPoolExecutor(0, MAX_RESOLUTION_THREADS, 60, TimeUnit.SECONDS, new SynchronousQueue<>(), runnable -> {
-            Thread thread = new Thread(runnable, "micronaut-http-resolver");
-            thread.setDaemon(true);
-            return thread;
-        });
     }
 
     private void initBootstrap() {
@@ -738,8 +722,7 @@ public class ConnectionManager {
             }
             sslContextWrapperProxy.clear();
             resolverGroup.close();
-            //noinspection AutoCloseableResource
-            lookupExecutor().shutdownNow();
+            lookupExecutor().shutdown();
             CompletableFuture<@Nullable Void> draining = drain.get();
             if (draining != null) {
                 // nothing is left to wait for
@@ -2054,7 +2037,6 @@ public class ConnectionManager {
                 }));
             };
             try {
-                //noinspection AutoCloseableResource
                 lookupExecutor().execute(lookup);
             } catch (RejectedExecutionException e) {
                 // the lookups are bounded, see MAX_RESOLUTION_THREADS: the alternative fails as one that does not connect
@@ -3526,6 +3508,31 @@ public class ConnectionManager {
                 return;
             }
             super.userEventTriggered(ctx, evt);
+        }
+    }
+
+    /**
+     * The pool of daemon threads for the lookups of the HTTP/3 alternatives, see {@link #MAX_RESOLUTION_THREADS}:
+     * a lookup that finds no thread free is rejected rather than queued. The connection manager shuts it down.
+     */
+    private static final class ResolutionExecutor {
+        private final ThreadPoolExecutor executor = new ThreadPoolExecutor(0, MAX_RESOLUTION_THREADS, 60, TimeUnit.SECONDS,
+            new SynchronousQueue<>(), runnable -> {
+                Thread thread = new Thread(runnable, "micronaut-http-resolver");
+                thread.setDaemon(true);
+                return thread;
+            });
+
+        void execute(Runnable task) {
+            executor.execute(task);
+        }
+
+        boolean isShutdown() {
+            return executor.isShutdown();
+        }
+
+        void shutdown() {
+            executor.shutdownNow();
         }
     }
 }
