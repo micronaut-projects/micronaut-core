@@ -1,4 +1,5 @@
 import ast
+import builtins
 import importlib.util
 import keyword
 import os
@@ -580,6 +581,7 @@ def _stored_names(target) -> set:
 
 
 _COMPREHENSION_NODES = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
+_BUILTIN_NAMES = frozenset(dir(builtins))
 
 
 class _ScopeBindings:
@@ -608,6 +610,10 @@ class _ScopeBindings:
     def rebinds(self, name: str, module: bool) -> bool:
         return name in (self.modules if module else self.calls)
 
+    def imports_before(self, name: str, module: bool, position: int) -> bool:
+        """Whether the module imports a name from pyronaut.build, unconditionally, before its statement at ``position``."""
+        return any(index < position for index in self.build_imports.get((name, module), ()))
+
     def wildcard_may_rebind(self, name: str, module: bool, position: int) -> bool:
         """
         Whether a wildcard import may have rebound a name a function defined in the module's statement at ``position``
@@ -618,6 +624,24 @@ class _ScopeBindings:
             return False
         imported = [index for index in self.build_imports.get((name, module), ()) if index < position]
         return not imported or max(self.wildcards) > max(imported)
+
+
+def _comprehension_walrus_targets(comprehension) -> set:
+    """
+    The names a walrus in a comprehension binds in the scope enclosing it, nested comprehensions included: not one in
+    the body of a lambda in it, whose scope it is, though a lambda's defaults run in the comprehension.
+    """
+    names: set = set()
+    pending = [comprehension]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, ast.NamedExpr) and isinstance(node.target, ast.Name):
+            names.add(node.target.id)
+        if isinstance(node, ast.Lambda):
+            pending.extend(d for d in node.args.defaults + node.args.kw_defaults if d is not None)
+            continue
+        pending.extend(ast.iter_child_nodes(node))
+    return names
 
 
 def _scope_bindings(body: list, function_scope: bool, eager_annotations: bool = True) -> _ScopeBindings:
@@ -661,17 +685,18 @@ def _scope_bindings(body: list, function_scope: bool, eager_annotations: bool = 
         if isinstance(node, ast.AnnAssign):
             if node.value is not None:
                 pending.extend((node.target, node.value))
-            elif function_scope:
-                bound.update(_stored_names(node.target))
             elif not isinstance(node.target, ast.Name):
-                # the target's own parts (an attribute's owner) are evaluated, not stored to
+                # the target's own parts (an attribute's owner, a subscript's index) are evaluated, in a function too,
+                # and not stored to
                 pending.append(node.target)
+            elif function_scope:
+                bound.add(node.target.id)
             if eager_annotations and not function_scope:
                 # the module and a class body evaluate the annotation
                 pending.append(node.annotation)
             continue
         if isinstance(node, _COMPREHENSION_NODES):
-            names = {n.target.id for n in ast.walk(node) if isinstance(n, ast.NamedExpr)}
+            names = _comprehension_walrus_targets(node)
         else:
             names = set()
             _bound_by(node, names)
@@ -1108,6 +1133,9 @@ class MicronautTransformer(ast.NodeTransformer):
                 return False
         scope = self.enclosing_scopes[0]
         if scope.wildcard_may_rebind(name, module, self.module_position):
+            return False
+        if name in _BUILTIN_NAMES and not scope.imports_before(name, module, self.module_position):
+            # the function may run before the module's build import, when the name is still the builtin
             return False
         return name in scope.bound and not scope.rebinds(name, module)
 

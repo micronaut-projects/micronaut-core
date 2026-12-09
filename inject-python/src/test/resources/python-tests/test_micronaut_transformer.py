@@ -439,6 +439,63 @@ class RuntimeTransformerTest(unittest.TestCase):
                 )
                 self.assertIn("configure('ready')", code)
 
+    def test_the_target_of_an_annotation_without_a_value_is_evaluated_in_a_function(self):
+        code = self._runtime_code(
+            "from pyronaut.build import Dependency as record\n"
+            "events = []\n"
+            "def setup():\n"
+            "    record('ready')\n"
+            "def rebind():\n"
+            "    global record\n"
+            "    (record := events.append).__name__: str\n"
+            "rebind()\n"
+            "setup()\n"
+        )
+        namespace = {}
+        exec(compile(code, "<test>", "exec"), namespace)
+        self.assertEqual(['ready'], namespace["events"])
+
+    def test_a_builtin_name_is_a_build_call_in_a_function_only_after_the_module_imports_it(self):
+        code = self._runtime_code(
+            "import contextlib, io\n"
+            "def outer():\n"
+            "    from pyronaut.build import Dependency as print\n"
+            "    def emit():\n"
+            "        global print\n"
+            "        print('emitted')\n"
+            "    return emit\n"
+            "output = io.StringIO()\n"
+            "with contextlib.redirect_stdout(output):\n"
+            "    outer()()\n"
+            "from pyronaut.build import Dependency as print\n"
+        )
+        namespace = {}
+        exec(compile(code, "<test>", "exec"), namespace)
+        self.assertEqual("emitted\n", namespace["output"].getvalue())
+        code = self._runtime_code(
+            "from pyronaut.build import Dependency as print\n"
+            "def emit():\n"
+            "    print('org:artifact:1.0')\n"
+        )
+        self.assertNotIn("org:artifact", code)
+
+    def test_a_walrus_in_a_lambda_in_a_comprehension_binds_the_lambda_s_name(self):
+        code = self._runtime_code(
+            "from pyronaut.build import Dependency\n"
+            "events = []\n"
+            "def setup():\n"
+            "    Dependency(events.append('evaluated'))\n"
+            "def bind(x: [lambda: (Dependency := int) for _ in range(1)]):\n"
+            "    pass\n"
+            "values = [lambda: (Dependency := str) for _ in range(1)]\n"
+            "setup()\n",
+            compile_tree=False,
+        )
+        self.assertNotIn("events.append", code)
+        namespace = {}
+        exec(compile(code, "<test>", "exec"), namespace)
+        self.assertEqual([], namespace["events"])
+
     def test_a_name_a_function_declares_global_is_the_module_s(self):
         code = self._runtime_code(
             "events = []\n"
