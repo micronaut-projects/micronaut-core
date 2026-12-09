@@ -137,7 +137,6 @@ import io.netty.util.concurrent.DefaultThreadFactory;
 import io.netty.util.concurrent.EventExecutor;
 import io.netty.util.concurrent.Future;
 import io.netty.util.concurrent.GenericFutureListener;
-import io.netty.util.concurrent.GlobalEventExecutor;
 import io.netty.util.concurrent.ScheduledFuture;
 import io.netty.util.internal.ThreadExecutorMap;
 import org.jspecify.annotations.Nullable;
@@ -168,6 +167,8 @@ import java.util.OptionalLong;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
@@ -255,6 +256,11 @@ public class ConnectionManager {
 
     private final AddressResolverGroup<?> resolverGroup;
     /**
+     * Runs the lookups of the HTTP/3 alternatives: a lookup blocks on the JDK resolver, so one that is slow
+     * must not hold up the lookups of other origins, which a single thread would.
+     */
+    private final ExecutorService resolutionExecutor;
+    /**
      * The {@link HttpClientConfiguration#getDnsResolutionMode() DNS resolution mode} {@link #resolverGroup} was made
      * from, or {@code null} if the group was given to the builder, such as a named {@link AddressResolverGroup} bean.
      * Such a group cannot be compared with another client's, so the client keeps no connections.
@@ -327,6 +333,7 @@ public class ConnectionManager {
         this.shutdownGroup = from.shutdownGroup;
         this.resolverGroup = from.resolverGroup;
         this.resolverGroupMode = from.resolverGroupMode;
+        this.resolutionExecutor = from.resolutionExecutor;
         this.threadFactory = from.threadFactory;
         this.socketChannelFactory = from.socketChannelFactory;
         this.udpChannelFactory = from.udpChannelFactory;
@@ -398,6 +405,11 @@ public class ConnectionManager {
         }
 
         this.resolverGroup = builder.resolverGroup == null ? getResolver(configuration.getDnsResolutionMode()) : builder.resolverGroup;
+        this.resolutionExecutor = Executors.newCachedThreadPool(runnable -> {
+            Thread thread = new Thread(runnable, "micronaut-http-resolver");
+            thread.setDaemon(true);
+            return thread;
+        });
         this.resolverGroupMode = builder.resolverGroup == null ? configuration.getDnsResolutionMode() : null;
         this.retainedConnections = builder.retainedConnections;
 
@@ -704,6 +716,7 @@ public class ConnectionManager {
             }
             sslContextWrapperProxy.clear();
             resolverGroup.close();
+            resolutionExecutor.shutdownNow();
             CompletableFuture<@Nullable Void> draining = drain.get();
             if (draining != null) {
                 // nothing is left to wait for
@@ -1015,9 +1028,15 @@ public class ConnectionManager {
      */
     private ExecutionFlow<PoolHandle> connectAlternative(AltSvcCache.Route route, @Nullable BlockHint blockHint, @Nullable AtomicReference<ScheduledExecutorService> preferredScheduler) {
         AltSvcCache cache = Objects.requireNonNull(altSvcCache);
+        if (!cache.isCurrent(route)) {
+            // the route was looked up before the origin advertised another alternative, or the alternative
+            // was marked broken: it must not retire the pool of the current one, the request goes over TCP
+            return ExecutionFlow.error(new UnprocessedRequestException(UnprocessedRequestException.Reason.POOL_ACQUIRE,
+                "The HTTP/3 alternative " + route.host() + ":" + route.port() + " is no longer used", new AltSvcRetiredException()));
+        }
         PoolHolder existing = altSvcPools.get(route.origin());
         if (existing != null && !route.equals(existing.altSvcRoute)) {
-            // the origin advertised another alternative since
+            // the origin advertised another alternative since the pool was made: the pool is stale
             retireAltSvcPool(Objects.requireNonNull(existing.altSvcRoute));
             existing = null;
         }
@@ -1978,7 +1997,7 @@ public class ConnectionManager {
             AddressResolver<? extends SocketAddress> resolver = resolverGroup.getResolver(ch.eventLoop());
             // the lookup of a name blocks for the JDK resolver, so the resolution is started on a worker, not on
             // the event loop, which also runs the QUIC fallback timer. The DNS resolver moves its queries to its loop
-            GlobalEventExecutor.INSTANCE.execute(() -> {
+            resolutionExecutor.execute(() -> {
                 Future<? extends SocketAddress> resolution = resolver.resolve(InetSocketAddress.createUnresolved(remoteHost, remotePort));
                 resolution.addListener(f -> ch.eventLoop().execute(() -> {
                     if (!resolution.isSuccess()) {
