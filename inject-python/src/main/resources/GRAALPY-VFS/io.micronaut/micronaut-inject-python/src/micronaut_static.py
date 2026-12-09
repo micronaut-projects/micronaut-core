@@ -487,7 +487,18 @@ class StaticPlanner:
         if body is not None:
             classes = getattr(self.checker, "python_classes", None)
             by_qualified = classes.by_qualified if classes is not None else {}
-            entry = lowering.python_entry or EventLoopSafety.pythonEntry(body, lambda name: name in by_qualified)
+            # a Python class of the compilation, or a Java type one implements: a value of it may be the
+            # object of a Python bean, whose hashCode, equals or toString runs Python
+            implemented = {}
+
+            def python_class(name):
+                if name in by_qualified:
+                    return True
+                if name not in implemented:
+                    implemented[name] = python_implementer(self.checker, name) is not None
+                return implemented[name]
+
+            entry = lowering.python_entry or EventLoopSafety.pythonEntry(body, python_class)
             if entry is None and body.advised():
                 # the Java method runs the interceptor chain first, which a Python interceptor of the compilation may be in
                 interceptor = python_implementer(self.checker, "io.micronaut.aop.Interceptor")

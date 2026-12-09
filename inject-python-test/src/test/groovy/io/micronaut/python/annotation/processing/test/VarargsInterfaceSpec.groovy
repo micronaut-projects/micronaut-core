@@ -191,6 +191,29 @@ class Sender(ArraySending):
         pooled << [true, false]
     }
 
+    void "a generic Java method taking an array of its type variable is bridged by a pooled class with its erased array signature"() {
+        given:
+        def context = buildContext("""
+from jakarta.inject import Singleton
+from micronaut.context.python.scope import ContextPooled
+from io.micronaut.python.annotation.processing.test import GenericArraySending
+
+@ContextPooled
+@Singleton
+class Sender(GenericArraySending):
+    def send(self, payload):
+        return str(len(payload)) + ":" + ",".join(str(item) for item in payload)
+""", true, ["micronaut.python.pool.size": 2])
+        GenericArraySending sending = context.getBean(GenericArraySending)
+
+        expect: 'the bridge overrides send(Object[]), as javac erases <T> send(T[])'
+        sending.send(["a", "b"] as String[]) == "2:a,b"
+        sending.send(new Integer[0]) == "0:"
+
+        cleanup:
+        context?.close()
+    }
+
     void "a fixed-arity Java method taking an array passes the array as one argument to *args (pooled: #pooled)"() {
         given:
         def context = buildContext("""

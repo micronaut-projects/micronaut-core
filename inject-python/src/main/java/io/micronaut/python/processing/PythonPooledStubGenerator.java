@@ -302,6 +302,19 @@ final class PythonPooledStubGenerator {
     }
 
     /**
+     * The erased type of a parameter of a bridge, as javac erases it: a {@code T[]} is an array of the
+     * erasure of {@code T}, not the erasure of {@code T} alone, so {@code <T> send(T[])} is overridden
+     * by {@code send(Object[])}.
+     */
+    private static TypeDef erasedParameterType(ClassElement type) {
+        TypeDef erased = erasedType(type);
+        if (type instanceof GenericPlaceholderElement && type.isArray() && !(erased instanceof TypeDef.Array)) {
+            return erased.array(type.getArrayDimensions());
+        }
+        return erased;
+    }
+
+    /**
      * Whether a method of an interface is one of the public methods of {@code Object}, which every class
      * implements ({@code Comparator.equals(Object)}).
      */
@@ -720,7 +733,7 @@ final class PythonPooledStubGenerator {
             .returns(voidJavaMethod ? TypeDef.VOID : javaReturnType);
 
         for (ParameterElement parameter : javaMethod.getParameters()) {
-            var parameterType = erasedType(parameter.getGenericType());
+            var parameterType = erasedParameterType(parameter.getGenericType());
             methodBuilder.addParameter(ParameterDef.builder(parameter.getName(), parameterType).build());
         }
 

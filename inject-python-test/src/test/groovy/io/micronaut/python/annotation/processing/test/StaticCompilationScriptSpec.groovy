@@ -356,13 +356,17 @@ class RelayController:
     @Get("/constructed/{name}")
     def constructed(self, name: str) -> str:
         return GreetingRelay(self.note).text() + name
+
+    @Get("/hashed/{name}")
+    def hashed(self, name: str) -> str:
+        return str(len(set(GreetingRelay.registered()))) + name
 ''', true)
         def controller = context.classLoader.loadClass("python.RelayController")
         def definition = context.getBeanDefinition(controller)
         def safe = { String method -> definition.findMethod(method, String).get().hasAnnotation("io.micronaut.context.python.annotation.EventLoopSafe") }
 
-        expect: "a static helper takes the Java interface a Python bean of the compilation implements, or a list of it, whatever the list comes from; a constructor may render the Python object"
-        ['plain', 'helper', 'elements', 'registered', 'constructed'].every { name ->
+        expect: "a static helper takes the Java interface a Python bean of the compilation implements, or a list of it, whatever the list comes from; a constructor may render the Python object; a set hashes its elements"
+        ['plain', 'helper', 'elements', 'registered', 'constructed', 'hashed'].every { name ->
             def decision = decisions.find { it.qualifiedName() == "RelayController.$name" }
             assert decision.outcome() == StaticCompilationDecision.Outcome.COMPILED : "$name: ${decision.reasons()*.message()}"
             true
@@ -372,6 +376,7 @@ class RelayController:
         !safe('elements')
         !safe('registered')
         !safe('constructed')
+        !safe('hashed')
 
         cleanup:
         context?.close()
