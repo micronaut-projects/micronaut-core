@@ -649,12 +649,15 @@ class PythonConversionTest {
     @Test
     void aCollectionOrIterableParameterIsCoercedAsAListParameterIs() {
         Value object = context.eval("python", "object()");
+        Value isSame = context.eval("python", "lambda a, b: a is b");
         ValueCoercible wrapper = () -> object;
         List<Object> list = new ArrayList<>(List.of(wrapper));
 
         for (Class<?> declaredType : List.of(List.class, Collection.class, Iterable.class)) {
             Object result = PythonCoercion.coerceToContext(list, context, declaredType);
-            assertTrue(result instanceof List<?> coerced && coerced.size() == 1 && coerced.get(0) == object,
+            // a list holding a Python object reaches Python as a native list of that object
+            assertTrue(result instanceof Value coerced && coerced.hasArrayElements() && coerced.getArraySize() == 1
+                    && isSame.execute(coerced.getArrayElement(0), object).asBoolean(),
                 declaredType.getSimpleName() + ": " + result);
         }
         assertSame(list, PythonCoercion.coerceToContext(list, context, Object.class));
@@ -663,12 +666,15 @@ class PythonConversionTest {
     @Test
     void aPlainJdkCollectionForACollectionParameterIsCoercedAsAListIs() {
         Value object = context.eval("python", "object()");
+        Value isSame = context.eval("python", "lambda a, b: a is b");
         ValueCoercible wrapper = () -> object;
         ArrayDeque<Object> deque = new ArrayDeque<>(List.of(wrapper));
 
         for (Class<?> declaredType : List.of(Collection.class, Iterable.class)) {
             Object result = PythonCoercion.coerceToContext(deque, context, declaredType);
-            assertTrue(result instanceof List<?> coerced && coerced.size() == 1 && coerced.get(0) == object,
+            // a list holding a Python object reaches Python as a native list of that object
+            assertTrue(result instanceof Value coerced && coerced.hasArrayElements() && coerced.getArraySize() == 1
+                    && isSame.execute(coerced.getArrayElement(0), object).asBoolean(),
                 declaredType.getSimpleName() + ": " + result);
         }
     }
@@ -1173,7 +1179,8 @@ class PythonConversionTest {
         Duration span = Duration.ofSeconds(30);
         Object coerced = PythonCoercion.coerceToContext(List.of(today, span, List.of("a", 1)), context, List.class);
         assertNotNull(coerced);
-        assertEquals("[datetime.date(2026, 12, 7), datetime.timedelta(seconds=30), [a, 1]]", coerced.toString());
+        // the values are Python objects, so the lists are native Python lists
+        assertEquals("[datetime.date(2026, 12, 7), datetime.timedelta(seconds=30), ['a', 1]]", coerced.toString());
         Value pyCheck = context.eval("python", "lambda x: [type(x[0]).__name__, x[0].year, int(x[1].total_seconds()), list(x[2])]");
         assertEquals(List.of("date", 2026, 30, List.of("a", 1)), PythonConversion.convertValue(pyCheck.execute(coerced), List.class));
     }
