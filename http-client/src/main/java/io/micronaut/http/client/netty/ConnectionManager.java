@@ -168,12 +168,13 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.SynchronousQueue;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -191,6 +192,11 @@ import java.util.function.Supplier;
 @Internal
 public class ConnectionManager {
 
+    /**
+     * The maximum number of lookups of the HTTP/3 alternatives that run at once: a lookup blocks on the JDK
+     * resolver, so one that is slow must not hold up the lookups of other origins, which a single thread would.
+     */
+    private static final int MAX_RESOLUTION_THREADS = 8;
     private static final String HANDLER_CONNECTION_CLEANER = "connection-cleaner";
     private static final String HANDLER_UNSOLICITED_BYTES = "unsolicited-bytes";
     private static final String HANDLER_UNSOLICITED_MESSAGES = "unsolicited-messages";
@@ -256,10 +262,10 @@ public class ConnectionManager {
 
     private final AddressResolverGroup<?> resolverGroup;
     /**
-     * Runs the lookups of the HTTP/3 alternatives: a lookup blocks on the JDK resolver, so one that is slow
-     * must not hold up the lookups of other origins, which a single thread would.
+     * Runs the lookups of the HTTP/3 alternatives, see {@link #MAX_RESOLUTION_THREADS}. It is shut down by
+     * {@link #shutdown()} and made again by {@link #start()}.
      */
-    private final ExecutorService resolutionExecutor;
+    private volatile ExecutorService resolutionExecutor;
     /**
      * The {@link HttpClientConfiguration#getDnsResolutionMode() DNS resolution mode} {@link #resolverGroup} was made
      * from, or {@code null} if the group was given to the builder, such as a named {@link AddressResolverGroup} bean.
@@ -333,7 +339,7 @@ public class ConnectionManager {
         this.shutdownGroup = from.shutdownGroup;
         this.resolverGroup = from.resolverGroup;
         this.resolverGroupMode = from.resolverGroupMode;
-        this.resolutionExecutor = from.resolutionExecutor;
+        this.resolutionExecutor = newResolutionExecutor();
         this.threadFactory = from.threadFactory;
         this.socketChannelFactory = from.socketChannelFactory;
         this.udpChannelFactory = from.udpChannelFactory;
@@ -405,11 +411,7 @@ public class ConnectionManager {
         }
 
         this.resolverGroup = builder.resolverGroup == null ? getResolver(configuration.getDnsResolutionMode()) : builder.resolverGroup;
-        this.resolutionExecutor = Executors.newCachedThreadPool(runnable -> {
-            Thread thread = new Thread(runnable, "micronaut-http-resolver");
-            thread.setDaemon(true);
-            return thread;
-        });
+        this.resolutionExecutor = newResolutionExecutor();
         this.resolverGroupMode = builder.resolverGroup == null ? configuration.getDnsResolutionMode() : null;
         this.retainedConnections = builder.retainedConnections;
 
@@ -615,12 +617,27 @@ public class ConnectionManager {
     public final void start() {
         if (running.compareAndSet(false, true)) {
             drain.set(null);
+            resolutionExecutor = newResolutionExecutor();
             // only need to start new group if it's managed by us
             if (shutdownGroup) {
                 group = createEventLoopGroup(configuration, threadFactory);
                 initBootstrap(); // rebuild bootstrap with new group
             }
         }
+    }
+
+    /**
+     * A pool of daemon threads for the lookups of the HTTP/3 alternatives. Its threads are bounded by
+     * {@link #MAX_RESOLUTION_THREADS}, and a lookup that finds none free is rejected rather than queued.
+     *
+     * @return The executor
+     */
+    private static ExecutorService newResolutionExecutor() {
+        return new ThreadPoolExecutor(0, MAX_RESOLUTION_THREADS, 60, TimeUnit.SECONDS, new SynchronousQueue<>(), runnable -> {
+            Thread thread = new Thread(runnable, "micronaut-http-resolver");
+            thread.setDaemon(true);
+            return thread;
+        });
     }
 
     private void initBootstrap() {
@@ -1031,7 +1048,7 @@ public class ConnectionManager {
         if (!cache.isCurrent(route)) {
             // the route was looked up before the origin advertised another alternative, or the alternative
             // was marked broken: it must not retire the pool of the current one, the request goes over TCP
-            return ExecutionFlow.error(alternativeRetired(route));
+            return connect(pools, route.origin(), rk -> createPool(rk, group), blockHint, preferredScheduler);
         }
         PoolHolder existing = altSvcPools.get(route.origin());
         if (existing != null && !route.equals(existing.altSvcRoute)) {
@@ -2006,7 +2023,7 @@ public class ConnectionManager {
             AddressResolver<? extends SocketAddress> resolver = resolverGroup.getResolver(ch.eventLoop());
             // the lookup of a name blocks for the JDK resolver, so the resolution is started on a worker, not on
             // the event loop, which also runs the QUIC fallback timer. The DNS resolver moves its queries to its loop
-            resolutionExecutor.execute(() -> {
+            Runnable lookup = () -> {
                 Future<? extends SocketAddress> resolution = resolver.resolve(InetSocketAddress.createUnresolved(remoteHost, remotePort));
                 resolution.addListener(f -> ch.eventLoop().execute(() -> {
                     if (!resolution.isSuccess()) {
@@ -2029,7 +2046,14 @@ public class ConnectionManager {
                     }
                     connectQuic(ch, address, channelCustomizer);
                 }));
-            });
+            };
+            try {
+                resolutionExecutor.execute(lookup);
+            } catch (RejectedExecutionException e) {
+                // the lookups are bounded, see MAX_RESOLUTION_THREADS: the alternative fails as one that does not connect
+                InitialConnectionErrorHandler.setFailureCause(ch, e);
+                ch.close();
+            }
         }
 
         /**
