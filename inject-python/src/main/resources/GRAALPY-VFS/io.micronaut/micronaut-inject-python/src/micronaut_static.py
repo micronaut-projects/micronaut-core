@@ -498,7 +498,7 @@ class StaticPlanner:
                     implemented[name] = python_implementer(self.checker, name) is not None
                 return implemented[name]
 
-            entry = lowering.python_entry or EventLoopSafety.pythonEntry(body, python_class)
+            entry = lowering.python_entry or EventLoopSafety.pythonEntry(body, lambda name: name in by_qualified, python_class)
             if entry is None and body.advised():
                 # the Java method runs the interceptor chain first, which a Python interceptor of the compilation may be in
                 interceptor = python_implementer(self.checker, "io.micronaut.aop.Interceptor")

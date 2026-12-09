@@ -318,7 +318,7 @@ class SafetyController:
         ApplicationContext context = buildContext('''
 from jakarta.inject import Singleton
 from micronaut.http.annotation import Controller, Get
-from io.micronaut.python.annotation.processing.test import GreetingRelay, PooledGreeting
+from io.micronaut.python.annotation.processing.test import GreetingRelay, GreetingRenderer, PooledGreeting
 
 @Singleton
 class PyGreeting(PooledGreeting):
@@ -329,6 +329,10 @@ class PyGreeting(PooledGreeting):
 class Note:
     def text(self) -> str:
         return "note"
+
+class LoudRenderer(GreetingRenderer):
+    def text(self) -> str:
+        return "loud"
 
 @Controller("/relay")
 class RelayController:
@@ -360,13 +364,23 @@ class RelayController:
     @Get("/hashed/{name}")
     def hashed(self, name: str) -> str:
         return str(len(set(GreetingRelay.registered()))) + name
+
+    @Get("/rendered/{name}")
+    def rendered(self, name: str) -> str:
+        renderer = GreetingRenderer(name)
+        return name
+
+    @Get("/rendered-note/{name}")
+    def renderedNote(self, name: str) -> str:
+        renderer = GreetingRenderer(self.note)
+        return name
 ''', true)
         def controller = context.classLoader.loadClass("python.RelayController")
         def definition = context.getBeanDefinition(controller)
         def safe = { String method -> definition.findMethod(method, String).get().hasAnnotation("io.micronaut.context.python.annotation.EventLoopSafe") }
 
         expect: "a static helper takes the Java interface a Python bean of the compilation implements, or a list of it, whatever the list comes from; a constructor may render the Python object; a set hashes its elements"
-        ['plain', 'helper', 'elements', 'registered', 'constructed', 'hashed'].every { name ->
+        ['plain', 'helper', 'elements', 'registered', 'constructed', 'hashed', 'rendered', 'renderedNote'].every { name ->
             def decision = decisions.find { it.qualifiedName() == "RelayController.$name" }
             assert decision.outcome() == StaticCompilationDecision.Outcome.COMPILED : "$name: ${decision.reasons()*.message()}"
             true
@@ -377,6 +391,10 @@ class RelayController:
         !safe('registered')
         !safe('constructed')
         !safe('hashed')
+
+        and: "the constructor of a Java class a Python class extends is Java's, which may render what it is handed"
+        safe('rendered')
+        !safe('renderedNote')
 
         cleanup:
         context?.close()

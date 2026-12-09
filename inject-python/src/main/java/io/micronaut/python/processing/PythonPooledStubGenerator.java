@@ -1070,7 +1070,7 @@ final class PythonPooledStubGenerator {
         static JavaSignature of(MethodElement method) {
             List<String> parameters = new ArrayList<>();
             for (ParameterElement parameter : method.getParameters()) {
-                parameters.add(typeName(erasedType(parameter.getGenericType())));
+                parameters.add(typeName(erasedParameterType(parameter.getGenericType())));
             }
             return new JavaSignature(method.getName(), parameters);
         }

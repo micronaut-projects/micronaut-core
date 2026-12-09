@@ -214,6 +214,31 @@ class Sender(GenericArraySending):
         context?.close()
     }
 
+    void "overloads of a generic Java method on the dimensions of an array of its type variable are both bridged by a pooled class"() {
+        given:
+        def context = buildContext("""
+from jakarta.inject import Singleton
+from micronaut.context.python.scope import ContextPooled
+from io.micronaut.python.annotation.processing.test import GenericNestedArraySending
+
+@ContextPooled
+@Singleton
+class Sender(GenericNestedArraySending):
+    def send(self, payload):
+        return str(len(payload))
+""", true, ["micronaut.python.pool.size": 2])
+        GenericNestedArraySending sending = context.getBean(GenericNestedArraySending)
+
+        expect: 'the bridge overrides send(Object[]) and send(Object[][]), as javac erases the two'
+        sending.send(["a", "b"] as String[]) == "2"
+        sending.send([["a"] as String[]] as String[][]) == "1"
+        sending.getClass().getMethod("send", Object[].class).declaringClass == sending.getClass()
+        sending.getClass().getMethod("send", Object[][].class).declaringClass == sending.getClass()
+
+        cleanup:
+        context?.close()
+    }
+
     void "a fixed-arity Java method taking an array passes the array as one argument to *args (pooled: #pooled)"() {
         given:
         def context = buildContext("""
