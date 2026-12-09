@@ -56,6 +56,7 @@ public final class PythonHttpConversion {
      * emitted again on each subscription, and its converted body must not be wrapped once more.
      */
     private static final String STREAMED_BODY_ATTRIBUTE = PythonHttpConversion.class.getName() + ".streamed-body";
+    private static final String SERVED_STREAMED_BODY_ATTRIBUTE = PythonHttpConversion.class.getName() + ".served-streamed-body";
     /**
      * The locks making the conversion of the streamed body of a response happen once, striped by
      * response; none is held while Python code runs.
@@ -122,7 +123,12 @@ public final class PythonHttpConversion {
      * one with a publisher body. A response owning a byte body is emitted as it is, as a copy would lose
      * the bytes and leave them unclosed, and so is a response whose copy is not of the declared item type.
      */
-    private static Object copyOfResponse(Object item, Class<?> itemType) {
+    private static @Nullable Object copyOfResponse(Object item, Class<?> itemType) {
+        if (item instanceof MutableHttpResponse<?> response && restoreServedStreamedBody(response)) {
+            // a response of a type of its own, onto which the server wrote the value of its streamed body:
+            // converted again, its streamed body runs again for this subscription
+            return convertPublishedValue(response, itemType);
+        }
         if (item instanceof MutableHttpResponse<?> response
             && !(item instanceof ByteBodyHttpResponse<?>)
             && response.getBody().orElse(null) instanceof Publisher<?> body) {
@@ -304,9 +310,18 @@ public final class PythonHttpConversion {
     @SuppressWarnings("unchecked")
     public static <T> HttpResponse<T> convertHttpResponse(HttpResponse<?> response, Class<T> bodyType) {
         Optional<?> body = response.getBody();
-        if (body.isEmpty() || response instanceof ByteBodyHttpResponse<?> bytes && bytes.hasByteBody()) {
-            // a response still owning its encoded bytes sends them: writing its object body back would close them
+        if (body.isEmpty()) {
             return (HttpResponse<T>) response;
+        }
+        if (response instanceof ByteBodyHttpResponse<?> bytes && bytes.hasByteBody()) {
+            // a response still owning its encoded bytes sends them: writing its object body back would close them,
+            // so its object body is the declared type as it is, or the response is refused
+            Object objectBody = body.get();
+            if (Object.class.equals(bodyType) || bodyType.isInstance(objectBody)) {
+                return (HttpResponse<T>) response;
+            }
+            throw new IllegalArgumentException("Cannot convert the body of type [" + objectBody.getClass().getName()
+                + "] of a response sending its encoded bytes to the declared body type [" + bodyType.getName() + "]");
         }
         Object rawBody = body.get();
         if (rawBody == null) {
@@ -431,6 +446,51 @@ public final class PythonHttpConversion {
             .orElse(null);
     }
 
+    /**
+     * Marks a response of a type of its own as carrying its converted streamed body itself: no copy of its
+     * type can be made, so the server writes the value of a single publisher onto the response itself.
+     *
+     * @param response The response
+     */
+    private static void markServedStreamedBody(MutableHttpResponse<?> response) {
+        ReentrantLock lock = streamedBodyLock(response);
+        lock.lock();
+        try {
+            response.getAttribute(STREAMED_BODY_ATTRIBUTE, StreamedBody.class)
+                .ifPresent(streamed -> response.setAttribute(SERVED_STREAMED_BODY_ATTRIBUTE, streamed));
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /**
+     * Gives a response that carried its converted streamed body itself its streamed body back, when the
+     * server replaced it by the value it emitted: the publisher holding the response emits it again, and the
+     * body is to run again for that subscription. A body the route set in the meantime, a publisher, stays.
+     *
+     * @param response The response
+     * @return Whether the response was given its streamed body back
+     */
+    @SuppressWarnings("unchecked")
+    private static boolean restoreServedStreamedBody(MutableHttpResponse<?> response) {
+        ReentrantLock lock = streamedBodyLock(response);
+        lock.lock();
+        try {
+            StreamedBody served = response.getAttribute(SERVED_STREAMED_BODY_ATTRIBUTE, StreamedBody.class).orElse(null);
+            if (served == null) {
+                return false;
+            }
+            Object current = response.getBody().orElse(null);
+            if (current == null || !(current instanceof Publisher<?>) && !served.owns(current)) {
+                ((MutableHttpResponse<Object>) response).body(served.body());
+                return true;
+            }
+            return false;
+        } finally {
+            lock.unlock();
+        }
+    }
+
     private static ReentrantLock streamedBodyLock(HttpResponse<?> response) {
         return STREAMED_BODY_LOCKS[System.identityHashCode(response) & (STREAMED_BODY_LOCKS.length - 1)];
     }
@@ -485,11 +545,15 @@ public final class PythonHttpConversion {
         }
         if (item instanceof HttpResponse<?> response && HttpResponse.class.isAssignableFrom(itemType)) {
             // a Java response is already of the item type, but its body may still be a view of a Python value
+            if (response instanceof MutableHttpResponse<?> mutable) {
+                restoreServedStreamedBody(mutable);
+            }
             HttpResponse<?> converted = convertHttpResponse(response, Object.class);
             Object convertedBody = converted.getBody().orElse(null);
             if (!itemType.isInstance(converted) && convertedBody != null && response instanceof MutableHttpResponse<?> mutable) {
                 // a response type of its own, which the copy carrying a streamed body is not: the response
-                // carries the converted body itself
+                // carries the converted body itself, and is given its streamed body back when emitted again
+                markServedStreamedBody(mutable);
                 return itemType.cast(((MutableHttpResponse<Object>) mutable).body(convertedBody));
             }
             return itemType.cast(converted);

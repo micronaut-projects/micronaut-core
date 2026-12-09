@@ -963,6 +963,26 @@ class PythonConversionTest {
         CustomResponse emitted = Mono.from(PythonHttpConversion.convertPublisher(Mono.just(streamed), CustomResponse.class)).block();
         assertSame(streamed, emitted);
         assertEquals(List.of("a"), Flux.from((Publisher<?>) emitted.body()).collectList().block());
+
+        // served twice: the server writes the value of the body onto the response it serves, and the deferred body
+        // runs again for the next subscription
+        AtomicInteger runs = new AtomicInteger();
+        MutableHttpResponse<Object> deferredDelegate = HttpResponse.ok(Mono.fromSupplier(() -> "run " + runs.incrementAndGet()));
+        CustomResponse deferred = (CustomResponse) java.lang.reflect.Proxy.newProxyInstance(
+            CustomResponse.class.getClassLoader(), new Class<?>[] {CustomResponse.class},
+            (proxy, method, args) -> {
+                Object result = method.invoke(deferredDelegate, args);
+                return result == deferredDelegate ? proxy : result;
+            });
+        Publisher<CustomResponse> served = PythonHttpConversion.convertPublisher(Mono.just(deferred), CustomResponse.class);
+        for (int request = 1; request <= 2; request++) {
+            CustomResponse response = Mono.from(served).block();
+            assertSame(deferred, response, "the declared response type is kept");
+            Object value = Mono.from((Publisher<?>) response.body()).block();
+            assertEquals("run " + request, value);
+            response.body(value);
+        }
+        assertEquals(2, runs.get());
     }
 
     @Test
@@ -985,6 +1005,9 @@ class PythonConversionTest {
         try {
             assertSame(encoded, PythonHttpConversion.convertHttpResponse(encoded, Object.class));
             assertSame(encoded, Mono.from(PythonHttpConversion.convertPublisher(Mono.just(encoded), HttpResponse.class)).block());
+            assertSame(encoded, PythonHttpConversion.convertHttpResponse(encoded, String.class));
+            // a body of another type than the declared one is refused, not handed out as the declared type
+            assertThrows(IllegalArgumentException.class, () -> PythonHttpConversion.convertHttpResponse(encoded, Integer.class));
             assertTrue(encoded.hasByteBody(), "the encoded bytes are still the response's");
         } finally {
             encoded.close();
