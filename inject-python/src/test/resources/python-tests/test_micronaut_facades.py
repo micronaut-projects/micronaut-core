@@ -143,6 +143,81 @@ class FacadeScopeTest(unittest.TestCase):
         self.assertIn("class D[U: ok](ok):", code)
         self.assertIn("return HttpResponse.ok('x')", code)
 
+    def test_class_bases_before_a_class_binding_use_the_facade(self):
+        # bases are evaluated when the nested class is defined, before the class body binds ok
+        result = run(
+            "from pyronaut.http import ok\n"
+            "class C:\n"
+            "    class D[T](list[ok]):\n"
+            "        pass\n"
+            "    class E(list[ok]):\n"
+            "        pass\n"
+            "    def f(self, x=ok('d')):\n"
+            "        return x\n"
+            "    @ok\n"
+            "    def g(self):\n"
+            "        pass\n"
+            "    value = ok('v')\n"
+            "    ok = int\n"
+            "result = (C.D.__orig_bases__[0].__args__[0], C.E.__orig_bases__[0].__args__[0], C.f.__defaults__[0],\n"
+            "          C.g[0], C.value)\n")
+        self.assertEqual((_HttpResponse.ok, _HttpResponse.ok, ('ok', 'd'), 'ok', ('ok', 'v')), result)
+
+    def test_a_class_name_not_bound_yet_skips_enclosing_functions(self):
+        # a name the class body binds later is looked up in the module, not in the enclosing function
+        result = run(
+            "from pyronaut.http import ok\n"
+            "def f():\n"
+            "    ok = 'local'\n"
+            "    class C:\n"
+            "        x = ok\n"
+            "        class D[T](list[ok]):\n"
+            "            pass\n"
+            "        ok = 2\n"
+            "    return C.x, C.D.__orig_bases__[0].__args__[0]\n"
+            "result = f()\n")
+        self.assertEqual((_HttpResponse.ok, _HttpResponse.ok), result)
+
+    def test_class_bases_after_a_class_binding_use_the_class_binding(self):
+        code, _ = rewrite(
+            "from pyronaut.http import ok\n"
+            "class C:\n"
+            "    ok = int\n"
+            "    class D[T](list[ok]):\n"
+            "        pass\n"
+            "    class E(list[ok]):\n"
+            "        pass\n")
+        self.assertIn("class D[T](list[ok]):", code)
+        self.assertIn("class E(list[ok]):", code)
+
+    def test_a_conditional_class_binding_leaves_the_name_unchanged(self):
+        code, _ = rewrite(
+            "from pyronaut.http import ok\n"
+            "class C:\n"
+            "    if flag:\n"
+            "        ok = int\n"
+            "    class D(list[ok]):\n"
+            "        pass\n")
+        self.assertIn("class D(list[ok]):", code)
+
+    def test_lazy_type_parameter_bounds_see_a_later_class_binding(self):
+        # type parameter bounds and type alias values are evaluated on access, against the finished class body
+        code, _ = rewrite(
+            "from pyronaut.http import ok\n"
+            "class C:\n"
+            "    def f[T: ok](self):\n"
+            "        pass\n"
+            "    type Alias = ok\n"
+            "    value: ok\n"
+            "    def g(self, x: ok) -> ok:\n"
+            "        pass\n"
+            "    ok = int\n")
+        self.assertIn("def f[T: ok](self):", code)
+        self.assertIn("type Alias = ok", code)
+        # annotations are evaluated as the definition runs before Python 3.14 and on access since: left as written
+        self.assertIn("value: ok\n", code)
+        self.assertIn("def g(self, x: ok) -> ok:", code)
+
     def test_generic_method_body_does_not_see_the_class_body(self):
         result = run(
             "from pyronaut.http import ok\n"
@@ -163,6 +238,29 @@ class FacadeScopeTest(unittest.TestCase):
             "    return inner()\n"
             "result = outer()\n")
         self.assertEqual(('ok', 'x'), result)
+
+    def test_a_global_reassigned_through_a_global_declaration_is_not_the_facade(self):
+        code, _ = rewrite(
+            "from pyronaut.http import ok\n"
+            "def outer():\n"
+            "    ok = 1\n"
+            "    def inner():\n"
+            "        global ok\n"
+            "        ok = str\n"
+            "        return ok(123)\n"
+            "    return inner()\n"
+            "result = outer()\n")
+        self.assertNotIn("HttpResponse.ok", code)
+        self.assertEqual('123', run(
+            "from pyronaut.http import ok\n"
+            "def outer():\n"
+            "    ok = 1\n"
+            "    def inner():\n"
+            "        global ok\n"
+            "        ok = str\n"
+            "        return ok(123)\n"
+            "    return inner()\n"
+            "result = outer()\n"))
 
     def test_a_global_declaration_bypasses_enclosing_functions(self):
         result = run(

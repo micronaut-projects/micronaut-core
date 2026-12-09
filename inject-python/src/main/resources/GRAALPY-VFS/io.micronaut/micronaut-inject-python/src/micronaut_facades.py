@@ -163,6 +163,12 @@ def scope_declarations(body: List[ast.AST]) -> Tuple[Set[str], Set[str]]:
     The names the statements of one scope bind, minus those declared global or nonlocal, and the names they
     declare global, without entering nested scopes.
     """
+    names, declared_global, declared_nonlocal = _scope_names(body)
+    return names - declared_global - declared_nonlocal, declared_global
+
+
+def _scope_names(body: List[ast.AST]) -> Tuple[Set[str], Set[str], Set[str]]:
+    """Every name the statements of one scope bind, the names they declare global and those they declare nonlocal."""
     names: Set[str] = set()
     declared_global: Set[str] = set()
     declared_nonlocal: Set[str] = set()
@@ -186,7 +192,52 @@ def scope_declarations(body: List[ast.AST]) -> Tuple[Set[str], Set[str]]:
         if isinstance(node, SCOPE_NODES):
             continue
         pending.extend(ast.iter_child_nodes(node))
-    return names - declared_global - declared_nonlocal, declared_global
+    return names, declared_global, declared_nonlocal
+
+
+def global_rebindings(tree: ast.Module) -> Set[str]:
+    """The module globals a function or class body assigns through a ``global`` declaration."""
+    names: Set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            bound, declared_global, _ = _scope_names(node.body)
+            names |= bound & declared_global
+    return names
+
+
+# the statements that bind their targets whenever they complete; any other statement may or may not bind a name
+CERTAIN_BINDINGS = (ast.Assign, ast.AugAssign, ast.AnnAssign, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef,
+                    ast.Import, ast.ImportFrom, ast.TypeAlias)
+
+
+def statement_bindings(statement: ast.stmt) -> Tuple[Set[str], Set[str], Set[str]]:
+    """
+    What one statement of a class body does to the class namespace once it completes: the names it certainly
+    binds, the names it may bind (in a branch, a loop, a ``with`` body, an assignment expression, ...) and the
+    names it certainly unbinds (``del``).
+    """
+    if isinstance(statement, ast.Delete):
+        unbound: Set[str] = set()
+        for target in statement.targets:
+            for node in ast.walk(target):
+                _bound_by(node, unbound)
+        return set(), set(), unbound
+    possible = _scope_names([statement])[0]
+    certain: Set[str] = set()
+    if isinstance(statement, CERTAIN_BINDINGS) and not (isinstance(statement, ast.AnnAssign) and statement.value is None):
+        if isinstance(statement, ast.Assign):
+            targets = statement.targets
+        elif isinstance(statement, (ast.AugAssign, ast.AnnAssign)):
+            targets = [statement.target]
+        elif isinstance(statement, ast.TypeAlias):
+            targets = [statement.name]
+        else:
+            targets = []
+            _bound_by(statement, certain)
+        for target in targets:
+            for node in ast.walk(target):
+                _bound_by(node, certain)
+    return certain, possible - certain, set()
 
 
 def type_parameter_names(node: ast.AST) -> Set[str]:
@@ -206,8 +257,9 @@ def parameter_names(arguments: ast.arguments) -> Set[str]:
 
 def module_rebindings(tree: ast.Module, facades: FacadeRegistry) -> Set[str]:
     """
-    The names the module binds at module level other than through a facade import: they shadow what a facade
-    import binds, as a definition after a star import shadows its name.
+    The names the module binds at module level other than through a facade import, or that a function or class
+    assigns through a ``global`` declaration: they shadow what a facade import binds, as a definition after a
+    star import shadows its name.
     """
     statements = [
         statement for statement in tree.body
@@ -216,7 +268,8 @@ def module_rebindings(tree: ast.Module, facades: FacadeRegistry) -> Set[str]:
             or any(facades.get(f'{statement.module}.{alias.name}') is not None for alias in statement.names)))
         and not (isinstance(statement, ast.Import) and any(facades.get(alias.name) is not None for alias in statement.names))
     ]
-    return scope_bindings(statements)
+    # a module level global declaration changes nothing, so every name the statements bind counts
+    return _scope_names(statements)[0] | global_rebindings(tree)
 
 
 class FacadeImportRewriter:
@@ -453,6 +506,39 @@ FUNCTION_SCOPE = 'function'
 CLASS_SCOPE = 'class'
 ANNOTATION_SCOPE = 'annotation'
 
+# when an expression is evaluated: as its statement runs, on access (type parameter bounds and defaults, type
+# alias values), or either (annotations: as the definition runs before Python 3.14, on access since)
+EAGER = 'eager'
+LAZY = 'lazy'
+ANNOTATION = 'annotation'
+
+
+class _Scope:
+    """One scope of the reference pass: the names it binds, and those it declares global."""
+
+    def __init__(self, kind: str, names: Set[str], declared_global: Set[str] = frozenset()):
+        self.kind = kind
+        self.names = names
+        self.declared_global = declared_global
+        # a class body only: the names its statements so far certainly bind, and those they may bind
+        self.bound: Set[str] = set()
+        self.maybe_bound: Set[str] = set()
+
+    def binds_before(self, name: str, timing: str) -> bool:
+        """
+        Whether a name the class body binds is, or may be, bound when an expression of the current statement is
+        evaluated: an eagerly evaluated one sees the statements before it, one evaluated on access the finished
+        body. Where it is uncertain the name counts as bound, and is left as written.
+        """
+        if timing != EAGER:
+            return True
+        return name in self.bound or name in self.maybe_bound
+
+    def completed(self, statement: ast.stmt):
+        certain, possible, unbound = statement_bindings(statement)
+        self.bound = (self.bound - unbound) | (certain & self.names)
+        self.maybe_bound = (self.maybe_bound - unbound - certain) | (possible & self.names)
+
 
 class _ReferencePass(ast.NodeTransformer):
     """
@@ -463,32 +549,47 @@ class _ReferencePass(ast.NodeTransformer):
 
     def __init__(self, rewriter: FacadeImportRewriter):
         self.rewriter = rewriter
-        # the enclosing scopes, innermost last: (FUNCTION_SCOPE, CLASS_SCOPE or ANNOTATION_SCOPE, the names it
-        # binds, the names it declares global)
-        self.scopes: List[tuple] = []
+        # the enclosing scopes, innermost last
+        self.scopes: List[_Scope] = []
+        # when the expression being visited is evaluated
+        self.timing = EAGER
 
     def shadowed(self, name: str) -> bool:
         # a class body's names are visible in the class body, and in the annotation scopes (PEP 695 type
         # parameters) directly within it, not in the functions or classes nested in it
         class_visible = True
-        for kind, names, declared_global in reversed(self.scopes):
-            if kind == CLASS_SCOPE and not class_visible:
+        for scope in reversed(self.scopes):
+            if scope.kind == CLASS_SCOPE and not class_visible:
                 continue
-            if name in declared_global:
+            if name in scope.declared_global:
                 # global skips the enclosing functions and type parameters, down to the module
                 break
-            if name in names:
+            if scope.kind == CLASS_SCOPE and name in scope.names:
+                if scope.binds_before(name, self.timing):
+                    return True
+                # not bound yet: a class body, and an annotation scope in it, look the name up in the module
+                # next, not in the enclosing functions
+                break
+            if name in scope.names:
                 return True
-            if kind != ANNOTATION_SCOPE:
+            if scope.kind != ANNOTATION_SCOPE:
                 class_visible = False
         return name in self.rewriter.module_rebound
 
-    def _in_scope(self, kind: str, names: Set[str], visit, declared_global: Set[str] = frozenset()):
-        self.scopes.append((kind, names, declared_global))
+    def _in_scope(self, scope: _Scope, visit):
+        self.scopes.append(scope)
         try:
             return visit()
         finally:
             self.scopes.pop()
+
+    def _timed(self, timing: str, visit):
+        previous = self.timing
+        self.timing = timing
+        try:
+            return visit()
+        finally:
+            self.timing = previous
 
     def _visit_list(self, nodes):
         result = []
@@ -511,7 +612,7 @@ class _ReferencePass(ast.NodeTransformer):
         # annotations are evaluated in the enclosing scope, where the type parameters of a generic function are bound
         for parameter in arguments.posonlyargs + arguments.args + arguments.kwonlyargs + [arguments.vararg, arguments.kwarg]:
             if parameter is not None and parameter.annotation is not None:
-                parameter.annotation = self.visit(parameter.annotation)
+                parameter.annotation = self._timed(ANNOTATION, lambda annotation=parameter.annotation: self.visit(annotation))
 
     def _visit_arguments(self, arguments: ast.arguments):
         self._visit_defaults(arguments)
@@ -529,9 +630,9 @@ class _ReferencePass(ast.NodeTransformer):
             return visit()
 
         def visit_with_type_parameters():
-            node.type_params = self._visit_list(node.type_params)
+            node.type_params = self._timed(LAZY, lambda: self._visit_list(node.type_params))
             return visit()
-        return self._in_scope(ANNOTATION_SCOPE, names, visit_with_type_parameters)
+        return self._in_scope(_Scope(ANNOTATION_SCOPE, names), visit_with_type_parameters)
 
     def _visit_function(self, node):
         node.decorator_list = self._visit_list(node.decorator_list)
@@ -540,10 +641,10 @@ class _ReferencePass(ast.NodeTransformer):
         def visit_signature_and_body():
             self._visit_annotations(node.args)
             if node.returns is not None:
-                node.returns = self.visit(node.returns)
+                node.returns = self._timed(ANNOTATION, lambda: self.visit(node.returns))
             names, declared_global = scope_declarations(node.body)
             names |= parameter_names(node.args)
-            node.body = self._in_scope(FUNCTION_SCOPE, names, lambda: self._visit_list(node.body), declared_global)
+            node.body = self._in_scope(_Scope(FUNCTION_SCOPE, names, declared_global), lambda: self._visit_list(node.body))
         self._in_type_parameter_scope(node, visit_signature_and_body)
         return node
 
@@ -552,7 +653,7 @@ class _ReferencePass(ast.NodeTransformer):
 
     def visit_Lambda(self, node: ast.Lambda):
         self._visit_arguments(node.args)
-        node.body = self._in_scope(FUNCTION_SCOPE, parameter_names(node.args), lambda: self.visit(node.body))
+        node.body = self._in_scope(_Scope(FUNCTION_SCOPE, parameter_names(node.args)), lambda: self.visit(node.body))
         return node
 
     def visit_ClassDef(self, node: ast.ClassDef):
@@ -562,8 +663,33 @@ class _ReferencePass(ast.NodeTransformer):
             node.bases = self._visit_list(node.bases)
             node.keywords = self._visit_list(node.keywords)
             names, declared_global = scope_declarations(node.body)
-            node.body = self._in_scope(CLASS_SCOPE, names, lambda: self._visit_list(node.body), declared_global)
+            scope = _Scope(CLASS_SCOPE, names, declared_global)
+            node.body = self._in_scope(scope, lambda: self._visit_class_body(node.body, scope))
         self._in_type_parameter_scope(node, visit_bases_and_body)
+        return node
+
+    def _visit_class_body(self, body: List[ast.stmt], scope: _Scope) -> List[ast.stmt]:
+        # the statements of a class body run in order: each sees the names the ones before it bound
+        result = []
+        for statement in body:
+            result.extend(self._visit_list([statement]))
+            scope.completed(statement)
+        return result
+
+    def visit_AnnAssign(self, node: ast.AnnAssign):
+        node.target = self.visit(node.target)
+        node.annotation = self._timed(ANNOTATION, lambda: self.visit(node.annotation))
+        if node.value is not None:
+            node.value = self.visit(node.value)
+        return node
+
+    def visit_TypeAlias(self, node):
+        # type Alias[T] = value: the value is evaluated on access, where the type parameters are bound
+        node.name = self.visit(node.name)
+
+        def visit_value():
+            node.value = self._timed(LAZY, lambda: self.visit(node.value))
+        self._in_type_parameter_scope(node, visit_value)
         return node
 
     def _visit_comprehension(self, node):
@@ -571,7 +697,7 @@ class _ReferencePass(ast.NodeTransformer):
         for generator in node.generators:
             for target in ast.walk(generator.target):
                 _bound_by(target, names)
-        return self._in_scope(FUNCTION_SCOPE, names, lambda: self.generic_visit(node))
+        return self._in_scope(_Scope(FUNCTION_SCOPE, names), lambda: self.generic_visit(node))
 
     visit_ListComp = _visit_comprehension
     visit_SetComp = _visit_comprehension
