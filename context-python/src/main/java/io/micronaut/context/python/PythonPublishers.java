@@ -259,7 +259,8 @@ public final class PythonPublishers {
             return publisher instanceof Mono<?>;
         }
 
-        @SuppressWarnings("unchecked")
+        // OptionalOfNullableMisuse: Reactor declares call() non-null, but Mono.empty() returns null from it
+        @SuppressWarnings({"unchecked", "OptionalOfNullableMisuse"})
         static <T> Optional<List<T>> knownItems(Publisher<T> publisher) {
             String type = publisher.getClass().getName();
             if (publisher instanceof Fuseable.ScalarCallable<?> scalar && CONSTANTS.contains(type)) {
