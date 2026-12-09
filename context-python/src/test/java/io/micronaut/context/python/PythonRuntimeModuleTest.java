@@ -329,6 +329,38 @@ final class PythonRuntimeModuleTest {
     }
 
     /**
+     * The proxy of a bean constructed by its own {@code __new__} is of one new subclass of the bean class: a bean class
+     * whose {@code __init_subclass__} registers its subclasses by name, refusing a name it has, sees that one subclass.
+     */
+    @Test
+    void aScopedProxyOfABeanRegisteringItsSubclassesByNameDefinesOneSubclass() {
+        try (Context context = Context.newBuilder(PYTHON).allowAllAccess(true).build()) {
+            Value check = context.eval(PYTHON, """
+                registered = []
+                class Answer(int):
+                    def __init_subclass__(cls, **kwargs):
+                        super().__init_subclass__(**kwargs)
+                        if cls.__name__ in registered:
+                            raise TypeError("a subclass named " + cls.__name__ + " is registered already")
+                        registered.append(cls.__name__)
+                    def __new__(cls, *args, **kwargs):
+                        return super().__new__(cls, 42)
+                    def __init__(self, name="default"):
+                        self.name = name
+                def check(create):
+                    target, host = Answer("first"), object()
+                    proxy = create(Answer, lambda: target, host)
+                    return (len(registered) == 1 and isinstance(proxy, Answer) and proxy + 1 == 43
+                        and proxy.name == "first"
+                        and object.__getattribute__(proxy, "__micronaut_value_coercible_host__") is host)
+                check
+                """);
+            assertTrue(check.execute(PythonContextRuntime.helper(context, "__micronaut_create_scoped_proxy")).asBoolean(),
+                "the scoped proxy of a bean registering its subclasses by name defined more than one subclass");
+        }
+    }
+
+    /**
      * Creating a scoped proxy reads the MRO and the class dictionaries the way type does: a metaclass that declares
      * {@code __mro__} or {@code __dict__} and raises on either does not prevent a proxy of a bean allocated as usual.
      */

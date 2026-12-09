@@ -1173,13 +1173,23 @@ def _micronaut_forget_scoped_proxy_class(key):
 
 
 def _micronaut_scoped_proxy_class(base_cls):
+    """The proxy class every scoped proxy of a class shares, made once and cached weakly."""
     key = id(base_cls)
     reference = _MICRONAUT_SCOPED_PROXY_CLASSES.get(key)
     if reference is not None:
         cached = reference()
         if cached is not None:
             return cached
+    proxy_class = _micronaut_new_scoped_proxy_class(base_cls)
+    try:
+        _MICRONAUT_SCOPED_PROXY_CLASSES[key] = weakref.ref(proxy_class, _micronaut_forget_scoped_proxy_class(key))
+    except TypeError:
+        pass
+    return proxy_class
 
+
+def _micronaut_new_scoped_proxy_class(base_cls):
+    """A new proxy class of a class: the subclass of it every attribute of which the target serves."""
     class _MicronautScopedProxy(base_cls):
         def __init__(self, supplier, java_proxy):
             _OBJECT_SETATTR(self, "_micronaut_target_supplier", supplier)
@@ -1262,10 +1272,6 @@ def _micronaut_scoped_proxy_class(base_cls):
 
     if getattr(_MicronautScopedProxy, "__abstractmethods__", None):
         _MicronautScopedProxy.__abstractmethods__ = frozenset()
-    try:
-        _MICRONAUT_SCOPED_PROXY_CLASSES[key] = weakref.ref(_MicronautScopedProxy, _micronaut_forget_scoped_proxy_class(key))
-    except TypeError:
-        pass
     return _MicronautScopedProxy
 
 
@@ -1288,19 +1294,23 @@ def __micronaut_create_scoped_proxy(cls, target_supplier, java_proxy_reference=N
     keep, a value only the __new__ of the bean class knows the arguments for: the callable of a
     functools.partial, the 42 of an int. Such a proxy is constructed by that __new__, on a proxy
     class of the proxy's own, so a __new__ keeping one instance per class has none of it to hand out.
+    That class is made from the bean class directly, and the shared one is not made: a bean class
+    whose __init_subclass__ registers its subclasses by name sees one new subclass per proxy.
     """
-    proxy_class = _micronaut_scoped_proxy_class(cls)
     builtin_new = _micronaut_builtin_new(cls)
-    if builtin_new is not None:
-        if builtin_new is _OBJECT_NEW:
-            try:
-                proxy = _OBJECT_NEW(proxy_class)
-            except TypeError:
-                pass
-            else:
-                _micronaut_own(proxy_class)["__init__"](proxy, target_supplier, java_proxy_reference)
-                return proxy
-        proxy_class = _micronaut_own_scoped_proxy_class(proxy_class)
+    if builtin_new is None:
+        proxy_class = _micronaut_scoped_proxy_class(cls)
+    elif builtin_new is _OBJECT_NEW:
+        proxy_class = _micronaut_scoped_proxy_class(cls)
+        try:
+            proxy = _OBJECT_NEW(proxy_class)
+        except TypeError:
+            pass
+        else:
+            _micronaut_own(proxy_class)["__init__"](proxy, target_supplier, java_proxy_reference)
+            return proxy
+    else:
+        proxy_class = _micronaut_new_scoped_proxy_class(cls)
     if type(proxy_class).__call__ is not _TYPE_CALL:
         return _TYPE_CALL(proxy_class, target_supplier, java_proxy_reference)
     return proxy_class(target_supplier, java_proxy_reference)
@@ -1308,18 +1318,6 @@ def __micronaut_create_scoped_proxy(cls, target_supplier, java_proxy_reference=N
 
 _TYPE_CALL = type.__call__
 _OBJECT_NEW = object.__dict__["__new__"]
-
-
-def _micronaut_own_scoped_proxy_class(proxy_class):
-    """A subclass of the shared proxy class for one proxy, which only that proxy is an instance of.
-
-    Created by a class statement only: setting an attribute of it would run the __setattr__ of the
-    bean's metaclass, which a read-only metaclass refuses.
-    """
-    class _MicronautScopedProxy(proxy_class):
-        pass
-
-    return _MicronautScopedProxy
 
 
 _MICRONAUT_BUILTIN_FUNCTION_TYPE = type(object.__dict__["__new__"])
