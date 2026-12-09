@@ -104,7 +104,23 @@ public final class PythonHttpConversion {
         Function<Object, @Nullable T> mapper = item -> convertPublishedValue(item, itemType);
         // the items a publisher already holds are copied now, while the call holds the Python context
         Publisher<T> copied = PythonPublishers.mapKnownItems(items, mapper);
-        return copied != null ? copied : PythonPublishers.map(items, mapper);
+        if (copied == null) {
+            return PythonPublishers.map(items, mapper);
+        }
+        if (HttpResponse.class.isAssignableFrom(itemType)) {
+            // the publisher holds the converted responses and emits them to every subscriber, and the server
+            // changes the response it serves (it writes the value of a single publisher body onto it): each
+            // subscription is emitted copies of its own, carrying the converted bodies
+            return PythonPublishers.map(copied, item -> itemType.cast(copyOfResponse(item)));
+        }
+        return copied;
+    }
+
+    private static Object copyOfResponse(Object item) {
+        if (item instanceof MutableHttpResponse<?> response) {
+            return adaptedResponse(response, response.getBody().orElse(null));
+        }
+        return item;
     }
 
     /**
@@ -418,7 +434,7 @@ public final class PythonHttpConversion {
      * @return The copy
      */
     @SuppressWarnings("unchecked")
-    private static MutableHttpResponse<?> adaptedResponse(MutableHttpResponse<?> response, Object body) {
+    private static MutableHttpResponse<?> adaptedResponse(MutableHttpResponse<?> response, @Nullable Object body) {
         MutableHttpResponse<Object> copy = HttpResponse.status(response.code(), response.reason());
         Set<Cookie> cookies = cookiesOf(response);
         if (!cookies.isEmpty()) {
@@ -430,7 +446,7 @@ public final class PythonHttpConversion {
         response.getHeaders().forEach((name, values) -> values.forEach(value -> copy.header(name, value)));
         copy.getAttributes().putAll(response.getAttributes());
         response.getBodyWriter().ifPresent(writer -> copy.bodyWriter((MessageBodyWriter<Object>) writer));
-        return copy.body(body);
+        return body == null ? copy : copy.body(body);
     }
 
     private static Set<Cookie> cookiesOf(HttpResponse<?> response) {

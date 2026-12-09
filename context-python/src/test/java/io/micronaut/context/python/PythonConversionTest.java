@@ -928,6 +928,25 @@ class PythonConversionTest {
     }
 
     @Test
+    void testConvertPublisherEmitsAResponseOfItsOwnToEverySubscription() {
+        Publisher<HttpResponse> responses = PythonHttpConversion.convertPublisher(
+            Flux.just(HttpResponse.ok(Mono.just("a")).header("X-Held", "1")), HttpResponse.class);
+
+        MutableHttpResponse<Object> first = (MutableHttpResponse<Object>) Flux.from(responses).blockFirst();
+        assertNotNull(first);
+        Object body = first.body();
+        // as RouteResult.singleBodyResponse does: the server writes the emitted value onto the response it serves
+        first.body(((Mono<?>) body).block());
+
+        HttpResponse<?> second = Flux.from(responses).blockFirst();
+        assertNotNull(second);
+        assertFalse((Object) second == first, "each subscription is emitted a response of its own");
+        assertSame(body, second.body(), "the converted body is carried, not converted again");
+        assertEquals("1", second.getHeaders().get("X-Held"));
+        assertEquals("a", ((Mono<?>) second.body()).block());
+    }
+
+    @Test
     void testConvertHttpResponseServesAnAlreadyConvertedResponseOnEveryRequest() {
         // a route holding a response converted earlier hands it back on every request
         HttpResponse<Mono> converted = PythonHttpConversion.convertHttpResponse(HttpResponse.ok(Mono.just("a")), Mono.class);

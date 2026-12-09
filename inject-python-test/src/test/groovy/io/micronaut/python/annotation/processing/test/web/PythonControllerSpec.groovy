@@ -638,7 +638,9 @@ class StreamedBodies:
         def streamedResponse = reactor.core.publisher.Flux.from(streamedResponses).blockFirst()
         def streamedBody = streamedResponse.body()
         def streamedItem = reactor.core.publisher.Flux.from(streamedBody).blockFirst()
-        // a second subscription emits the same response again: its converted body must not be wrapped again
+        // the server writes the value of a single publisher body onto the response it serves
+        streamedResponse.body(streamedItem)
+        // a second subscription emits a response of its own: its converted body must not be wrapped again
         def resubscribed = reactor.core.publisher.Flux.from(streamedResponses).blockFirst()
         def resubscribedBody = resubscribed.body()
         def resubscribedItem = reactor.core.publisher.Flux.from(resubscribedBody).blockFirst()
@@ -666,9 +668,10 @@ class StreamedBodies:
         streamedItem.getClass() == LinkedHashMap
         streamedItem == [c: [3]]
 
-        and: "subscribing again to the published responses does not wrap the converted body again"
-        // Flux.just holds its response: it is converted once, as the call returns, and emitted again as it is
-        resubscribed.is(streamedResponse)
+        and: "subscribing again to the published responses emits a fresh response, its converted body not wrapped again"
+        // Flux.just holds its response: it is converted once, as the call returns, and copied for each subscription
+        !resubscribed.is(streamedResponse)
+        streamedResponse.body() == [c: [3]]
         resubscribedBody.is(streamedBody)
         resubscribedItem == [c: [3]]
 
