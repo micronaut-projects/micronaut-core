@@ -290,6 +290,12 @@ class Picker(GenericArrayPicking):
         written.is(nulls)
         written as List == [3.5d]
 
+        and: 'nor for an Integer[] holding only null beside it, which holds the very same elements'
+        Double[] moreNulls = [null] as Double[]
+        Number[] alsoWritten = GenericArrayCopyingCaller.secondNumbersWritten(picking, [null] as Integer[], moreNulls, 4.5d)
+        alsoWritten.is(moreNulls)
+        alsoWritten as List == [4.5d]
+
         cleanup:
         context?.close()
     }
