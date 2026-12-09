@@ -310,6 +310,145 @@ final class PythonEnumAndCollectionTypesTest {
     }
 
     @Test
+    void aBindingBeforeABranchRemainsOnlyWhereAPathLeavesItInPlace() {
+        PythonAstParser parser = new PythonAstParser();
+        try (PythonEnvironment environment = parser.parse("""
+            import sys
+
+            Base = int
+
+            if sys.version_info >= (3, 11):
+                from enum import StrEnum as Base
+            else:
+                from enum import Enum as Base
+
+            class Status(Base):
+                OK = "ok"
+
+            Level = int
+
+            if sys.version_info >= (3, 11):
+                from enum import IntEnum as Level
+            elif sys.platform == "win32":
+                from enum import Enum as Level
+            else:
+                from enum import StrEnum as Level
+
+            class Priority(Level):
+                HIGH = 1
+
+            Text = str
+
+            if sys.version_info >= (3, 11):
+                from enum import StrEnum as Text
+
+            class Color(Text):
+                RED = "red"
+
+            Number = int
+
+            if sys.version_info >= (3, 11):
+                from enum import IntEnum as Number
+            elif sys.platform == "win32":
+                from enum import Enum as Number
+            else:
+                pass
+
+            class Code(Number):
+                OK = 200
+
+            Kind = int
+
+            try:
+                from enum import StrEnum as Kind
+            except ImportError:
+                from enum import Enum as Kind
+
+            class Mode(Kind):
+                READ = "r"
+
+            Other = int
+
+            try:
+                from enum import StrEnum as Other
+            except ImportError:
+                pass
+
+            class Fallback(Other):
+                A = "a"
+
+            Shape = int
+
+            match sys.platform:
+                case "win32":
+                    from enum import Enum as Shape
+                case _:
+                    from enum import IntEnum as Shape
+
+            class Form(Shape):
+                ROUND = 1
+
+            Corner = int
+
+            match sys.platform:
+                case "win32":
+                    from enum import Enum as Corner
+
+            class Edge(Corner):
+                SHARP = 1
+            """)) {
+            assertTrue(environment.classes().get("Status").isEnum());
+            assertEquals(List.of("OK"), environment.classes().get("Status").values());
+            assertTrue(environment.classes().get("Priority").isEnum());
+            assertEquals(List.of("HIGH"), environment.classes().get("Priority").values());
+            // no else, an arm that does not rebind the name: the binding before the branch remains possible
+            assertFalse(environment.classes().get("Color").isEnum());
+            assertFalse(environment.classes().get("Code").isEnum());
+            assertTrue(environment.classes().get("Mode").isEnum());
+            assertEquals(List.of("READ"), environment.classes().get("Mode").values());
+            assertFalse(environment.classes().get("Fallback").isEnum());
+            assertTrue(environment.classes().get("Form").isEnum());
+            assertFalse(environment.classes().get("Edge").isEnum());
+        } finally {
+            parser.close();
+        }
+    }
+
+    @Test
+    void aFunctionThatRebindsAGlobalNameLeavesTheBindingOfAClassBodyInPlace() {
+        PythonAstParser parser = new PythonAstParser();
+        try (PythonEnvironment environment = parser.parse("""
+            from enum import StrEnum as Base
+
+            class Outer:
+                from enum import Enum as Base
+
+                def rebind():
+                    global Base
+                    Base = int
+
+                class Status(Base):
+                    OK = 1
+
+            class Other:
+                class Inherited(Base):
+                    A = "a"
+
+            class Module(Base):
+                B = "b"
+            """)) {
+            // the class body binds Base itself: the function rebinds only the module's Base
+            assertTrue(environment.classes().get("Outer$Status").isEnum());
+            assertEquals(List.of("OK"), environment.classes().get("Outer$Status").values());
+            // these read the module's Base, which rebind() may have rebound
+            assertFalse(environment.classes().get("Other$Inherited").isEnum());
+            assertFalse(environment.classes().get("Module").isEnum());
+        } finally {
+            parser.close();
+        }
+    }
+
+    @Test
     void unboundNamesAreNotEnumBasesWithoutAStarImportOfEnum() {
         PythonAstParser parser = new PythonAstParser();
         try (PythonEnvironment environment = parser.parse("""

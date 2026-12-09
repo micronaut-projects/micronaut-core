@@ -6,7 +6,7 @@ import sys
 import os
 import re
 import java
-from collections import ChainMap, OrderedDict
+from collections import OrderedDict
 
 from micronaut_facades import SCOPE_NODES, _bound_by, scope_bindings
 
@@ -1700,47 +1700,162 @@ class MicronautAstVisitor(ast.NodeVisitor):
         recorded = cached[1].get(id(node))
         return recorded[1] if recorded is not None and recorded[0] is node else {}
 
-    def _record_enum_bindings(self, statements, bindings, module_bindings, recorded, rebound):
+    def _record_enum_bindings(self, statements, local, module, recorded, rebound, declared_global=frozenset()):
         """
-        Walks the statements of one scope in source order, updating its bindings and recording for each class
-        statement the bindings of the names its bases read. A class body is a scope of its own: a name it does
-        not bind (yet) is the module's. A name a function declares global may be rebound whenever the function
-        runs, so for every class statement after the definition: ``rebound`` collects them as the walk goes.
+        Walks the statements of one scope in source order, updating ``local``, the scope's own bindings, and
+        recording for each class statement the bindings of the names its bases read. The module's scope has no
+        ``module``. A class body is a scope of its own over ``module``: a name it does not bind (yet), or declares
+        global, is the module's. A function that declares a name global may rebind the module's name whenever it
+        runs, so for every statement after its definition: ``rebound`` collects those names as the walk goes. The
+        blocks of a compound statement are walked path by path, and their bindings joined where the paths meet.
         """
-        if module_bindings is None:
-            module_bindings = bindings
         for statement in statements:
-            if isinstance(statement, ast.ClassDef):
-                read = {name.id for base in statement.bases for name in ast.walk(base) if isinstance(name, ast.Name)}
-                if read:
-                    recorded[id(statement)] = (statement, {
-                        name: '' if name in rebound else bindings[name]
-                        for name in read if name in bindings or name in rebound
-                    })
-                # the body runs once, now, over the module's bindings as they stand
-                self._record_enum_bindings(statement.body, ChainMap({}, module_bindings), module_bindings, recorded, rebound)
-                bindings[statement.name] = ''
-            elif isinstance(statement, (ast.Import, ast.ImportFrom)):
-                bindings.update(self._enum_import_bindings(statement))
-            elif isinstance(statement, self._ENUM_BINDING_BRANCHES):
-                # after a block that may not run, or may stop part of the way through, a name keeps a binding
-                # only where every binding it may have is that one, or is an enum base where every one is
-                possible = {}
-                for name, value in self._enum_bindings_in(statement):
-                    possible.setdefault(name, set()).add(value)
-                for name, values in possible.items():
-                    if name in bindings:
-                        values.add(bindings[name])
-                    if len(values) == 1:
-                        bindings[name] = values.pop()
-                    else:
-                        bindings[name] = self._ANY_ENUM_BASE if values <= self._ENUM_BASES else ''
-            else:
-                bindings.update(dict.fromkeys(scope_bindings([statement]), ''))
+            self._record_enum_statement(statement, local, module, recorded, rebound, declared_global)
+            for name in declared_global:
+                local.pop(name, None)
             rebound.update(name for node in ast.walk(statement) if isinstance(node, ast.Global) for name in node.names)
 
+    def _record_enum_statement(self, statement, local, module, recorded, rebound, declared_global):
+        """Records the class statements of one statement and updates ``local`` with what it binds."""
+        def walk(statements, start):
+            self._record_enum_bindings(statements, start, module, recorded, rebound, declared_global)
+            return start
+
+        if isinstance(statement, ast.ClassDef):
+            read = {name.id for base in statement.bases for name in ast.walk(base) if isinstance(name, ast.Name)}
+            if read:
+                recorded[id(statement)] = (statement, {
+                    name: value for name in read
+                    if (value := self._enum_binding(name, local, module, rebound)) is not None
+                })
+            # the body runs once, now, over the module's bindings as they stand
+            self._record_enum_bindings(statement.body, {}, local if module is None else module, recorded, rebound,
+                                       self._declared_global(statement.body))
+            local[statement.name] = ''
+        elif isinstance(statement, (ast.Import, ast.ImportFrom)):
+            local.update(self._enum_import_bindings(statement))
+        elif isinstance(statement, ast.If):
+            self._bind_other_names([statement.test], local)
+            # an absent else is a path that leaves every binding in place
+            ends = [walk(arm, dict(local)) for arm in (statement.body, statement.orelse)]
+            self._join_enum_bindings(local, module, rebound, ends)
+        elif isinstance(statement, (ast.Try, ast.TryStar)):
+            # a handler runs from wherever the body stopped; an exception it raises leaves the statement, and so
+            # does one the else block raises
+            raised = self._enum_bindings_anywhere(statement.body, local, module, rebound)
+            ends = [walk(statement.body + statement.orelse, dict(local))]
+            for handler in statement.handlers:
+                start = dict(raised)
+                if isinstance(statement, ast.TryStar) and len(ends) > 1:
+                    # one exception group may run several except* handlers, each after the ones before it
+                    self._join_enum_bindings(start, module, rebound, [raised] + ends[1:])
+                if handler.name:
+                    start[handler.name] = ''
+                end = walk(handler.body, start)
+                if handler.name:
+                    # the name of the exception is deleted when the handler completes
+                    end.pop(handler.name, None)
+                ends.append(end)
+            self._join_enum_bindings(local, module, rebound, ends)
+            walk(statement.finalbody, local)
+        elif isinstance(statement, ast.Match):
+            self._bind_other_names([statement.subject], local)
+            # a pattern that fails to match may have bound some of its names, a guard that fails any of its own
+            tried = self._enum_bindings_anywhere(
+                [case.pattern for case in statement.cases]
+                + [case.guard for case in statement.cases if case.guard is not None], local, module, rebound)
+            ends = []
+            matches_all = False
+            for case in statement.cases:
+                start = dict(tried)
+                self._bind_other_names([case.pattern] + ([case.guard] if case.guard is not None else []), start)
+                ends.append(walk(case.body, start))
+                matches_all = matches_all or (case.guard is None and self._irrefutable_pattern(case.pattern))
+            if not matches_all:
+                ends.append(tried)
+            self._join_enum_bindings(local, module, rebound, ends)
+        elif isinstance(statement, self._ENUM_BINDING_BRANCHES):
+            # a loop may run its blocks any number of times and stop at any statement, and a context manager may
+            # suppress an exception raised at any statement of its body: each block starts, and the statement
+            # ends, with any binding the statement may make
+            anywhere = self._enum_bindings_anywhere([statement], local, module, rebound)
+            for block in (statement.body, getattr(statement, 'orelse', [])):
+                walk(block, dict(anywhere))
+            local.update(anywhere)
+        else:
+            self._bind_other_names([statement], local)
+
+    @staticmethod
+    def _enum_binding(name, local, module, rebound):
+        """What a name is bound to where the walk stands, or None where it is unbound."""
+        if module is not None and name in local:
+            return local[name]
+        if name in rebound:
+            return ''
+        return (local if module is None else module).get(name)
+
+    def _join_enum_bindings(self, local, module, rebound, ends):
+        """Sets ``local`` to the bindings where the paths that end with the bindings ``ends`` meet."""
+        joined = {}
+        for name in set().union(*ends):
+            values = set()
+            for end in ends:
+                value = end.get(name) if module is None else self._enum_binding(name, end, module, rebound)
+                if value is not None:
+                    values.add(value)
+            joined[name] = self._join_enum_values(values)
+        local.clear()
+        local.update(joined)
+
+    def _join_enum_values(self, values):
+        """
+        One binding for a name that may have any of ``values``: the one, an enum base where every one is, or
+        none of the enum module's.
+        """
+        if len(values) == 1:
+            return next(iter(values))
+        return self._ANY_ENUM_BASE if values <= self._ENUM_BASES else ''
+
+    def _enum_bindings_anywhere(self, nodes, local, module, rebound):
+        """``local`` updated with what the walk may have bound having stopped anywhere in ``nodes``."""
+        possible = {}
+        for node in nodes:
+            for name, value in self._enum_bindings_in(node):
+                possible.setdefault(name, set()).add(value)
+        anywhere = dict(local)
+        for name, values in possible.items():
+            current = self._enum_binding(name, local, module, rebound)
+            if current is not None:
+                values.add(current)
+            anywhere[name] = self._join_enum_values(values)
+        return anywhere
+
+    @staticmethod
+    def _bind_other_names(nodes, local):
+        """Binds the names the nodes bind in their scope other than by an import to none of the enum module's."""
+        local.update(dict.fromkeys(scope_bindings(nodes), ''))
+
+    @staticmethod
+    def _declared_global(body):
+        """The names a class body declares global, outside the scopes nested in it."""
+        names = set()
+        pending = list(body)
+        while pending:
+            node = pending.pop()
+            if isinstance(node, ast.Global):
+                names.update(node.names)
+            elif not isinstance(node, SCOPE_NODES):
+                pending.extend(ast.iter_child_nodes(node))
+        return frozenset(names)
+
+    def _irrefutable_pattern(self, pattern):
+        """Whether a match pattern matches every subject: a wildcard or a capture, alone or as an alternative."""
+        if isinstance(pattern, ast.MatchAs):
+            return pattern.pattern is None or self._irrefutable_pattern(pattern.pattern)
+        return isinstance(pattern, ast.MatchOr) and any(self._irrefutable_pattern(p) for p in pattern.patterns)
+
     def _enum_bindings_in(self, statement):
-        """The names the blocks of a compound statement bind in its scope, each with what one binding binds it to."""
+        """The names a node and the nodes in it bind in its scope, each with what one binding binds it to."""
         found = []
         pending = [statement]
         while pending:
