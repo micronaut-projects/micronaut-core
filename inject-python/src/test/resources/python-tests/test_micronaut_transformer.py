@@ -532,6 +532,45 @@ class RuntimeTransformerTest(unittest.TestCase):
             with self.subTest(kind):
                 self.assertIn("print('ready')", self._runtime_code(source))
 
+    def test_finally_and_a_handler_may_run_before_the_try_body_imports_a_builtin_name(self):
+        code = self._runtime_code(
+            "import contextlib, io\n"
+            "output = io.StringIO()\n"
+            "with contextlib.redirect_stdout(output):\n"
+            "    try:\n"
+            "        try:\n"
+            "            raise RuntimeError('before the import')\n"
+            "            from pyronaut.build import Dependency as print\n"
+            "        finally:\n"
+            "            class Cleanup:\n"
+            "                from pyronaut.build import Dependency as print\n"
+            "                def run(self):\n"
+            "                    print('cleanup')\n"
+            "            Cleanup().run()\n"
+            "    except RuntimeError:\n"
+            "        pass\n"
+            "    try:\n"
+            "        raise RuntimeError('before the import')\n"
+            "        from pyronaut.build import Dependency as print\n"
+            "    except RuntimeError:\n"
+            "        def report():\n"
+            "            print('handled')\n"
+            "        report()\n"
+        )
+        namespace = {}
+        exec(compile(code, "<test>", "exec"), namespace)
+        self.assertEqual("cleanup\nhandled\n", namespace["output"].getvalue())
+        # an import earlier in finally itself has run
+        code = self._runtime_code(
+            "try:\n"
+            "    pass\n"
+            "finally:\n"
+            "    from pyronaut.build import Dependency as print\n"
+            "    def setup():\n"
+            "        print('org:artifact:1.0')\n"
+        )
+        self.assertNotIn("org:artifact", code)
+
     def test_a_walrus_in_a_lambda_in_a_comprehension_binds_the_lambda_s_name(self):
         code = self._runtime_code(
             "from pyronaut.build import Dependency\n"

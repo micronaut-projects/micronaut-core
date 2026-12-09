@@ -811,10 +811,14 @@ def _imports_run_before_definitions(module: ast.Module) -> dict:
                 guaranteed = (walk(statement.body, guaranteed, module_scope)
                               & walk(statement.orelse, guaranteed, module_scope))
             elif isinstance(statement, (ast.Try, ast.TryStar)):
-                # a handler may run after the body stopped at any statement
+                # a handler may run after the body stopped at any statement, and finally after the body, the else
+                # block or a handler stopped at any of theirs: what is defined in them has only what ran before the
+                # try, and what they import before it; the statements after the try run once finally completes
+                # after the body and else, or a handler, did
                 ends = [walk(statement.body + statement.orelse, guaranteed, module_scope)]
                 ends.extend(walk(handler.body, guaranteed, module_scope) for handler in statement.handlers)
-                guaranteed = walk(statement.finalbody, frozenset.intersection(*ends), module_scope)
+                finally_imports = walk(statement.finalbody, guaranteed, module_scope)
+                guaranteed = frozenset.intersection(*ends) | finally_imports
             elif isinstance(statement, (ast.For, ast.AsyncFor, ast.While, ast.With, ast.AsyncWith, ast.Match)):
                 # a loop's blocks may not run, a context manager may suppress an exception that stops its body, and
                 # no case may match: what they import is guaranteed only in them
