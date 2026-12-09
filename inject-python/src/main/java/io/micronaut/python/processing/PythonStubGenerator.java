@@ -6264,17 +6264,20 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
                             methodParameters.getLast()
                         ));
                     } else {
-                        arguments.addAll(methodParameters);
+                        List<ExpressionDef> fixedArguments = new ArrayList<>(methodParameters);
                         if (methodElement instanceof PythonMethodElement pythonMethod) {
                             // a parameter injected with a bean: the bean injected into the module attribute the
                             // processor declares, read from the module
                             ExpressionDef classReference = arguments.getFirst();
                             for (PythonMethodElement.InjectedArgument injected : pythonMethod.injectedArguments()) {
-                                int index = Math.min(2 + injected.position(), arguments.size());
-                                arguments.add(index, PYTHON_CONTEXT_RUNTIME.invokeStatic(
+                                int index = Math.min(injected.position(), fixedArguments.size());
+                                fixedArguments.add(index, PYTHON_CONTEXT_RUNTIME.invokeStatic(
                                     "getStaticAttribute", POLYGLOT_VALUE, classReference, ExpressionDef.constant(injected.attribute())));
                             }
                         }
+                        // one explicit Object[]: a single reference array parameter would otherwise become the
+                        // whole Object... of the runtime call
+                        arguments.add(TypeDef.OBJECT.array().instantiate(fixedArguments));
                     }
                     invokedValue = PYTHON_CONTEXT_RUNTIME.invokeStatic(
                         "invokeStaticMethod",

@@ -132,6 +132,65 @@ class Joiner(VarargsJoining):
         pooled << [true, false]
     }
 
+    void "a Python method requiring more parameters than the Java varargs method declares implements it (pooled: #pooled)"() {
+        given:
+        def context = buildContext("""
+from jakarta.inject import Singleton
+from micronaut.context.python.scope import ContextPooled
+from io.micronaut.python.annotation.processing.test import VarargsJoining
+
+${pooled ? '@ContextPooled' : ''}
+@Singleton
+class Joiner(VarargsJoining):
+    def join(self, prefix, first, second, *rest):
+        return prefix + ":" + first + ":" + second + ":" + ",".join(rest)
+""", true, ["micronaut.python.pool.size": 2])
+        VarargsJoining joining = context.getBean(VarargsJoining)
+
+        expect: 'join("p", "a", "b") supplies the three arguments the Python method requires'
+        joining.join("p", "a", "b") == "p:a:b:"
+        joining.join("p", "a", "b", "c", "d") == "p:a:b:c,d"
+
+        when: 'a call too short for it'
+        joining.join("p", "a")
+
+        then: 'it raises as a Python call missing an argument does'
+        def e = thrown(RuntimeException)
+        e.message.contains("second")
+
+        cleanup:
+        context?.close()
+
+        where:
+        pooled << [true, false]
+    }
+
+    void "a fixed-arity Java method taking a single reference array passes it as one argument to *args (pooled: #pooled)"() {
+        given:
+        def context = buildContext("""
+from jakarta.inject import Singleton
+from micronaut.context.python.scope import ContextPooled
+from io.micronaut.python.annotation.processing.test import ArraySending
+
+${pooled ? '@ContextPooled' : ''}
+@Singleton
+class Sender(ArraySending):
+    def send(self, *args):
+        return str(len(args)) + ":" + ",".join(str(len(arg)) for arg in args)
+""", true, ["micronaut.python.pool.size": 2])
+        ArraySending sending = context.getBean(ArraySending)
+
+        expect: 'args holds exactly the one array, empty or not'
+        sending.send(new String[0]) == "1:0"
+        sending.send(["a", "b"] as String[]) == "1:2"
+
+        cleanup:
+        context?.close()
+
+        where:
+        pooled << [true, false]
+    }
+
     void "a fixed-arity Java method taking an array passes the array as one argument to *args (pooled: #pooled)"() {
         given:
         def context = buildContext("""

@@ -270,7 +270,10 @@ final class PythonPooledStubGenerator {
     /**
      * The method of the pooled class, or of a Python class it extends, that a call of a method of a Java
      * interface it implements runs: one of the name that takes as many positional arguments, counting
-     * parameters with a default and {@code *args}.
+     * parameters with a default and {@code *args}. The elements of a Java varargs method are spread into a
+     * method declaring {@code *args}, so a call of {@code join(String prefix, String... parts)} supplies any
+     * number of arguments from one on, and {@code def join(self, prefix, first, second, *rest)} implements it:
+     * a call too short for it raises Python's missing-argument error, as a Python call does.
      *
      * @param element         The pooled class
      * @param interfaceMethod The method of the interface
@@ -291,7 +294,7 @@ final class PythonPooledStubGenerator {
                     required++;
                 }
             }
-            if (required <= arity && (varargs || arity <= positional)) {
+            if (varargs && interfaceMethod.isVarArgs() || required <= arity && (varargs || arity <= positional)) {
                 return method;
             }
         }
@@ -864,7 +867,9 @@ final class PythonPooledStubGenerator {
             }
         }
         if (!spreadsVarargs) {
-            return positional;
+            // one explicit Object[]: a single fixed reference array (send(String[] payload)) would otherwise
+            // become the whole Object... of the runtime call, and Python would receive its elements
+            return List.of(TypeDef.OBJECT.array().instantiate(positional));
         }
         return List.of(PYTHON_INVOCATION.invokeStatic(
             WITH_VARARGS,
