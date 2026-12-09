@@ -942,8 +942,10 @@ def _unconditional_bindings(function_node):
     """
     The ids of the assignments of a body that run whenever the code after them does: the assignment statements of
     the body's own top level, and the assignment expressions of its top-level expressions outside the parts that
-    may not run (the later operands of and/or, the branches of a conditional expression, a lambda, all of a
-    comprehension but its first iterable). One in a branch, a loop, a try, a with or a match may be skipped.
+    may not run (the later operands of and/or, the comparisons of a chain after the first, the branches of a
+    conditional expression, a lambda, all of a comprehension but its first iterable). One in a branch, a loop, a
+    try, a match, an assert, the body of a with or a with item after the first (an earlier context manager may
+    suppress what a later item raises) may be skipped.
     """
     unconditional = set()
     pending = []
@@ -958,7 +960,7 @@ def _unconditional_bindings(function_node):
         elif isinstance(statement, (ast.For, ast.AsyncFor)):
             pending.append(statement.iter)
         elif isinstance(statement, (ast.With, ast.AsyncWith)):
-            pending.extend(item.context_expr for item in statement.items)
+            pending.append(statement.items[0].context_expr)
         elif isinstance(statement, ast.Match):
             pending.append(statement.subject)
     while pending:
@@ -968,6 +970,9 @@ def _unconditional_bindings(function_node):
             pending.append(node.value)
         elif isinstance(node, ast.BoolOp):
             pending.append(node.values[0])
+        elif isinstance(node, ast.Compare):
+            # a < b < c compares b < c only when a < b holds
+            pending.extend((node.left, node.comparators[0]))
         elif isinstance(node, ast.IfExp):
             pending.append(node.test)
         elif isinstance(node, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):

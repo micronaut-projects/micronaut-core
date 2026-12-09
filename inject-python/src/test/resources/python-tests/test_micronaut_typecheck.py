@@ -594,6 +594,43 @@ def f(names: list[str], counts: list[int], more: list[str], cond: bool) -> None:
         self.assertIsNone(self._element_name(rules, body[19].body[0]))
         self.assertIsNone(self._element_name(rules, body[22]))
 
+    def test_an_assignment_expression_a_comparison_chain_or_a_with_item_may_skip_merges(self):
+        source = '''
+def f(names: list[str], counts: list[int]) -> None:
+    chained = names
+    1 < 0 < len(chained := counts)
+    for chained_element in chained:
+        pass
+    leading = names
+    len(leading := counts) < 0 < len(names)
+    for leading_element in leading:
+        pass
+    managed = names
+    with suppress(ValueError), fail(), nullcontext(managed := counts):
+        pass
+    for managed_element in managed:
+        pass
+    entered = names
+    with nullcontext(entered := counts), suppress(ValueError):
+        pass
+    for entered_element in entered:
+        pass
+    asserted = names
+    assert names, (asserted := counts)
+    for asserted_element in asserted:
+        pass
+'''
+        rules, unit = self._rules(source)
+        body = unit.node.body
+        # a later comparison of a chain runs only when the ones before it hold
+        self.assertIsNone(self._element_name(rules, body[2]))
+        self.assertEqual("int", self._element_name(rules, body[5]))
+        # an earlier context manager may suppress an exception a later item raises: the assignment may not have run
+        self.assertIsNone(self._element_name(rules, body[8]))
+        self.assertEqual("int", self._element_name(rules, body[11]))
+        # the message of an assert runs only when the assertion fails
+        self.assertIsNone(self._element_name(rules, body[14]))
+
     def _element_name(self, rules, loop):
         """The element type of the iterable of a for loop, as the checker typed it."""
         iterated = rules.node_types.get(id(loop.iter))

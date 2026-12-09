@@ -546,6 +546,39 @@ class Service:
         diagnostics[0].span().line() == 13
     }
 
+    void "an assignment expression a comparison chain or an earlier with item may skip leaves the elements unknown"() {
+        when:
+        def diagnostics = check('''
+from jakarta.inject import Singleton
+from java.util import ArrayList, HashMap
+
+def context(*values):
+    return None
+
+@Singleton
+class Service:
+    def run(self, lists: list[ArrayList], maps: list[HashMap]) -> int:
+        xs = lists
+        skipped = 1 < 0 < len(xs := maps)
+        grown = [item.ensureCapacity(1) for item in xs]
+        ys = lists
+        with context(ValueError), context(), context(ys := maps):
+            pass
+        regrown = [other.ensureCapacity(1) for other in ys]
+        zs = lists
+        first = len(zs := maps) < 0 < 1
+        ws = lists
+        with context(ws := maps):
+            pass
+        mapped = [entry.ensureCapacity(1) for entry in zs] + [value.ensureCapacity(1) for value in ws]
+        return len(grown) + len(regrown) + len(mapped)
+''')
+
+        then:
+        diagnostics*.rule() == ['unknown-method', 'unknown-method']
+        diagnostics*.span()*.line() == [23, 23]
+    }
+
     void "a name assigned lists of the same elements keeps their type"() {
         when:
         def diagnostics = check('''
