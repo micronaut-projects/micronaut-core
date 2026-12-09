@@ -329,6 +329,42 @@ final class PythonRuntimeModuleTest {
     }
 
     /**
+     * A mixin declaring {@code __new__ = object.__new__} ahead of a built-in base makes object's allocator refuse the
+     * proxy class: the proxy is then constructed by the bean's {@code __new__} on a proxy class of its own, so a
+     * {@code __new__} keeping one instance per class does not hand the second proxy the first, nor rebind it.
+     */
+    @Test
+    void anIntWithAnObjectNewMixinWhoseNewCachesPerClassDoesNotShareScopedProxies() {
+        try (Context context = Context.newBuilder(PYTHON).allowAllAccess(true).build()) {
+            Value check = context.eval(PYTHON, """
+                import types
+                class PlainNew:
+                    __new__ = object.__new__
+                class Answer(PlainNew, int):
+                    _instances = {}
+                    def __new__(cls, *args, **kwargs):
+                        if cls not in Answer._instances:
+                            Answer._instances[cls] = int.__new__(cls, 42)
+                        return Answer._instances[cls]
+                def check(create):
+                    # Answer() is one instance: the targets are beans of their own
+                    first_target = types.SimpleNamespace(name="first")
+                    second_target = types.SimpleNamespace(name="second")
+                    first_host, second_host = object(), object()
+                    first = create(Answer, lambda: first_target, first_host)
+                    second = create(Answer, lambda: second_target, second_host)
+                    return (first is not second and isinstance(first, Answer) and isinstance(second, Answer)
+                        and first + 1 == 43 and first.name == "first" and second.name == "second"
+                        and object.__getattribute__(first, "__micronaut_value_coercible_host__") is first_host
+                        and object.__getattribute__(second, "__micronaut_value_coercible_host__") is second_host)
+                check
+                """);
+            assertTrue(check.execute(PythonContextRuntime.helper(context, "__micronaut_create_scoped_proxy")).asBoolean(),
+                "the second scoped proxy of an int with an object.__new__ mixin took over the first");
+        }
+    }
+
+    /**
      * The proxy of a bean constructed by its own {@code __new__} is of one new subclass of the bean class: a bean class
      * whose {@code __init_subclass__} registers its subclasses by name, refusing a name it has, sees that one subclass.
      */

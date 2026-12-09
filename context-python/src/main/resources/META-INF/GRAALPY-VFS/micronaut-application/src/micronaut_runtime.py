@@ -1305,7 +1305,9 @@ def __micronaut_create_scoped_proxy(cls, target_supplier, java_proxy_reference=N
         try:
             proxy = _OBJECT_NEW(proxy_class)
         except TypeError:
-            pass
+            # object's allocator refuses a class with a built-in base past it (a mixin declaring
+            # __new__ = object.__new__ ahead of int, ...): constructed by the bean's __new__ as below
+            proxy_class = _micronaut_new_scoped_proxy_class(cls)
         else:
             _micronaut_own(proxy_class)["__init__"](proxy, target_supplier, java_proxy_reference)
             return proxy
