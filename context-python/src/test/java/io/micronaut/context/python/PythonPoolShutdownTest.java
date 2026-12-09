@@ -122,6 +122,22 @@ final class PythonPoolShutdownTest {
     }
 
     @Test
+    void aClosedPoolDetachesItsTerminationListenersFromLoopsThatOutliveIt() {
+        TerminableEventLoop loop = new TerminableEventLoop();
+        Context context;
+        try (ApplicationContext applicationContext = ApplicationContext.run(Map.of(
+            "micronaut.python.pool.enabled", true,
+            "micronaut.python.pool.size", 1
+        ))) {
+            context = applicationContext.getBean(PythonPool.class).getEventLoopContext(loop);
+            assertEquals(1, loop.terminationListeners.size());
+        }
+        // the listener reaches the pool, its application context and the closed context
+        assertTrue(loop.terminationListeners.isEmpty(), "a loop that outlives the application keeps the closed pool reachable");
+        assertThrows(RuntimeException.class, () -> context.eval(PYTHON, "1"), "the pool closed the context of the loop");
+    }
+
+    @Test
     void reusablePrimaryContextSurvivesApplicationClose() {
         PythonContextRuntime.setReuseContext(true);
         Context primary = null;
@@ -171,8 +187,9 @@ final class PythonPoolShutdownTest {
         }
 
         @Override
-        public void onTermination(Runnable listener) {
+        public Runnable onTermination(Runnable listener) {
             terminationListeners.add(listener);
+            return () -> terminationListeners.remove(listener);
         }
 
         void terminate() {

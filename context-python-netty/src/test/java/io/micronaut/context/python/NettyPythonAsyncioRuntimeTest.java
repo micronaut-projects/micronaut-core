@@ -40,6 +40,7 @@ import org.graalvm.polyglot.PolyglotException;
 import org.graalvm.polyglot.Value;
 import org.junit.jupiter.api.Test;
 
+import java.lang.ref.WeakReference;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.Socket;
@@ -54,9 +55,11 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static io.micronaut.context.python.PythonContextRuntime.PYTHON;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -131,6 +134,30 @@ final class NettyPythonAsyncioRuntimeTest {
             // terminating after the pool closed: the listener has nothing left to do
             current.shutdownGracefully(0, 0, TimeUnit.SECONDS).await(10, TimeUnit.SECONDS);
         }
+    }
+
+    @Test
+    void aDetachedTerminationListenerIsNotRetainedByTheLoop() throws Exception {
+        DefaultEventLoop loop = new DefaultEventLoop();
+        AtomicBoolean ran = new AtomicBoolean();
+        try {
+            WeakReference<Runnable> listener = detachedTerminationListener(new NettyPythonEventLoop(loop), ran);
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+            while (listener.get() != null && System.nanoTime() < deadline) {
+                System.gc();
+                Thread.sleep(50);
+            }
+            assertNull(listener.get(), "the running loop retains a detached termination listener");
+        } finally {
+            loop.shutdownGracefully(0, 0, TimeUnit.SECONDS).await(10, TimeUnit.SECONDS);
+        }
+        assertFalse(ran.get(), "a detached termination listener ran");
+    }
+
+    private static WeakReference<Runnable> detachedTerminationListener(NettyPythonEventLoop loop, AtomicBoolean ran) {
+        Runnable listener = () -> ran.set(true);
+        loop.onTermination(listener).run();
+        return new WeakReference<>(listener);
     }
 
     @Test

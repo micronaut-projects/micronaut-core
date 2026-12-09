@@ -121,6 +121,12 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
      * additions, so a snapshot sees a context either here or in {@link #eventLoopContexts}.
      */
     private final java.util.Set<Context> retiringContexts = ConcurrentHashMap.newKeySet();
+    /**
+     * The handles that detach the termination listeners of the event-loop contexts, by context: a loop
+     * that outlives the application (a shared loop, kept across dev-mode restarts) must not keep the
+     * closed pool and its contexts reachable through a listener.
+     */
+    private final Map<Context, Runnable> terminationListeners = new ConcurrentHashMap<>();
     private final Map<Context, Map<String, Value>> cache = new ConcurrentHashMap<>();
 
     private final Map<String, Map<String, Object>> scriptInjections = new ConcurrentHashMap<>();
@@ -844,9 +850,21 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
             closeContext(created);
         } else {
             // outside the pool monitor: a loop that has terminated already runs the listener at once
-            eventLoop.onTermination(() -> retireEventLoopContext(eventLoop, created));
+            terminationListeners.put(created, eventLoop.onTermination(() -> retireEventLoopContext(eventLoop, created)));
+            if (closed || !created.equals(eventLoopContexts.get(eventLoop))) {
+                // the pool closed, or the loop terminated, while the listener was registered: it has
+                // nothing left to do, and closePool may have detached the listeners before this one
+                detachTerminationListener(created);
+            }
         }
         return result;
+    }
+
+    private void detachTerminationListener(Context context) {
+        Runnable detach = terminationListeners.remove(context);
+        if (detach != null) {
+            detach.run();
+        }
     }
 
     /**
@@ -868,6 +886,8 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
                 retiringContexts.add(context);
             }
         }
+        // the listener ran: the loop holds it no longer
+        terminationListeners.remove(context);
         if (!retired) {
             return;
         }
@@ -1199,6 +1219,10 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
             closed = true;
             notifyAll();
             contexts = snapshotIncludingPrimary();
+        }
+        // the pool closes its event-loop contexts itself: loops that outlive it no longer reach it
+        for (Context context : List.copyOf(terminationListeners.keySet())) {
+            detachTerminationListener(context);
         }
         PythonContextRegistry.closeWhenIdle(contexts, this::closeContexts);
     }

@@ -2721,8 +2721,9 @@ final class PythonAsyncioRuntimeTest {
         private boolean inEventLoop;
 
         @Override
-        public void onTermination(Runnable listener) {
+        public Runnable onTermination(Runnable listener) {
             terminationListeners.add(listener);
+            return () -> terminationListeners.remove(listener);
         }
 
         void terminate() {
