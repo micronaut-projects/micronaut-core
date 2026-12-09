@@ -106,8 +106,10 @@ public final class HtmlTestReport implements TestReportListener {
     private static final int MAX_OUTPUT = 64 * 1024;
     // a stack frame: at example.Type.method(Type.java:12), or a Python one, whose module stands in for the
     // class: at tests.test_app.test_index(test_app.py:12)
-    private static final Pattern FRAME = Pattern.compile("at (?:[\\w.$/]+/)?([\\w.$]+)\\.[\\w$<>]+\\(([\\w$-]+\\.(?:java|kt|groovy|kts|py)):\\d+\\)");
+    private static final Pattern FRAME = Pattern.compile("at (?:[\\w.$/]+/)?([\\w.$]+)\\.[\\w$<>]+\\(([\\w$-]+\\.(?:java|kt|groovy|kts|py)):\\d+\\)",
+        Pattern.UNICODE_CHARACTER_CLASS);
     private static final String PYTHON_EXTENSION = ".py";
+    private static final String PYTHON_PACKAGE_INITIALIZER = "__init__.py";
 
     private final TestResults results = new TestResults(MAX_OUTPUT);
     private final Deque<String> history = new ArrayDeque<>();
@@ -484,10 +486,12 @@ public final class HtmlTestReport implements TestReportListener {
             }
             Matcher frame = FRAME.matcher(failure.stackTrace());
             while (frame.find()) {
-                String relative = relativeSource(frame.group(1), frame.group(2));
-                String source = sources.computeIfAbsent(relative, this::locate);
-                if (!source.isEmpty()) {
-                    found.put(relative, source);
+                for (String relative : relativeSources(frame.group(1), frame.group(2))) {
+                    String source = sources.computeIfAbsent(relative, this::locate);
+                    if (!source.isEmpty()) {
+                        found.put(relative, source);
+                        break;
+                    }
                 }
             }
         }
@@ -496,26 +500,36 @@ public final class HtmlTestReport implements TestReportListener {
     }
 
     /**
-     * The path of the source of a frame in its package: the package of the class, or for a Python frame the
-     * package of the module the file is, which a class may follow ({@code tests.test_app.TestApp}).
+     * The paths the source of a frame may have in its package, the likeliest first: the package of the class, or
+     * for a Python frame the package of the module the file is, which a class may follow
+     * ({@code tests.test_app.TestApp}). The module of a package initializer is the package itself, so a frame of
+     * {@code app/tools/__init__.py} names {@code app.tools} or a class in it: each package of the frame, the
+     * innermost first, is a candidate.
      *
      * @param owner The class or module of the frame, with the class of a Python function
      * @param file  The file of the frame
-     * @return The path, such as {@code example/Type.java} or {@code tests/test_app.py}
+     * @return The paths, such as {@code example/Type.java} or {@code tests/test_app.py}
      */
-    static String relativeSource(String owner, String file) {
-        int end = owner.lastIndexOf('.');
+    static List<String> relativeSources(String owner, String file) {
+        String[] segments = owner.split("\\.");
+        if (file.equals(PYTHON_PACKAGE_INITIALIZER)) {
+            List<String> candidates = new ArrayList<>();
+            for (int i = segments.length; i > 0; i--) {
+                candidates.add(String.join("/", Arrays.copyOf(segments, i)) + "/" + file);
+            }
+            return candidates;
+        }
+        int end = segments.length - 1;
         if (file.endsWith(PYTHON_EXTENSION)) {
             String module = file.substring(0, file.length() - PYTHON_EXTENSION.length());
-            String[] segments = owner.split("\\.");
             for (int i = segments.length - 1; i >= 0; i--) {
                 if (segments[i].equals(module)) {
-                    end = i == 0 ? -1 : String.join(".", Arrays.copyOf(segments, i)).length();
+                    end = i;
                     break;
                 }
             }
         }
-        return (end < 0 ? "" : owner.substring(0, end).replace('.', '/') + "/") + file;
+        return List.of((end == 0 ? "" : String.join("/", Arrays.copyOf(segments, end)) + "/") + file);
     }
 
     /**

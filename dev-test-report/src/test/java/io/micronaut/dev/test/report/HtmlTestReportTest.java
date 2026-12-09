@@ -210,9 +210,17 @@ class HtmlTestReportTest {
         Path pythonTests = directory.resolve("tests");
         Path packaged = pythonTests.resolve("tests/test_app.py");
         Path topLevel = pythonTests.resolve("test_beans.py");
+        Path unicode = pythonTests.resolve("tests/test_café.py");
+        // package initializers of a package and of its subpackage: a frame of the subpackage's links to its own
+        Path parentInitializer = pythonTests.resolve("app/__init__.py");
+        Path initializer = pythonTests.resolve("app/tools/__init__.py");
         Files.createDirectories(packaged.getParent());
+        Files.createDirectories(initializer.getParent());
         Files.writeString(packaged, "def test_index(): pass");
         Files.writeString(topLevel, "class TestGreeter: pass");
+        Files.writeString(unicode, "def test_menu(): pass");
+        Files.writeString(parentInitializer, "");
+        Files.writeString(initializer, "def load(): pass");
         Path report = directory.resolve("report");
         HtmlTestReport html = new HtmlTestReport(report, null, List.of(directory.resolve("src"), pythonTests));
         TestId test = new TestId("[engine:pytest]/[file:tests/test_app.py]/[test:test_index]", "tests.test_app", "test_index", "test_index");
@@ -222,7 +230,9 @@ class HtmlTestReportTest {
         // the Python failure prints its message alone, with frames of the modules for classes
         html.testFinished(test, new TestOutcome(TestStatus.FAILED, Duration.ofMillis(5),
             new TestFailure("io.micronaut.pyronaut.test.PythonAssertionError", "assert 7 == 6",
-                "assert 7 == 6\n\tat tests.test_app.test_index(test_app.py:12)\n\tat test_beans.TestGreeter.test_greeter(test_beans.py:23)\n\tat _pytest.python.pytest_pyfunc_call(python.py:166)"),
+                "assert 7 == 6\n\tat tests.test_app.test_index(test_app.py:12)\n\tat test_beans.TestGreeter.test_greeter(test_beans.py:23)"
+                    + "\n\tat tests.test_café.test_crème(test_café.py:4)\n\tat app.tools.load(__init__.py:12)"
+                    + "\n\tat _pytest.python.pytest_pyfunc_call(python.py:166)"),
             null));
         html.runFinished(new TestRunSummary("run-1", 1, 1, 0, 0, Duration.ofMillis(20), false, true));
 
@@ -230,18 +240,25 @@ class HtmlTestReportTest {
         assertTrue(state.contains("\"showType\":false"), state);
         assertTrue(state.contains("\"tests/test_app.py\":\"" + json(packaged) + "\""), state);
         assertTrue(state.contains("\"test_beans.py\":\"" + json(topLevel) + "\""), state);
+        assertTrue(state.contains("\"tests/test_café.py\":\"" + json(unicode) + "\""), state);
+        assertTrue(state.contains("\"app/tools/__init__.py\":\"" + json(initializer) + "\""), state);
+        assertFalse(state.contains("\"app/__init__.py\""), state);
         // a frame of a library is not linked
         assertFalse(state.contains("python.py\":"), state);
     }
 
     @Test
     void theSourceOfAFrameIsFoundByThePackageOfItsClassOrModule() {
-        assertEquals("example/CalculatorTest.java", HtmlTestReport.relativeSource("example.CalculatorTest", "CalculatorTest.java"));
-        assertEquals("Calculator.java", HtmlTestReport.relativeSource("Calculator", "Calculator.java"));
-        assertEquals("tests/test_app.py", HtmlTestReport.relativeSource("tests.test_app", "test_app.py"));
-        assertEquals("test_beans.py", HtmlTestReport.relativeSource("test_beans", "test_beans.py"));
-        assertEquals("test_beans.py", HtmlTestReport.relativeSource("test_beans.TestGreeter", "test_beans.py"));
-        assertEquals("tests/unit/test_app.py", HtmlTestReport.relativeSource("tests.unit.test_app.TestApp.Nested", "test_app.py"));
+        assertEquals(List.of("example/CalculatorTest.java"), HtmlTestReport.relativeSources("example.CalculatorTest", "CalculatorTest.java"));
+        assertEquals(List.of("Calculator.java"), HtmlTestReport.relativeSources("Calculator", "Calculator.java"));
+        assertEquals(List.of("tests/test_app.py"), HtmlTestReport.relativeSources("tests.test_app", "test_app.py"));
+        assertEquals(List.of("test_beans.py"), HtmlTestReport.relativeSources("test_beans", "test_beans.py"));
+        assertEquals(List.of("test_beans.py"), HtmlTestReport.relativeSources("test_beans.TestGreeter", "test_beans.py"));
+        assertEquals(List.of("tests/unit/test_app.py"), HtmlTestReport.relativeSources("tests.unit.test_app.TestApp.Nested", "test_app.py"));
+        // a package initializer is the module of its package, which a class may follow
+        assertEquals(List.of("app/tools/__init__.py", "app/__init__.py"), HtmlTestReport.relativeSources("app.tools", "__init__.py"));
+        assertEquals(List.of("app/tools/Loader/__init__.py", "app/tools/__init__.py", "app/__init__.py"),
+            HtmlTestReport.relativeSources("app.tools.Loader", "__init__.py"));
     }
 
     private static String json(Path path) {
