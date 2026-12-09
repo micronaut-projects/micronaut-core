@@ -31,6 +31,7 @@ import java.time.ZoneOffset;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import io.micronaut.http.HttpResponse;
+import io.micronaut.http.MutableHttpResponse;
 import io.micronaut.core.async.publisher.Publishers;
 import io.micronaut.context.ApplicationContext;
 import org.graalvm.polyglot.Context;
@@ -897,6 +898,29 @@ class PythonConversionTest {
         assertSame(streamed, again.body());
         assertEquals(List.of("a", "b"), Flux.from(again.body()).collectList().block());
         assertEquals(2, subscriptions.get());
+    }
+
+    @Test
+    void testConvertHttpResponseGivesEachStreamedAdaptationItsOwnResponse() {
+        Publisher<Object> raw = Flux.<Object>just("a", "b");
+        MutableHttpResponse<Publisher<Object>> shared = HttpResponse.ok(raw).header("X-Shared", "1");
+
+        HttpResponse<Mono> asMono = PythonHttpConversion.convertHttpResponse(shared, Mono.class);
+        HttpResponse<Publisher> asPublisher = PythonHttpConversion.convertHttpResponse(shared, Publisher.class);
+
+        // a later conversion does not change the body of a response already returned to another caller
+        Mono<?> mono = asMono.body();
+        assertNotNull(mono);
+        assertEquals("a", mono.block());
+        assertEquals(List.of("a", "b"), Flux.from(asPublisher.body()).collectList().block());
+        assertSame(raw, shared.body());
+        assertEquals("1", asMono.getHeaders().get("X-Shared"));
+        assertEquals("1", asPublisher.getHeaders().get("X-Shared"));
+        assertEquals(shared.code(), asMono.code());
+        // the same type again is the same response, and an adapted response already carries its type
+        assertSame(asMono, PythonHttpConversion.convertHttpResponse(shared, Mono.class));
+        assertSame(asPublisher, PythonHttpConversion.convertHttpResponse(asPublisher, Publisher.class));
+        assertThrows(IllegalArgumentException.class, () -> PythonHttpConversion.convertHttpResponse(asPublisher, Integer.class));
     }
 
     @Test
