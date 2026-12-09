@@ -1279,18 +1279,42 @@ def __micronaut_create_scoped_proxy(cls, target_supplier, java_proxy_reference=N
     stands in for, so the proxy, not the bean it currently resolves to, is what Java receives when
     Python returns it, without resolving the target.
 
-    A metaclass that defines its own __call__ is passed over, and the proxy built as type builds an
-    instance: the proxy class is shared by every proxy of a class, so a metaclass that keeps one
-    instance per class would otherwise hand every scoped proxy of that class the first one, with its
-    target and host reference. The metaclass constructs the bean the proxy forwards to, not the proxy.
+    The construction hooks of the bean class are passed over: a metaclass __call__, and a __new__
+    defined in Python. The proxy class is shared by every proxy of a class, so a hook that keeps one
+    instance per class would otherwise hand every scoped proxy of that class the first one, and run
+    its __init__ again with the second target and host reference. The hooks construct the bean the
+    proxy forwards to, not the proxy.
     """
     proxy_class = _micronaut_scoped_proxy_class(cls)
+    builtin_new = _micronaut_builtin_new(cls)
+    if builtin_new is not None:
+        proxy = builtin_new(proxy_class)
+        proxy_class.__init__(proxy, target_supplier, java_proxy_reference)
+        return proxy
     if type(proxy_class).__call__ is not _TYPE_CALL:
         return _TYPE_CALL(proxy_class, target_supplier, java_proxy_reference)
     return proxy_class(target_supplier, java_proxy_reference)
 
 
 _TYPE_CALL = type.__call__
+
+
+def _micronaut_builtin_new(cls):
+    """The __new__ that allocates an instance of cls past every __new__ defined in Python, or None if none is.
+
+    A __new__ defined in a class body is a staticmethod in the class dictionary; the first __new__ in the
+    method resolution order that is not one is the allocator of a built-in base (object, dict, ...).
+    """
+    defined_in_python = False
+    for klass in cls.__mro__:
+        new = klass.__dict__.get("__new__")
+        if new is None:
+            continue
+        if isinstance(new, staticmethod):
+            defined_in_python = True
+            continue
+        return new if defined_in_python else None
+    return None
 
 
 # the Java packages, types and annotations the application imports, served without generated modules
