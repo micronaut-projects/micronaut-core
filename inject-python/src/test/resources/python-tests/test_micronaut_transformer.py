@@ -335,6 +335,74 @@ class RuntimeTransformerTest(unittest.TestCase):
         exec(compile(code, "<test>", "exec"), namespace)
         self.assertEqual({'key': 'value', 'direct': 1}, namespace["mapping"])
 
+    def test_an_unconditional_build_import_after_a_wildcard_import_binds_the_name_again(self):
+        code = self._runtime_code(
+            "from operator import *\n"
+            "from pyronaut.build import Dependency as setitem\n"
+            "events = []\n"
+            "def setup():\n"
+            "    setitem(events.append('evaluated'))\n"
+            "setup()\n"
+        )
+        self.assertNotIn("events.append", code)
+        namespace = {}
+        exec(compile(code, "<test>", "exec"), namespace)
+        self.assertEqual([], namespace["events"])
+        # a conditional import may not run, and a function defined before the import may run before it
+        for source in (
+            "from operator import *\n"
+            "if len(__name__) > 0:\n"
+            "    from pyronaut.build import Dependency as setitem\n"
+            "def store(mapping):\n"
+            "    setitem(mapping, 'key', 'value')\n",
+            "from operator import *\n"
+            "def store(mapping):\n"
+            "    setitem(mapping, 'key', 'value')\n"
+            "from pyronaut.build import Dependency as setitem\n",
+        ):
+            with self.subTest(source):
+                self.assertIn("setitem(mapping, 'key', 'value')", self._runtime_code(source))
+
+    def test_a_name_a_function_declares_global_is_the_module_s(self):
+        code = self._runtime_code(
+            "events = []\n"
+            "def outer():\n"
+            "    from pyronaut.build import Dependency as configure\n"
+            "    def inner():\n"
+            "        global configure\n"
+            "        configure('ready')\n"
+            "    def middle():\n"
+            "        global configure\n"
+            "        def deepest():\n"
+            "            configure('deep')\n"
+            "        return deepest\n"
+            "    return inner, middle()\n"
+            "configure = events.append\n"
+            "inner, deepest = outer()\n"
+            "inner()\n"
+            "deepest()\n"
+        )
+        namespace = {}
+        exec(compile(code, "<test>", "exec"), namespace)
+        self.assertEqual(['ready', 'deep'], namespace["events"])
+        # one it declares nonlocal is the enclosing function's that binds it
+        code = self._runtime_code(
+            "from pyronaut.build import Dependency as configure\n"
+            "events = []\n"
+            "def holder():\n"
+            "    configure = events.append\n"
+            "    def middle():\n"
+            "        def inner():\n"
+            "            nonlocal configure\n"
+            "            configure('nonlocal')\n"
+            "        return inner\n"
+            "    return middle()\n"
+            "holder()()\n"
+        )
+        namespace = {}
+        exec(compile(code, "<test>", "exec"), namespace)
+        self.assertEqual(['nonlocal'], namespace["events"])
+
     def test_calls_of_the_same_name_not_bound_to_pyronaut_build_are_kept(self):
         # the application's own AppConfig and Dependency are not the build tools'
         source = (

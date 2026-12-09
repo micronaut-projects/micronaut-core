@@ -587,20 +587,37 @@ class _ScopeBindings:
     What the statements of the module or of a function bind anywhere in it, for a function nested in it, whose body
     reads a name of the nearest scope binding it when it runs, after any of these bindings may have run.
     """
-    __slots__ = ('bound', 'calls', 'modules', 'star')
+    __slots__ = ('bound', 'calls', 'modules', 'declared_global', 'declared_nonlocal', 'wildcards', 'build_imports')
 
-    def __init__(self, bound: set, calls: set, modules: set, star: bool):
+    def __init__(self, bound: set, calls: set, modules: set):
         # every name the scope binds, or makes its own: a build name bound in it stays one only where nothing else
         # in the scope binds it
         self.bound = bound
         # the names it binds other than to a build call of pyronaut.build, and other than to pyronaut.build itself
         self.calls = calls
         self.modules = modules
-        # a wildcard import of another module, which may bind any name
-        self.star = star
+        # a function's own global and nonlocal declarations: the names it reads from the module, or from a function
+        # enclosing it, as do the functions nested in it
+        self.declared_global: set = set()
+        self.declared_nonlocal: set = set()
+        # the module's: the positions of its statements holding a wildcard import of another module, which may bind
+        # any name, and of its statements that import a build name, unconditionally, by (name, module) as rebinds reads
+        self.wildcards: list = []
+        self.build_imports: dict = {}
 
     def rebinds(self, name: str, module: bool) -> bool:
-        return self.star or name in (self.modules if module else self.calls)
+        return name in (self.modules if module else self.calls)
+
+    def wildcard_may_rebind(self, name: str, module: bool, position: int) -> bool:
+        """
+        Whether a wildcard import may have rebound a name a function defined in the module's statement at ``position``
+        reads when it runs: unless the name is imported from pyronaut.build, unconditionally, before the function is
+        defined and after every wildcard import.
+        """
+        if not self.wildcards:
+            return False
+        imported = [index for index in self.build_imports.get((name, module), ()) if index < position]
+        return not imported or max(self.wildcards) > max(imported)
 
 
 def _scope_bindings(body: list, function_scope: bool) -> _ScopeBindings:
@@ -612,7 +629,6 @@ def _scope_bindings(body: list, function_scope: bool) -> _ScopeBindings:
     bound: set = set()
     calls: set = set()
     modules: set = set()
-    star = False
     pending = list(body)
     while pending:
         node = pending.pop()
@@ -630,7 +646,7 @@ def _scope_bindings(body: list, function_scope: bool) -> _ScopeBindings:
                         calls.add(name)
             continue
         if isinstance(node, ast.ImportFrom) and any(alias.name == '*' for alias in node.names):
-            star = True
+            # only the module may hold one: its scope records where (_module_scope_bindings)
             continue
         if isinstance(node, ast.Import):
             for alias in node.names:
@@ -669,7 +685,35 @@ def _scope_bindings(body: list, function_scope: bool) -> _ScopeBindings:
                 pending.extend(d for d in node.args.defaults + node.args.kw_defaults if d is not None)
             continue
         pending.extend(ast.iter_child_nodes(node))
-    return _ScopeBindings(bound, calls, modules, star)
+    return _ScopeBindings(bound, calls, modules)
+
+
+def _is_wildcard_import(node) -> bool:
+    return (isinstance(node, ast.ImportFrom) and any(alias.name == '*' for alias in node.names)
+            and not (node.module == PYRONAUT_BUILD_MODULE and node.level == 0))
+
+
+def _module_scope_bindings(module: ast.Module) -> _ScopeBindings:
+    """The module's _ScopeBindings: a function anywhere in it that declares a name global may rebind the module's."""
+    scope = _scope_bindings(module.body, function_scope=False)
+    declared = {name for n in ast.walk(module) if isinstance(n, ast.Global) for name in n.names}
+    for names in (scope.bound, scope.calls, scope.modules):
+        names.update(declared)
+    for index, statement in enumerate(module.body):
+        # a wildcard import may only be the module's, in any of its blocks
+        if any(_is_wildcard_import(n) for n in ast.walk(statement)):
+            scope.wildcards.append(index)
+        if isinstance(statement, ast.ImportFrom) and statement.module == PYRONAUT_BUILD_MODULE and statement.level == 0:
+            for alias in statement.names:
+                members = PYRONAUT_BUILD_CALLS if alias.name == '*' else {alias.name} & PYRONAUT_BUILD_CALLS
+                names = members if alias.name == '*' else {alias.asname or alias.name} if members else set()
+                for name in names:
+                    scope.build_imports.setdefault((name, False), []).append(index)
+        elif isinstance(statement, ast.Import):
+            for alias in statement.names:
+                if alias.name == PYRONAUT_BUILD_MODULE:
+                    scope.build_imports.setdefault((alias.asname or 'pyronaut', True), []).append(index)
+    return scope
 
 
 def _declared_in_scope(node, kinds) -> set:
@@ -782,6 +826,9 @@ class MicronautTransformer(ast.NodeTransformer):
         self.build_modules: set = set()
         # the _ScopeBindings of the module and of each function enclosing the node visited, innermost last
         self.enclosing_scopes: list = []
+        # the position in the module of each of its statements, and of the one visited
+        self.module_positions: dict = {}
+        self.module_position = 0
 
     def _span_of(self, node):
         """
@@ -880,12 +927,13 @@ class MicronautTransformer(ast.NodeTransformer):
 
     def visit(self, node):
         if isinstance(node, ast.Module):
-            # a function anywhere in the module that declares a name global may rebind the module's name
-            scope = _scope_bindings(node.body, function_scope=False)
-            declared = {name for n in ast.walk(node) if isinstance(n, ast.Global) for name in n.names}
-            for names in (scope.bound, scope.calls, scope.modules):
-                names.update(declared)
-            self.enclosing_scopes = [scope]
+            self.enclosing_scopes = [_module_scope_bindings(node)]
+            self.module_positions = {id(statement): index for index, statement in enumerate(node.body)}
+            self.module_position = 0
+        else:
+            position = self.module_positions.get(id(node))
+            if position is not None:
+                self.module_position = position
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
             # generic_visit keeps the bindings of the body in it; the definition binds its name
             try:
@@ -968,7 +1016,9 @@ class MicronautTransformer(ast.NodeTransformer):
             self._visit_field(node, 'body')
         else:
             own = _scope_bindings(node.body if isinstance(node.body, list) else [node.body], function_scope=True)
-            own.bound = (own.bound | _parameter_names(node.args)) - _declared_in_scope(node, (ast.Global, ast.Nonlocal))
+            own.declared_global = _declared_in_scope(node, ast.Global)
+            own.declared_nonlocal = _declared_in_scope(node, ast.Nonlocal)
+            own.bound = (own.bound | _parameter_names(node.args)) - own.declared_global - own.declared_nonlocal
             # a function nested in this one that declares a name nonlocal may rebind this one's
             nonlocal_names = {name for n in ast.walk(node) if isinstance(n, ast.Nonlocal) for name in n.names}
             own.calls |= nonlocal_names
@@ -976,6 +1026,7 @@ class MicronautTransformer(ast.NodeTransformer):
             # what the function makes its own is unbound when its body starts, its build imports bind it again
             self._forget_build_names(own.bound)
             if self.enclosing_scopes:
+                self.enclosing_scopes.append(own)
                 # the body runs when the function is called, and reads any other name from the nearest scope binding
                 # it: a build name there stays one only where nothing else in that scope binds it, as it may have by
                 # then; a call through it otherwise is the application's
@@ -983,7 +1034,8 @@ class MicronautTransformer(ast.NodeTransformer):
                                          if self._binds_only_to_build(name, module=False)}
                 self.build_modules = {module for module in self.build_modules
                                       if self._binds_only_to_build(module.split('.')[0], module=True)}
-            self.enclosing_scopes.append(own)
+            else:
+                self.enclosing_scopes.append(own)
             try:
                 self._visit_field(node, 'body')
             finally:
@@ -994,13 +1046,25 @@ class MicronautTransformer(ast.NodeTransformer):
     def _binds_only_to_build(self, name: str, module: bool) -> bool:
         """
         Whether the nearest enclosing scope that binds a name binds it only to a build call (``module``: to
-        pyronaut.build). A class body is no scope of the functions in it; a name no scope binds is a builtin, or
-        unbound.
+        pyronaut.build). A name a function declares global is the module's, for the functions nested in it too; one
+        it declares nonlocal is that of a function enclosing it. A class body is no scope of the functions in it; a
+        name no scope binds is a builtin, or unbound.
         """
-        for scope in reversed(self.enclosing_scopes):
-            if scope.star or name in scope.bound:
+        declared_nonlocal = False
+        for scope in reversed(self.enclosing_scopes[1:]):
+            if name in scope.declared_global:
+                break
+            if name in scope.declared_nonlocal:
+                declared_nonlocal = True
+            elif name in scope.bound:
                 return not scope.rebinds(name, module)
-        return False
+        else:
+            if declared_nonlocal:
+                return False
+        scope = self.enclosing_scopes[0]
+        if scope.wildcard_may_rebind(name, module, self.module_position):
+            return False
+        return name in scope.bound and not scope.rebinds(name, module)
 
     def _visit_field(self, node, field: str):
         """Visits a field of a node as ast.NodeTransformer.generic_visit does."""
