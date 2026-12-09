@@ -15,6 +15,8 @@
  */
 package io.micronaut.core.convert.value;
 
+import org.jspecify.annotations.Nullable;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -22,28 +24,54 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
 import java.util.Collections;
+import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
 /**
- * Initializes {@link ConvertibleValues} and a {@link ConvertibleValuesMap} class on two threads at the same time, in a
- * class loader of their own, the way the main thread and a scheduler thread of an application can. Each thread is held
- * where a deadlock would need it: the first thread inside the initialization of {@link ConvertibleValues}, at the first
- * class it loads, while the second thread starts initializing the map class.
+ * Initializing a {@link ConvertibleValuesMap} class initializes {@link ConvertibleValues} first, so initializing
+ * {@link ConvertibleValues} must not need a map class: a thread starting from each end would deadlock, as the main
+ * thread and a scheduler thread of an application did. The classes of the package are defined again in a class loader
+ * of their own, so that they are initialized afresh.
  */
 class ConvertibleValuesInitializationTest {
 
     private static final String PACKAGE = ConvertibleValues.class.getPackageName() + '.';
     private static final long DEADLOCK_TIMEOUT_SECONDS = 10;
 
+    @Test
+    void initializingTheValuesInitializesNoOtherImplementation() throws Exception {
+        PackageClassLoader loader = new PackageClassLoader(getClass().getClassLoader());
+
+        Class<?> valuesType = Class.forName(ConvertibleValues.class.getName(), true, loader);
+
+        assertNull(loader.loaded(ConvertibleValuesMap.class.getName()), "initializing the values loaded the map class");
+        for (Class<?> type : loader.defined()) {
+            if (type != valuesType && valuesType.isAssignableFrom(type)) {
+                // Only the initialization of the interface can reach an anonymous class of it
+                assertTrue(type.isAnonymousClass(), () -> "initializing the values loaded the implementation " + type.getName()
+                    + ", which another thread could initialize first");
+            }
+        }
+    }
+
+    /**
+     * Holds each thread where a deadlock would need it: the first thread inside the initialization of
+     * {@link ConvertibleValues}, at the first class it loads, while the second thread starts initializing the map class.
+     * The deterministic check is {@link #initializingTheValuesInitializesNoOtherImplementation()}: this test can pass with
+     * a deadlocking implementation if the map thread is held for longer than the values thread waits for it.
+     */
     @ParameterizedTest
     @ValueSource(classes = {ConvertibleValuesMap.class, MutableConvertibleValuesMap.class})
     void initializingTheValuesAndAMapConcurrentlyDoesNotDeadlock(Class<?> mapType) throws Exception {
@@ -96,7 +124,10 @@ class ConvertibleValuesInitializationTest {
 
         Object empty = valuesType.getField("EMPTY").get(null);
         assertSame(empty, valuesType.getMethod("empty").invoke(null));
-        assertSame(empty, Class.forName(ConvertibleValuesMap.class.getName(), true, loader).getMethod("empty").invoke(null));
+        Class<?> map = Class.forName(ConvertibleValuesMap.class.getName(), true, loader);
+        Object emptyMap = map.getMethod("empty").invoke(null);
+        assertSame(map, emptyMap.getClass());
+        assertEquals(empty, emptyMap);
     }
 
     @ParameterizedTest
@@ -105,8 +136,6 @@ class ConvertibleValuesInitializationTest {
         ConvertibleValues<Object> empty = ConvertibleValues.empty();
 
         assertSame(ConvertibleValues.EMPTY, empty);
-        assertSame(ConvertibleValues.EMPTY, ConvertibleValuesMap.empty());
-        assertSame(ConvertibleValues.EMPTY, ConvertibleValues.of(null));
         assertTrue(empty.isEmpty());
         assertTrue(empty.names().isEmpty());
         assertTrue(empty.values().isEmpty());
@@ -121,6 +150,28 @@ class ConvertibleValuesInitializationTest {
         assertTrue(empty.subMap(name, Object.class).isEmpty());
         assertEquals(Object.class, empty.getValueType());
         empty.forEach((key, value) -> fail("No values expected, got " + key));
+    }
+
+    @Test
+    void theEmptyMapIsAMapEqualToTheEmptyValues() {
+        ConvertibleValues<Object> empty = ConvertibleValuesMap.empty();
+
+        ConvertibleValuesMap<Object> map = (ConvertibleValuesMap<Object>) empty;
+        assertSame(ConvertibleValuesMap.class, map.getClass());
+        assertSame(map, ConvertibleValuesMap.empty());
+        assertSame(map, ConvertibleValues.of(null));
+        assertTrue(map.isEmpty());
+        assertEquals(ConvertibleValues.EMPTY, map);
+        assertEquals(map, ConvertibleValues.EMPTY);
+        assertEquals(ConvertibleValues.empty(), ConvertibleValues.of(Map.of()));
+        assertEquals(ConvertibleValues.of(Map.of()), ConvertibleValues.empty());
+        assertEquals(ConvertibleValues.of(Map.of()).hashCode(), ConvertibleValues.EMPTY.hashCode());
+        assertEquals(map.hashCode(), ConvertibleValues.EMPTY.hashCode());
+        assertNotEquals(ConvertibleValues.EMPTY, ConvertibleValues.of(Map.of("name", "value")));
+        assertNotEquals(ConvertibleValues.of(Map.of("name", "value")), ConvertibleValues.EMPTY);
+        // A subclass is not equal to a ConvertibleValuesMap, so not to the empty values either
+        assertNotEquals(ConvertibleValues.EMPTY, new MutableConvertibleValuesMap<>());
+        assertNotEquals(new MutableConvertibleValuesMap<>(), ConvertibleValues.EMPTY);
     }
 
     private static void await(CountDownLatch latch) {
@@ -153,6 +204,7 @@ class ConvertibleValuesInitializationTest {
             registerAsParallelCapable();
         }
 
+        private final List<Class<?>> defined = new CopyOnWriteArrayList<>();
         private volatile Thread pausedThread;
         private volatile Runnable pause;
         private volatile boolean paused;
@@ -168,6 +220,14 @@ class ConvertibleValuesInitializationTest {
 
         boolean pausedLoad() {
             return paused;
+        }
+
+        List<Class<?>> defined() {
+            return defined;
+        }
+
+        @Nullable Class<?> loaded(String name) {
+            return findLoadedClass(name);
         }
 
         @Override
@@ -198,7 +258,9 @@ class ConvertibleValuesInitializationTest {
                     throw new ClassNotFoundException(name);
                 }
                 byte[] bytes = in.readAllBytes();
-                return defineClass(name, bytes, 0, bytes.length);
+                Class<?> type = defineClass(name, bytes, 0, bytes.length);
+                defined.add(type);
+                return type;
             } catch (IOException e) {
                 throw new UncheckedIOException(e);
             }

@@ -49,7 +49,8 @@ import java.util.stream.Collectors;
 public interface ConvertibleValues<V> extends ValueResolver<CharSequence>, Iterable<Map.Entry<String, V>>, ConversionServiceProvider {
 
     /**
-     * The empty values.
+     * The empty values. They are equal to an empty {@link ConvertibleValuesMap}, but are not one: use
+     * {@link ConvertibleValuesMap#empty()} for an empty map.
      */
     // Not a ConvertibleValuesMap: initializing one initializes this interface, so a thread initializing a map class
     // while another initializes this interface would deadlock. Only this interface's initialization reaches this class.
@@ -102,6 +103,17 @@ public interface ConvertibleValues<V> extends ValueResolver<CharSequence>, Itera
         @Override
         public Iterator<Map.Entry<String, Object>> iterator() {
             return Collections.emptyIterator();
+        }
+
+        @Override
+        public boolean equals(@Nullable Object o) {
+            // Equal to an empty ConvertibleValuesMap, as when EMPTY was one
+            return o == this || o != null && o.getClass() == ConvertibleValuesMap.class && ((ConvertibleValuesMap<?>) o).map.isEmpty();
+        }
+
+        @Override
+        public int hashCode() {
+            return ConvertibleValuesMap.EMPTY_HASH_CODE;
         }
 
         @Override
