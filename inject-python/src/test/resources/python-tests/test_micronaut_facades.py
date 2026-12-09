@@ -59,6 +59,29 @@ class FacadeScopeTest(unittest.TestCase):
         self.assertIn("[CREATED for CREATED in range(3)]", code)
         self.assertIn("return (status, g, values, HttpStatus.CREATED)", code)
 
+    def test_comprehension_assignment_expressions_bind_in_the_enclosing_scope(self):
+        result = run(
+            "from pyronaut.http import ok\n"
+            "def f():\n"
+            "    [ok := str for _ in [1]]\n"
+            "    return ok(1)\n"
+            "g = lambda: (ok := str) and ok(2)\n"
+            "before = [ok('x') for _ in [1]]\n"
+            "[ok := str for _ in [1]]\n"
+            "result = (f(), g(), before, ok(3))\n")
+        self.assertEqual(('1', '2', [('ok', 'x')], '3'), result)
+
+    def test_the_first_comprehension_iterable_is_evaluated_in_the_enclosing_scope(self):
+        result = run(
+            "from pyronaut.http import ok\n"
+            "class C:\n"
+            "    ok = [1, 2]\n"
+            "    values = [x for x in ok]\n"
+            "def f():\n"
+            "    return [ok for ok in [ok]]\n"
+            "result = (C.values, f())\n")
+        self.assertEqual(([1, 2], [_HttpResponse.ok]), result)
+
     def test_class_body_bindings_do_not_reach_methods(self):
         code, _ = rewrite(
             "from pyronaut.http import *\n"
@@ -370,6 +393,41 @@ class FacadeRebindingTest(unittest.TestCase):
                     "result = (before, ok(1), HttpResponse)\n")
                 self.assertEqual((('ok', 'x'), '1', None), result)
 
+    def test_a_kept_binding_avoids_the_names_a_pattern_captures(self):
+        # the case captures None into HttpResponse before the import of ok: the binding of ok still calls Response.ok
+        source = (
+            "from pyronaut.http import HttpResponse as Response\n"
+            "match None:\n"
+            "    case HttpResponse:\n"
+            "        captured = True\n"
+            "from pyronaut.http import ok\n"
+            "before = ok('x')\n"
+            "ok = str\n"
+            "result = (before, ok(1), Response.ok('y'), HttpResponse)\n")
+        code, _ = rewrite(source)
+        self.assertNotIn("ok = HttpResponse.ok", code)
+        self.assertEqual((('ok', 'x'), '1', ('ok', 'y'), None), run(source))
+
+    def test_a_generated_import_avoids_other_bound_names(self):
+        # an except name, a star or mapping pattern capture and a type parameter bind the type's simple name
+        # (the except name is unbound again after its handler)
+        for binding in ("try:\n    raise ValueError\nexcept ValueError as HttpResponse:\n    pass\n",
+                        "match [1]:\n    case [*HttpResponse]:\n        captured = True\n",
+                        "match {}:\n    case {**HttpResponse}:\n        captured = True\n"):
+            with self.subTest(binding=binding):
+                result = run(
+                    "from pyronaut.http import ok\n"
+                    + binding +
+                    "def f():\n"
+                    "    return ok('x')\n"
+                    "result = f()\n")
+                self.assertEqual(('ok', 'x'), result)
+        self.assertEqual(('ok', 'y'), run(
+            "from pyronaut.http import ok\n"
+            "def f[HttpResponse]():\n"
+            "    return ok('y')\n"
+            "result = f()\n"))
+
     def test_a_facade_module_reassigned_through_global_keeps_its_import(self):
         code, _ = rewrite(
             "from pyronaut import http\n"
@@ -379,6 +437,59 @@ class FacadeRebindingTest(unittest.TestCase):
             "result = http.ok('x')\n")
         self.assertIn("from pyronaut import http", code)
         self.assertIn("result = http.ok('x')", code)
+
+
+class FacadeOwnerTest(unittest.TestCase):
+    """A member refers to its type through a name bound where the reference stands."""
+
+    def test_a_member_read_before_the_import_of_its_type(self):
+        source = (
+            "from pyronaut.http import ok\n"
+            "result = ok('x')\n"
+            "from pyronaut.http import HttpResponse\n")
+        code, _ = rewrite(source)
+        self.assertNotIn("result = HttpResponse.ok('x')", code)
+        self.assertEqual(('ok', 'x'), run(source))
+        # a direct read of the member, and a reference after the import, which uses the imported name
+        source = (
+            "from pyronaut.http import ok\n"
+            "f = ok\n"
+            "from pyronaut.http import HttpResponse\n"
+            "result = (f('x'), ok('y'))\n")
+        code, _ = rewrite(source)
+        self.assertIn("result = (f('x'), HttpResponse.ok('y'))", code)
+        self.assertEqual((('ok', 'x'), ('ok', 'y')), run(source))
+
+    def test_a_type_read_through_a_facade_module_before_the_import_of_the_type(self):
+        result = run(
+            "from pyronaut import http\n"
+            "T = http.HttpResponse\n"
+            "from pyronaut.http import HttpResponse\n"
+            "result = (T, http.ok('x'))\n")
+        self.assertEqual((_HttpResponse, ('ok', 'x')), result)
+
+    def test_the_name_of_the_type_bound_elsewhere_where_a_member_is_read(self):
+        # a parameter, a class attribute, an import local to a function and a second facade import bind the name
+        sources = (
+            "from pyronaut.http import HttpResponse, ok\n"
+            "def f(HttpResponse):\n"
+            "    return ok('x')\n"
+            "result = f(None)\n",
+            "from pyronaut.http import HttpResponse, ok\n"
+            "class C:\n"
+            "    HttpResponse = None\n"
+            "    value = ok('x')\n"
+            "result = C.value\n",
+            "from pyronaut.http import ok\n"
+            "def f():\n"
+            "    from pyronaut.http import HttpResponse\n"
+            "result = ok('x')\n",
+            "from pyronaut.http import HttpResponse as R, ok\n"
+            "from pyronaut.http import Get as R\n"
+            "result = ok('x')\n")
+        for source in sources:
+            with self.subTest(source=source):
+                self.assertEqual(('ok', 'x'), run(source))
 
 
 class FacadeClassSuiteOrderTest(unittest.TestCase):
@@ -481,6 +592,36 @@ class FacadeClassSuiteOrderTest(unittest.TestCase):
         code, _ = rewrite(source)
         self.assertNotIn("HttpResponse.ok(123)", code)
         self.assertEqual(('123', '4'), run(source))
+
+    def test_a_guard_assignment_expression_binds_for_its_later_operands(self):
+        # the guard binds ok to str before it calls ok, so the first case runs
+        source = (
+            "from pyronaut.http import ok\n"
+            "class C:\n"
+            "    match 1:\n"
+            "        case _ if (ok := str) and ok(123) == '123':\n"
+            "            value = 'first'\n"
+            "        case ok:\n"
+            "            value = 'second'\n"
+            "result = C.value\n")
+        code, _ = rewrite(source)
+        self.assertNotIn("HttpResponse.ok(123)", code)
+        self.assertEqual('first', run(source))
+
+    def test_an_assignment_expression_binds_for_the_operands_evaluated_after_it(self):
+        result = run(
+            "from pyronaut.http import ok\n"
+            "class C:\n"
+            "    joined = (ok := str)(1) + ok(2)\n"
+            "    del ok\n"
+            "    mapping = {1: (ok := str), ok(2): 3}\n"
+            "    del ok\n"
+            "    keys = {}\n"
+            "    keys[ok(3)] = (ok := str)\n"
+            "    del ok\n"
+            "    after = ok('x')\n"
+            "result = (C.joined, C.mapping, list(C.keys), C.after, ok('y'))\n")
+        self.assertEqual(('12', {1: str, '2': 3}, ['3'], ('ok', 'x'), ('ok', 'y')), result)
 
     def test_a_failed_handler_type_binding_carries_into_later_handlers(self):
         result = run(

@@ -118,16 +118,11 @@ def module_bound_names(tree: ast.Module) -> Set[str]:
     """Every name the module binds somewhere, so a generated alias never shadows one."""
     names = set()
     for node in ast.walk(tree):
-        if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
-            names.add(node.id)
-        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            names.add(node.name)
-        elif isinstance(node, ast.arg):
+        # a pattern capture, an except name and a PEP 695 type parameter bind a name too
+        _bound_by(node, names)
+        if isinstance(node, ast.arg):
             names.add(node.arg)
-        elif isinstance(node, (ast.Import, ast.ImportFrom)):
-            for alias in node.names:
-                if alias.name != '*':
-                    names.add(alias.asname or alias.name.split('.')[0])
+        names |= type_parameter_names(node)
     return names
 
 
@@ -189,10 +184,33 @@ def _scope_names(body: List[ast.AST]) -> Tuple[Set[str], Set[str], Set[str]]:
             else:
                 pending.extend(d for d in node.args.defaults + node.args.kw_defaults if d is not None)
             continue
+        if isinstance(node, COMPREHENSION_NODES):
+            # an assignment expression in a comprehension binds in the scope that contains the comprehension, and
+            # the first iterable is evaluated there
+            names |= comprehension_assignment_targets(node)
+            pending.append(node.generators[0].iter)
+            continue
         if isinstance(node, SCOPE_NODES):
             continue
         pending.extend(ast.iter_child_nodes(node))
     return names, declared_global, declared_nonlocal
+
+
+COMPREHENSION_NODES = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
+
+
+def comprehension_assignment_targets(node: ast.AST) -> Set[str]:
+    """The names the assignment expressions of a comprehension, and of those nested in it, bind outside it."""
+    names: Set[str] = set()
+    pending = list(ast.iter_child_nodes(node))
+    while pending:
+        child = pending.pop()
+        if isinstance(child, ast.NamedExpr):
+            names.add(child.target.id)
+        if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
+            continue
+        pending.extend(ast.iter_child_nodes(child))
+    return names
 
 
 def global_rebindings(tree: ast.Module) -> Set[str]:
@@ -300,8 +318,13 @@ class FacadeImportRewriter:
         self.member_bindings: Dict[str, FacadeMember] = {}
         # the last segment of ``import pyronaut.http`` -> the facade, to report ``http.Get`` without a binding
         self.unbound_facade_names: Dict[str, str] = {}
-        # binary name of a Java type -> the local name a reference to it uses
-        self.type_locals: Dict[str, str] = {}
+        # binary name of a Java type -> the local names facade imports of the module body bind it to, with the
+        # position of each import among the module's statements: a reference after one may use its name
+        self.type_locals: Dict[str, List[Tuple[int, str]]] = {}
+        # local name -> what the facade imports binding it stand for (member targets, facade names)
+        self.facade_bound: Dict[str, Set[str]] = {}
+        # the position of each statement of the module body, before the rewrite
+        self.statement_positions: Dict[int, int] = {}
         # binary name of a Java type -> a local name a generated import binds at the top of the module
         self.generated_type_locals: Dict[str, str] = {}
         self.generated_imports: List[ast.stmt] = []
@@ -321,6 +344,7 @@ class FacadeImportRewriter:
             return tree
         self.bound_names = module_bound_names(tree)
         self.module_rebound = module_rebindings(tree, self.facades)
+        self.statement_positions = {id(statement): index for index, statement in enumerate(tree.body)}
         _ImportPass(self).visit(tree)
         _ReferencePass(self).visit(tree)
         _InitialBindingPass(self).visit(tree)
@@ -394,28 +418,30 @@ class FacadeImportRewriter:
             message += ". Did you mean " + ", ".join(f"[{s}]" for s in suggestions) + "?"
         return message
 
-    def local_for_type(self, binary_name: str, preferred: Optional[str] = None) -> str:
-        """The local name a reference to a Java type uses, importing the type the first time."""
-        local = self.type_locals.get(binary_name) or self.generated_type_locals.get(binary_name)
-        if local is not None:
-            self.type_locals[binary_name] = local
-            return local
-        simple_name = simple_name_of(binary_name)
-        candidates = [preferred] if preferred else []
-        if not self.star_imports_java and simple_name not in self.bound_names:
-            candidates.append(simple_name)
-        candidates.append(GENERATED_PREFIX + simple_name)
-        taken = set(self.type_locals.values()) | set(self.generated_type_locals.values())
-        local = next((c for c in candidates if c not in taken), None)
-        counter = 2
-        while local is None:
-            candidate = f'{GENERATED_PREFIX}{simple_name}_{counter}'
-            if candidate not in taken and candidate not in self.bound_names:
-                local = candidate
-            counter += 1
-        self.type_locals[binary_name] = local
-        self._generate_import(binary_name, local)
-        return local
+    def record_type_local(self, binary_name: str, local: str, node: ast.AST):
+        """
+        A facade import binds a Java type to a local name: a reference may use that name where it is certainly
+        bound, after the import, when the import stands in the module body and nothing else binds the name.
+        """
+        position = self.statement_positions.get(id(node))
+        if position is not None and local not in self.module_rebound:
+            self.type_locals.setdefault(binary_name, []).append((position, local))
+
+    def record_facade_binding(self, local: str, target: str):
+        self.facade_bound.setdefault(local, set()).add(target)
+
+    def local_for_type(self, binary_name: str, position: Optional[int] = None, visible=None) -> str:
+        """
+        The local name a reference to a Java type uses where it stands, in the statement of the module body at
+        ``position``: the name a facade import before that statement binds the type to, when no other facade import
+        binds it and ``visible`` finds the module binding of it there, else the name of a generated import.
+        """
+        if position is not None and not self.star_imports_java:
+            for import_position, local in self.type_locals.get(binary_name, ()):
+                if import_position < position and len(self.facade_bound.get(local, ())) == 1 \
+                        and (visible is None or visible(local)):
+                    return local
+        return self.generated_local_for_type(binary_name)
 
     def _generate_import(self, binary_name: str, local: str):
         self.generated_type_locals.setdefault(binary_name, local)
@@ -424,14 +450,14 @@ class FacadeImportRewriter:
     def generated_local_for_type(self, binary_name: str) -> str:
         """
         A local name for a Java type that a generated import binds, at the top of the module, so it is bound before
-        any statement runs: the local a facade import binds (``from pyronaut.http import HttpResponse``) is bound
-        only where that import stands.
+        any statement runs and the module binds the name nowhere else: the local a facade import binds
+        (``from pyronaut.http import HttpResponse``) is bound only where that import stands.
         """
         local = self.generated_type_locals.get(binary_name)
         if local is not None:
             return local
         simple_name = simple_name_of(binary_name)
-        taken = set(self.type_locals.values()) | set(self.generated_type_locals.values()) | self.bound_names
+        taken = set(self.generated_type_locals.values()) | self.bound_names
         local = simple_name if not self.star_imports_java and simple_name not in taken else GENERATED_PREFIX + simple_name
         counter = 2
         while local in taken:
@@ -440,15 +466,20 @@ class FacadeImportRewriter:
         self._generate_import(binary_name, local)
         return local
 
-    def reference_to(self, member: FacadeMember, generated: bool = False) -> ast.expr:
+    def reference_to(self, member: FacadeMember, generated: bool = False, position: Optional[int] = None,
+                     visible=None) -> ast.expr:
         """
-        The expression standing for a type, static method or enum constant member; ``generated`` refers to the type
-        through a generated import, which is bound wherever the expression stands.
+        The expression standing for a type, static method or enum constant member where it stands (see
+        ``local_for_type``); ``generated`` refers to the type through a generated import, which is bound wherever
+        the expression stands.
         """
-        local_for_type = self.generated_local_for_type if generated else self.local_for_type
+        if generated:
+            local = self.generated_local_for_type(member.binary_name)
+        else:
+            local = self.local_for_type(member.binary_name, position, visible)
         if member.kind in TYPE_KINDS:
-            return ast.Name(id=local_for_type(member.binary_name), ctx=ast.Load())
-        owner = ast.Name(id=local_for_type(member.binary_name), ctx=ast.Load())
+            return ast.Name(id=local, ctx=ast.Load())
+        owner = ast.Name(id=local, ctx=ast.Load())
         return ast.Attribute(value=owner, attr=member.member_name, ctx=ast.Load())
 
 
@@ -513,6 +544,7 @@ class _ImportPass(ast.NodeTransformer):
                 if facade is not None:
                     local_name = alias.asname or alias.name
                     rewriter.module_bindings[local_name] = facade.name
+                    rewriter.record_facade_binding(local_name, facade.name)
                     initial_bindings.append(self._initial_binding(local_name, ast.ImportFrom(module=node.module, names=[alias], level=0), node))
             else:
                 kept.append(alias)
@@ -541,6 +573,7 @@ class _ImportPass(ast.NodeTransformer):
                 local_name = alias.name.split('.')[0]
                 rewriter.module_bindings.setdefault(local_name, local_name)
                 rewriter.unbound_facade_names[alias.name.rsplit('.', 1)[-1]] = alias.name
+            rewriter.record_facade_binding(local_name, rewriter.module_bindings[local_name])
             initial_bindings.append(self._initial_binding(local_name, ast.Import(names=[alias]), node))
         if len(kept) == len(node.names):
             return node
@@ -553,10 +586,9 @@ class _ImportPass(ast.NodeTransformer):
 
     def _bind(self, local_name: str, member: FacadeMember, node: ast.AST, alias: Optional[ast.alias] = None) -> List[ast.stmt]:
         rewriter = self.rewriter
+        rewriter.record_facade_binding(local_name, member.target() if member.kind != 'MODULE' else member.binary_name)
         if member.kind in TYPE_KINDS:
-            if local_name not in rewriter.module_rebound:
-                # a name the module rebinds cannot stand for the type elsewhere
-                rewriter.type_locals.setdefault(member.binary_name, local_name)
+            rewriter.record_type_local(member.binary_name, local_name, node)
             return [ast.copy_location(import_of_type(member.binary_name, local_name), node)]
         if member.kind == 'MODULE':
             facade = rewriter.facades.facade(member.binary_name)
@@ -602,6 +634,7 @@ class _InitialBindingPass(ast.NodeTransformer):
 FUNCTION_SCOPE = 'function'
 CLASS_SCOPE = 'class'
 ANNOTATION_SCOPE = 'annotation'
+COMPREHENSION_SCOPE = 'comprehension'
 
 # when an expression is evaluated: as its statement runs, on access (type parameter bounds and defaults, type
 # alias values), or either (annotations: as the definition runs before Python 3.14, on access since)
@@ -672,6 +705,36 @@ class _ReferencePass(ast.NodeTransformer):
         self.scopes: List[_Scope] = []
         # when the expression being visited is evaluated
         self.timing = EAGER
+        # the position among the module's statements of the one being visited
+        self.position: Optional[int] = None
+
+    def visit_Module(self, node: ast.Module):
+        body = []
+        for statement in node.body:
+            self.position = self.rewriter.statement_positions.get(id(statement))
+            body.extend(self._visit_list([statement]))
+        self.position = None
+        node.body = body
+        return node
+
+    def reference_to(self, member: FacadeMember) -> ast.expr:
+        """The expression standing for a member here: its type through a name bound where the expression stands."""
+        return self.rewriter.reference_to(member, position=self.position, visible=self.finds_module_binding)
+
+    def finds_module_binding(self, name: str) -> bool:
+        """Whether a read of a name here finds the module's binding of it, rather than one of an enclosing scope."""
+        class_visible = True
+        for scope in reversed(self.scopes):
+            if scope.kind == CLASS_SCOPE and not class_visible:
+                continue
+            if name in scope.declared_global:
+                return True
+            if name in scope.names:
+                # a class body that binds the name later still finds the module's: left to the generated import
+                return False
+            if scope.kind != ANNOTATION_SCOPE:
+                class_visible = False
+        return True
 
     def shadowed(self, name: str) -> bool:
         # a class body's names are visible in the class body, and in the annotation scopes (PEP 695 type
@@ -775,7 +838,9 @@ class _ReferencePass(ast.NodeTransformer):
 
     def visit_Lambda(self, node: ast.Lambda):
         self._visit_arguments(node.args)
-        node.body = self._in_scope(_Scope(FUNCTION_SCOPE, parameter_names(node.args)), lambda: self.visit(node.body))
+        # an assignment expression in the body binds a local of the lambda
+        names = parameter_names(node.args) | _scope_names([node.body])[0]
+        node.body = self._in_scope(_Scope(FUNCTION_SCOPE, names), lambda: self.visit(node.body))
         return node
 
     def visit_ClassDef(self, node: ast.ClassDef):
@@ -918,11 +983,37 @@ class _ReferencePass(ast.NodeTransformer):
     if hasattr(ast, 'TryStar'):
         _CLASS_COMPOUND_STATEMENTS[ast.TryStar] = _class_try
 
+    # the expressions of a statement are visited in the order they are evaluated: an assignment expression binds its
+    # name in a class body for the operands evaluated after it
+
+    def visit_NamedExpr(self, node: ast.NamedExpr):
+        node.value = self.visit(node.value)
+        # the name is bound in the scope that contains the comprehensions the expression is in, if any
+        scope = next((scope for scope in reversed(self.scopes) if scope.kind != COMPREHENSION_SCOPE), None)
+        if scope is not None and scope.kind == CLASS_SCOPE:
+            # bound from here on when the expression is evaluated, which a short-circuit or a branch may skip
+            scope.may_bind({node.target.id})
+        return node
+
+    def visit_Assign(self, node: ast.Assign):
+        # the value is evaluated before the targets, whose subscripts and attributes are evaluated as they are assigned
+        node.value = self.visit(node.value)
+        node.targets = self._visit_list(node.targets)
+        return node
+
     def visit_AnnAssign(self, node: ast.AnnAssign):
-        node.target = self.visit(node.target)
-        node.annotation = self._timed(ANNOTATION, lambda: self.visit(node.annotation))
         if node.value is not None:
             node.value = self.visit(node.value)
+        node.target = self.visit(node.target)
+        node.annotation = self._timed(ANNOTATION, lambda: self.visit(node.annotation))
+        return node
+
+    def visit_Dict(self, node: ast.Dict):
+        # each key is evaluated before its value, and both before the next key
+        for index, (key, value) in enumerate(zip(node.keys, node.values)):
+            if key is not None:
+                node.keys[index] = self.visit(key)
+            node.values[index] = self.visit(value)
         return node
 
     def visit_TypeAlias(self, node):
@@ -935,11 +1026,27 @@ class _ReferencePass(ast.NodeTransformer):
         return node
 
     def _visit_comprehension(self, node):
+        # the first iterable is evaluated in the enclosing scope, the rest of the comprehension in its own scope
+        first = node.generators[0]
+        first.iter = self.visit(first.iter)
         names: Set[str] = set()
         for generator in node.generators:
             for target in ast.walk(generator.target):
                 _bound_by(target, names)
-        return self._in_scope(_Scope(FUNCTION_SCOPE, names), lambda: self.generic_visit(node))
+
+        def visit_inside():
+            for index, generator in enumerate(node.generators):
+                generator.target = self.visit(generator.target)
+                if index > 0:
+                    generator.iter = self.visit(generator.iter)
+                generator.ifs = self._visit_list(generator.ifs)
+            if isinstance(node, ast.DictComp):
+                node.key = self.visit(node.key)
+                node.value = self.visit(node.value)
+            else:
+                node.elt = self.visit(node.elt)
+        self._in_scope(_Scope(COMPREHENSION_SCOPE, names), visit_inside)
+        return node
 
     visit_ListComp = _visit_comprehension
     visit_SetComp = _visit_comprehension
@@ -950,7 +1057,7 @@ class _ReferencePass(ast.NodeTransformer):
         if isinstance(node.ctx, ast.Load) and not self.shadowed(node.id):
             member = self.rewriter.member_bindings.get(node.id)
             if member is not None:
-                return ast.copy_location(self.rewriter.reference_to(member), node)
+                return ast.copy_location(self.reference_to(member), node)
         return node
 
     def visit_Attribute(self, node: ast.Attribute):
@@ -1000,7 +1107,7 @@ class _ReferencePass(ast.NodeTransformer):
                 return None
             index += 1
             if member.kind != 'MODULE':
-                expression = rewriter.reference_to(member)
+                expression = self.reference_to(member)
                 for attribute in chain[index:]:
                     expression = ast.Attribute(value=expression, attr=attribute, ctx=ast.Load())
                 return ast.copy_location(expression, node)
