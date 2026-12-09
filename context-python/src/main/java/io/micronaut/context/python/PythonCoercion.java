@@ -510,7 +510,7 @@ public final class PythonCoercion {
         if (isInteropPrimitive(value)) {
             return value;
         }
-        return withContextConversion(context, () -> pythonCollectionElement(value, context));
+        return withNullableContextConversion(context, () -> pythonCollectionElement(value, context));
     }
 
     private static @Nullable Object pythonCollectionElement(@Nullable Object element, Context context) {
@@ -959,7 +959,14 @@ public final class PythonCoercion {
         return withContextConversion(context, operation);
     }
 
-    private static <T extends @Nullable Object> T withContextConversion(Context context, Supplier<T> operation) {
+    private static <T> T withContextConversion(Context context, Supplier<T> operation) {
+        if (CURRENT_CONTEXT_CONVERSION.isBound() && CURRENT_CONTEXT_CONVERSION.get().context.equals(context)) {
+            return operation.get();
+        }
+        return ScopedValue.where(CURRENT_CONTEXT_CONVERSION, new ContextConversion(context)).call(operation::get);
+    }
+
+    private static @Nullable Object withNullableContextConversion(Context context, Supplier<@Nullable Object> operation) {
         if (CURRENT_CONTEXT_CONVERSION.isBound() && CURRENT_CONTEXT_CONVERSION.get().context.equals(context)) {
             return operation.get();
         }
