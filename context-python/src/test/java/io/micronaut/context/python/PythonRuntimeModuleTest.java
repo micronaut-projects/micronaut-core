@@ -215,7 +215,7 @@ final class PythonRuntimeModuleTest {
                     first_host, second_host = object(), object()
                     first = create(Service, lambda: first_target, first_host)
                     second = create(Service, lambda: second_target, second_host)
-                    return (first is not second and type(first) is type(second) and isinstance(first, Service)
+                    return (first is not second and isinstance(first, Service) and isinstance(second, Service)
                         and first.name == "first" and second.name == "second" and first.func is greet
                         and object.__getattribute__(first, "__micronaut_value_coercible_host__") is first_host
                         and object.__getattribute__(second, "__micronaut_value_coercible_host__") is second_host)
@@ -223,6 +223,42 @@ final class PythonRuntimeModuleTest {
                 """);
             assertTrue(check.execute(PythonContextRuntime.helper(context, "__micronaut_create_scoped_proxy")).asBoolean(),
                 "the scoped proxy of a functools.partial subclass was not created as the class's __new__ allows");
+        }
+    }
+
+    /**
+     * A {@code functools.partial} subclass whose {@code __new__} keeps one instance per class: each scoped proxy is
+     * constructed by it on a class of its own, so the second proxy does not take over the first.
+     */
+    @Test
+    void aPartialWhoseNewCachesOneInstancePerClassDoesNotShareScopedProxies() {
+        try (Context context = Context.newBuilder(PYTHON).allowAllAccess(true).build()) {
+            Value check = context.eval(PYTHON, """
+                import functools
+                import types
+                def greet():
+                    return "hello"
+                class Service(functools.partial):
+                    _instances = {}
+                    def __new__(cls, *args, **kwargs):
+                        if cls not in Service._instances:
+                            Service._instances[cls] = super().__new__(cls, greet)
+                        return Service._instances[cls]
+                def check(create):
+                    # Service() is one instance: the targets are beans of their own
+                    first_target = types.SimpleNamespace(name="first")
+                    second_target = types.SimpleNamespace(name="second")
+                    first_host, second_host = object(), object()
+                    first = create(Service, lambda: first_target, first_host)
+                    second = create(Service, lambda: second_target, second_host)
+                    return (first is not second and isinstance(first, Service) and isinstance(second, Service)
+                        and first.name == "first" and second.name == "second"
+                        and object.__getattribute__(first, "__micronaut_value_coercible_host__") is first_host
+                        and object.__getattribute__(second, "__micronaut_value_coercible_host__") is second_host)
+                check
+                """);
+            assertTrue(check.execute(PythonContextRuntime.helper(context, "__micronaut_create_scoped_proxy")).asBoolean(),
+                "the second scoped proxy of a partial subclass caching per class took over the first");
         }
     }
 

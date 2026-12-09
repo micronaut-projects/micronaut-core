@@ -1284,7 +1284,8 @@ def __micronaut_create_scoped_proxy(cls, target_supplier, java_proxy_reference=N
     instance per class would otherwise hand every scoped proxy of that class the first one, and run
     its __init__ again with the second target and host reference. The hooks construct the bean the
     proxy forwards to, not the proxy. A built-in allocator that cannot allocate without arguments
-    (functools.partial, ...) is left to the __new__ of the bean class, which knows them.
+    (functools.partial, ...) is left to the __new__ of the bean class, which knows them, on a proxy
+    class of this proxy's own: a __new__ keeping one instance per class has none of it to hand out.
     """
     proxy_class = _micronaut_scoped_proxy_class(cls)
     builtin_new = _micronaut_builtin_new(cls)
@@ -1292,7 +1293,7 @@ def __micronaut_create_scoped_proxy(cls, target_supplier, java_proxy_reference=N
         try:
             proxy = builtin_new(proxy_class)
         except TypeError:
-            pass
+            proxy_class = _micronaut_own_scoped_proxy_class(proxy_class)
         else:
             _micronaut_own(proxy_class)["__init__"](proxy, target_supplier, java_proxy_reference)
             return proxy
@@ -1302,6 +1303,15 @@ def __micronaut_create_scoped_proxy(cls, target_supplier, java_proxy_reference=N
 
 
 _TYPE_CALL = type.__call__
+
+
+def _micronaut_own_scoped_proxy_class(proxy_class):
+    """A subclass of the shared proxy class for one proxy, which only that proxy is an instance of."""
+    class _MicronautScopedProxy(proxy_class):
+        pass
+
+    _MicronautScopedProxy.__qualname__ = proxy_class.__qualname__
+    return _MicronautScopedProxy
 _MICRONAUT_BUILTIN_FUNCTION_TYPE = type(object.__dict__["__new__"])
 
 
