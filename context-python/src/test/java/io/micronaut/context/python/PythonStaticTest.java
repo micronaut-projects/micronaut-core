@@ -20,7 +20,10 @@ import org.junit.jupiter.api.Test;
 import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.math.MathContext;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
@@ -336,11 +339,77 @@ final class PythonStaticTest {
         PythonStatic.add(set, PythonStatic.tuple(false, 1.0));
         assertEquals(1, set.size());
 
-        // more forms than a lookup tries by hash: the tuple keys are compared one by one
+        // more forms than there are keys: the tuple keys are compared one by one
         Map<Object, Object> wide = PythonStatic.map(PythonStatic.tuple(1L, 2L, 3L, 4L, 5L, 6L), "wide");
         assertEquals("wide", PythonStatic.item(wide, PythonStatic.tuple(1.0, 2.0, 3.0, 4.0, 5.0, 6.0)));
         PythonStatic.setItem(wide, PythonStatic.tuple(true, 2.0, 3L, 4.0, 5L, 6.0), "replaced");
         assertEquals(Map.of(List.of(1L, 2L, 3L, 4L, 5L, 6L), "replaced"), wide);
+    }
+
+    @Test
+    void tupleKeysFindEveryJavaFormOfANumberInEitherInsertionOrder() {
+        // a Java call can return any boxed form of an int or a float: {(1,): 'v'}[(1,)] whichever form each 1 is
+        for (Object javaForm : List.<Object>of(BigInteger.ONE, (short) 1, (byte) 1, 1, 1.0f)) {
+            String form = javaForm.getClass().getName();
+            Map<Object, Object> javaFirst = PythonStatic.map(PythonStatic.tuple(javaForm), "java");
+            assertEquals("java", PythonStatic.item(javaFirst, PythonStatic.tuple(1L)), form);
+            assertTrue(PythonStatic.contains(javaFirst, PythonStatic.tuple(true)), form);
+            PythonStatic.setItem(javaFirst, PythonStatic.tuple(1L), "replaced");
+            assertEquals(1, javaFirst.size(), form);
+            assertSame(javaForm, ((List<?>) javaFirst.keySet().iterator().next()).getFirst(), form);
+            assertEquals("replaced", PythonStatic.item(javaFirst, PythonStatic.tuple(1.0)), form);
+
+            Map<Object, Object> longFirst = PythonStatic.map(PythonStatic.tuple(1L), "long");
+            assertEquals("long", PythonStatic.item(longFirst, PythonStatic.tuple(javaForm)), form);
+            PythonStatic.setItem(longFirst, PythonStatic.tuple(javaForm), "replaced");
+            assertEquals(Map.of(List.of(1L), "replaced"), longFirst, form);
+        }
+
+        // tuples copied from Java collections
+        Map<Object, Object> copied = PythonStatic.copyOfMap(
+            Map.of(PythonStatic.copyOfTuple(List.of(BigInteger.ONE, (short) 2)), "copied"));
+        assertEquals("copied", PythonStatic.item(copied, PythonStatic.tuple(1L, 2.0)));
+        PythonStatic.setItem(copied, PythonStatic.tuple(true, 2L), "replaced");
+        assertEquals(1, copied.size());
+        assertEquals("replaced", PythonStatic.item(copied, PythonStatic.copyOfTuple(List.of(1.0f, (byte) 2))));
+        Set<Object> copiedSet = PythonStatic.copyOfSet(
+            List.of(PythonStatic.tuple(1.0f, BigInteger.TWO), PythonStatic.tuple(1L, 2L), PythonStatic.tuple(true, (short) 2)));
+        assertEquals(1, copiedSet.size());
+        Set<Object> longSet = PythonStatic.copyOfSet(List.of(PythonStatic.tuple(1L, 2L), PythonStatic.tuple(1.0f, BigInteger.TWO)));
+        assertEquals(1, longSet.size());
+        assertTrue(PythonStatic.contains(longSet, PythonStatic.tuple(1L, (byte) 2)));
+    }
+
+    @Test
+    void tupleKeysOfALargeDictAreFoundByHashInEveryForm() {
+        // more keys than forms: the forms of the tuple are looked up by hash, every one of them
+        Map<Object, Object> many = new LinkedHashMap<>();
+        for (int i = 0; i < 400; i++) {
+            PythonStatic.setItem(many, PythonStatic.tuple((short) i, BigInteger.valueOf(i), (byte) 1), i);
+        }
+        assertEquals(400, many.size());
+        assertEquals(5, PythonStatic.item(many, PythonStatic.tuple(5L, 5.0, true)));
+        assertEquals(7, PythonStatic.item(many, PythonStatic.tuple(7, 7L, 1.0f)));
+        assertFalse(PythonStatic.contains(many, PythonStatic.tuple(5L, 6L, 1L)));
+        PythonStatic.setItem(many, PythonStatic.tuple(5.0, 5, 1L), "replaced");
+        assertEquals(400, many.size());
+        assertEquals("replaced", PythonStatic.item(many, PythonStatic.tuple((byte) 5, (short) 5, BigInteger.ONE)));
+        List<?> kept = (List<?>) many.keySet().stream().skip(5).findFirst().orElseThrow();
+        assertEquals(List.of((short) 5, BigInteger.valueOf(5), (byte) 1), kept);
+    }
+
+    @Test
+    void membershipOfAKeyLeavesAnAccessOrderedMapAsItIs() {
+        // a lookup of the value would move the key to the end, and fail the iterator walking the map
+        Map<Object, Object> accessOrdered = new LinkedHashMap<>(16, 0.75f, true);
+        accessOrdered.put(1L, "a");
+        accessOrdered.put(2L, "b");
+        Iterator<Object> keys = accessOrdered.keySet().iterator();
+        assertEquals(1L, keys.next());
+        assertTrue(PythonStatic.contains(accessOrdered, 1L));
+        assertTrue(PythonStatic.contains(accessOrdered, true));
+        assertEquals(2L, keys.next());
+        assertEquals(List.of(1L, 2L), new ArrayList<>(accessOrdered.keySet()));
     }
 
     @Test

@@ -75,8 +75,6 @@ public final class PythonStatic {
     private static final Object ABSENT = new Object();
     // the boxed NaNs a key of a dict or an element of a set may be, each equal to a NaN of its class
     private static final List<Object> NAN_FORMS = List.of(Double.NaN, Float.NaN);
-    // the most tuples of other number forms a lookup of a tuple tries by hash before it compares the tuple keys
-    private static final int MAX_TUPLE_PROBES = 64;
     // the largest magnitude a double holds every long up to exactly
     private static final long EXACT_DOUBLE_LONG = 1L << 53;
     private static final int QUOTIENT_SHIFT = 128;
@@ -1157,7 +1155,8 @@ public final class PythonStatic {
         }
         if (container instanceof Map<?, ?> map) {
             requireHashable(element);
-            return lookupValue(map, element) != ABSENT;
+            // the keys only: a lookup of the value would reorder an access-ordered LinkedHashMap
+            return findKey(map.keySet(), element) != ABSENT;
         }
         throw new ClassCastException("argument of type " + typeName(container) + " is not iterable");
     }
@@ -1195,9 +1194,7 @@ public final class PythonStatic {
      * compares floats by their values, as in PyPy), so a NaN key finds a NaN key whichever NaN it is, as it
      * does in the code the compiled body runs beside: {@code {float('nan'): 1}[float('nan')]} is 1.
      * <p>
-     * A tuple is looked up with its numbers in the forms a tuple of a compiled body holds them, by hash
-     * while there are at most {@value #MAX_TUPLE_PROBES} combinations, and otherwise by comparing it with
-     * the tuple keys one by one.
+     * A tuple is looked up with its numbers in every form Python holds equal, see {@link #findTuple}.
      *
      * @param keys The keys of a dict, or a set
      * @param key The key or element
@@ -1212,8 +1209,7 @@ public final class PythonStatic {
             return key;
         }
         if (key instanceof Tuple tuple) {
-            List<Tuple> alternatives = tupleAlternatives(tuple);
-            return alternatives == null ? findTupleByComparison(keys, tuple) : findAny(keys, alternatives);
+            return findTuple(keys, tuple);
         }
         if (key != null && PythonNumbers.isPythonNumber(key)) {
             return findAny(keys, PythonNumbers.numericAlternatives(key));
@@ -1221,7 +1217,7 @@ public final class PythonStatic {
         return ABSENT;
     }
 
-    private static @Nullable Object findAny(Collection<?> keys, List<?> alternatives) {
+    private static Object findAny(Collection<?> keys, List<?> alternatives) {
         for (Object alternative : alternatives) {
             if (holds(keys, alternative)) {
                 return alternative;
@@ -1230,7 +1226,7 @@ public final class PythonStatic {
         return ABSENT;
     }
 
-    private static @Nullable Object findTupleByComparison(Collection<?> keys, Tuple tuple) {
+    private static Object findTupleByComparison(Collection<?> keys, Tuple tuple) {
         for (Object candidate : keys) {
             if (candidate instanceof Tuple && same(candidate, tuple)) {
                 return candidate;
@@ -1259,72 +1255,118 @@ public final class PythonStatic {
     }
 
     /**
-     * The tuples a lookup tries by hash for a tuple key: every combination of the forms of its elements.
-     *
-     * @param tuple A tuple
-     * @return The tuples, the tuple's own forms first, or {@code null} when there are more than
-     * {@value #MAX_TUPLE_PROBES}
+     * A tuple key Python holds equal to the given one: its numbers are tried in every boxed form Python holds
+     * equal, as a Java call can return any of them, by hash while that takes fewer lookups than there are
+     * keys, and otherwise by comparing the tuple with the tuple keys one by one.
      */
-    private static @Nullable List<Tuple> tupleAlternatives(Tuple tuple) {
-        int size = tuple.size();
-        List<@Nullable Object[]> combinations = new ArrayList<>();
-        combinations.add(new Object[size]);
-        for (int i = 0; i < size; i++) {
-            List<?> forms = tupleElementForms(tuple.get(i));
-            if (forms == null || combinations.size() * forms.size() > MAX_TUPLE_PROBES) {
-                return null;
-            }
-            List<@Nullable Object[]> extended = new ArrayList<>(combinations.size() * forms.size());
-            for (@Nullable Object[] combination : combinations) {
-                for (@Nullable Object form : forms) {
-                    @Nullable Object[] copy = combination.clone();
-                    copy[i] = form;
-                    extended.add(copy);
-                }
-            }
-            combinations = extended;
+    private static Object findTuple(Collection<?> keys, Tuple tuple) {
+        int limit = keys.size();
+        List<?> @Nullable [] forms = elementForms(tuple, limit);
+        if (forms == null) {
+            return findTupleByComparison(keys, tuple);
         }
-        List<Tuple> alternatives = new ArrayList<>(combinations.size());
-        for (@Nullable Object[] combination : combinations) {
-            alternatives.add(new Tuple(combination));
+        // the probe looks at the buffer: a lookup copies no tuple, and only a key it finds is copied
+        @Nullable Object[] buffer = tuple.elements.clone();
+        Tuple probe = new Tuple(buffer);
+        int[] indices = new int[forms.length];
+        // the first probe, every element in its own form, is the tuple itself, which findKey looked up
+        while (advance(indices, forms, buffer)) {
+            if (holds(keys, probe)) {
+                return new Tuple(buffer.clone());
+            }
         }
-        return alternatives;
+        return ABSENT;
     }
 
     /**
-     * The forms of an element of a tuple a lookup tries: a tuple of a compiled body holds an {@code int}
-     * as a {@code Long} (an {@code Integer} when a Java call returned it), a {@code float} as a
-     * {@code Double} and a {@code bool} as a {@code Boolean}.
+     * The forms of the elements of a tuple a lookup tries.
+     *
+     * @param tuple A tuple
+     * @param limit The most combinations of the forms worth trying
+     * @return The forms of each element, each its own form first, or {@code null} when they make more than
+     * {@code limit} combinations
+     */
+    private static List<?> @Nullable [] elementForms(Tuple tuple, int limit) {
+        List<?>[] forms = new List<?>[tuple.size()];
+        long combinations = 1;
+        for (int i = 0; i < forms.length; i++) {
+            List<?> elementForms = tupleElementForms(tuple.get(i), limit);
+            if (elementForms == null) {
+                return null;
+            }
+            combinations *= elementForms.size();
+            if (combinations > limit) {
+                return null;
+            }
+            forms[i] = elementForms;
+        }
+        return forms;
+    }
+
+    /**
+     * Moves the buffer to the next combination of the forms, as an odometer does.
+     *
+     * @return {@code false} once every combination was visited
+     */
+    private static boolean advance(int[] indices, List<?>[] forms, @Nullable Object[] buffer) {
+        for (int i = indices.length - 1; i >= 0; i--) {
+            indices[i]++;
+            if (indices[i] < forms[i].size()) {
+                buffer[i] = forms[i].get(indices[i]);
+                return true;
+            }
+            indices[i] = 0;
+            buffer[i] = forms[i].getFirst();
+        }
+        return false;
+    }
+
+    /**
+     * The forms of an element of a tuple a lookup tries: every boxed number Python holds equal to it, an
+     * {@code int} as a {@code Long}, an {@code Integer}, a {@code BigInteger}, a {@code Short}, a {@code Byte},
+     * a {@code Double}, a {@code Float} or a {@code bool} of the same value, and every form of a nested tuple.
      *
      * @param element An element of a tuple
-     * @return Its forms, itself first, or {@code null} when it is a tuple of too many forms
+     * @param limit The most forms worth trying
+     * @return Its forms, itself first, or {@code null} when there are more than {@code limit}
      */
-    private static @Nullable List<?> tupleElementForms(@Nullable Object element) {
+    private static @Nullable List<?> tupleElementForms(@Nullable Object element, int limit) {
         if (element instanceof Tuple nested) {
-            return tupleAlternatives(nested);
-        }
-        if (PythonNumbers.isNaN(element)) {
-            return NAN_FORMS;
+            return tupleForms(nested, limit);
         }
         if (element == null || !PythonNumbers.isPythonNumber(element)) {
             return Collections.singletonList(element);
         }
-        List<Object> forms = new ArrayList<>(5);
+        // numericAlternatives takes no NaN, which equals no number: a NaN finds a NaN of either class
+        List<Object> alternatives = PythonNumbers.isNaN(element) ? NAN_FORMS : PythonNumbers.numericAlternatives(element);
+        List<Object> forms = new ArrayList<>(alternatives.size() + 1);
         forms.add(element);
-        for (Object alternative : PythonNumbers.numericAlternatives(element)) {
-            if (isTupleElementForm(alternative) && !alternative.equals(element)) {
+        for (Object alternative : alternatives) {
+            if (!alternative.equals(element)) {
                 forms.add(alternative);
             }
         }
         return forms;
     }
 
-    private static boolean isTupleElementForm(Object number) {
-        return number instanceof Long
-            || number instanceof Integer
-            || number instanceof Double
-            || number instanceof Boolean
-            || number instanceof BigInteger big && big.bitLength() >= Long.SIZE;
+    /**
+     * Every form of a nested tuple, for the lookup of the tuple holding it.
+     *
+     * @return The tuples, the tuple itself first, or {@code null} when there are more than {@code limit}
+     */
+    private static @Nullable List<Tuple> tupleForms(Tuple tuple, int limit) {
+        List<?> @Nullable [] forms = elementForms(tuple, limit);
+        if (forms == null) {
+            return null;
+        }
+        @Nullable Object[] buffer = tuple.elements.clone();
+        int[] indices = new int[forms.length];
+        List<Tuple> tuples = new ArrayList<>();
+        tuples.add(tuple);
+        while (advance(indices, forms, buffer)) {
+            tuples.add(new Tuple(buffer.clone()));
+        }
+        return tuples;
     }
 
     /**

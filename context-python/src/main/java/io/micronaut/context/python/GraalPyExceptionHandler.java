@@ -334,6 +334,7 @@ final class GraalPyExceptionHandler {
         } catch (ClassNotFoundException | LinkageError e) {
             // no class of the name: the name of a Python class without a generated Java class
         }
+        // a miss stays cached while the loader lives, unless the bound evicts it: a loader gains no class later
         classes.put(className, exceptionClass == null ? UNRESOLVED : new WeakReference<>(exceptionClass));
         return exceptionClass;
     }

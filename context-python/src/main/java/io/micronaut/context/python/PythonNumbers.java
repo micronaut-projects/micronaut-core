@@ -93,7 +93,7 @@ final class PythonNumbers {
             double value = ((Number) number).doubleValue();
             if (Double.isInfinite(value) || Math.rint(value) != value) {
                 alternatives.add(value);
-                if ((double) (float) value == value) {
+                if ((float) value == value) {
                     alternatives.add((float) value);
                 }
             } else if (value >= -TWO_POW_63 && value < TWO_POW_63) {
@@ -140,7 +140,7 @@ final class PythonNumbers {
         if (Double.isFinite(asDouble) && exactDecimalOf(asDouble).toBigIntegerExact().equals(value)) {
             alternatives.add(asDouble);
             float asFloat = value.floatValue();
-            if (Float.isFinite(asFloat) && (double) asFloat == asDouble) {
+            if (Float.isFinite(asFloat) && asFloat == asDouble) {
                 alternatives.add(asFloat);
             }
         }
