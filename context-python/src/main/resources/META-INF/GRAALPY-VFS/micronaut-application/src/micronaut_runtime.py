@@ -1278,8 +1278,19 @@ def __micronaut_create_scoped_proxy(cls, target_supplier, java_proxy_reference=N
     reference of the proxy (given here, or bound once the Java side exists) is the Java AOP proxy it
     stands in for, so the proxy, not the bean it currently resolves to, is what Java receives when
     Python returns it, without resolving the target.
+
+    A metaclass that defines its own __call__ is passed over, and the proxy built as type builds an
+    instance: the proxy class is shared by every proxy of a class, so a metaclass that keeps one
+    instance per class would otherwise hand every scoped proxy of that class the first one, with its
+    target and host reference. The metaclass constructs the bean the proxy forwards to, not the proxy.
     """
-    return _micronaut_scoped_proxy_class(cls)(target_supplier, java_proxy_reference)
+    proxy_class = _micronaut_scoped_proxy_class(cls)
+    if type(proxy_class).__call__ is not _TYPE_CALL:
+        return _TYPE_CALL(proxy_class, target_supplier, java_proxy_reference)
+    return proxy_class(target_supplier, java_proxy_reference)
+
+
+_TYPE_CALL = type.__call__
 
 
 # the Java packages, types and annotations the application imports, served without generated modules

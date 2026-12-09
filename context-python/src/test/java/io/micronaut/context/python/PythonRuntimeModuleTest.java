@@ -92,6 +92,40 @@ final class PythonRuntimeModuleTest {
     }
 
     /**
+     * A metaclass whose {@code __call__} keeps one instance per class does not make two scoped proxies of the same
+     * class one: each proxy keeps its own target and host reference, as when every proxy had a class of its own.
+     */
+    @Test
+    void aMetaclassThatCachesInstancesDoesNotShareScopedProxies() {
+        try (Context context = Context.newBuilder(PYTHON).allowAllAccess(true).build()) {
+            Value check = context.eval(PYTHON, """
+                class OnePerClass(type):
+                    _instances = {}
+                    def __call__(cls, *args, **kwargs):
+                        if cls not in OnePerClass._instances:
+                            OnePerClass._instances[cls] = super().__call__(*args, **kwargs)
+                        return OnePerClass._instances[cls]
+                class Service(metaclass=OnePerClass):
+                    def __init__(self, name="default"):
+                        self.name = name
+                def check(create):
+                    first_target, second_target = Service.__new__(Service), Service.__new__(Service)
+                    first_target.name, second_target.name = "first", "second"
+                    first_host, second_host = object(), object()
+                    first = create(Service, lambda: first_target, first_host)
+                    second = create(Service, lambda: second_target, second_host)
+                    return (first is not second and type(first) is type(second)
+                        and first.name == "first" and second.name == "second"
+                        and object.__getattribute__(first, "__micronaut_value_coercible_host__") is first_host
+                        and object.__getattribute__(second, "__micronaut_value_coercible_host__") is second_host)
+                check
+                """);
+            assertTrue(check.execute(PythonContextRuntime.helper(context, "__micronaut_create_scoped_proxy")).asBoolean(),
+                "two scoped proxies of a class with an instance-caching metaclass were one");
+        }
+    }
+
+    /**
      * The proxy class of a bean class lives as long as something holds it, a proxy for one: once the last proxy is
      * released, the bean class it was derived from can be collected. The proxies are only created, not used: a member
      * lookup leaves the class it saw in GraalPy's inline caches for a while, which a plain Python call does too.
