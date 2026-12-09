@@ -66,4 +66,95 @@ class Joiner(VarargsJoining):
         true   | true   | StaticCompilationMode.ALL
         false  | true   | StaticCompilationMode.ALL
     }
+
+    void "a Java varargs method implemented by def join(#signature) receives the arguments a Python caller passes (pooled: #pooled)"() {
+        given:
+        def context = buildContext("""
+from jakarta.inject import Singleton
+from micronaut.context.python.scope import ContextPooled
+from io.micronaut.python.annotation.processing.test import VarargsJoining
+
+${pooled ? '@ContextPooled' : ''}
+@Singleton
+class Joiner(VarargsJoining):
+    def join(${signature}):
+        return ${body}
+""", true, ["micronaut.python.pool.size": 2])
+        VarargsJoining joining = context.getBean(VarargsJoining)
+
+        expect: 'the fixed Java parameters, then the varargs elements, fill the Python parameters in order'
+        joining.join("p", "a", "b") == both
+        joining.join("p", "a") == one
+        joining.join("p") == none
+
+        cleanup:
+        context?.close()
+
+        where:
+        [pooled, signature, body, both, one, none] << [[true, false], [
+            ['self, *values', 'str(len(values)) + ":" + ",".join(values)', '3:p,a,b', '2:p,a', '1:p'],
+            ['self, prefix, *values', 'prefix + ":" + ",".join(values)', 'p:a,b', 'p:a', 'p:'],
+            ['self, prefix, first=None, *rest', 'prefix + ":" + str(first) + ":" + ",".join(rest)', 'p:a:b', 'p:a:', 'p:None:'],
+            ['self, prefix, *parts, sep="-"', 'prefix + ":" + sep.join(parts)', 'p:a-b', 'p:a', 'p:'],
+        ]].combinations().collect { [it[0]] + it[1] }
+    }
+
+    void "a Python parameter the varargs elements do not fill raises as a Python call would (pooled: #pooled)"() {
+        given:
+        def context = buildContext("""
+from jakarta.inject import Singleton
+from micronaut.context.python.scope import ContextPooled
+from io.micronaut.python.annotation.processing.test import VarargsJoining
+
+${pooled ? '@ContextPooled' : ''}
+@Singleton
+class Joiner(VarargsJoining):
+    def join(self, prefix, first, *rest):
+        return prefix + ":" + first + ":" + ",".join(rest)
+""", true, ["micronaut.python.pool.size": 2])
+        VarargsJoining joining = context.getBean(VarargsJoining)
+
+        expect:
+        joining.join("p", "a", "b", "c") == "p:a:b,c"
+        joining.join("p", "a") == "p:a:"
+
+        when: 'no varargs element fills first'
+        joining.join("p")
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("first")
+
+        cleanup:
+        context?.close()
+
+        where:
+        pooled << [true, false]
+    }
+
+    void "a fixed-arity Java method taking an array passes the array as one argument to *args (pooled: #pooled)"() {
+        given:
+        def context = buildContext("""
+from jakarta.inject import Singleton
+from micronaut.context.python.scope import ContextPooled
+from io.micronaut.python.annotation.processing.test import PayloadSending
+
+${pooled ? '@ContextPooled' : ''}
+@Singleton
+class Sender(PayloadSending):
+    def send(self, topic, *args):
+        return topic + ":" + str(len(args)) + ":" + ",".join(str(len(arg)) for arg in args)
+""", true, ["micronaut.python.pool.size": 2])
+        PayloadSending sending = context.getBean(PayloadSending)
+
+        expect: 'args holds exactly the one payload, empty or not'
+        sending.send("t", new byte[0]) == "t:1:0"
+        sending.send("t", [1, 2, 3] as byte[]) == "t:1:3"
+
+        cleanup:
+        context?.close()
+
+        where:
+        pooled << [true, false]
+    }
 }

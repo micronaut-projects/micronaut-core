@@ -78,6 +78,7 @@ import static io.micronaut.python.processing.PythonStubGenerator.pythonClassRefe
 import static io.micronaut.python.processing.PythonStubGenerator.pythonClassAnnotation;
 import static io.micronaut.python.processing.PythonStubGenerator.pythonClassReferenceField;
 import static io.micronaut.python.processing.PythonStubGenerator.propertyType;
+import static io.micronaut.python.processing.PythonStubGenerator.spreadsJavaVarargs;
 import static io.micronaut.python.processing.PythonStubGenerator.spreadsVarargs;
 
 final class PythonPooledStubGenerator {
@@ -720,11 +721,12 @@ final class PythonPooledStubGenerator {
             methodBuilder.addParameter(ParameterDef.builder(parameter.getName(), parameterType).build());
         }
 
-        // the arguments of an interface's method are passed positionally, *args collecting them: the trailing
-        // array of the interface's method (String... parts) is spread when *args stands in its position
+        // the arguments of an interface's method are passed positionally, as a Python caller of its signature
+        // passes them: the varargs elements of a Java varargs method (String... parts) are spread when the Python
+        // method declares *args, while the array of a fixed-arity method (byte[] payload) is one argument
         boolean spreadsVarargs = implemented == null
             ? spreadsVarargs(methodElement, element)
-            : spreadsTrailingArray(implemented, methodElement);
+            : spreadsJavaVarargs(implemented, methodElement);
         builder.addMethod(methodBuilder.build(((aThis, methodParameters) -> {
             // a parameter injected with a bean (ctx: ApplicationContext = Inject()): the bean the setter stored
             List<ExpressionDef> parameterExpressions = pythonArguments(methodElement, methodParameters, spreadsVarargs,
@@ -833,28 +835,9 @@ final class PythonPooledStubGenerator {
     }
 
     /**
-     * Whether the bridge of a Java interface method spreads its trailing array into the positional arguments of
-     * the Python method implementing it: the Python method declares {@code *args} in the position of the array,
-     * as the plain stub does, see {@link PythonStubGenerator#spreadsVarargs}. A fixed-arity Java method
-     * ({@code accept(T, U)} implemented by {@code def accept(self, *values)}) passes its arguments as they are.
-     *
-     * @param implemented  The Java interface method
-     * @param pythonMethod The Python method implementing it
-     * @return Whether to spread the trailing array
-     */
-    private static boolean spreadsTrailingArray(MethodElement implemented, MethodElement pythonMethod) {
-        ParameterElement[] parameters = implemented.getParameters();
-        return parameters.length > 0
-            && parameters[parameters.length - 1].getType().isArray()
-            && pythonMethod instanceof PythonMethodElement python
-            && python.isVarArgs()
-            && python.getParameters().length == parameters.length;
-    }
-
-    /**
      * The arguments a pooled bridge passes on to the Python method. A method declaring {@code *args}
-     * takes the trailing Java array spread into positional arguments, as the bridge of a plain stub
-     * passes it; the arguments are converted later, in the context leased to the call, by the pooled
+     * takes the trailing Java array spread into positional arguments when the bridge spreads it, see
+     * {@link PythonStubGenerator#spreadsJavaVarargs}, as the bridge of a plain stub passes it; the arguments are converted later, in the context leased to the call, by the pooled
      * runtime. Keyword-only parameters and {@code **kwargs} are not part of the Java signature of either
      * bridge, so the Python method falls back to their defaults through both alike.
      *
@@ -863,7 +846,7 @@ final class PythonPooledStubGenerator {
      *
      * @param methodElement The bridged method
      * @param methodParameters The parameters of the bridge
-     * @param spreadsVarargs Whether the Python method declares {@code *args}
+     * @param spreadsVarargs Whether to spread the trailing Java array into positional arguments
      * @param injectedValue The expression of the bean injected into a parameter
      * @return The arguments
      */

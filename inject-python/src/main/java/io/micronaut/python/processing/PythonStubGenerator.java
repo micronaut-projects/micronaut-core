@@ -6201,7 +6201,11 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
         @NonNull ParameterElement[] parameters = methodElement.getParameters();
         int receiverOffset = parameters.length - parameterDefs.size();
 
-        boolean spreadsVarargs = spreadsVarargs(methodElement, bridgeOwner);
+        // a Python method implementing a Java method (an interface's) takes its arguments as a Python caller of the
+        // Java signature passes them: only a Java varargs method spreads its trailing array
+        boolean spreadsVarargs = signatureMethod != methodElement && methodElement instanceof PythonMethodElement
+            ? spreadsJavaVarargs(signatureMethod, methodElement)
+            : spreadsVarargs(methodElement, bridgeOwner);
         Ir.CompiledBody compiledBody = compiledBody(spec, model, visitorContext);
         if (compiledBody != null && sameLayout(compiledBody, parameterDefs, methodTypeVariables, methodSourceReturnType, genericToArray)) {
             // the body runs as Java: no crossing into Python for callers of the stub
@@ -6633,8 +6637,13 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
 
     /**
      * Whether the bridge spreads its trailing array parameter into positional Python arguments: the Python
-     * implementation declares {@code *args}. When the bridged method is the Java interface method itself
-     * (the Python type hints did not match its signature), the Python method is looked up by name and arity.
+     * method declares {@code *args}, which the trailing array stands for. When the bridged method is a Java
+     * method (the interface's, the Python type hints not matching its signature), the Python method of its
+     * name is looked up, and only a Java varargs method spreads, see {@link #spreadsJavaVarargs}.
+     *
+     * @param methodElement The bridged method
+     * @param owner         The class declaring the Python method
+     * @return Whether to spread the trailing array
      */
     static boolean spreadsVarargs(MethodElement methodElement, ClassElement owner) {
         ParameterElement[] parameters = methodElement.getParameters();
@@ -6646,9 +6655,26 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
         }
         return owner.getEnclosedElements(ElementQuery.ALL_METHODS.onlyDeclared().onlyInstance().named(methodElement.getName()))
             .stream()
-            .anyMatch(declared -> declared instanceof PythonMethodElement pythonMethod
-                && pythonMethod.isVarArgs()
-                && pythonMethod.getParameters().length == parameters.length);
+            .anyMatch(declared -> spreadsJavaVarargs(methodElement, declared));
+    }
+
+    /**
+     * Whether the bridge of a Java method a Python method implements spreads the Java method's trailing array
+     * into positional Python arguments, so that the Python method receives the arguments a Python caller of
+     * the same signature passes: the fixed Java parameters, then the varargs elements, fill the Python
+     * positional parameters in order, and {@code *args} collects what is left ({@code join("p", "a", "b")}
+     * calls {@code def join(self, *values)} with {@code ("p", "a", "b")}). A fixed-arity Java method taking
+     * an array ({@code send(String topic, byte[] payload)}) passes the array as one argument, which
+     * {@code *args} collects as it is; so does a Python method without {@code *args}.
+     *
+     * @param javaMethod   The Java method
+     * @param pythonMethod The Python method implementing it
+     * @return Whether to spread the trailing array
+     */
+    static boolean spreadsJavaVarargs(MethodElement javaMethod, MethodElement pythonMethod) {
+        return javaMethod.isVarArgs()
+            && pythonMethod instanceof PythonMethodElement python
+            && python.isVarArgs();
     }
 
     private static String bridgeMethodNameAndArity(String bridgeMethodKey) {
