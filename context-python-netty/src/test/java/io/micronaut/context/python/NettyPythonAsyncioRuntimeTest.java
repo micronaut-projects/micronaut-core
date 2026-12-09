@@ -767,6 +767,16 @@ final class NettyPythonAsyncioRuntimeTest {
                     loop = asyncio.get_running_loop()
                     done = loop.create_future()
                     transport, _ = await loop.connect_accepted_socket(lambda: Accepted(done), accepted)
+                    # the transport's handler would keep every read: adopting its channel again is refused
+                    try:
+                        await loop.connect_accepted_socket(lambda: Accepted(loop.create_future()), transport._java)
+                        refused = "adopted twice"
+                    except Exception as e:
+                        refused = "refused" if "already served by an asyncio transport" in str(e) else repr(e)
+                    if refused != "refused":
+                        ready.complete(True)
+                        transport.close()
+                        return refused
                     ready.complete(True)
                     try:
                         return await done
@@ -897,6 +907,61 @@ final class NettyPythonAsyncioRuntimeTest {
             certificate.delete();
             // the loop first: a callback still finishing on it (the one that completed the stage)
             // must not be cancelled by the close
+            eventLoopGroup.shutdownGracefully(0, 15, TimeUnit.SECONDS).syncUninterruptibly();
+            context.close(true);
+        }
+    }
+
+    @Test
+    void tlsClientRejectsACertificateOfAnotherHost() throws Exception {
+        MultiThreadIoEventLoopGroup eventLoopGroup = new MultiThreadIoEventLoopGroup(1, NioIoHandler.newFactory());
+        EventLoop eventLoop = eventLoopGroup.next();
+        ExecutorService executorService = Executors.newSingleThreadExecutor();
+        Context context = Context.newBuilder(PYTHON).allowAllAccess(true).build();
+        SelfSignedCertificate certificate = new SelfSignedCertificate("localhost");
+        PythonAsyncioRuntime.setEventLoopProviders(List.of(new NettyPythonEventLoopProvider()));
+        PythonAsyncioRuntime.setExecutorService(executorService);
+        try {
+            NettyPythonEventLoopProvider.bind(eventLoop, () -> {
+                Value coroutine = context.eval(PYTHON, """
+                    import asyncio
+                    async def handle(reader, writer):
+                        writer.write(b"ok")
+                        await writer.drain()
+                        writer.close()
+                    async def connect(port, cafile, hostname):
+                        try:
+                            reader, writer = await asyncio.open_connection("127.0.0.1", port, ssl={"cafile": cafile}, server_hostname=hostname)
+                        except OSError:
+                            return "rejected"
+                        try:
+                            return (await reader.read(2)).decode()
+                        finally:
+                            writer.close()
+                    async def run(certfile, keyfile):
+                        server = await asyncio.start_server(handle, "127.0.0.1", 0, ssl={"certfile": certfile, "keyfile": keyfile})
+                        port = server.sockets[0].getsockname()[1]
+                        try:
+                            # the certificate is trusted, but it names another host
+                            other = await connect(port, certfile, "example.com")
+                            same = await connect(port, certfile, "localhost")
+                            return other + "|" + same
+                        finally:
+                            server.close()
+                            await server.wait_closed()
+                    run
+                    """).execute(certificate.certificate().getAbsolutePath(), certificate.privateKey().getAbsolutePath());
+
+                CompletionStage stage = PythonAsyncioRuntime.toCompletionStage(coroutine);
+
+                assertEquals("rejected|ok", stage.toCompletableFuture().get(10, TimeUnit.SECONDS));
+                return null;
+            });
+        } finally {
+            PythonAsyncioRuntime.setExecutorService(null);
+            PythonAsyncioRuntime.setEventLoopProviders(List.of());
+            executorService.shutdownNow();
+            certificate.delete();
             eventLoopGroup.shutdownGracefully(0, 15, TimeUnit.SECONDS).syncUninterruptibly();
             context.close(true);
         }

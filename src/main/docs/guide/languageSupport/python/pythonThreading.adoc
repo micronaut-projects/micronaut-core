@@ -1,6 +1,4 @@
-== Python Threading
-
-=== The Python GIL
+== The Python GIL
 
 GraalPy currently uses a Global Interpreter Lock (GIL). The GIL allows only one thread to execute Python code at a time in a given GraalPy context. GraalPy can release the GIL while calling native code or performing I/O, but you should not assume that Python code in the same context executes in parallel. See the https://github.com/oracle/graalpython/blob/master/docs/user/Interoperability.md[GraalPy multithreading documentation] for more information.
 
@@ -56,16 +54,16 @@ More contexts are not straightforwardly better, and the size that suits an appli
 
 Python routes (modules annotated with HTTP annotations like `@Get`) are by default pooled, however if you inject a `@Singleton` component written in Python into a module containing routes the GIL contention moves to the `Singleton` instance. In general, avoid using `@Singleton` for Python types and prefer non-singleton scopes like `@Prototype` or `@ContextPooled`.
 
-If a `@Singleton` is must consider writing that component in Java or using static compilation to maximize throughput.
+If a `@Singleton` is necessary, consider writing that component in Java or using static compilation to maximize throughput.
 
-When you do inject a Python `@Singleton` into a pooled type, the compiler will detect this and print a warning. This warning can be disabled with the following configration which is passed to the compiler in the case of Pyronaut:
+When you do inject a Python `@Singleton` into a pooled type, the compiler will detect this and print a warning. This warning can be disabled with the following configuration (passed to the compiler as `-Amicronaut.python.pool.ignoreDependencies=...`, or automatically by Pyronaut):
 
 [configuration]
 ----
 micronaut:
   python:
     pool:
-      ignoreDependencies:
+      ignore-dependencies:
         - MailService
         - PasswordResetTokens
 ----
@@ -110,7 +108,7 @@ WARNING: Python context pooling, including the `@ContextPooled` scope, is experi
 The current GIL and virtual-thread limitations are temporary. A future GraalPy release will provide GIL-free Python execution and virtual-thread support; revisit the executor and pool recommendations when using that runtime.
 
 
-== Pool statistics
+=== Pool statistics
 
 The `PythonContextExecutor` bean reports a snapshot of the pool through `statistics()`: the target size, the number of pooled, idle and event-loop contexts, how many borrows there were, how many of them had to wait, and the total and longest wait. With `micronaut-management` on the classpath the same snapshot is served by the `pythonpool` endpoint, which is sensitive by default:
 
