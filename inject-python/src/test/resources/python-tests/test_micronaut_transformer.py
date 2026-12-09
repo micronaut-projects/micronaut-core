@@ -479,6 +479,59 @@ class RuntimeTransformerTest(unittest.TestCase):
         )
         self.assertNotIn("org:artifact", code)
 
+    def test_a_builtin_name_is_a_build_call_in_a_function_defined_on_every_path_after_the_import(self):
+        code = self._runtime_code(
+            "events = []\n"
+            "if len(__name__) > 0:\n"
+            "    from pyronaut.build import Dependency as print\n"
+            "    def setup():\n"
+            "        print(events.append('evaluated'))\n"
+            "    setup()\n"
+        )
+        self.assertNotIn("events.append", code)
+        namespace = {}
+        exec(compile(code, "<test>", "exec"), namespace)
+        self.assertEqual([], namespace["events"])
+        guaranteed = {
+            "an import in both branches": "if len(__name__) > 0:\n"
+                                          "    from pyronaut.build import Dependency as print\n"
+                                          "else:\n"
+                                          "    from pyronaut.build import AppConfig as print\n",
+            "an import in a try body that completes": "try:\n"
+                                                      "    from pyronaut.build import Dependency as print\n"
+                                                      "finally:\n"
+                                                      "    pass\n",
+        }
+        for kind, imports in guaranteed.items():
+            with self.subTest(kind):
+                code = self._runtime_code(imports + "def setup():\n    print('org:artifact:1.0')\n")
+                self.assertNotIn("org:artifact", code)
+        # an import another branch, a handler, a loop or a class body may skip, or that binds the class's name
+        skipped = {
+            "another branch": "if len(__name__) > 0:\n"
+                              "    from pyronaut.build import Dependency as print\n"
+                              "else:\n"
+                              "    def setup():\n"
+                              "        print('ready')\n",
+            "a try body with a handler": "try:\n"
+                                         "    from pyronaut.build import Dependency as print\n"
+                                         "except ImportError:\n"
+                                         "    pass\n"
+                                         "def setup():\n"
+                                         "    print('ready')\n",
+            "a loop": "for _ in []:\n"
+                      "    from pyronaut.build import Dependency as print\n"
+                      "def setup():\n"
+                      "    print('ready')\n",
+            "a class body": "class Holder:\n"
+                            "    from pyronaut.build import Dependency as print\n"
+                            "    def setup(self):\n"
+                            "        print('ready')\n",
+        }
+        for kind, source in skipped.items():
+            with self.subTest(kind):
+                self.assertIn("print('ready')", self._runtime_code(source))
+
     def test_a_walrus_in_a_lambda_in_a_comprehension_binds_the_lambda_s_name(self):
         code = self._runtime_code(
             "from pyronaut.build import Dependency\n"

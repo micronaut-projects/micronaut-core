@@ -610,10 +610,6 @@ class _ScopeBindings:
     def rebinds(self, name: str, module: bool) -> bool:
         return name in (self.modules if module else self.calls)
 
-    def imports_before(self, name: str, module: bool, position: int) -> bool:
-        """Whether the module imports a name from pyronaut.build, unconditionally, before its statement at ``position``."""
-        return any(index < position for index in self.build_imports.get((name, module), ()))
-
     def wildcard_may_rebind(self, name: str, module: bool, position: int) -> bool:
         """
         Whether a wildcard import may have rebound a name a function defined in the module's statement at ``position``
@@ -752,6 +748,87 @@ def _declared_writes(root, kind, eager_annotations: bool) -> _ScopeBindings:
 def _is_wildcard_import(node) -> bool:
     return (isinstance(node, ast.ImportFrom) and any(alias.name == '*' for alias in node.names)
             and not (node.module == PYRONAUT_BUILD_MODULE and node.level == 0))
+
+
+def _build_import_names(statement) -> set:
+    """What an import binds to pyronaut.build, as (name, module) pairs: a build call, or the module itself."""
+    names = set()
+    if isinstance(statement, ast.ImportFrom) and statement.module == PYRONAUT_BUILD_MODULE and statement.level == 0:
+        for alias in statement.names:
+            if alias.name == '*':
+                names.update((member, False) for member in PYRONAUT_BUILD_CALLS)
+            elif alias.name in PYRONAUT_BUILD_CALLS:
+                names.add((alias.asname or alias.name, False))
+    elif isinstance(statement, ast.Import):
+        names.update((alias.asname or 'pyronaut', True) for alias in statement.names if alias.name == PYRONAUT_BUILD_MODULE)
+    return names
+
+
+def _lambdas_in(node) -> list:
+    """The lambdas an expression or a simple statement evaluates now: not those in the body of another."""
+    found = []
+    pending = [node]
+    while pending:
+        current = pending.pop()
+        if isinstance(current, ast.Lambda):
+            found.append(current)
+            pending.extend(d for d in current.args.defaults + current.args.kw_defaults if d is not None)
+        elif not isinstance(current, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            pending.extend(ast.iter_child_nodes(current))
+    return found
+
+
+def _imports_run_before_definitions(module: ast.Module) -> dict:
+    """
+    For each function and lambda the module defines as it runs (in its blocks and class bodies, not in a function),
+    by id: the (name, module) pairs of the pyronaut.build imports of the module that have run on every path to the
+    definition, so before any call of it. An import in another branch, in a block an exception or a loop may skip, or
+    in a class body, which binds the class's name, is not one.
+    """
+    found = {}
+
+    def define(nodes, guaranteed):
+        for node in nodes:
+            for function in _lambdas_in(node):
+                found[id(function)] = guaranteed
+
+    def walk(statements, guaranteed: frozenset, module_scope: bool) -> frozenset:
+        for statement in statements:
+            if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                define(statement.decorator_list, guaranteed)
+                if isinstance(statement, ast.ClassDef):
+                    define(statement.bases + [keyword.value for keyword in statement.keywords], guaranteed)
+                    walk(statement.body, guaranteed, False)
+                else:
+                    define([d for d in statement.args.defaults + statement.args.kw_defaults if d is not None],
+                           guaranteed)
+                    found[id(statement)] = guaranteed
+            elif isinstance(statement, (ast.Import, ast.ImportFrom)):
+                if module_scope:
+                    guaranteed = guaranteed | _build_import_names(statement)
+            elif isinstance(statement, ast.If):
+                define([statement.test], guaranteed)
+                guaranteed = (walk(statement.body, guaranteed, module_scope)
+                              & walk(statement.orelse, guaranteed, module_scope))
+            elif isinstance(statement, (ast.Try, ast.TryStar)):
+                # a handler may run after the body stopped at any statement
+                ends = [walk(statement.body + statement.orelse, guaranteed, module_scope)]
+                ends.extend(walk(handler.body, guaranteed, module_scope) for handler in statement.handlers)
+                guaranteed = walk(statement.finalbody, frozenset.intersection(*ends), module_scope)
+            elif isinstance(statement, (ast.For, ast.AsyncFor, ast.While, ast.With, ast.AsyncWith, ast.Match)):
+                # a loop's blocks may not run, a context manager may suppress an exception that stops its body, and
+                # no case may match: what they import is guaranteed only in them
+                define([getattr(statement, field) for field in ('iter', 'test', 'subject') if hasattr(statement, field)]
+                       + [item.context_expr for item in getattr(statement, 'items', [])], guaranteed)
+                for block in ([statement.body, getattr(statement, 'orelse', [])] if not isinstance(statement, ast.Match)
+                              else [case.body for case in statement.cases]):
+                    walk(block, guaranteed, module_scope)
+            else:
+                define([statement], guaranteed)
+        return guaranteed
+
+    walk(module.body, frozenset(), True)
+    return found
 
 
 def _module_scope_bindings(module: ast.Module) -> _ScopeBindings:
@@ -897,6 +974,9 @@ class MicronautTransformer(ast.NodeTransformer):
         self.module_position = 0
         # unless from __future__ import annotations defers them, a definition evaluates its annotations
         self.eager_annotations = True
+        # the build imports run before the module defined the outermost function enclosing the node visited
+        self.imports_before_definitions: dict = {}
+        self.imports_before_definition = frozenset()
 
     def _span_of(self, node):
         """
@@ -997,6 +1077,7 @@ class MicronautTransformer(ast.NodeTransformer):
         if isinstance(node, ast.Module):
             self.enclosing_scopes = [_module_scope_bindings(node)]
             self.eager_annotations = not _defers_annotations(node)
+            self.imports_before_definitions = _imports_run_before_definitions(node)
             self.module_positions = {id(statement): index for index, statement in enumerate(node.body)}
             self.module_position = 0
         else:
@@ -1095,6 +1176,10 @@ class MicronautTransformer(ast.NodeTransformer):
             own.modules |= writes.modules
             # what the function makes its own is unbound when its body starts, its build imports bind it again
             self._forget_build_names(own.bound)
+            enclosing_imports = self.imports_before_definition
+            if len(self.enclosing_scopes) == 1:
+                # a function the module defines: what it calls, and the functions in it, run after it is defined
+                self.imports_before_definition = self.imports_before_definitions.get(id(node), frozenset())
             if self.enclosing_scopes:
                 self.enclosing_scopes.append(own)
                 # the body runs when the function is called, and reads any other name from the nearest scope binding
@@ -1110,6 +1195,7 @@ class MicronautTransformer(ast.NodeTransformer):
                 self._visit_field(node, 'body')
             finally:
                 self.enclosing_scopes.pop()
+                self.imports_before_definition = enclosing_imports
         self.build_call_names, self.build_modules = enclosing
         return node
 
@@ -1134,7 +1220,7 @@ class MicronautTransformer(ast.NodeTransformer):
         scope = self.enclosing_scopes[0]
         if scope.wildcard_may_rebind(name, module, self.module_position):
             return False
-        if name in _BUILTIN_NAMES and not scope.imports_before(name, module, self.module_position):
+        if name in _BUILTIN_NAMES and (name, module) not in self.imports_before_definition:
             # the function may run before the module's build import, when the name is still the builtin
             return False
         return name in scope.bound and not scope.rebinds(name, module)
