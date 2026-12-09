@@ -430,7 +430,12 @@ public abstract sealed class MicronautHttpData<D extends HttpData> extends Abstr
 
     @Override
     public boolean isInMemory() {
-        throw new UnsupportedOperationException();
+        // Since netty 4.2.22, HttpPostStandardRequestDecoder asks this to decide how to url-decode
+        // a completed attribute. For data that is not in memory it reads the content back with
+        // getChunk and friends, which this class does not support. Answering true keeps the decoder
+        // on the path it always took: getByteBuf() and setContent(ByteBuf), which work the same
+        // whether or not the data has been moved to disk.
+        return true;
     }
 
     @Override
