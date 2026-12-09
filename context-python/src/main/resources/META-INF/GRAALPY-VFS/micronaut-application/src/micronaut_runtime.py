@@ -1283,34 +1283,43 @@ def __micronaut_create_scoped_proxy(cls, target_supplier, java_proxy_reference=N
     defined in Python. The proxy class is shared by every proxy of a class, so a hook that keeps one
     instance per class would otherwise hand every scoped proxy of that class the first one, and run
     its __init__ again with the second target and host reference. The hooks construct the bean the
-    proxy forwards to, not the proxy.
+    proxy forwards to, not the proxy. A built-in allocator that cannot allocate without arguments
+    (functools.partial, ...) is left to the __new__ of the bean class, which knows them.
     """
     proxy_class = _micronaut_scoped_proxy_class(cls)
     builtin_new = _micronaut_builtin_new(cls)
     if builtin_new is not None:
-        proxy = builtin_new(proxy_class)
-        proxy_class.__init__(proxy, target_supplier, java_proxy_reference)
-        return proxy
+        try:
+            proxy = builtin_new(proxy_class)
+        except TypeError:
+            pass
+        else:
+            _micronaut_own(proxy_class)["__init__"](proxy, target_supplier, java_proxy_reference)
+            return proxy
     if type(proxy_class).__call__ is not _TYPE_CALL:
         return _TYPE_CALL(proxy_class, target_supplier, java_proxy_reference)
     return proxy_class(target_supplier, java_proxy_reference)
 
 
 _TYPE_CALL = type.__call__
+_MICRONAUT_BUILTIN_FUNCTION_TYPE = type(object.__dict__["__new__"])
 
 
 def _micronaut_builtin_new(cls):
     """The __new__ that allocates an instance of cls past every __new__ defined in Python, or None if none is.
 
-    A __new__ defined in a class body is a staticmethod in the class dictionary; the first __new__ in the
-    method resolution order that is not one is the allocator of a built-in base (object, dict, ...).
+    Any __new__ in a class dictionary that is not a built-in function is defined in Python: a staticmethod
+    from a class body, or a plain function a decorator assigned to the class once it was created. The first
+    built-in one in the method resolution order after such a __new__ is the allocator of a built-in base
+    (object, dict, ...). The MRO and the class dictionaries are read the way type reads them, so a metaclass
+    that declares either name runs no code here.
     """
     defined_in_python = False
-    for klass in cls.__mro__:
-        new = klass.__dict__.get("__new__")
+    for klass in _micronaut_mro(cls):
+        new = _micronaut_own(klass).get("__new__")
         if new is None:
             continue
-        if isinstance(new, staticmethod):
+        if type(new) is not _MICRONAUT_BUILTIN_FUNCTION_TYPE:
             defined_in_python = True
             continue
         return new if defined_in_python else None

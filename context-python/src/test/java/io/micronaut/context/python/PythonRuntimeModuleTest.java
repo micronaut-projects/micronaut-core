@@ -159,6 +159,108 @@ final class PythonRuntimeModuleTest {
     }
 
     /**
+     * A {@code __new__} a class decorator assigns once the class is created is a plain function, not a staticmethod:
+     * one that keeps one instance per class does not make two scoped proxies one, nor rebind the first.
+     */
+    @Test
+    void aDecoratorAssignedNewThatCachesInstancesDoesNotShareScopedProxies() {
+        try (Context context = Context.newBuilder(PYTHON).allowAllAccess(true).build()) {
+            Value check = context.eval(PYTHON, """
+                def one_per_class(cls):
+                    instances = {}
+                    def __new__(klass, *args, **kwargs):
+                        if klass not in instances:
+                            instances[klass] = object.__new__(klass)
+                        return instances[klass]
+                    cls.__new__ = __new__
+                    return cls
+                @one_per_class
+                class Service:
+                    def __init__(self, name="default"):
+                        self.name = name
+                def check(create):
+                    first_target, second_target = object.__new__(Service), object.__new__(Service)
+                    first_target.name, second_target.name = "first", "second"
+                    first_host, second_host = object(), object()
+                    first = create(Service, lambda: first_target, first_host)
+                    second = create(Service, lambda: second_target, second_host)
+                    return (Service() is Service() and first is not second and type(first) is type(second)
+                        and first.name == "first" and second.name == "second"
+                        and object.__getattribute__(first, "__micronaut_value_coercible_host__") is first_host
+                        and object.__getattribute__(second, "__micronaut_value_coercible_host__") is second_host)
+                check
+                """);
+            assertTrue(check.execute(PythonContextRuntime.helper(context, "__micronaut_create_scoped_proxy")).asBoolean(),
+                "two scoped proxies of a class with a decorator-assigned instance-caching __new__ were one");
+        }
+    }
+
+    /**
+     * A built-in allocator that needs arguments, as {@code functools.partial} does, is left to the {@code __new__} of
+     * the bean class that supplies them: the scoped proxy of such a class is still created.
+     */
+    @Test
+    void aScopedProxyOfAPartialWhoseNewSuppliesTheCallableIsCreated() {
+        try (Context context = Context.newBuilder(PYTHON).allowAllAccess(true).build()) {
+            Value check = context.eval(PYTHON, """
+                import functools
+                def greet():
+                    return "hello"
+                class Service(functools.partial):
+                    def __new__(cls, *args, **kwargs):
+                        return super().__new__(cls, greet)
+                def check(create):
+                    first_target, second_target = Service(), Service()
+                    first_target.name, second_target.name = "first", "second"
+                    first_host, second_host = object(), object()
+                    first = create(Service, lambda: first_target, first_host)
+                    second = create(Service, lambda: second_target, second_host)
+                    return (first is not second and type(first) is type(second) and isinstance(first, Service)
+                        and first.name == "first" and second.name == "second" and first.func is greet
+                        and object.__getattribute__(first, "__micronaut_value_coercible_host__") is first_host
+                        and object.__getattribute__(second, "__micronaut_value_coercible_host__") is second_host)
+                check
+                """);
+            assertTrue(check.execute(PythonContextRuntime.helper(context, "__micronaut_create_scoped_proxy")).asBoolean(),
+                "the scoped proxy of a functools.partial subclass was not created as the class's __new__ allows");
+        }
+    }
+
+    /**
+     * Creating a scoped proxy reads the MRO and the class dictionaries the way type does: a metaclass that declares
+     * {@code __mro__} or {@code __dict__} and raises on either does not prevent a proxy of a bean allocated as usual.
+     */
+    @Test
+    void aMetaclassWithARaisingMroDoesNotPreventAScopedProxy() {
+        try (Context context = Context.newBuilder(PYTHON).allowAllAccess(true).build()) {
+            Value check = context.eval(PYTHON, """
+                class Opaque(type):
+                    @property
+                    def __mro__(cls):
+                        raise RuntimeError("no MRO")
+                    @property
+                    def __dict__(cls):
+                        raise RuntimeError("no class dictionary")
+                class Service(metaclass=Opaque):
+                    def __init__(self, name="default"):
+                        self.name = name
+                def check(create):
+                    first_target, second_target = Service("first"), Service("second")
+                    first_host, second_host = object(), object()
+                    first = create(Service, lambda: first_target, first_host)
+                    second = create(Service, lambda: second_target, second_host)
+                    return (first is not second and type(first) is type(second) and isinstance(first, Service)
+                        and first.name == "first" and second.name == "second"
+                        and object.__getattribute__(first, "__micronaut_value_coercible_host__") is first_host
+                        and object.__getattribute__(second, "__micronaut_value_coercible_host__") is second_host)
+                check
+                """);
+            assertTrue(check.execute(PythonContextRuntime.helper(context, "__micronaut_create_scoped_proxy")).asBoolean(),
+                "no scoped proxy was created for a class whose metaclass raises on __mro__ and __dict__");
+        }
+    }
+
+    /**
      * The proxy class of a bean class lives as long as something holds it, a proxy for one: once the last proxy is
      * released, the bean class it was derived from can be collected. The proxies are only created, not used: a member
      * lookup leaves the class it saw in GraalPy's inline caches for a while, which a plain Python call does too.
