@@ -263,6 +263,72 @@ final class PythonRuntimeModuleTest {
     }
 
     /**
+     * The proxy class a proxy constructed by the bean's {@code __new__} gets of its own is made by a class statement
+     * alone: a metaclass whose {@code __setattr__} refuses every assignment does not prevent the proxy.
+     */
+    @Test
+    void aPartialWithAReadOnlyMetaclassIsProxied() {
+        try (Context context = Context.newBuilder(PYTHON).allowAllAccess(true).build()) {
+            Value check = context.eval(PYTHON, """
+                import functools
+                import types
+                def greet():
+                    return "hello"
+                class ReadOnly(type):
+                    def __setattr__(cls, name, value):
+                        raise TypeError(f"{cls.__name__} is read-only")
+                class Service(functools.partial, metaclass=ReadOnly):
+                    def __new__(cls, *args, **kwargs):
+                        return super().__new__(cls, greet)
+                def check(create):
+                    first_target = types.SimpleNamespace(name="first")
+                    second_target = types.SimpleNamespace(name="second")
+                    first_host, second_host = object(), object()
+                    first = create(Service, lambda: first_target, first_host)
+                    second = create(Service, lambda: second_target, second_host)
+                    return (first is not second and isinstance(first, Service) and isinstance(second, Service)
+                        and first() == "hello" and first.name == "first" and second.name == "second"
+                        and object.__getattribute__(first, "__micronaut_value_coercible_host__") is first_host
+                        and object.__getattribute__(second, "__micronaut_value_coercible_host__") is second_host)
+                check
+                """);
+            assertTrue(check.execute(PythonContextRuntime.helper(context, "__micronaut_create_scoped_proxy")).asBoolean(),
+                "no scoped proxy was created for a partial subclass whose metaclass is read-only");
+        }
+    }
+
+    /**
+     * The value an immutable built-in base takes in {@code __new__} is the one the bean's {@code __new__} supplies: a
+     * scoped proxy of an {@code int} subclass whose {@code __new__} supplies 42 computes with 42, not with the zero
+     * {@code int.__new__} gives without arguments, and each proxy keeps its own target and host reference.
+     */
+    @Test
+    void aScopedProxyOfAnIntSubclassKeepsTheValueItsNewSupplies() {
+        try (Context context = Context.newBuilder(PYTHON).allowAllAccess(true).build()) {
+            Value check = context.eval(PYTHON, """
+                class Answer(int):
+                    def __new__(cls, *args, **kwargs):
+                        return super().__new__(cls, 42)
+                    def __init__(self, name="default"):
+                        self.name = name
+                def check(create):
+                    first_target, second_target = Answer("first"), Answer("second")
+                    first_host, second_host = object(), object()
+                    first = create(Answer, lambda: first_target, first_host)
+                    second = create(Answer, lambda: second_target, second_host)
+                    return (first is not second and isinstance(first, Answer) and isinstance(second, Answer)
+                        and first + 1 == 43 and second + 1 == 43
+                        and first.name == "first" and second.name == "second"
+                        and object.__getattribute__(first, "__micronaut_value_coercible_host__") is first_host
+                        and object.__getattribute__(second, "__micronaut_value_coercible_host__") is second_host)
+                check
+                """);
+            assertTrue(check.execute(PythonContextRuntime.helper(context, "__micronaut_create_scoped_proxy")).asBoolean(),
+                "the scoped proxy of an int subclass lost the value its __new__ supplies, or two proxies were one");
+        }
+    }
+
+    /**
      * Creating a scoped proxy reads the MRO and the class dictionaries the way type does: a metaclass that declares
      * {@code __mro__} or {@code __dict__} and raises on either does not prevent a proxy of a bean allocated as usual.
      */

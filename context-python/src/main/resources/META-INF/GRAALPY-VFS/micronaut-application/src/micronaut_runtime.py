@@ -1283,35 +1283,45 @@ def __micronaut_create_scoped_proxy(cls, target_supplier, java_proxy_reference=N
     defined in Python. The proxy class is shared by every proxy of a class, so a hook that keeps one
     instance per class would otherwise hand every scoped proxy of that class the first one, and run
     its __init__ again with the second target and host reference. The hooks construct the bean the
-    proxy forwards to, not the proxy. A built-in allocator that cannot allocate without arguments
-    (functools.partial, ...) is left to the __new__ of the bean class, which knows them, on a proxy
-    class of this proxy's own: a __new__ keeping one instance per class has none of it to hand out.
+    proxy forwards to, not the proxy. Only object's allocator is called past a __new__ defined in
+    Python, as it gives an instance no value. The allocator of any other built-in base may need, or
+    keep, a value only the __new__ of the bean class knows the arguments for: the callable of a
+    functools.partial, the 42 of an int. Such a proxy is constructed by that __new__, on a proxy
+    class of the proxy's own, so a __new__ keeping one instance per class has none of it to hand out.
     """
     proxy_class = _micronaut_scoped_proxy_class(cls)
     builtin_new = _micronaut_builtin_new(cls)
     if builtin_new is not None:
-        try:
-            proxy = builtin_new(proxy_class)
-        except TypeError:
-            proxy_class = _micronaut_own_scoped_proxy_class(proxy_class)
-        else:
-            _micronaut_own(proxy_class)["__init__"](proxy, target_supplier, java_proxy_reference)
-            return proxy
+        if builtin_new is _OBJECT_NEW:
+            try:
+                proxy = _OBJECT_NEW(proxy_class)
+            except TypeError:
+                pass
+            else:
+                _micronaut_own(proxy_class)["__init__"](proxy, target_supplier, java_proxy_reference)
+                return proxy
+        proxy_class = _micronaut_own_scoped_proxy_class(proxy_class)
     if type(proxy_class).__call__ is not _TYPE_CALL:
         return _TYPE_CALL(proxy_class, target_supplier, java_proxy_reference)
     return proxy_class(target_supplier, java_proxy_reference)
 
 
 _TYPE_CALL = type.__call__
+_OBJECT_NEW = object.__dict__["__new__"]
 
 
 def _micronaut_own_scoped_proxy_class(proxy_class):
-    """A subclass of the shared proxy class for one proxy, which only that proxy is an instance of."""
+    """A subclass of the shared proxy class for one proxy, which only that proxy is an instance of.
+
+    Created by a class statement only: setting an attribute of it would run the __setattr__ of the
+    bean's metaclass, which a read-only metaclass refuses.
+    """
     class _MicronautScopedProxy(proxy_class):
         pass
 
-    _MicronautScopedProxy.__qualname__ = proxy_class.__qualname__
     return _MicronautScopedProxy
+
+
 _MICRONAUT_BUILTIN_FUNCTION_TYPE = type(object.__dict__["__new__"])
 
 
