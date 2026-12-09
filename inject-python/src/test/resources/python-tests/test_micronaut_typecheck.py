@@ -504,6 +504,76 @@ def f() -> int:
         # a class body is not an enclosing scope of its methods: the binding of Holder does not stop the nonlocal
         self.assertIsNone(self._type_name(rules, in_class))
 
+    def _nested_functions(self, depth):
+        lines = ["def f() -> int:", "    x = 1", "    read = lambda: x"]
+        for level in range(depth):
+            lines.append("    " * (level + 1) + f"def g{level}(p{level}):")
+            lines.append("    " * (level + 2) + f"v{level} = p{level}")
+        lines.append("    " * (depth + 1) + "pass")
+        lines.append("    return read()")
+        return "\n".join(lines) + "\n"
+
+    def test_each_nested_function_is_analysed_once_for_its_nonlocal_declarations(self):
+        import time
+        import micronaut_typecheck
+        original = micronaut_typecheck._escaping_nonlocals
+        calls = []
+
+        def counting(scope):
+            calls.append(scope)
+            return original(scope)
+
+        micronaut_typecheck._escaping_nonlocals = counting
+        try:
+            source = self._nested_functions(8)
+            compile(source, "<fixture>", "exec")
+            rules, unit = self._rules(source)
+            self.assertEqual("int", self._type_name(rules, unit.node.body[1].value.body))
+            # once per nested function, not once per path through the nesting
+            self.assertEqual(8, len(calls))
+        finally:
+            micronaut_typecheck._escaping_nonlocals = original
+        started = time.monotonic()
+        rules, unit = self._rules(self._nested_functions(25))
+        self.assertEqual("int", self._type_name(rules, unit.node.body[1].value.body))
+        self.assertLess(time.monotonic() - started, 30)
+
+    def test_a_name_reassigned_with_other_type_arguments_has_unknown_ones(self):
+        source = '''
+def f(names: list[str], counts: list[int], more: list[str]) -> None:
+    same = names
+    same = more
+    for kept in same:
+        pass
+    mixed = names
+    mixed = counts
+    for lost in mixed:
+        pass
+    walked = names
+    made = [(walked := counts) for _ in []]
+    for walked_element in walked:
+        pass
+    agreed = names
+    made = [(agreed := more) for _ in []]
+    for agreed_element in agreed:
+        pass
+'''
+        rules, unit = self._rules(source)
+        body = unit.node.body
+        # both a list[str]: the element type is kept
+        self.assertEqual("str", self._element_name(rules, body[2]))
+        # a list[str] or a list[int]: a list of unknown elements
+        self.assertIsNone(self._element_name(rules, body[5]))
+        self.assertIsNone(self._element_name(rules, body[8]))
+        self.assertEqual("str", self._element_name(rules, body[11]))
+
+    def _element_name(self, rules, loop):
+        """The element type of the iterable of a for loop, as the checker typed it."""
+        iterated = rules.node_types.get(id(loop.iter))
+        if iterated is None or not iterated.args or iterated.args[0] is None:
+            return None
+        return iterated.args[0].name
+
     def test_try_except_variable_is_scoped_only_to_its_handler(self):
         from micronaut_typecheck import JavaReceiverRules, Typed, BUILTIN
         source = '''

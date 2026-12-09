@@ -513,4 +513,46 @@ class Service:
         return len(made)
 ''').isEmpty()
     }
+
+    void "a name a comprehension may assign a list of other elements has elements of unknown type"() {
+        expect:
+        check('''
+from jakarta.inject import Singleton
+from java.util import ArrayList, HashMap
+
+@Singleton
+class Service:
+    def run(self, lists: list[ArrayList], maps: list[HashMap]) -> int:
+        xs = lists
+        made = [(xs := maps) for _ in []]
+        grown = [item.ensureCapacity(1) for item in xs]
+        ys = lists
+        ys = maps
+        regrown = [other.ensureCapacity(1) for other in ys]
+        return len(made) + len(grown) + len(regrown)
+''').isEmpty()
+    }
+
+    void "a name assigned lists of the same elements keeps their type"() {
+        when:
+        def diagnostics = check('''
+from jakarta.inject import Singleton
+from java.util import ArrayList
+
+@Singleton
+class Service:
+    def run(self, lists: list[ArrayList], more: list[ArrayList]) -> int:
+        xs = lists
+        made = [(xs := more) for _ in []]
+        sized = [item.sizee() for item in xs]
+        ys = lists
+        ys = more
+        resized = [other.sizes() for other in ys]
+        return len(made) + len(sized) + len(resized)
+''')
+
+        then:
+        diagnostics*.rule() == ['unknown-method', 'unknown-method']
+        diagnostics*.span()*.line() == [10, 13]
+    }
 }

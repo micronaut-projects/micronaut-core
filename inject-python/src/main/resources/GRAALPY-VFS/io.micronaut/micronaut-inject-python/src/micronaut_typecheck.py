@@ -896,15 +896,32 @@ class Bindings:
             self.forget(name)
             return
         previous = self.locals.get(name)
-        if previous is not None and (previous.kind, previous.name) != (typed.kind, typed.name):
-            # assigned different types: no flow analysis, so the name is unknown for the whole body
-            self.forget(name)
-            return
+        if previous is not None:
+            typed = _merged_type(previous, typed)
+            if typed is None:
+                # assigned different types: no flow analysis, so the name is unknown for the whole body
+                self.forget(name)
+                return
         self.locals[name] = typed
 
     def forget(self, name):
         self.locals.pop(name, None)
         self.unknown_locals.add(name)
+
+
+def _merged_type(first, second):
+    """
+    The type of a name that may hold a value of either type: None when they differ, else the type with the type
+    arguments merged the same way, an argument they disagree on being unknown. Open or nullable if either is.
+    """
+    if first is None or second is None or (first.kind, first.name) != (second.kind, second.name):
+        return None
+    args = ()
+    if len(first.args) == len(second.args):
+        args = tuple(_merged_type(one, other) for one, other in zip(first.args, second.args))
+        if all(arg is None for arg in args):
+            args = ()
+    return Typed(first.kind, first.name, first.open or second.open, args, nullable=first.nullable or second.nullable)
 
 
 def _own_statements(function_node):
@@ -960,23 +977,51 @@ def _binding_sites(statements, parameters=()):
     How many places of the statements bind each name, nested blocks included and nested scopes excluded but for a
     nonlocal declaration of a name the statements (or the parameters of their function) bind.
     """
-    sites = {}
-    rebound_by_nested = []
+    scope = _ScopeBindings(statements)
+    sites = scope.sites
+    # a nonlocal resolves to the nearest enclosing function that binds the name: these, if it is a name of theirs
+    for name in [name for name in scope.rebound_by_nested if name in sites or name in parameters]:
+        sites[name] = sites.get(name, 0) + 1
+    return sites
 
-    def bound(names):
+
+class _ScopeBindings:
+    """
+    What the statements of one scope bind, in a single walk: how many places bind each name (a global or nonlocal
+    declaration being one), the names the scope declares nonlocal or global, and the nonlocal declarations of the
+    scopes nested in it that resolve past them. Each nested scope is walked once, so the walk is linear in the tree.
+    """
+
+    def __init__(self, statements):
+        self.sites = {}
+        self.nonlocals = []
+        self.globals = set()
+        self.rebound_by_nested = []
+        self._walk(statements)
+
+    def _bound(self, names):
         for name in names:
-            sites[name] = sites.get(name, 0) + 1
+            self.sites[name] = self.sites.get(name, 0) + 1
 
-    pending = list(statements)
-    while pending:
-        node = pending.pop()
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
-            # a nested scope: its decorators, defaults and bases run here; its body rebinds only what it declares nonlocal
-            if not isinstance(node, ast.Lambda):
-                bound([node.name])
-                rebound_by_nested.extend(_escaping_nonlocals(node))
-            pending.extend(_evaluated_in_enclosing_scope(node))
-            continue
+    def _walk(self, statements):
+        bound = self._bound
+        pending = list(statements)
+        while pending:
+            node = pending.pop()
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+                # a nested scope: its decorators, defaults and bases run here; its body rebinds only what it declares
+                # nonlocal
+                if not isinstance(node, ast.Lambda):
+                    bound([node.name])
+                    self.rebound_by_nested.extend(_escaping_nonlocals(node))
+                pending.extend(_evaluated_in_enclosing_scope(node))
+                continue
+            self._binder(node)
+            pending.extend(ast.iter_child_nodes(node))
+
+    def _binder(self, node):
+        """Count the names the node binds in the scope."""
+        bound = self._bound
         if isinstance(node, (ast.Assign,)):
             for target in node.targets:
                 bound(_bound_names(target))
@@ -1005,12 +1050,12 @@ def _binding_sites(statements, parameters=()):
         elif isinstance(node, (ast.Global, ast.Nonlocal)):
             # another scope may rebind the name at any time
             bound(node.names)
+            if isinstance(node, ast.Global):
+                self.globals.update(node.names)
+            else:
+                self.nonlocals.extend(node.names)
         elif _TYPE_ALIAS is not None and isinstance(node, _TYPE_ALIAS):
             bound(_bound_names(node.name))
-        pending.extend(ast.iter_child_nodes(node))
-    # a nonlocal resolves to the nearest enclosing function that binds the name: these, if it is a name of theirs
-    bound([name for name in rebound_by_nested if name in sites or name in parameters])
-    return sites
 
 
 _TYPE_ALIAS = getattr(ast, "TypeAlias", None)
@@ -1022,28 +1067,14 @@ def _escaping_nonlocals(scope):
     binds: the nonlocal declarations that resolve past the scope, to a function enclosing it. A class body is not an
     enclosing scope of its methods, so its names do not stop a declaration.
     """
-    declared, declared_global, nested = [], set(), []
-    pending = list(getattr(scope, "body", ()))
-    while pending:
-        node = pending.pop()
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            nested.append(node)
-            continue
-        if isinstance(node, ast.Lambda):
-            continue  # an expression: it declares nothing
-        if isinstance(node, ast.Nonlocal):
-            declared.extend(node.names)
-        elif isinstance(node, ast.Global):
-            declared_global.update(node.names)
-        pending.extend(ast.iter_child_nodes(node))
+    bindings = _ScopeBindings(getattr(scope, "body", ()))
+    escaping = list(bindings.nonlocals)
     if isinstance(scope, ast.ClassDef):
-        local = set()
-    else:
-        parameters = _parameter_names(scope.args)
-        local = (set(_binding_sites(scope.body, parameters)) | set(parameters)) - set(declared) - declared_global
-    escaping = list(declared)
-    for child in nested:
-        escaping.extend(name for name in _escaping_nonlocals(child) if name not in local)
+        escaping.extend(bindings.rebound_by_nested)
+        return escaping
+    parameters = _parameter_names(scope.args)
+    local = (set(bindings.sites) | set(parameters)) - set(bindings.nonlocals) - bindings.globals
+    escaping.extend(name for name in bindings.rebound_by_nested if name not in local)
     return escaping
 
 
