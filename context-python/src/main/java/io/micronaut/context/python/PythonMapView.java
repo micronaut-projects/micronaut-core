@@ -229,17 +229,35 @@ final class PythonMapView<K, V> extends AbstractMap<K, V> implements PythonColle
 
         @Override
         public Entry<K, V> next() {
-            if (!hasNext()) {
+            PythonEntry<K, V> entry = PythonContextRegistry.withExecutionFrameOrNull(context, this::nextEntry);
+            if (entry == null) {
                 throw new NoSuchElementException();
             }
-            Value pythonKey = Objects.requireNonNull(pending);
+            // only an entry returned can be removed: a conversion that failed leaves the last one returned
+            lastKey = entry.pythonKey;
+            return entry;
+        }
+
+        /**
+         * The entry of the next key the dict still holds: the key {@link #hasNext()} found is checked again
+         * in the frame that reads its value, as the dict may have lost it since.
+         *
+         * @return The entry, or {@code null} when no key is left
+         */
+        private @Nullable PythonEntry<K, V> nextEntry() {
+            Value pythonKey = pending;
             pending = null;
-            lastKey = pythonKey;
-            return PythonContextRegistry.withExecutionFrame(context, () -> new PythonEntry<>(
+            if (pythonKey == null || !dict.hasHashEntry(pythonKey)) {
+                pythonKey = nextPresentKey();
+                if (pythonKey == null) {
+                    return null;
+                }
+            }
+            return new PythonEntry<>(
                 dict,
                 pythonKey,
                 PythonCoercion.viewElement(pythonKey, keyType),
-                PythonCoercion.viewElement(dict.getHashValue(pythonKey), valueType)));
+                PythonCoercion.viewElement(dict.getHashValue(pythonKey), valueType));
         }
 
         @Override
@@ -254,30 +272,57 @@ final class PythonMapView<K, V> extends AbstractMap<K, V> implements PythonColle
     }
 
     /**
-     * An entry of a dict that writes its value through to the dict.
+     * An entry of a dict that writes its value through to the dict. Its key and value are None, a Java
+     * {@code null}, where the dict holds None.
      *
      * @param <K> The key type
      * @param <V> The value type
      */
-    @SuppressWarnings("java:S2160") // an entry equals any entry of the same key and value, as Map.Entry requires
-    private static final class PythonEntry<K, V> extends SimpleEntry<K, V> {
-        @Serial
-        private static final long serialVersionUID = 1L;
-
-        private final transient Value dict;
-        private final transient Value pythonKey;
+    private static final class PythonEntry<K, V> implements Entry<K, V> {
+        private final Value dict;
+        private final Value pythonKey;
+        private final @Nullable K key;
+        private @Nullable V value;
 
         PythonEntry(Value dict, Value pythonKey, @Nullable K key, @Nullable V value) {
-            super(key, value);
             this.dict = dict;
             this.pythonKey = pythonKey;
+            this.key = key;
+            this.value = value;
+        }
+
+        @Override
+        public @Nullable K getKey() {
+            return key;
+        }
+
+        @Override
+        public @Nullable V getValue() {
+            return value;
         }
 
         @Override
         public @Nullable V setValue(@Nullable V newValue) {
             Context context = dict.getContext();
             PythonContextRegistry.runInExecutionFrame(context, () -> dict.putHashEntry(pythonKey, pythonValue(newValue, context)));
-            return super.setValue(newValue);
+            V previous = value;
+            value = newValue;
+            return previous;
+        }
+
+        @Override
+        public boolean equals(@Nullable Object o) {
+            return o instanceof Entry<?, ?> entry && Objects.equals(key, entry.getKey()) && Objects.equals(value, entry.getValue());
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hashCode(key) ^ Objects.hashCode(value);
+        }
+
+        @Override
+        public String toString() {
+            return key + "=" + value;
         }
     }
 }

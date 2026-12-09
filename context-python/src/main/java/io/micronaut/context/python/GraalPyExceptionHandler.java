@@ -45,8 +45,9 @@ final class GraalPyExceptionHandler {
     // the generated exception classes by class loader, which are weak keys: an application's loader is collected once it is discarded
     private static final Map<ClassLoader, ExceptionClasses> EXCEPTION_CLASSES = new WeakHashMap<>();
     private static final ClassLoader BOOTSTRAP_CLASS_LOADER_KEY = new ClassLoader(null) { };
-    // a name no generated exception class of the loader has
-    private static final WeakReference<Class<?>> UNRESOLVED = new WeakReference<>(null);
+    // a name no generated exception class of the loader has: compared by identity and never read, it refers to
+    // a class of the JDK, which no application class loader can unload
+    private static final WeakReference<Class<?>> UNRESOLVED = new WeakReference<>(Void.class);
 
     private GraalPyExceptionHandler() {
     }

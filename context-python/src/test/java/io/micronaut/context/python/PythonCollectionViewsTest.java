@@ -148,6 +148,43 @@ class PythonCollectionViewsTest {
     }
 
     @Test
+    void mapViewIteratorRechecksTheKeyHasNextFoundWhenNextReadsIt() {
+        Value pyDict = context.eval(PYTHON, "{'a': '1', 'b': '2', 'c': '3'}");
+        PythonMapView<String, String> view = new PythonMapView<>(pyDict, String.class, String.class);
+
+        Iterator<Map.Entry<String, String>> it = view.entrySet().iterator();
+        assertEquals("a", it.next().getKey());
+        assertTrue(it.hasNext());
+        view.remove("b");
+        assertEquals(Map.entry("c", "3"), it.next());
+        assertFalse(it.hasNext());
+
+        Iterator<Map.Entry<String, String>> exhausted = view.entrySet().iterator();
+        assertEquals("a", exhausted.next().getKey());
+        assertTrue(exhausted.hasNext());
+        view.remove("c");
+        assertThrows(NoSuchElementException.class, exhausted::next);
+        // the failed next returned no entry: the last one returned stays removable
+        exhausted.remove();
+        assertTrue(view.isEmpty());
+    }
+
+    @Test
+    void aFailedNextLeavesNoEntryToRemove() {
+        Value pyDict = context.eval(PYTHON, "{'a': object(), 'b': 2}");
+        PythonMapView<String, Integer> view = new PythonMapView<>(pyDict, String.class, Integer.class);
+
+        Iterator<Map.Entry<String, Integer>> it = view.entrySet().iterator();
+        assertThrows(RuntimeException.class, it::next);
+        assertThrows(IllegalStateException.class, it::remove);
+        assertTrue(view.containsKey("a"));
+        assertEquals(Map.entry("b", 2), it.next());
+        it.remove();
+        assertFalse(view.containsKey("b"));
+        assertTrue(view.containsKey("a"));
+    }
+
+    @Test
     void listViewRemoveLeavesTheElementWhenItCannotBeConverted() {
         Value pyList = context.eval(PYTHON, "[1, object()]");
         PythonListView<Integer> view = new PythonListView<>(pyList, Integer.class);

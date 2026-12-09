@@ -25,6 +25,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.Set;
+import java.util.TreeMap;
+import java.util.TreeSet;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -269,7 +271,6 @@ final class PythonStaticTest {
         assertEquals(Map.of(1, "long", 0.0, "false"), javaMap);
         assertTrue(PythonStatic.contains(javaMap, 0L));
         assertFalse(PythonStatic.contains(javaMap, 2L));
-        assertTrue(PythonStatic.contains(Map.of(new BigDecimal("0.5"), "half"), 0.5));
         assertTrue(PythonStatic.contains(Map.of(0.5f, "half"), 0.5));
         assertTrue(PythonStatic.contains(Map.of(Double.POSITIVE_INFINITY, "inf"), Float.POSITIVE_INFINITY));
         assertFalse(PythonStatic.contains(Map.of(0.1f, "tenth"), 0.1));
@@ -307,6 +308,81 @@ final class PythonStaticTest {
         assertEquals(1, set.size());
         assertTrue(PythonStatic.contains(set, Float.NaN));
         assertThrows(NoSuchElementException.class, () -> PythonStatic.item(PythonStatic.map(1.0, "one"), nan));
+    }
+
+    @Test
+    void tupleKeysFindPythonEqualTuplesInEitherInsertionOrder() {
+        // {(1,): 'int'}[(True,)] and [(1.0,)] are 'int', and assigning through either keeps the first key
+        Map<Object, Object> byInt = PythonStatic.map(PythonStatic.tuple(1L), "int");
+        assertEquals("int", PythonStatic.item(byInt, PythonStatic.tuple(true)));
+        assertEquals("int", PythonStatic.item(byInt, PythonStatic.tuple(1.0)));
+        PythonStatic.setItem(byInt, PythonStatic.tuple(true), "bool");
+        PythonStatic.setItem(byInt, PythonStatic.tuple(1.0), "float");
+        assertEquals(Map.of(List.of(1L), "float"), byInt);
+        assertEquals(List.of(1L), byInt.keySet().iterator().next());
+
+        Map<Object, Object> byBool = PythonStatic.map(PythonStatic.tuple(true), "bool");
+        assertEquals("bool", PythonStatic.item(byBool, PythonStatic.tuple(1L)));
+        assertEquals("bool", PythonStatic.get(byBool, PythonStatic.tuple(1.0), null));
+        PythonStatic.setItem(byBool, PythonStatic.tuple(1L), "int");
+        assertEquals(Map.of(List.of(true), "int"), byBool);
+
+        Map<Object, Object> nested = PythonStatic.map(PythonStatic.tuple(PythonStatic.tuple(1L, "a"), 2.0), "nested");
+        assertEquals("nested", PythonStatic.item(nested, PythonStatic.tuple(PythonStatic.tuple(1.0, "a"), 2L)));
+        assertFalse(PythonStatic.contains(nested, PythonStatic.tuple(PythonStatic.tuple(1.0, "b"), 2L)));
+
+        Set<Object> set = PythonStatic.set(PythonStatic.tuple(0L, 1L));
+        assertTrue(PythonStatic.contains(set, PythonStatic.tuple(-0.0, true)));
+        PythonStatic.add(set, PythonStatic.tuple(false, 1.0));
+        assertEquals(1, set.size());
+
+        // more forms than a lookup tries by hash: the tuple keys are compared one by one
+        Map<Object, Object> wide = PythonStatic.map(PythonStatic.tuple(1L, 2L, 3L, 4L, 5L, 6L), "wide");
+        assertEquals("wide", PythonStatic.item(wide, PythonStatic.tuple(1.0, 2.0, 3.0, 4.0, 5.0, 6.0)));
+        PythonStatic.setItem(wide, PythonStatic.tuple(true, 2.0, 3L, 4.0, 5L, 6.0), "replaced");
+        assertEquals(Map.of(List.of(1L, 2L, 3L, 4L, 5L, 6L), "replaced"), wide);
+    }
+
+    @Test
+    void aJavaBigDecimalIsNoPythonNumberAndComparesWithEquals() {
+        // GraalPy holds a java.math.BigDecimal a foreign object, not a number: BigDecimal("0.50") == 0.5 and
+        // BigDecimal("0.50") == BigDecimal("0.5") are both False, and neither finds the other as a dict key
+        BigDecimal stored = new BigDecimal("0.50");
+        Map<Object, Object> decimalFirst = PythonStatic.map(stored, "decimal");
+        assertFalse(PythonStatic.contains(decimalFirst, 0.5));
+        assertFalse(PythonStatic.contains(decimalFirst, new BigDecimal("0.5")));
+        assertEquals("decimal", PythonStatic.item(decimalFirst, new BigDecimal("0.50")));
+        PythonStatic.setItem(decimalFirst, 0.5, "float");
+        assertEquals(Map.of(stored, "decimal", 0.5, "float"), decimalFirst);
+
+        Map<Object, Object> floatFirst = PythonStatic.map(0.5, "float");
+        assertFalse(PythonStatic.contains(floatFirst, stored));
+        PythonStatic.setItem(floatFirst, stored, "decimal");
+        assertEquals(2, floatFirst.size());
+
+        assertFalse(PythonStatic.contains(List.of(new BigDecimal("0.5")), 0.5));
+        assertFalse(PythonStatic.contains(List.of(BigDecimal.ONE), 1L));
+        assertTrue(PythonStatic.contains(List.of(BigDecimal.ONE), new BigDecimal("1")));
+    }
+
+    @Test
+    void sortedJavaCollectionsMissWithoutComparingIncompatibleForms() {
+        // a TreeMap compares a key with the stored ones and refuses an Integer among Longs
+        TreeMap<Long, String> tree = new TreeMap<>(Map.of(1L, "one"));
+        assertEquals("default", PythonStatic.get(tree, 2L, "default"));
+        assertFalse(PythonStatic.contains(tree, 2L));
+        assertEquals("one", PythonStatic.item(tree, true));
+        assertEquals("one", PythonStatic.item(tree, 1.0));
+        assertFalse(PythonStatic.contains(tree, Double.NaN));
+        PythonStatic.setItem(tree, 2L, "two");
+        assertEquals(Map.of(1L, "one", 2L, "two"), tree);
+
+        TreeSet<Long> sorted = new TreeSet<>(Set.of(1L));
+        assertFalse(PythonStatic.contains(sorted, 2L));
+        PythonStatic.add(sorted, 2L);
+        PythonStatic.add(sorted, 1.0);
+        assertEquals(Set.of(1L, 2L), sorted);
+        assertTrue(PythonStatic.contains(sorted, true));
     }
 
     @Test

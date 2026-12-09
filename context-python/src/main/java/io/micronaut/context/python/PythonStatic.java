@@ -75,10 +75,8 @@ public final class PythonStatic {
     private static final Object ABSENT = new Object();
     // the boxed NaNs a key of a dict or an element of a set may be, each equal to a NaN of its class
     private static final List<Object> NAN_FORMS = List.of(Double.NaN, Float.NaN);
-    // 2^63, the first double above every long
-    private static final double TWO_POW_63 = 0x1p63;
-    // the digits of the largest whole number a lookup also tries in the other forms of a Python int
-    private static final int MAX_INTEGRAL_DIGITS = 400;
+    // the most tuples of other number forms a lookup of a tuple tries by hash before it compares the tuple keys
+    private static final int MAX_TUPLE_PROBES = 64;
     // the largest magnitude a double holds every long up to exactly
     private static final long EXACT_DOUBLE_LONG = 1L << 53;
     private static final int QUOTIENT_SHIFT = 128;
@@ -1166,11 +1164,14 @@ public final class PythonStatic {
 
     /**
      * A key or an element of a Java collection: an immutable Java collection refuses to look for null,
-     * and holds none, so None is not in it.
+     * and holds none, so None is not in it; a sorted one refuses an element of a class its elements
+     * cannot be compared with, an {@code Integer} among {@code Long}s, and holds none of that class.
      */
     private static boolean holds(Collection<?> elements, @Nullable Object element) {
         try {
             return elements.contains(element);
+        } catch (ClassCastException e) {
+            return false;
         } catch (NullPointerException e) {
             if (element == null) {
                 return false;
@@ -1194,36 +1195,45 @@ public final class PythonStatic {
      * compares floats by their values, as in PyPy), so a NaN key finds a NaN key whichever NaN it is, as it
      * does in the code the compiled body runs beside: {@code {float('nan'): 1}[float('nan')]} is 1.
      * <p>
-     * A tuple of numbers is looked up as it is and with its numbers in the forms a compiled body
-     * creates them, {@code int} as {@code Long} and {@code float} as {@code Double}.
+     * A tuple is looked up with its numbers in the forms a tuple of a compiled body holds them, by hash
+     * while there are at most {@value #MAX_TUPLE_PROBES} combinations, and otherwise by comparing it with
+     * the tuple keys one by one.
      *
      * @param keys The keys of a dict, or a set
      * @param key The key or element
      * @return The key the collection holds, or {@link #ABSENT}
      */
     private static @Nullable Object findKey(Collection<?> keys, @Nullable Object key) {
-        if (isNaN(key)) {
+        if (PythonNumbers.isNaN(key)) {
             // Double and Float equal their own NaNs, of whatever bits
-            for (Object nan : NAN_FORMS) {
-                if (holds(keys, nan)) {
-                    return nan;
-                }
-            }
-            return ABSENT;
+            return findAny(keys, NAN_FORMS);
         }
         if (holds(keys, key)) {
             return key;
         }
         if (key instanceof Tuple tuple) {
-            Tuple canonical = canonicalTuple(tuple);
-            if (canonical != tuple && holds(keys, canonical)) {
-                return canonical;
+            List<Tuple> alternatives = tupleAlternatives(tuple);
+            return alternatives == null ? findTupleByComparison(keys, tuple) : findAny(keys, alternatives);
+        }
+        if (key != null && PythonNumbers.isPythonNumber(key)) {
+            return findAny(keys, PythonNumbers.numericAlternatives(key));
+        }
+        return ABSENT;
+    }
+
+    private static @Nullable Object findAny(Collection<?> keys, List<?> alternatives) {
+        for (Object alternative : alternatives) {
+            if (holds(keys, alternative)) {
+                return alternative;
             }
-        } else if (key != null && isPythonNumber(key)) {
-            for (Object alternative : numericAlternatives(key)) {
-                if (holds(keys, alternative)) {
-                    return alternative;
-                }
+        }
+        return ABSENT;
+    }
+
+    private static @Nullable Object findTupleByComparison(Collection<?> keys, Tuple tuple) {
+        for (Object candidate : keys) {
+            if (candidate instanceof Tuple && same(candidate, tuple)) {
+                return candidate;
             }
         }
         return ABSENT;
@@ -1248,164 +1258,73 @@ public final class PythonStatic {
         }
     }
 
-    private static boolean isNaN(@Nullable Object value) {
-        return value instanceof Double d && d.isNaN() || value instanceof Float f && f.isNaN();
-    }
-
     /**
-     * @param value A value
-     * @return Whether the value is one of the boxed numbers a Python {@code int}, {@code float} or
-     * {@code bool} becomes; other {@link Number} implementations compare with {@code equals}
+     * The tuples a lookup tries by hash for a tuple key: every combination of the forms of its elements.
+     *
+     * @param tuple A tuple
+     * @return The tuples, the tuple's own forms first, or {@code null} when there are more than
+     * {@value #MAX_TUPLE_PROBES}
      */
-    private static boolean isPythonNumber(Object value) {
-        return isLongValued(value)
-            || value instanceof Double
-            || value instanceof Float
-            || value instanceof BigInteger
-            || value instanceof BigDecimal;
-    }
-
-    private static boolean isLongValued(Object value) {
-        return value instanceof Long
-            || value instanceof Integer
-            || value instanceof Boolean
-            || value instanceof Short
-            || value instanceof Byte;
-    }
-
-    /**
-     * @param value A value {@link #isLongValued}
-     * @return Its value, 1 and 0 for a bool
-     */
-    private static long longValue(Object value) {
-        if (value instanceof Boolean bool) {
-            return bool.booleanValue() ? 1L : 0L;
-        }
-        return ((Number) value).longValue();
-    }
-
-    /**
-     * @param number A value {@link #isPythonNumber}
-     * @return The boxed forms of the same Python number, the number itself among them
-     */
-    private static List<Object> numericAlternatives(Object number) {
-        List<Object> alternatives = new ArrayList<>(12);
-        if (isLongValued(number)) {
-            addIntegralAlternatives(alternatives, longValue(number));
-            return alternatives;
-        }
-        BigDecimal exact = exactDecimal(number);
-        if (exact == null) {
-            // an infinity
-            double infinity = ((Number) number).doubleValue();
-            alternatives.add(infinity);
-            alternatives.add((float) infinity);
-            return alternatives;
-        }
-        BigInteger integral = integralValue(exact);
-        if (integral != null && integral.bitLength() < Long.SIZE) {
-            addIntegralAlternatives(alternatives, integral.longValue());
-        } else {
-            if (integral != null) {
-                alternatives.add(integral);
-                alternatives.add(new BigDecimal(integral));
+    private static @Nullable List<Tuple> tupleAlternatives(Tuple tuple) {
+        int size = tuple.size();
+        List<@Nullable Object[]> combinations = new ArrayList<>();
+        combinations.add(new Object[size]);
+        for (int i = 0; i < size; i++) {
+            List<?> forms = tupleElementForms(tuple.get(i));
+            if (forms == null || combinations.size() * forms.size() > MAX_TUPLE_PROBES) {
+                return null;
             }
-            double asDouble = exact.doubleValue();
-            if (Double.isFinite(asDouble) && exactDecimalOf(asDouble).compareTo(exact) == 0) {
-                alternatives.add(asDouble);
+            List<@Nullable Object[]> extended = new ArrayList<>(combinations.size() * forms.size());
+            for (@Nullable Object[] combination : combinations) {
+                for (@Nullable Object form : forms) {
+                    @Nullable Object[] copy = combination.clone();
+                    copy[i] = form;
+                    extended.add(copy);
+                }
             }
-            float asFloat = exact.floatValue();
-            if (Float.isFinite(asFloat) && exactDecimalOf(asFloat).compareTo(exact) == 0) {
-                alternatives.add(asFloat);
-            }
+            combinations = extended;
         }
-        alternatives.add(exact);
-        alternatives.add(exact.stripTrailingZeros());
+        List<Tuple> alternatives = new ArrayList<>(combinations.size());
+        for (@Nullable Object[] combination : combinations) {
+            alternatives.add(new Tuple(combination));
+        }
         return alternatives;
     }
 
-    private static void addIntegralAlternatives(List<Object> alternatives, long value) {
-        alternatives.add(value);
-        if (value == (int) value) {
-            alternatives.add((int) value);
-        }
-        alternatives.add(BigInteger.valueOf(value));
-        double asDouble = value;
-        if (asDouble < TWO_POW_63 && (long) asDouble == value) {
-            alternatives.add(asDouble);
-        }
-        if (value == 0L || value == 1L) {
-            alternatives.add(value == 1L);
-        }
-        if (value == 0L) {
-            alternatives.add(-0.0d);
-        }
-        alternatives.add(BigDecimal.valueOf(value));
-        if (value == (short) value) {
-            alternatives.add((short) value);
-        }
-        if (value == (byte) value) {
-            alternatives.add((byte) value);
-        }
-        float asFloat = value;
-        if (asFloat < TWO_POW_63 && (long) asFloat == value) {
-            alternatives.add(asFloat);
-            if (value == 0L) {
-                alternatives.add(-0.0f);
-            }
-        }
-    }
-
     /**
-     * @param exact A finite number
-     * @return Its value when it is a whole number of at most {@value #MAX_INTEGRAL_DIGITS} digits, or
-     * {@code null}
+     * The forms of an element of a tuple a lookup tries: a tuple of a compiled body holds an {@code int}
+     * as a {@code Long} (an {@code Integer} when a Java call returned it), a {@code float} as a
+     * {@code Double} and a {@code bool} as a {@code Boolean}.
+     *
+     * @param element An element of a tuple
+     * @return Its forms, itself first, or {@code null} when it is a tuple of too many forms
      */
-    private static @Nullable BigInteger integralValue(BigDecimal exact) {
-        if (exact.signum() == 0) {
-            return BigInteger.ZERO;
-        }
-        BigDecimal stripped = exact.stripTrailingZeros();
-        if (stripped.scale() > 0 || stripped.precision() - stripped.scale() > MAX_INTEGRAL_DIGITS) {
-            return null;
-        }
-        return stripped.toBigIntegerExact();
-    }
-
-    /**
-     * @param tuple A tuple
-     * @return The tuple with its numbers in the forms a compiled body creates them, the tuple itself
-     * when they all are
-     */
-    private static Tuple canonicalTuple(Tuple tuple) {
-        Object[] elements = null;
-        for (int i = 0; i < tuple.size(); i++) {
-            Object element = tuple.get(i);
-            Object canonical = canonicalElement(element);
-            if (canonical != element && elements == null) {
-                elements = tuple.toArray();
-            }
-            if (elements != null) {
-                elements[i] = canonical;
-            }
-        }
-        return elements == null ? tuple : new Tuple(elements);
-    }
-
-    private static @Nullable Object canonicalElement(@Nullable Object element) {
+    private static @Nullable List<?> tupleElementForms(@Nullable Object element) {
         if (element instanceof Tuple nested) {
-            return canonicalTuple(nested);
+            return tupleAlternatives(nested);
         }
-        if (element instanceof Integer || element instanceof Short || element instanceof Byte) {
-            return ((Number) element).longValue();
+        if (PythonNumbers.isNaN(element)) {
+            return NAN_FORMS;
         }
-        if (element instanceof Float f && !f.isNaN()) {
-            return f.doubleValue();
+        if (element == null || !PythonNumbers.isPythonNumber(element)) {
+            return Collections.singletonList(element);
         }
-        if (element instanceof BigInteger big && big.bitLength() < Long.SIZE) {
-            return big.longValue();
+        List<Object> forms = new ArrayList<>(5);
+        forms.add(element);
+        for (Object alternative : PythonNumbers.numericAlternatives(element)) {
+            if (isTupleElementForm(alternative) && !alternative.equals(element)) {
+                forms.add(alternative);
+            }
         }
-        return element;
+        return forms;
+    }
+
+    private static boolean isTupleElementForm(Object number) {
+        return number instanceof Long
+            || number instanceof Integer
+            || number instanceof Double
+            || number instanceof Boolean
+            || number instanceof BigInteger big && big.bitLength() >= Long.SIZE;
     }
 
     /**
@@ -1415,15 +1334,15 @@ public final class PythonStatic {
      * Python numbers compare across {@code int}, {@code float} and {@code bool}.
      */
     private static boolean same(@Nullable Object left, @Nullable Object right) {
-        if (left == right || isNaN(left) && isNaN(right)) {
+        if (left == right || PythonNumbers.isNaN(left) && PythonNumbers.isNaN(right)) {
             // an element is compared as itself first, and GraalPy holds every NaN the same object
             return true;
         }
         if (left == null || right == null) {
             return false;
         }
-        if (isPythonNumber(left) && isPythonNumber(right)) {
-            return numbersEqual(left, right);
+        if (PythonNumbers.isPythonNumber(left) && PythonNumbers.isPythonNumber(right)) {
+            return PythonNumbers.numbersEqual(left, right);
         }
         if (left instanceof List<?> leftList && right instanceof List<?> rightList) {
             if ((left instanceof Tuple) != (right instanceof Tuple) || leftList.size() != rightList.size()) {
@@ -1461,54 +1380,6 @@ public final class PythonStatic {
             return true;
         }
         return Objects.equals(left, right);
-    }
-
-    /**
-     * @param left A value {@link #isPythonNumber}
-     * @param right A value {@link #isPythonNumber}
-     * @return Whether Python holds the numbers equal: by their exact values, a NaN equal to none
-     */
-    private static boolean numbersEqual(Object left, Object right) {
-        if (isLongValued(left) && isLongValued(right)) {
-            return longValue(left) == longValue(right);
-        }
-        boolean leftFloating = left instanceof Double || left instanceof Float;
-        boolean rightFloating = right instanceof Double || right instanceof Float;
-        if (leftFloating && rightFloating) {
-            return ((Number) left).doubleValue() == ((Number) right).doubleValue();
-        }
-        BigDecimal leftDecimal = exactDecimal(left);
-        BigDecimal rightDecimal = exactDecimal(right);
-        return leftDecimal != null && rightDecimal != null && leftDecimal.compareTo(rightDecimal) == 0;
-    }
-
-    /**
-     * @param number A value {@link #isPythonNumber}
-     * @return Its exact value, or {@code null} for an infinity or a NaN
-     */
-    private static @Nullable BigDecimal exactDecimal(Object number) {
-        if (number instanceof BigDecimal decimal) {
-            return decimal;
-        }
-        if (number instanceof BigInteger big) {
-            return new BigDecimal(big);
-        }
-        if (number instanceof Double || number instanceof Float) {
-            double value = ((Number) number).doubleValue();
-            return Double.isFinite(value) ? exactDecimalOf(value) : null;
-        }
-        return BigDecimal.valueOf(longValue(number));
-    }
-
-    /**
-     * @param value A finite double
-     * @return Its exact binary value, which a comparison needs: {@code BigDecimal.valueOf} takes the
-     * shortest decimal that reads back as the double, {@code 1e23} for the double
-     * {@code 99999999999999991611392}
-     */
-    @SuppressWarnings("java:S2111")
-    private static BigDecimal exactDecimalOf(double value) {
-        return new BigDecimal(value);
     }
 
     /**
@@ -1894,10 +1765,10 @@ public final class PythonStatic {
      * compare as Python does instead, where a tuple equals no list ({@link #same}), and take no list as a
      * dict key or a set element ({@link #requireHashable}).
      */
-    private static final class Tuple extends AbstractList<Object> implements RandomAccess {
-        private final Object[] elements;
+    private static final class Tuple extends AbstractList<@Nullable Object> implements RandomAccess {
+        private final @Nullable Object[] elements;
 
-        private Tuple(Object[] elements) {
+        private Tuple(@Nullable Object[] elements) {
             this.elements = elements;
         }
 
@@ -1914,7 +1785,7 @@ public final class PythonStatic {
         }
 
         @Override
-        public Object get(int index) {
+        public @Nullable Object get(int index) {
             return elements[index];
         }
 
