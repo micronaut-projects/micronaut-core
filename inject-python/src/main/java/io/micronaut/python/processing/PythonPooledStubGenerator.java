@@ -302,11 +302,11 @@ final class PythonPooledStubGenerator {
     }
 
     /**
-     * The erased type of a parameter of a bridge, as javac erases it: a {@code T[]} is an array of the
-     * erasure of {@code T}, not the erasure of {@code T} alone, so {@code <T> send(T[])} is overridden
-     * by {@code send(Object[])}.
+     * The erased type of a parameter or the return type of a bridge, as javac erases it: a {@code T[]} is an
+     * array of the erasure of {@code T}, not the erasure of {@code T} alone, so {@code <T> send(T[])} is
+     * overridden by {@code send(Object[])} and {@code <T> T[] copy(T[])} by {@code Object[] copy(Object[])}.
      */
-    private static TypeDef erasedParameterType(ClassElement type) {
+    private static TypeDef erasedBridgeType(ClassElement type) {
         TypeDef erased = erasedType(type);
         if (type instanceof GenericPlaceholderElement && type.isArray() && !(erased instanceof TypeDef.Array)) {
             return erased.array(type.getArrayDimensions());
@@ -727,13 +727,13 @@ final class PythonPooledStubGenerator {
         boolean voidJavaMethod = implemented != null && implemented.getReturnType().isVoid();
         // the T of a Supplier[str] resolved: the result is converted to the String the Java method returns
         ClassElement bridgeReturnType = implemented != null ? interfaceBridgeReturnType(implemented) : javaMethod.getGenericReturnType();
-        TypeDef javaReturnType = implemented == null ? TypeDef.of(bridgeReturnType) : erasedType(bridgeReturnType);
+        TypeDef javaReturnType = implemented == null ? TypeDef.of(bridgeReturnType) : erasedBridgeType(bridgeReturnType);
         MethodDef.MethodDefBuilder methodBuilder = MethodDef.builder(pythonFunctionName)
             .addModifiers(Modifier.PUBLIC)
             .returns(voidJavaMethod ? TypeDef.VOID : javaReturnType);
 
         for (ParameterElement parameter : javaMethod.getParameters()) {
-            var parameterType = erasedParameterType(parameter.getGenericType());
+            var parameterType = erasedBridgeType(parameter.getGenericType());
             methodBuilder.addParameter(ParameterDef.builder(parameter.getName(), parameterType).build());
         }
 
@@ -1070,7 +1070,7 @@ final class PythonPooledStubGenerator {
         static JavaSignature of(MethodElement method) {
             List<String> parameters = new ArrayList<>();
             for (ParameterElement parameter : method.getParameters()) {
-                parameters.add(typeName(erasedParameterType(parameter.getGenericType())));
+                parameters.add(typeName(erasedBridgeType(parameter.getGenericType())));
             }
             return new JavaSignature(method.getName(), parameters);
         }
