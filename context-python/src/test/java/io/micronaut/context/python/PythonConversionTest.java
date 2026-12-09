@@ -994,24 +994,64 @@ class PythonConversionTest {
             response.body(value);
         }
         assertEquals(4, runs.get());
+    }
 
-        // the route clears the body and returns the response afresh: it stays empty, and the streamed body does
-        // not run again
-        deferred.body(null);
-        CustomResponse cleared = Mono.from(PythonHttpConversion.convertPublisher(Mono.just(deferred), CustomResponse.class)).block();
-        assertSame(deferred, cleared);
+    @Test
+    void testConvertPublisherServesTheBodyTheRouteClearedOnAResponseOfItsOwnType() {
+        AtomicInteger runs = new AtomicInteger();
+        CustomResponse response = deferredCustomResponse(runs);
+        servedOnce(response);
+
+        // the route clears the body the server wrote and returns the response afresh: it stays empty, and the
+        // streamed body does not run again
+        response.body(null);
+        CustomResponse cleared = Mono.from(PythonHttpConversion.convertPublisher(Mono.just(response), CustomResponse.class)).block();
+        assertSame(response, cleared);
         assertTrue(cleared.getBody().isEmpty(), "the cleared body stays cleared");
-        assertEquals(4, runs.get());
+        assertEquals(1, runs.get());
+    }
 
-        // the route sets a body of its own on the response and returns it afresh: that body is served, not the
-        // streamed body an earlier publisher emitted it with
-        deferred.body("updated");
-        CustomResponse updated = Mono.from(PythonHttpConversion.convertPublisher(Mono.just(deferred), CustomResponse.class)).block();
-        assertSame(deferred, updated);
+    @Test
+    void testConvertPublisherServesTheBodyTheRouteSetOnAResponseOfItsOwnType() {
+        AtomicInteger runs = new AtomicInteger();
+        CustomResponse response = deferredCustomResponse(runs);
+        Publisher<CustomResponse> served = servedOnce(response);
+
+        // the route replaces the body the server wrote and returns the response afresh: that body is served, not
+        // the streamed body
+        response.body("updated");
+        CustomResponse updated = Mono.from(PythonHttpConversion.convertPublisher(Mono.just(response), CustomResponse.class)).block();
+        assertSame(response, updated);
         assertEquals("updated", updated.body());
-        assertEquals(4, runs.get(), "the earlier streamed body does not run again");
+        assertEquals(1, runs.get(), "the streamed body does not run again");
         // replaying the earlier publisher no longer gives the response that body back either
         assertEquals("updated", Mono.from(served).block().body());
+    }
+
+    /**
+     * A response of a type of its own whose body is a deferred publisher counting its runs.
+     */
+    private static CustomResponse deferredCustomResponse(AtomicInteger runs) {
+        MutableHttpResponse<Object> delegate = HttpResponse.ok(Mono.fromSupplier(() -> "run " + runs.incrementAndGet()));
+        return (CustomResponse) java.lang.reflect.Proxy.newProxyInstance(
+            CustomResponse.class.getClassLoader(), new Class<?>[] {CustomResponse.class},
+            (proxy, method, args) -> {
+                Object result = method.invoke(delegate, args);
+                return result == delegate ? proxy : result;
+            });
+    }
+
+    /**
+     * Serves a response once, as the server serves a single publisher: the value its body emits is written onto it.
+     */
+    private static Publisher<CustomResponse> servedOnce(CustomResponse response) {
+        Publisher<CustomResponse> served = PythonHttpConversion.convertPublisher(Mono.just(response), CustomResponse.class);
+        CustomResponse emitted = Mono.from(served).block();
+        assertSame(response, emitted);
+        Object value = Mono.from((Publisher<?>) emitted.body()).block();
+        assertEquals("run 1", value);
+        emitted.body(value);
+        return served;
     }
 
     @Test
