@@ -1174,18 +1174,26 @@ def _micronaut_forget_scoped_proxy_class(key):
 
 def _micronaut_scoped_proxy_class(base_cls):
     """The proxy class every scoped proxy of a class shares, made once and cached weakly."""
+    proxy_class = _micronaut_cached_scoped_proxy_class(base_cls)
+    if proxy_class is None:
+        proxy_class = _micronaut_new_scoped_proxy_class(base_cls)
+        _micronaut_cache_scoped_proxy_class(base_cls, proxy_class)
+    return proxy_class
+
+
+def _micronaut_cached_scoped_proxy_class(base_cls):
+    """The shared proxy class of a class if one is cached, or None."""
+    reference = _MICRONAUT_SCOPED_PROXY_CLASSES.get(id(base_cls))
+    return None if reference is None else reference()
+
+
+def _micronaut_cache_scoped_proxy_class(base_cls, proxy_class):
+    """Caches the proxy class every scoped proxy of a class then shares."""
     key = id(base_cls)
-    reference = _MICRONAUT_SCOPED_PROXY_CLASSES.get(key)
-    if reference is not None:
-        cached = reference()
-        if cached is not None:
-            return cached
-    proxy_class = _micronaut_new_scoped_proxy_class(base_cls)
     try:
         _MICRONAUT_SCOPED_PROXY_CLASSES[key] = weakref.ref(proxy_class, _micronaut_forget_scoped_proxy_class(key))
     except TypeError:
         pass
-    return proxy_class
 
 
 def _micronaut_new_scoped_proxy_class(base_cls):
@@ -1295,20 +1303,28 @@ def __micronaut_create_scoped_proxy(cls, target_supplier, java_proxy_reference=N
     functools.partial, the 42 of an int. Such a proxy is constructed by that __new__, on a proxy
     class of the proxy's own, so a __new__ keeping one instance per class has none of it to hand out.
     That class is made from the bean class directly, and the shared one is not made: a bean class
-    whose __init_subclass__ registers its subclasses by name sees one new subclass per proxy.
+    whose __init_subclass__ registers its subclasses by name sees one new subclass per proxy. A
+    proxy class object's allocator refuses (a mixin declaring __new__ = object.__new__ ahead of an
+    int, ...) is such a class of the proxy's own: it is made once for the attempt and never cached.
     """
     builtin_new = _micronaut_builtin_new(cls)
     if builtin_new is None:
         proxy_class = _micronaut_scoped_proxy_class(cls)
     elif builtin_new is _OBJECT_NEW:
-        proxy_class = _micronaut_scoped_proxy_class(cls)
+        proxy_class = _micronaut_cached_scoped_proxy_class(cls)
+        created = proxy_class is None
+        if created:
+            proxy_class = _micronaut_new_scoped_proxy_class(cls)
         try:
             proxy = _OBJECT_NEW(proxy_class)
         except TypeError:
-            # object's allocator refuses a class with a built-in base past it (a mixin declaring
-            # __new__ = object.__new__ ahead of int, ...): constructed by the bean's __new__ as below
-            proxy_class = _micronaut_new_scoped_proxy_class(cls)
+            # constructed by the bean's __new__ as below, on the candidate made for this proxy, or
+            # on a class of its own if the refused class is the shared one
+            if not created:
+                proxy_class = _micronaut_new_scoped_proxy_class(cls)
         else:
+            if created:
+                _micronaut_cache_scoped_proxy_class(cls, proxy_class)
             _micronaut_own(proxy_class)["__init__"](proxy, target_supplier, java_proxy_reference)
             return proxy
     else:

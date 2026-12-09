@@ -365,6 +365,41 @@ final class PythonRuntimeModuleTest {
     }
 
     /**
+     * Creating a scoped proxy that object's allocator refuses makes one proxy class, not a shared one and then one of
+     * its own: a bean class whose {@code __init_subclass__} rejects a second subclass of the same name is proxied, and
+     * the refused class is not cached as the shared proxy class.
+     */
+    @Test
+    void anIntWithAnObjectNewMixinRegisteringSubclassesByNameSeesOneProxyClass() {
+        try (Context context = Context.newBuilder(PYTHON).allowAllAccess(true).build()) {
+            Value check = context.eval(PYTHON, """
+                import types
+                class PlainNew:
+                    __new__ = object.__new__
+                class Answer(PlainNew, int):
+                    registered = []
+                    def __init_subclass__(cls, **kwargs):
+                        super().__init_subclass__(**kwargs)
+                        if cls.__name__ in Answer.registered:
+                            raise TypeError(f"a subclass named {cls.__name__} is registered already")
+                        Answer.registered.append(cls.__name__)
+                    def __new__(cls, *args, **kwargs):
+                        return int.__new__(cls, 42)
+                def check(create):
+                    target = types.SimpleNamespace(name="first")
+                    host = object()
+                    proxy = create(Answer, lambda: target, host)
+                    return (len(Answer.registered) == 1 and isinstance(proxy, Answer) and proxy + 1 == 43
+                        and proxy.name == "first"
+                        and object.__getattribute__(proxy, "__micronaut_value_coercible_host__") is host)
+                check
+                """);
+            assertTrue(check.execute(PythonContextRuntime.helper(context, "__micronaut_create_scoped_proxy")).asBoolean(),
+                "the scoped proxy of an int with an object.__new__ mixin registered other than one subclass");
+        }
+    }
+
+    /**
      * The proxy of a bean constructed by its own {@code __new__} is of one new subclass of the bean class: a bean class
      * whose {@code __init_subclass__} registers its subclasses by name, refusing a name it has, sees that one subclass.
      */
