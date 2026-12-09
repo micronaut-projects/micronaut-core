@@ -39,10 +39,16 @@ class MicronautHttpPostMultipartRequestDecoder extends HttpPostMultipartRequestD
 
     @Override
     public void destroy() {
-        super.destroy();
-        // release any data partially uploaded but not completed
+        // Data partially uploaded but not completed is owned by the decoder and is not part of the
+        // body list. With disk or mixed storage the factory tracks it as well, and releases it when
+        // super.destroy() cleans the files. Take it away from the factory, so that the decoder's
+        // reference is released exactly once, here. References passed downstream stay untouched.
         final InterfaceHttpData data = currentPartialHttpData();
-        if (data != null && data.refCnt() != 0) {
+        if (data != null) {
+            removeHttpDataFromClean(data);
+        }
+        super.destroy();
+        if (data != null) {
             ReferenceCountUtil.safeRelease(data);
         }
     }

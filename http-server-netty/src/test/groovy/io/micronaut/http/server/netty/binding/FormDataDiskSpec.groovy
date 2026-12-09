@@ -66,6 +66,40 @@ class FormDataDiskSpec extends Specification {
         client.stop()
     }
 
+    void "test url encoded form values that need decoding are decoded with #storage attributes"(String storage, Map<String, Object> config) {
+        given:
+        def server = (EmbeddedServer) ApplicationContext.run(EmbeddedServer, config + [
+                'micronaut.server.thread-selection': 'IO',
+                'netty.resource-leak-detector-level': 'paranoid'
+        ])
+        def client = server.applicationContext.createBean(HttpClient, server.URI)
+        // bigger than the chunks in which netty decodes attributes that are on disk
+        def large = 'Fred & Wilma = 100% Flintstone! ' * 1000
+
+        when:
+        HttpResponse<Map> response = Flux.from(client.exchange(HttpRequest.POST('/form-disk/object', [
+                name: "Fred Flintstone!",
+                age : "45",
+                large: large,
+        ]).contentType(MediaType.APPLICATION_FORM_URLENCODED_TYPE), Map)).blockFirst()
+
+        then:
+        response.status == HttpStatus.OK
+        response.body().name == "Fred Flintstone!"
+        response.body().age == "45"
+        response.body().large == large
+
+        cleanup:
+        client.stop()
+        server.stop()
+
+        where:
+        storage  | config
+        'memory' | [:]
+        'disk'   | ['micronaut.server.multipart.disk': true]
+        'mixed'  | ['micronaut.server.multipart.mixed': true, 'micronaut.server.multipart.threshold': 4]
+    }
+
     @Controller(value = '/form-disk', consumes = MediaType.APPLICATION_FORM_URLENCODED)
     static class FormController {
         @Post('/object')
