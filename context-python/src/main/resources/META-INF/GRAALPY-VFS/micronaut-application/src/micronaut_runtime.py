@@ -1006,9 +1006,9 @@ def __micronaut_await_stage(stage, to_awaitable):
     return _MicronautStageAwaitable(stage, to_awaitable)
 
 
-def __micronaut_materialize_iterator(iterator):
-    """The elements of an iterator the Java proxy creator boxes into a Java collection, which consumes it."""
-    return list(iterator)
+def __micronaut_list_of(items):
+    """A list of the elements the Java proxy creator took from an iterator as it boxed them, the objects themselves."""
+    return list(items)
 
 
 def __micronaut_bind_self_invocations(target, names, overrides):

@@ -1200,6 +1200,155 @@ class Caller:
         context?.close()
     }
 
+    void "test the interceptors of an advised generator see each element as it was yielded, its changes to the arguments, and their changes to the result"() {
+        given:
+        def pythonCode = '''
+from java.lang import Iterable
+
+from jakarta.inject import Singleton
+from micronaut.aop import InterceptorBean, MethodInvocationContext, Around
+from micronaut.context.annotation import Executable
+import java
+
+@Around
+def RecordsRows(func):
+    return func
+
+@Around
+def ReadsItems(func):
+    return func
+
+@Around
+def AddsResult(func):
+    return func
+
+@Around
+def ReplacesResult(func):
+    return func
+
+MethodInterceptor = java.type("io.micronaut.aop.MethodInterceptor")
+ArrayList = java.type("java.util.ArrayList")
+
+SEEN = []
+
+@InterceptorBean(RecordsRows)
+class RecordsRowsInterceptor(MethodInterceptor):
+    def intercept(self, context : MethodInvocationContext):
+        result = context.proceed()
+        SEEN.append(str([[value for value in row] for row in result]))
+        return result
+
+@InterceptorBean(ReadsItems)
+class ReadsItemsInterceptor(MethodInterceptor):
+    def intercept(self, context : MethodInvocationContext):
+        try:
+            return context.proceed()
+        finally:
+            SEEN.append(",".join(context.getParameterValues()[0]))
+
+@InterceptorBean(AddsResult)
+class AddsResultInterceptor(MethodInterceptor):
+    def intercept(self, context : MethodInvocationContext):
+        result = context.proceed()
+        result.add("z")
+        return result
+
+@InterceptorBean(ReplacesResult)
+class ReplacesResultInterceptor(MethodInterceptor):
+    def intercept(self, context : MethodInvocationContext):
+        context.proceed()
+        replaced = ArrayList()
+        replaced.add("r")
+        replaced.add("s")
+        return replaced
+
+@Singleton
+class Advised:
+    @RecordsRows
+    @Executable
+    def rows(self) -> Iterable[list[int]]:
+        row = [1]
+        yield row
+        row[0] = 2
+        yield row
+
+    @Executable
+    def plainRows(self) -> Iterable[list[int]]:
+        row = [1]
+        yield row
+        row[0] = 2
+        yield row
+
+    @ReadsItems
+    @Executable
+    def appends(self, items: list[str]) -> Iterable[str]:
+        items.append("x")
+        yield "a"
+        items.append("y")
+        yield "b"
+
+    @ReadsItems
+    @Executable
+    def appendsThenRaises(self, items: list[str]) -> Iterable[str]:
+        items.append("x")
+        yield "a"
+        items.append("y")
+        raise ValueError("raised after the append")
+
+    @AddsResult
+    @Executable
+    def added(self) -> Iterable[str]:
+        yield "c"
+
+    @ReplacesResult
+    @Executable
+    def replaced(self) -> Iterable[str]:
+        yield "c"
+
+@Singleton
+class Caller:
+    def __init__(self, advised: Advised):
+        self.advised = advised
+
+    @Executable
+    def run(self) -> str:
+        del SEEN[:]
+        rows = self.advised.rows()
+        first = next(rows)
+        second = next(rows)
+        appended = ",".join(self.advised.appends(["w"]))
+        try:
+            self.advised.appendsThenRaises(["w"])
+            raised = "no"
+        except ValueError:
+            raised = "raised"
+        added = self.advised.added()
+        replaced = self.advised.replaced()
+        return "|".join([
+            str(first is second) + "," + str(first) + "," + str(type(first).__name__),
+            appended,
+            raised,
+            next(added) + "," + next(added),
+            next(replaced) + "," + next(replaced),
+            ";".join(SEEN),
+        ])
+'''
+        def context = buildContext(pythonCode)
+        def advised = getBean(context, "python.Advised")
+        def caller = getBean(context, "python.Caller")
+
+        expect: "the interceptors see each row as it was yielded and what the generator appended, however it finished, and the caller reads the same row object twice and an iterator over what the interceptors returned"
+        caller.run() == "True,[2],list|a,b|raised|c,z|r,s|[[1], [2]];w,x,y;w,x,y"
+
+        and: "a Java caller reads the rows the generator yielded, as it does without advice"
+        def rows = { result -> (result as List).collect { (it as List).collect { it.toString() } }.toString() }
+        rows(advised.plainRows()) == "[[2], [2]]"
+        rows(advised.rows()) == "[[2], [2]]"
+
+        cleanup:
+        context?.close()
+    }
+
 
     void "test an advised Python method sees its arguments as the interceptors left them, and they see its changes"() {
         given:
