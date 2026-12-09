@@ -302,6 +302,8 @@ class FacadeImportRewriter:
         self.unbound_facade_names: Dict[str, str] = {}
         # binary name of a Java type -> the local name a reference to it uses
         self.type_locals: Dict[str, str] = {}
+        # binary name of a Java type -> a local name a generated import binds at the top of the module
+        self.generated_type_locals: Dict[str, str] = {}
         self.generated_imports: List[ast.stmt] = []
         self.bound_names: Set[str] = set()
         # the names the module binds at module level besides its facade imports
@@ -394,15 +396,16 @@ class FacadeImportRewriter:
 
     def local_for_type(self, binary_name: str, preferred: Optional[str] = None) -> str:
         """The local name a reference to a Java type uses, importing the type the first time."""
-        local = self.type_locals.get(binary_name)
+        local = self.type_locals.get(binary_name) or self.generated_type_locals.get(binary_name)
         if local is not None:
+            self.type_locals[binary_name] = local
             return local
         simple_name = simple_name_of(binary_name)
         candidates = [preferred] if preferred else []
         if not self.star_imports_java and simple_name not in self.bound_names:
             candidates.append(simple_name)
         candidates.append(GENERATED_PREFIX + simple_name)
-        taken = set(self.type_locals.values())
+        taken = set(self.type_locals.values()) | set(self.generated_type_locals.values())
         local = next((c for c in candidates if c not in taken), None)
         counter = 2
         while local is None:
@@ -411,14 +414,41 @@ class FacadeImportRewriter:
                 local = candidate
             counter += 1
         self.type_locals[binary_name] = local
-        self.generated_imports.append(import_of_type(binary_name, local))
+        self._generate_import(binary_name, local)
         return local
 
-    def reference_to(self, member: FacadeMember) -> ast.expr:
-        """The expression standing for a type, static method or enum constant member."""
+    def _generate_import(self, binary_name: str, local: str):
+        self.generated_type_locals.setdefault(binary_name, local)
+        self.generated_imports.append(import_of_type(binary_name, local))
+
+    def generated_local_for_type(self, binary_name: str) -> str:
+        """
+        A local name for a Java type that a generated import binds, at the top of the module, so it is bound before
+        any statement runs: the local a facade import binds (``from pyronaut.http import HttpResponse``) is bound
+        only where that import stands.
+        """
+        local = self.generated_type_locals.get(binary_name)
+        if local is not None:
+            return local
+        simple_name = simple_name_of(binary_name)
+        taken = set(self.type_locals.values()) | set(self.generated_type_locals.values()) | self.bound_names
+        local = simple_name if not self.star_imports_java and simple_name not in taken else GENERATED_PREFIX + simple_name
+        counter = 2
+        while local in taken:
+            local = f'{GENERATED_PREFIX}{simple_name}_{counter}'
+            counter += 1
+        self._generate_import(binary_name, local)
+        return local
+
+    def reference_to(self, member: FacadeMember, generated: bool = False) -> ast.expr:
+        """
+        The expression standing for a type, static method or enum constant member; ``generated`` refers to the type
+        through a generated import, which is bound wherever the expression stands.
+        """
+        local_for_type = self.generated_local_for_type if generated else self.local_for_type
         if member.kind in TYPE_KINDS:
-            return ast.Name(id=self.local_for_type(member.binary_name), ctx=ast.Load())
-        owner = ast.Name(id=self.local_for_type(member.binary_name), ctx=ast.Load())
+            return ast.Name(id=local_for_type(member.binary_name), ctx=ast.Load())
+        owner = ast.Name(id=local_for_type(member.binary_name), ctx=ast.Load())
         return ast.Attribute(value=owner, attr=member.member_name, ctx=ast.Load())
 
 
@@ -563,7 +593,10 @@ class _InitialBindingPass(ast.NodeTransformer):
         if node.statement is not None:
             return node.statement
         target = ast.Name(id=node.local_name, ctx=ast.Store())
-        return ast.copy_location(ast.Assign(targets=[target], value=rewriter.reference_to(node.member)), node)
+        # the type through a generated import: the facade import may bind the type's name after the member's
+        # (``from pyronaut.http import ok, HttpResponse``), and the module may rebind it
+        value = rewriter.reference_to(node.member, generated=True)
+        return ast.copy_location(ast.Assign(targets=[target], value=value), node)
 
 
 FUNCTION_SCOPE = 'function'
@@ -826,11 +859,14 @@ class _ReferencePass(ast.NodeTransformer):
         before = scope.state()
         node.body = self._visit_suite(node.body, scope)
         after_body = scope.state()
+        # what the types of the handlers before a handler bound (an assignment expression) as they failed to match
+        earlier_types: Set[str] = set()
         for handler in node.handlers:
             # a handler runs after any part of the body
             scope.restore(before)
-            scope.may_bind(_scope_names(node.body)[0])
+            scope.may_bind(_scope_names(node.body)[0] | earlier_types)
             if handler.type is not None:
+                earlier_types |= _scope_names([handler.type])[0]
                 handler.type = self._visit_header(handler.type, scope)
             if handler.name:
                 scope.binds({handler.name})
@@ -852,20 +888,20 @@ class _ReferencePass(ast.NodeTransformer):
     def _class_match(self, node, scope: _Scope):
         node.subject = self._visit_header(node.subject, scope)
         before = scope.state()
-        # a pattern that fails to match may have bound some of its names
-        captures: Set[str] = set()
+        # what the cases before a case bound as they failed: a pattern that fails to match may have bound some of
+        # its names, a guard that fails may have bound a name through an assignment expression
+        earlier_cases: Set[str] = set()
         for case in node.cases:
-            for child in ast.walk(case.pattern):
-                _bound_by(child, captures)
-        for case in node.cases:
-            scope.restore(before)
-            scope.may_bind(captures)
-            case.pattern = self.visit(case.pattern)
             names: Set[str] = set()
             for child in ast.walk(case.pattern):
                 _bound_by(child, names)
+            scope.restore(before)
+            scope.may_bind(earlier_cases | names)
+            case.pattern = self.visit(case.pattern)
             scope.binds(names)
+            earlier_cases |= names
             if case.guard is not None:
+                earlier_cases |= _scope_names([case.guard])[0]
                 case.guard = self._visit_header(case.guard, scope)
             case.body = self._visit_suite(case.body, scope)
 

@@ -348,6 +348,28 @@ class FacadeRebindingTest(unittest.TestCase):
             "result = (before, status(2), ok('x'))\n")
         self.assertEqual((('status', 1), 2, ('ok', 'x')), result)
 
+    def test_a_kept_binding_comes_after_the_import_of_its_type(self):
+        # the type the binding refers to is imported by the same statement, before or after the member's name
+        for names in ("ok, HttpResponse", "HttpResponse, ok"):
+            with self.subTest(names=names):
+                result = run(
+                    f"from pyronaut.http import {names}\n"
+                    "before = ok('x')\n"
+                    "ok = str\n"
+                    "result = (before, ok(1), HttpResponse.ok('y'))\n")
+                self.assertEqual((('ok', 'x'), '1', ('ok', 'y')), result)
+
+    def test_a_kept_binding_refers_to_the_type_when_the_type_name_is_rebound(self):
+        for names in ("ok, HttpResponse", "HttpResponse, ok"):
+            with self.subTest(names=names):
+                result = run(
+                    f"from pyronaut.http import {names}\n"
+                    "before = ok('x')\n"
+                    "ok = str\n"
+                    "HttpResponse = None\n"
+                    "result = (before, ok(1), HttpResponse)\n")
+                self.assertEqual((('ok', 'x'), '1', None), result)
+
     def test_a_facade_module_reassigned_through_global_keeps_its_import(self):
         code, _ = rewrite(
             "from pyronaut import http\n"
@@ -445,6 +467,34 @@ class FacadeClassSuiteOrderTest(unittest.TestCase):
             "result = (C.in_try, C.in_handler, C.in_finally, C.in_with, C.in_match, C.after)\n")
         self.assertEqual(('1', '2', '3', '4', '5', ('ok', 'x')), result)
 
+    def test_a_failed_case_guard_binding_carries_into_later_cases(self):
+        source = (
+            "from pyronaut.http import ok\n"
+            "class C:\n"
+            "    match 1:\n"
+            "        case _ if (ok := str) and False:\n"
+            "            pass\n"
+            "        case _:\n"
+            "            value = ok(123)\n"
+            "    after = ok(4)\n"
+            "result = (C.value, C.after)\n")
+        code, _ = rewrite(source)
+        self.assertNotIn("HttpResponse.ok(123)", code)
+        self.assertEqual(('123', '4'), run(source))
+
+    def test_a_failed_handler_type_binding_carries_into_later_handlers(self):
+        result = run(
+            "from pyronaut.http import ok\n"
+            "class C:\n"
+            "    try:\n"
+            "        raise KeyError\n"
+            "    except (ok := str, ValueError)[1]:\n"
+            "        pass\n"
+            "    except KeyError:\n"
+            "        value = ok(123)\n"
+            "result = C.value\n")
+        self.assertEqual('123', result)
+
     def test_a_deletion_earlier_in_a_suite_restores_the_facade(self):
         code, _ = rewrite(
             "from pyronaut.http import ok\n"
@@ -466,13 +516,33 @@ class _HttpResponse:
         return 'status', value
 
 
+class _HttpStatus:
+    CREATED = 'created'
+
+
+_JAVA_STUBS = {'HttpResponse': _HttpResponse, 'HttpStatus': _HttpStatus, 'Get': lambda *args: (lambda f: f)}
+
+
+class _StubJavaImports(ast.NodeTransformer):
+    """Replaces each import of a Java type with the binding of its stub, where the import stands."""
+
+    def visit_ImportFrom(self, node: ast.ImportFrom):
+        if not (node.module or '').startswith('micronaut.'):
+            return node
+        return [ast.copy_location(ast.Assign(
+            targets=[ast.Name(id=alias.asname or alias.name, ctx=ast.Store())],
+            value=ast.Subscript(value=ast.Name(id='_java_stubs', ctx=ast.Load()), slice=ast.Constant(alias.name),
+                                ctx=ast.Load())), node) for alias in node.names]
+
+
 def run(source):
-    """Rewrites the source, then runs it with the facade's Java types stubbed; returns what it binds to result."""
+    """
+    Rewrites the source, then runs it with each Java import replaced by its stub where it stands, in a namespace
+    holding nothing else; returns what it binds to result.
+    """
     code, _ = rewrite(source)
-    tree = ast.parse(code)
-    tree.body = [statement for statement in tree.body
-                 if not (isinstance(statement, ast.ImportFrom) and statement.module.startswith('micronaut.'))]
-    namespace = {'HttpResponse': _HttpResponse, '_facade_HttpResponse': _HttpResponse}
+    tree = ast.fix_missing_locations(_StubJavaImports().visit(ast.parse(code)))
+    namespace = {'_java_stubs': _JAVA_STUBS}
     exec(compile(tree, '<rewritten>', 'exec'), namespace)
     return namespace['result']
 
