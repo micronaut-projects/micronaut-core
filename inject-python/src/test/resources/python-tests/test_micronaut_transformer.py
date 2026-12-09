@@ -722,6 +722,34 @@ class RuntimeTransformerTest(unittest.TestCase):
         exec(compile(code, "<test>", "exec"), namespace)
         self.assertEqual(('module', 'method'), namespace["result"])
 
+    def test_a_scope_declaring_pyronaut_global_declares_the_build_module_s_name_once(self):
+        code = self._runtime_code(
+            "def setup(flag):\n"
+            "    \"\"\"Doc.\"\"\"\n"
+            "    global pyronaut\n"
+            "    if flag:\n"
+            "        import pyronaut.build\n"
+            "    else:\n"
+            "        import pyronaut.build\n"
+            "setup(True)\n"
+            "class Holder:\n"
+            "    global pyronaut\n"
+            "    if len('x'):\n"
+            "        import pyronaut.build\n"
+            "    else:\n"
+            "        import pyronaut.build\n"
+            "    @pyronaut.build.CompileStatic\n"
+            "    def method(self):\n"
+            "        return 'method'\n"
+            "@pyronaut.build.CompileStatic\n"
+            "def compiled():\n"
+            "    return 'module'\n"
+            "result = compiled(), Holder().method(), setup.__doc__\n"
+        )
+        namespace = {}
+        exec(compile(code, "<test>", "exec"), namespace)
+        self.assertEqual(('module', 'method', 'Doc.'), namespace["result"])
+
     def test_del_in_a_class_body_reads_the_module_s_binding_before_what_the_module_runs_after_it(self):
         code = self._runtime_code(
             "from pyronaut.build import Dependency as configure\n"
@@ -736,6 +764,47 @@ class RuntimeTransformerTest(unittest.TestCase):
         namespace = {}
         exec(compile(code, "<test>", "exec"), namespace)
         self.assertEqual('ok', namespace["Holder"].marker)
+
+    def test_a_nested_class_s_global_binding_on_a_path_that_may_not_run_is_not_certain(self):
+        inner = (
+            "class Inner:\n"
+            "    global record\n"
+            "    from pyronaut.build import Dependency as record\n"
+        )
+
+        def indented(prefix):
+            return ''.join(prefix + line + '\n' for line in inner.rstrip('\n').split('\n'))
+
+        blocks = {
+            "an if arm": "    if len(''):\n" + indented("        "),
+            "a loop": "    for _ in []:\n" + indented("        "),
+            "a try body": "    try:\n"
+                          "        raise KeyError\n"
+                          + indented("        ")
+                          + "    except KeyError:\n"
+                            "        pass\n",
+            "a with body": "    with contextlib.suppress(KeyError):\n"
+                           "        raise KeyError\n"
+                           + indented("        "),
+            "a match case": "    match 0:\n"
+                            "        case 1:\n" + indented("            "),
+        }
+        for name, block in blocks.items():
+            with self.subTest(name):
+                code = self._runtime_code(
+                    "import contextlib\n"
+                    "events = []\n"
+                    "record = events.append\n"
+                    "class Holder:\n"
+                    + block
+                    + "    record = 1\n"
+                      "    del record\n"
+                      "    record('ready')\n"
+                )
+                self.assertIn("record('ready')", code)
+                namespace = {}
+                exec(compile(code, "<test>", "exec"), namespace)
+                self.assertEqual(['ready'], namespace["events"])
 
     def test_a_class_body_s_bindings_leave_the_build_names_of_its_functions_alone(self):
         binders = {
