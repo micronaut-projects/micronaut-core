@@ -571,6 +571,46 @@ class RuntimeTransformerTest(unittest.TestCase):
         )
         self.assertNotIn("org:artifact", code)
 
+    def test_del_unbinds_a_build_name(self):
+        code = self._runtime_code(
+            "import io\n"
+            "output = io.StringIO()\n"
+            "from pyronaut.build import Dependency as print\n"
+            "del print\n"
+            "print('ready', file=output)\n"
+            "def setup():\n"
+            "    print('called', file=output)\n"
+            "setup()\n"
+            "from pyronaut.build import Dependency as print\n"
+            "if len(__name__) > 0:\n"
+            "    del print\n"
+            "print('maybe', file=output)\n"
+            "class Holder:\n"
+            "    from pyronaut.build import Dependency as print\n"
+            "    del print\n"
+            "    print('class', file=output)\n"
+        )
+        namespace = {}
+        exec(compile(code, "<test>", "exec"), namespace)
+        self.assertEqual("ready\ncalled\nmaybe\nclass\n", namespace["output"].getvalue())
+        # a del a loop, a handler's body or finally may run unbinds it for what is defined after
+        for source in (
+            "from pyronaut.build import Dependency as print\n"
+            "for _ in range(1):\n"
+            "    def setup():\n"
+            "        print('ready')\n"
+            "    del print\n",
+            "from pyronaut.build import Dependency as print\n"
+            "try:\n"
+            "    del print\n"
+            "    raise RuntimeError\n"
+            "except RuntimeError:\n"
+            "    def setup():\n"
+            "        print('ready')\n",
+        ):
+            with self.subTest(source):
+                self.assertIn("print('ready')", self._runtime_code(source))
+
     def test_a_walrus_in_a_lambda_in_a_comprehension_binds_the_lambda_s_name(self):
         code = self._runtime_code(
             "from pyronaut.build import Dependency\n"

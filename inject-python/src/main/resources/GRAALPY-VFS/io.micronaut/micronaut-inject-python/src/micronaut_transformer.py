@@ -6,7 +6,7 @@ import os
 import re
 import warnings
 import java
-from micronaut_facades import FacadeRegistry, _bound_by, runtime_facade_annotation_names, scope_bindings
+from micronaut_facades import SCOPE_NODES, FacadeRegistry, _bound_by, runtime_facade_annotation_names, scope_bindings
 
 PYTHON_KEYWORD_METHOD_ALIASES = {
     f"{name}_": name
@@ -764,6 +764,24 @@ def _build_import_names(statement) -> set:
     return names
 
 
+def _deleted_names(nodes) -> set:
+    """The names a ``del`` in the nodes unbinds in their scope: not in a scope nested in them."""
+    names = set()
+    pending = list(nodes)
+    while pending:
+        node = pending.pop()
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Del):
+            names.add(node.id)
+        elif not isinstance(node, SCOPE_NODES):
+            pending.extend(ast.iter_child_nodes(node))
+    return names
+
+
+def _without(guaranteed: frozenset, names: set) -> frozenset:
+    """The (name, module) pairs of ``guaranteed`` but those of the names."""
+    return frozenset(pair for pair in guaranteed if pair[0] not in names)
+
+
 def _lambdas_in(node) -> list:
     """The lambdas an expression or a simple statement evaluates now: not those in the body of another."""
     found = []
@@ -806,6 +824,10 @@ def _imports_run_before_definitions(module: ast.Module) -> dict:
             elif isinstance(statement, (ast.Import, ast.ImportFrom)):
                 if module_scope:
                     guaranteed = guaranteed | _build_import_names(statement)
+            elif isinstance(statement, ast.Delete):
+                define([statement], guaranteed)
+                if module_scope:
+                    guaranteed = _without(guaranteed, _deleted_names(statement.targets))
             elif isinstance(statement, ast.If):
                 define([statement.test], guaranteed)
                 guaranteed = (walk(statement.body, guaranteed, module_scope)
@@ -813,17 +835,27 @@ def _imports_run_before_definitions(module: ast.Module) -> dict:
             elif isinstance(statement, (ast.Try, ast.TryStar)):
                 # a handler may run after the body stopped at any statement, and finally after the body, the else
                 # block or a handler stopped at any of theirs: what is defined in them has only what ran before the
-                # try, and what they import before it; the statements after the try run once finally completes
-                # after the body and else, or a handler, did
+                # try, and what they import before it, but what a del before them may have unbound; the statements
+                # after the try run once finally completes after the body and else, or a handler, did
                 ends = [walk(statement.body + statement.orelse, guaranteed, module_scope)]
-                ends.extend(walk(handler.body, guaranteed, module_scope) for handler in statement.handlers)
-                finally_imports = walk(statement.finalbody, guaranteed, module_scope)
-                guaranteed = frozenset.intersection(*ends) | finally_imports
+                raised = _without(guaranteed, _deleted_names(statement.body))
+                # except E as name unbinds the name when the handler completes
+                caught = {handler.name for handler in statement.handlers if handler.name}
+                ends.extend(_without(walk(handler.body, _without(raised, caught), module_scope), caught)
+                            for handler in statement.handlers)
+                stopped = _without(guaranteed, _deleted_names(statement.body + statement.orelse + statement.handlers)
+                                   | caught)
+                finally_imports = walk(statement.finalbody, stopped, module_scope)
+                guaranteed = (_without(frozenset.intersection(*ends), _deleted_names(statement.finalbody))
+                              | finally_imports)
             elif isinstance(statement, (ast.For, ast.AsyncFor, ast.While, ast.With, ast.AsyncWith, ast.Match)):
                 # a loop's blocks may not run, a context manager may suppress an exception that stops its body, and
-                # no case may match: what they import is guaranteed only in them
+                # no case may match: what they import is guaranteed only in them, and what a del in them, in an
+                # iteration before, may unbind is not after them
                 define([getattr(statement, field) for field in ('iter', 'test', 'subject') if hasattr(statement, field)]
                        + [item.context_expr for item in getattr(statement, 'items', [])], guaranteed)
+                if module_scope:
+                    guaranteed = _without(guaranteed, _deleted_names([statement]))
                 for block in ([statement.body, getattr(statement, 'orelse', [])] if not isinstance(statement, ast.Match)
                               else [case.body for case in statement.cases]):
                     walk(block, guaranteed, module_scope)
@@ -1097,6 +1129,11 @@ class MicronautTransformer(ast.NodeTransformer):
                     self._forget_build_names({node.name})
         if isinstance(node, ast.If):
             return self._visit_branches(node)
+        if isinstance(node, ast.Delete):
+            # del name unbinds it: a read after it is of the enclosing scope's, or a builtin
+            visited = super().visit(node)
+            self._forget_build_names(_deleted_names(node.targets))
+            return visited
         if isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign, ast.NamedExpr)):
             # the value is evaluated before the targets are bound: pyronaut = pyronaut.build.X reads the build
             targets = node.targets if isinstance(node, ast.Assign) else [node.target]
