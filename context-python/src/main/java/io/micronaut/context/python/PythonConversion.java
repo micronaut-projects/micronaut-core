@@ -19,6 +19,7 @@ import io.micronaut.context.python.annotation.PythonClass;
 import io.micronaut.core.annotation.AnnotationMetadata;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.annotation.UsedByGeneratedCode;
+import java.lang.reflect.Array;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
@@ -1022,6 +1023,49 @@ public final class PythonConversion {
             }
         }
         return null;
+    }
+
+    /**
+     * Writes the elements of the copy an array argument reached Python as to the array, all of them or, when one
+     * cannot be held by its component type, none.
+     *
+     * @param array The array argument
+     * @param copy The copy Python returned
+     * @return Whether the elements were written
+     */
+    static boolean writeElements(Object array, Object[] copy) {
+        int length = Array.getLength(array);
+        if (length != copy.length) {
+            return false;
+        }
+        Class<?> componentType = array.getClass().getComponentType();
+        @Nullable Object[] elements = new Object[length];
+        for (int i = 0; i < length; i++) {
+            Object element = copy[i];
+            if (element == null) {
+                if (componentType.isPrimitive()) {
+                    return false;
+                }
+            } else if (!componentType.isInstance(element)) {
+                try {
+                    element = convertValue(Value.asValue(element), componentType);
+                } catch (ClassCastException | IllegalArgumentException e) {
+                    return false;
+                }
+                if (element == null ? componentType.isPrimitive() : !componentType.isPrimitive() && !componentType.isInstance(element)) {
+                    return false;
+                }
+            }
+            elements[i] = element;
+        }
+        try {
+            for (int i = 0; i < length; i++) {
+                Array.set(array, i, elements[i]);
+            }
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+        return true;
     }
 
     /**

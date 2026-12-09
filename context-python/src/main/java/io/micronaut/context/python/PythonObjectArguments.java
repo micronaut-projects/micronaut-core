@@ -287,7 +287,8 @@ final class PythonObjectArguments {
      * The result of the call as the method returned it: an array argument reaches Python as an {@code Object[]}
      * copy (see {@link PythonCoercion#coerceArgumentsToContext}), so a method returning the array it was given,
      * as {@code return items} does, returns the Java array the caller passed, as the same method does in Python,
-     * not the copy, whose component type is lost.
+     * not the copy, whose component type is lost. What Python wrote to the copy before returning it is written to
+     * that array; when an element cannot be held by it, the copy is returned as it was before.
      *
      * @param result The result of the call
      * @param passed The arguments the caller passed, before their conversion to the context
@@ -300,7 +301,7 @@ final class PythonObjectArguments {
         for (int i = 0; i < arguments.length && i < passed.length; i++) {
             Object argument = passed[i];
             if (arguments[i] == returned && argument != returned && argument != null && argument.getClass().isArray()) {
-                return context.asValue(argument);
+                return PythonConversion.writeElements(argument, returned) ? context.asValue(argument) : result;
             }
         }
         return result;

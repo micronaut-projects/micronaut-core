@@ -300,6 +300,32 @@ class Picker(GenericArrayPicking):
         context?.close()
     }
 
+    void "a generic Java method returning an array it was given after Python wrote to it returns that array holding what Python wrote"() {
+        given:
+        def context = buildContext("""
+from jakarta.inject import Singleton
+from micronaut.context.python.scope import ContextPooled
+from io.micronaut.python.annotation.processing.test import GenericArrayPicking
+
+@ContextPooled
+@Singleton
+class Picker(GenericArrayPicking):
+    def second(self, left, right):
+        right[0] = right[1]
+        return right
+""", true, ["micronaut.python.pool.size": 2])
+        GenericArrayPicking picking = context.getBean(GenericArrayPicking)
+        Double[] right = [2.5d, 3.5d] as Double[]
+
+        expect: 'the Double[] passed, holding the element Python assigned'
+        Number[] picked = GenericArrayCopyingCaller.secondNumbers(picking, [1] as Integer[], right)
+        picked.is(right)
+        picked as List == [3.5d, 3.5d]
+
+        cleanup:
+        context?.close()
+    }
+
     void "a generic Java method whose array parameter is named as a local of the bridge is bridged by a pooled class"() {
         given:
         def context = buildContext("""
