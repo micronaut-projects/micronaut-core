@@ -82,6 +82,10 @@ public final class FormDataHttpContentProcessor {
      * Whether we received a LastHttpContent.
      */
     private boolean receivedLast = false;
+    /**
+     * The unfinished data that was last passed downstream, see {@link #forwardPartial}.
+     */
+    private InterfaceHttpData forwardedPartial;
 
     /**
      * @param nettyHttpRequest The {@link NettyHttpRequest}
@@ -161,15 +165,13 @@ public final class FormDataHttpContentProcessor {
                         switch (data.getHttpDataType()) {
                             case Attribute -> {
                                 Attribute attribute = (Attribute) data;
-                                // bodyListHttpData keeps a copy and releases it later
-                                out.add(attribute.retain());
+                                forwardCompleted(attribute, out);
                                 postRequestDecoder.removeHttpDataFromClean(attribute);
                             }
                             case FileUpload -> {
                                 FileUpload fileUpload = (FileUpload) data;
                                 if (fileUpload.isCompleted()) {
-                                    // bodyListHttpData keeps a copy and releases it later
-                                    out.add(fileUpload.retain());
+                                    forwardCompleted(fileUpload, out);
                                     postRequestDecoder.removeHttpDataFromClean(fileUpload);
                                 }
                             }
@@ -181,8 +183,7 @@ public final class FormDataHttpContentProcessor {
 
                     InterfaceHttpData currentPartialHttpData = postRequestDecoder.currentPartialHttpData();
                     if (currentPartialHttpData != null) {
-                        out.add(currentPartialHttpData);
-                        postRequestDecoder.removeHttpDataFromClean(currentPartialHttpData);
+                        forwardPartial(currentPartialHttpData, out);
                     }
 
                 } catch (RuntimeException e) {
@@ -200,6 +201,37 @@ public final class FormDataHttpContentProcessor {
             inFlight = false;
             destroyIfRequested();
         }
+    }
+
+    /**
+     * Pass completed data downstream. The decoder keeps the data in its body list and releases it
+     * on destroy, so downstream gets a reference of its own.
+     */
+    private void forwardCompleted(InterfaceHttpData data, Collection<? super InterfaceHttpData> out) {
+        if (data == forwardedPartial) {
+            // downstream already holds its reference, from forwardPartial
+            forwardedPartial = null;
+        } else {
+            data.retain();
+        }
+        out.add(data);
+    }
+
+    /**
+     * Pass unfinished data downstream. The same data is passed again with each piece of input,
+     * and once more when it completes, but downstream gets only one reference to it.<br>
+     * The other reference stays on the decoder side, and the data stays registered with the
+     * factory. If the decoder is destroyed before the data completes, that reference is released
+     * either by the decoder itself (the netty 4.2.22 url-encoded decoder and the
+     * netty-codec-multipart 1.0.1 decoders release the data they are still working on, after
+     * taking it away from the factory) or by the factory, which the other decoders clean.
+     */
+    private void forwardPartial(InterfaceHttpData data, Collection<? super InterfaceHttpData> out) {
+        if (data != forwardedPartial) {
+            data.retain();
+            forwardedPartial = data;
+        }
+        out.add(data);
     }
 
     private RuntimeException mapFormException(RuntimeException original) {
@@ -279,6 +311,14 @@ public final class FormDataHttpContentProcessor {
             }
         }
         if (destroy) {
+            InterfaceHttpData partial = forwardedPartial;
+            if (partial != null && decoder.currentPartialHttpData() != partial) {
+                // the data completed but was never taken from the decoder, e.g. because a later
+                // field failed. It is in the body list now, which the decoder releases. Don't let
+                // the factory release it as well, that would take the reference downstream holds.
+                decoder.removeHttpDataFromClean(partial);
+            }
+            forwardedPartial = null;
             decoder.destroy();
         }
     }
