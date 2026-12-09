@@ -320,6 +320,7 @@ def f() -> int:
     def test_every_binder_of_the_function_counts_as_a_binding_site_of_a_capture(self):
         source = '''
 def f(subject: str, pairs: list[str]) -> int:
+    global r
     stable = 1
     a = 1
     b = 1
@@ -369,9 +370,10 @@ def f(subject: str, pairs: list[str]) -> int:
     def inner():
         nonlocal q
         q = "changed"
-    global r
     return read()
 '''
+        # a valid function: the global declaration precedes every use of r
+        compile(source, "<fixture>", "exec")
         rules, unit = self._rules(source)
         read = next(statement for statement in unit.node.body
                     if isinstance(statement, ast.Assign) and statement.targets[0].id == "read").value.body
@@ -428,6 +430,79 @@ def f(names: list[str]) -> None:
         self.assertIsNone(self._type_name(rules, body[5].value))
         # one in the function rebinds its name like an assignment
         self.assertIsNone(self._type_name(rules, body[8].value))
+
+    def test_an_assignment_expression_in_a_comprehension_merges_with_the_type_before_it(self):
+        source = '''
+def f(names: list[str]) -> None:
+    same = "text"
+    kept = [(same := name) for name in names]
+    after_same = same
+    other = 1
+    mixed = [(other := name) for name in names]
+    after_other = other
+    fresh = [(new := name) for name in names]
+    after_fresh = new
+    in_lambda = "text"
+    held = [lambda: (in_lambda := 1) for name in names]
+    after_lambda = in_lambda
+'''
+        rules, unit = self._rules(source)
+        body = unit.node.body
+        # however many times the comprehension runs, the name holds a str
+        self.assertEqual("str", self._type_name(rules, body[2].value))
+        # an int before, a str after any run: unknown
+        self.assertIsNone(self._type_name(rules, body[5].value))
+        # bound only by the comprehension: a str when bound at all
+        self.assertEqual("str", self._type_name(rules, body[7].value))
+        # the assignment expression of a lambda in a comprehension binds the lambda's name
+        self.assertEqual("str", self._type_name(rules, body[10].value))
+
+    def test_a_nonlocal_declaration_rebinds_the_nearest_enclosing_binding(self):
+        source = '''
+def f() -> int:
+    param = 1
+    local = 1
+    through = 1
+    declared = 1
+    in_class = 1
+    read = lambda: (param, local, through, declared, in_class)
+    def by_param(param):
+        def g():
+            nonlocal param
+            param = "changed"
+    def by_local():
+        local = 2
+        def g():
+            nonlocal local
+            local = "changed"
+    def passes_through():
+        def g():
+            nonlocal through
+            through = "changed"
+    def declares():
+        nonlocal declared
+        def g():
+            nonlocal declared
+            declared = "changed"
+    def holds_class():
+        class Holder:
+            in_class = 3
+            def method(self):
+                nonlocal in_class
+                in_class = "changed"
+    return read()
+'''
+        compile(source, "<fixture>", "exec")
+        rules, unit = self._rules(source)
+        param, local, through, declared, in_class = unit.node.body[5].value.body.elts
+        # the nonlocal of g names the x of the function between: f's own is not rebound
+        self.assertEqual("int", self._type_name(rules, param))
+        self.assertEqual("int", self._type_name(rules, local))
+        # no function between binds the name: f's is rebound
+        self.assertIsNone(self._type_name(rules, through))
+        self.assertIsNone(self._type_name(rules, declared))
+        # a class body is not an enclosing scope of its methods: the binding of Holder does not stop the nonlocal
+        self.assertIsNone(self._type_name(rules, in_class))
 
     def test_try_except_variable_is_scoped_only_to_its_handler(self):
         from micronaut_typecheck import JavaReceiverRules, Typed, BUILTIN

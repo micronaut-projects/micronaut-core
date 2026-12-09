@@ -451,4 +451,66 @@ class Service:
         diagnostics[0].message().contains('[sizee]')
         diagnostics[0].span().line() == 10
     }
+
+    void "a nonlocal declaration rebinds the name of the nearest enclosing function that binds it"() {
+        when:
+        def diagnostics = check('''
+from jakarta.inject import Singleton
+from java.util import ArrayList, HashMap
+
+@Singleton
+class Service:
+    def run(self) -> int:
+        x = ArrayList()
+        read = lambda: x.sizee()
+        def f(x):
+            def g():
+                nonlocal x
+                x = HashMap()
+            return g
+        return read()
+''')
+
+        then:
+        diagnostics*.rule() == ['unknown-method']
+        diagnostics[0].message().contains('[sizee]')
+        diagnostics[0].span().line() == 9
+    }
+
+    void "an assignment expression in a comprehension of the type the name holds keeps it"() {
+        when:
+        def diagnostics = check('''
+from jakarta.inject import Singleton
+from java.util import ArrayList
+
+@Singleton
+class Service:
+    def run(self, items: list[str]) -> int:
+        x = ArrayList()
+        made = [(x := ArrayList()) for _ in items]
+        x.sizee()
+        return len(made)
+''')
+
+        then:
+        diagnostics*.rule() == ['unknown-method']
+        diagnostics[0].message().contains('[sizee]')
+        diagnostics[0].span().line() == 10
+    }
+
+    void "an assignment expression in a comprehension of another type leaves the name unknown"() {
+        expect:
+        check('''
+from jakarta.inject import Singleton
+from java.util import ArrayList, HashMap
+
+@Singleton
+class Service:
+    def run(self, items: list[str]) -> int:
+        x = ArrayList()
+        made = [(x := HashMap()) for _ in items]
+        x.sizee()
+        return len(made)
+''').isEmpty()
+    }
 }

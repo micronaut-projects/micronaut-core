@@ -955,9 +955,13 @@ def _assigned_names(statements):
     return set(_binding_sites(statements))
 
 
-def _binding_sites(statements):
-    """How many places of the statements bind each name, nested blocks included and nested scopes excluded."""
+def _binding_sites(statements, parameters=()):
+    """
+    How many places of the statements bind each name, nested blocks included and nested scopes excluded but for a
+    nonlocal declaration of a name the statements (or the parameters of their function) bind.
+    """
     sites = {}
+    rebound_by_nested = []
 
     def bound(names):
         for name in names:
@@ -970,7 +974,7 @@ def _binding_sites(statements):
             # a nested scope: its decorators, defaults and bases run here; its body rebinds only what it declares nonlocal
             if not isinstance(node, ast.Lambda):
                 bound([node.name])
-                bound(_nonlocal_names(node))
+                rebound_by_nested.extend(_escaping_nonlocals(node))
             pending.extend(_evaluated_in_enclosing_scope(node))
             continue
         if isinstance(node, (ast.Assign,)):
@@ -1004,15 +1008,43 @@ def _binding_sites(statements):
         elif _TYPE_ALIAS is not None and isinstance(node, _TYPE_ALIAS):
             bound(_bound_names(node.name))
         pending.extend(ast.iter_child_nodes(node))
+    # a nonlocal resolves to the nearest enclosing function that binds the name: these, if it is a name of theirs
+    bound([name for name in rebound_by_nested if name in sites or name in parameters])
     return sites
 
 
 _TYPE_ALIAS = getattr(ast, "TypeAlias", None)
 
 
-def _nonlocal_names(scope):
-    """The names a nested function, or a scope nested in it, declares nonlocal: it may rebind them in the enclosing function."""
-    return [name for child in ast.walk(scope) if isinstance(child, ast.Nonlocal) for name in child.names]
+def _escaping_nonlocals(scope):
+    """
+    The names a nested function or class, or a function nested in it, declares nonlocal and no function in between
+    binds: the nonlocal declarations that resolve past the scope, to a function enclosing it. A class body is not an
+    enclosing scope of its methods, so its names do not stop a declaration.
+    """
+    declared, declared_global, nested = [], set(), []
+    pending = list(getattr(scope, "body", ()))
+    while pending:
+        node = pending.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            nested.append(node)
+            continue
+        if isinstance(node, ast.Lambda):
+            continue  # an expression: it declares nothing
+        if isinstance(node, ast.Nonlocal):
+            declared.extend(node.names)
+        elif isinstance(node, ast.Global):
+            declared_global.update(node.names)
+        pending.extend(ast.iter_child_nodes(node))
+    if isinstance(scope, ast.ClassDef):
+        local = set()
+    else:
+        parameters = _parameter_names(scope.args)
+        local = (set(_binding_sites(scope.body, parameters)) | set(parameters)) - set(declared) - declared_global
+    escaping = list(declared)
+    for child in nested:
+        escaping.extend(name for name in _escaping_nonlocals(child) if name not in local)
+    return escaping
 
 
 def _evaluated_in_enclosing_scope(scope):
@@ -1360,8 +1392,9 @@ class JavaReceiverRules:
     def _function_binding_sites(self):
         """How many places of the function bind each of its locals, a parameter being one."""
         if self._binding_sites is None:
-            sites = _binding_sites(getattr(self.unit.node, "body", ()))
-            for name in _parameter_names(getattr(self.unit.node, "args", None)):
+            parameters = _parameter_names(getattr(self.unit.node, "args", None))
+            sites = _binding_sites(getattr(self.unit.node, "body", ()), parameters)
+            for name in parameters:
                 sites[name] = sites.get(name, 0) + 1
             self._binding_sites = sites
         return self._binding_sites
@@ -1389,6 +1422,9 @@ class JavaReceiverRules:
         generators = node.generators
         first_iter = self.expression(generators[0].iter) if generators else None
         deferred = self._rebindable_captures() if isinstance(node, ast.GeneratorExp) else ()
+        # an assignment expression in a comprehension binds in the enclosing scope, when and if its clause runs
+        assigned = _assignment_expression_targets(node)
+        merged = {}
 
         def bind(generator, iterated):
             element = self._element_type(generator.iter, iterated)
@@ -1409,11 +1445,14 @@ class JavaReceiverRules:
                 self.expression(node.value)
             else:
                 self.expression(node.elt)
+            # the type before the comprehension merged with the types assigned in it, as assign merges them: kept
+            # when they agree, unknown otherwise
+            for name in assigned:
+                merged[name] = None if name in self.bindings.unknown_locals else self.bindings.locals.get(name)
 
         self._with_scoped_names(deferred, (), walk_body)
-        # an assignment expression in a comprehension binds in the enclosing scope, when and if the clause runs
-        for name in _assignment_expression_targets(node):
-            self.bindings.forget(name)
+        for name, typed in merged.items():
+            self.bindings.assign(name, typed)
         if isinstance(node, ast.ListComp):
             return Typed(BUILTIN, "list")
         if isinstance(node, ast.SetComp):
