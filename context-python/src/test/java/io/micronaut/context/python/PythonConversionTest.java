@@ -951,6 +951,18 @@ class PythonConversionTest {
         // a scalar body is not written over by the server: the response is emitted as it is, of its own type
         assertSame(custom, Mono.from(responses).block());
         assertSame(custom, Mono.from(responses).block());
+
+        // a streamed body is converted on the response itself, which no copy can stand in for
+        MutableHttpResponse<Object> streamedDelegate = HttpResponse.ok(Mono.just("a"));
+        CustomResponse streamed = (CustomResponse) java.lang.reflect.Proxy.newProxyInstance(
+            CustomResponse.class.getClassLoader(), new Class<?>[] {CustomResponse.class},
+            (proxy, method, args) -> {
+                Object result = method.invoke(streamedDelegate, args);
+                return result == streamedDelegate ? proxy : result;
+            });
+        CustomResponse emitted = Mono.from(PythonHttpConversion.convertPublisher(Mono.just(streamed), CustomResponse.class)).block();
+        assertSame(streamed, emitted);
+        assertEquals(List.of("a"), Flux.from((Publisher<?>) emitted.body()).collectList().block());
     }
 
     @Test
@@ -965,6 +977,17 @@ class PythonConversionTest {
             assertSame(bytes, Mono.from(responses).block());
         } finally {
             bytes.close();
+        }
+
+        // an object body beside the encoded bytes: the bytes are what is sent, the body is not written back
+        MutableByteBodyHttpResponse<?> encoded = MutableByteBodyHttpResponse.of(HttpResponse.ok("decoded"),
+            AvailableByteArrayBody.create(ReadBufferFactory.getJdkFactory().copyOf("encoded", StandardCharsets.UTF_8)));
+        try {
+            assertSame(encoded, PythonHttpConversion.convertHttpResponse(encoded, Object.class));
+            assertSame(encoded, Mono.from(PythonHttpConversion.convertPublisher(Mono.just(encoded), HttpResponse.class)).block());
+            assertTrue(encoded.hasByteBody(), "the encoded bytes are still the response's");
+        } finally {
+            encoded.close();
         }
     }
 

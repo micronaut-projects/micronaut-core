@@ -747,6 +747,11 @@ class ByteResponses:
         body = AvailableByteArrayBody.create(ReadBufferFactory.getJdkFactory().copyOf("abc", StandardCharsets.UTF_8))
         return Mono.just(MutableByteBodyHttpResponse.of(HttpResponse.ok(), body))
 
+    @Get(value="/encoded", produces="text/plain")
+    def encoded(self) -> Mono[HttpResponse]:
+        body = AvailableByteArrayBody.create(ReadBufferFactory.getJdkFactory().copyOf("encoded", StandardCharsets.UTF_8))
+        return Mono.just(MutableByteBodyHttpResponse.of(HttpResponse.ok("decoded"), body))
+
 """, true)
 
         def embeddedServer = context.getBean(EmbeddedServer)
@@ -756,6 +761,10 @@ class ByteResponses:
         expect: "the bytes the response owns reach the wire"
         client.toBlocking().retrieve("/byte-responses/mono") == "abc"
         client.toBlocking().retrieve("/byte-responses/mono") == "abc"
+
+        and: "beside an object body, the encoded bytes are what is sent"
+        client.toBlocking().retrieve("/byte-responses/encoded") == "encoded"
+        client.toBlocking().retrieve("/byte-responses/encoded") == "encoded"
 
         cleanup:
         client?.close()

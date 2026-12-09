@@ -304,7 +304,8 @@ public final class PythonHttpConversion {
     @SuppressWarnings("unchecked")
     public static <T> HttpResponse<T> convertHttpResponse(HttpResponse<?> response, Class<T> bodyType) {
         Optional<?> body = response.getBody();
-        if (body.isEmpty()) {
+        if (body.isEmpty() || response instanceof ByteBodyHttpResponse<?> bytes && bytes.hasByteBody()) {
+            // a response still owning its encoded bytes sends them: writing its object body back would close them
             return (HttpResponse<T>) response;
         }
         Object rawBody = body.get();
@@ -484,7 +485,14 @@ public final class PythonHttpConversion {
         }
         if (item instanceof HttpResponse<?> response && HttpResponse.class.isAssignableFrom(itemType)) {
             // a Java response is already of the item type, but its body may still be a view of a Python value
-            return itemType.cast(convertHttpResponse(response, Object.class));
+            HttpResponse<?> converted = convertHttpResponse(response, Object.class);
+            Object convertedBody = converted.getBody().orElse(null);
+            if (!itemType.isInstance(converted) && convertedBody != null && response instanceof MutableHttpResponse<?> mutable) {
+                // a response type of its own, which the copy carrying a streamed body is not: the response
+                // carries the converted body itself
+                return itemType.cast(((MutableHttpResponse<Object>) mutable).body(convertedBody));
+            }
+            return itemType.cast(converted);
         }
         if (item instanceof Value && Object.class.equals(itemType)) {
             // an item a Python publisher emitted, which would otherwise reach the encoder as it is
