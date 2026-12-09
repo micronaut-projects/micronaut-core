@@ -299,7 +299,8 @@ footer { color: var(--muted); font-size: 12px; margin-top: 24px; text-align: cen
   });
 
   // ---- source links
-  var JAVA_FRAME = /at (?:[\w.$]+\/)*([\w.$]+)\.[\w$<>]+\(([\w$-]+\.(?:java|kt|groovy|kts)):(\d+)\)/;
+  // a Java frame, or a Python one whose module stands in for the class: at tests.test_app.test_index(test_app.py:12)
+  var JAVA_FRAME = /at (?:[\w.$]+\/)*([\w.$]+)\.[\w$<>]+\(([\w$-]+\.(?:java|kt|groovy|kts|py)):(\d+)\)/;
   var PY_FRAME = /File "([^"]+)", line (\d+)/;
   function editorUrl(path, line) {
     var slashed = path.replace(/\\/g, '/');
@@ -311,9 +312,15 @@ footer { color: var(--muted); font-size: 12px; margin-top: 24px; text-align: cen
   function sourceOf(line) {
     var m = JAVA_FRAME.exec(line);
     if (m) {
-      var cls = m[1];
-      var dot = cls.lastIndexOf('.');
-      var rel = (dot < 0 ? '' : cls.substring(0, dot).replace(/\./g, '/') + '/') + m[2];
+      var segments = m[1].split('.');
+      var end = segments.length - 1;
+      if (/\.py$/.test(m[2])) {
+        // the package of the module, which a class may follow
+        var module = m[2].substring(0, m[2].length - 3);
+        var at = segments.lastIndexOf(module);
+        if (at >= 0) { end = at; }
+      }
+      var rel = (end > 0 ? segments.slice(0, end).join('/') + '/' : '') + m[2];
       var path = state.sources && state.sources[rel];
       return path ? { path: path, line: m[3] } : null;
     }
@@ -375,7 +382,7 @@ footer { color: var(--muted); font-size: 12px; margin-top: 24px; text-align: cen
     row.appendChild(head);
     if (isProblem(test.status)) {
       var message = test.message || test.type || 'Failed';
-      row.appendChild(el('div', 'failure-message mono', test.message ? (test.type ? shortType(test.type) + ': ' : '') + message : message));
+      row.appendChild(el('div', 'failure-message mono', test.message ? (test.type && test.showType !== false ? shortType(test.type) + ': ' : '') + message : message));
       if (test.stackTrace) { row.appendChild(stack(test.stackTrace)); }
     } else if (test.status === 'skipped' && test.skipReason) {
       row.appendChild(el('div', 'skip-reason', test.skipReason));

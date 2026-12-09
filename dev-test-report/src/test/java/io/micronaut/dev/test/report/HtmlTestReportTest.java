@@ -67,6 +67,8 @@ class HtmlTestReportTest {
         assertTrue(state.contains("\"example/CalculatorTest.java\":\"" + calculator.toAbsolutePath().normalize().toString().replace("\\", "\\\\") + "\""));
         assertTrue(state.contains("\"status\":\"failed\""));
         assertTrue(state.contains("\"message\":\"wrong sum\""));
+        // a Java failure is headed by its type
+        assertTrue(state.contains("\"type\":\"org.opentest4j.AssertionFailedError\",\"showType\":true"), state);
         assertTrue(state.contains("\"history\":[{"));
         assertTrue(state.contains("\"running\":null"));
         assertTrue(state.contains("\"live\":false"));
@@ -200,6 +202,50 @@ class HtmlTestReportTest {
         try (java.net.URLClassLoader loader = new java.net.URLClassLoader(new java.net.URL[] {directory.toUri().toURL()}, HtmlTestReport.class.getClassLoader())) {
             return HtmlTestReport.logo(loader);
         }
+    }
+
+    @Test
+    void pythonFailuresLinkTheirModulesAndAreHeadedByTheirMessage(@TempDir Path directory) throws Exception {
+        // a Python test root holding a package of tests and a top-level test module
+        Path pythonTests = directory.resolve("tests");
+        Path packaged = pythonTests.resolve("tests/test_app.py");
+        Path topLevel = pythonTests.resolve("test_beans.py");
+        Files.createDirectories(packaged.getParent());
+        Files.writeString(packaged, "def test_index(): pass");
+        Files.writeString(topLevel, "class TestGreeter: pass");
+        Path report = directory.resolve("report");
+        HtmlTestReport html = new HtmlTestReport(report, null, List.of(directory.resolve("src"), pythonTests));
+        TestId test = new TestId("[engine:pytest]/[file:tests/test_app.py]/[test:test_index]", "tests.test_app", "test_index", "test_index");
+
+        html.runStarted(new TestRunStarted("run-1", "pytest", TestSelection.all(), Instant.now()));
+        html.testStarted(test);
+        // the Python failure prints its message alone, with frames of the modules for classes
+        html.testFinished(test, new TestOutcome(TestStatus.FAILED, Duration.ofMillis(5),
+            new TestFailure("io.micronaut.pyronaut.test.PythonAssertionError", "assert 7 == 6",
+                "assert 7 == 6\n\tat tests.test_app.test_index(test_app.py:12)\n\tat test_beans.TestGreeter.test_greeter(test_beans.py:23)\n\tat _pytest.python.pytest_pyfunc_call(python.py:166)"),
+            null));
+        html.runFinished(new TestRunSummary("run-1", 1, 1, 0, 0, Duration.ofMillis(20), false, true));
+
+        String state = Files.readString(report.resolve("state.json"));
+        assertTrue(state.contains("\"showType\":false"), state);
+        assertTrue(state.contains("\"tests/test_app.py\":\"" + json(packaged) + "\""), state);
+        assertTrue(state.contains("\"test_beans.py\":\"" + json(topLevel) + "\""), state);
+        // a frame of a library is not linked
+        assertFalse(state.contains("python.py\":"), state);
+    }
+
+    @Test
+    void theSourceOfAFrameIsFoundByThePackageOfItsClassOrModule() {
+        assertEquals("example/CalculatorTest.java", HtmlTestReport.relativeSource("example.CalculatorTest", "CalculatorTest.java"));
+        assertEquals("Calculator.java", HtmlTestReport.relativeSource("Calculator", "Calculator.java"));
+        assertEquals("tests/test_app.py", HtmlTestReport.relativeSource("tests.test_app", "test_app.py"));
+        assertEquals("test_beans.py", HtmlTestReport.relativeSource("test_beans", "test_beans.py"));
+        assertEquals("test_beans.py", HtmlTestReport.relativeSource("test_beans.TestGreeter", "test_beans.py"));
+        assertEquals("tests/unit/test_app.py", HtmlTestReport.relativeSource("tests.unit.test_app.TestApp.Nested", "test_app.py"));
+    }
+
+    private static String json(Path path) {
+        return path.toAbsolutePath().normalize().toString().replace("\\", "\\\\");
     }
 
     @Test
