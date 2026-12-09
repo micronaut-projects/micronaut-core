@@ -21,12 +21,17 @@ import io.micronaut.core.async.publisher.Publishers;
 import io.micronaut.core.propagation.PropagatedContext;
 import io.micronaut.core.reflect.ClassUtils;
 import io.micronaut.core.util.SupplierUtil;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import org.jspecify.annotations.Nullable;
 import org.reactivestreams.Publisher;
 import org.reactivestreams.Subscriber;
+import org.reactivestreams.Subscription;
+import reactor.core.Fuseable;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import reactor.util.context.Context;
@@ -45,6 +50,7 @@ import reactor.util.context.ContextView;
 public final class PythonPublishers {
 
     private static final boolean REACTOR_AVAILABLE = ClassUtils.isPresent("reactor.core.publisher.Mono", PythonPublishers.class.getClassLoader());
+    private static final String FLUX_ARRAY = "reactor.core.publisher.FluxArray";
 
     private PythonPublishers() {
     }
@@ -67,6 +73,70 @@ public final class PythonPublishers {
             return Reactor.map(publisher, mapper);
         }
         return Publishers.map(publisher, mapper);
+    }
+
+    /**
+     * Map now the items of a publisher whose items are known before it is subscribed: a
+     * {@code Publishers.just}, and with Reactor a scalar publisher ({@code Mono.just},
+     * {@code Flux.just(item)}, {@code Mono.empty}) or an array publisher ({@code Flux.just(a, b)},
+     * {@code Flux.fromArray}). A Python call returns such a publisher with items it has already
+     * made, and mapping them while the call holds its context copies them before the context is
+     * released; the items of any other publisher are known only once it is subscribed, and it is
+     * not subscribed here, so it stays lazy. A Mono or a single publisher stays single.
+     *
+     * @param publisher The source publisher
+     * @param mapper The item mapper
+     * @param <T> The source item type
+     * @param <R> The mapped item type
+     * @return A publisher of the mapped items, or {@code null} when the items are not known yet or one maps to {@code null}
+     */
+    public static <T, R> @Nullable Publisher<R> mapKnownItems(Publisher<T> publisher, Function<T, R> mapper) {
+        List<T> items = knownItems(publisher).orElse(null);
+        if (items == null) {
+            return null;
+        }
+        boolean single = Publishers.isSingle(publisher.getClass()) || (REACTOR_AVAILABLE && Reactor.isMono(publisher));
+        List<R> mapped = new ArrayList<>(items.size());
+        try {
+            for (T item : items) {
+                R result = mapper.apply(item);
+                if (result == null) {
+                    return null;
+                }
+                mapped.add(result);
+            }
+        } catch (RuntimeException e) {
+            // the subscriber receives the failure, as it would from a lazy mapping
+            return REACTOR_AVAILABLE ? Reactor.error(e, single) : Publishers.just(e);
+        }
+        if (REACTOR_AVAILABLE) {
+            return Reactor.of(mapped, single);
+        }
+        // without Reactor only a Publishers.just is known: one item at most
+        return mapped.isEmpty() ? Publishers.empty() : Publishers.just(mapped.getFirst());
+    }
+
+    private static <T> Optional<List<T>> knownItems(Publisher<T> publisher) {
+        if (publisher instanceof Publishers.JustPublisher<?>) {
+            return collectNow(publisher);
+        }
+        if (REACTOR_AVAILABLE) {
+            return Reactor.knownItems(publisher);
+        }
+        return Optional.empty();
+    }
+
+    /**
+     * Collect the items of a publisher that emits them as it is subscribed, with no side effect.
+     *
+     * @param publisher The publisher
+     * @param <T> The item type
+     * @return The items, empty when it did not complete as it was subscribed
+     */
+    private static <T> Optional<List<T>> collectNow(Publisher<T> publisher) {
+        KnownItems<T> collector = new KnownItems<>();
+        publisher.subscribe(collector);
+        return collector.items();
     }
 
     /**
@@ -172,6 +242,39 @@ public final class PythonPublishers {
             return ReactorPropagation.addPropagatedContext((Context) reactorContext, propagatedContext);
         }
 
+        static boolean isMono(Publisher<?> publisher) {
+            return publisher instanceof Mono<?>;
+        }
+
+        @SuppressWarnings("unchecked")
+        static <T> Optional<List<T>> knownItems(Publisher<T> publisher) {
+            if (publisher instanceof Fuseable.ScalarCallable<?> scalar) {
+                // a constant: Mono.just, Flux.just(item), Mono.empty; an error throws and stays lazy
+                try {
+                    Object item = scalar.call();
+                    return Optional.of(item == null ? List.of() : List.of((T) item));
+                } catch (Exception e) {
+                    return Optional.empty();
+                }
+            }
+            // Flux.just(a, b) and Flux.fromArray: the class is package private, its array is not reachable
+            if (FLUX_ARRAY.equals(publisher.getClass().getName())) {
+                return collectNow(publisher);
+            }
+            return Optional.empty();
+        }
+
+        static <R> Publisher<R> of(List<R> items, boolean single) {
+            if (single) {
+                return items.isEmpty() ? Mono.empty() : Mono.just(items.getFirst());
+            }
+            return Flux.fromIterable(items);
+        }
+
+        static <R> Publisher<R> error(Throwable error, boolean single) {
+            return single ? Mono.error(error) : Flux.error(error);
+        }
+
         /**
          * The future of the first subscriber, shared with the later ones.
          */
@@ -190,6 +293,51 @@ public final class PythonPublishers {
                 }
                 return future;
             }
+        }
+    }
+
+    /**
+     * Collects the items a publisher emits as it is subscribed.
+     *
+     * @param <T> The item type
+     */
+    private static final class KnownItems<T> implements Subscriber<T> {
+
+        private final List<T> received = new ArrayList<>();
+        private boolean completed;
+        private boolean failed;
+        private @Nullable Subscription subscription;
+
+        @Override
+        public void onSubscribe(Subscription subscription) {
+            this.subscription = subscription;
+            subscription.request(Long.MAX_VALUE);
+        }
+
+        @Override
+        public void onNext(T item) {
+            received.add(item);
+        }
+
+        @Override
+        public void onError(Throwable throwable) {
+            failed = true;
+        }
+
+        @Override
+        public void onComplete() {
+            completed = true;
+        }
+
+        Optional<List<T>> items() {
+            if (completed && !failed) {
+                return Optional.of(received);
+            }
+            Subscription current = subscription;
+            if (current != null) {
+                current.cancel();
+            }
+            return Optional.empty();
         }
     }
 }

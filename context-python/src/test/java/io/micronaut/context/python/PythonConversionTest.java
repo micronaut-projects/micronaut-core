@@ -946,6 +946,153 @@ class PythonConversionTest {
     }
 
     @Test
+    void testConvertPublisherCopiesTheItemsOfAnEagerPublisherWhileTheCallHoldsTheContext() {
+        context.eval("python", """
+            import java
+            Flux = java.type("reactor.core.publisher.Flux")
+            Mono = java.type("reactor.core.publisher.Mono")
+            Publishers = java.type("io.micronaut.core.async.publisher.Publishers")
+            body = {"n": [1]}
+            other = {"m": [2]}
+            just = Flux.just(body)
+            mono = Mono.just(body)
+            array = Flux.just(body, other)
+            micronaut = Publishers.just(body)
+            """);
+        Value bindings = context.getBindings("python");
+        Publisher<Object> just = PythonHttpConversion.convertPublisher(bindings.getMember("just"), Object.class);
+        Publisher<Object> mono = PythonHttpConversion.convertPublisher(bindings.getMember("mono"), Object.class);
+        Publisher<Object> array = PythonHttpConversion.convertPublisher(bindings.getMember("array"), Object.class);
+        Publisher<Object> micronaut = PythonHttpConversion.convertPublisher(bindings.getMember("micronaut"), Object.class);
+
+        // the items are read after the call: Python changes them, then its context is closed
+        context.eval("python", "body['n'].append(9)\nother['m'].append(9)");
+        context.close();
+
+        assertCopies(List.of(Map.of("n", List.of(1))), just);
+        assertCopies(List.of(Map.of("n", List.of(1))), mono);
+        assertCopies(List.of(Map.of("n", List.of(1)), Map.of("m", List.of(2))), array);
+        assertCopies(List.of(Map.of("n", List.of(1))), micronaut);
+        assertTrue(mono instanceof Mono<?>, "a Mono stays a Mono");
+        assertTrue(Publishers.isSingle(micronaut.getClass()), "a single publisher stays single");
+    }
+
+    @Test
+    void testConvertHttpResponseCopiesTheItemsOfAnEagerStreamedBodyWhileTheCallHoldsTheContext() {
+        context.eval("python", """
+            import java
+            HttpResponse = java.type("io.micronaut.http.HttpResponse")
+            Flux = java.type("reactor.core.publisher.Flux")
+            Publishers = java.type("io.micronaut.core.async.publisher.Publishers")
+            body = {"n": [1]}
+            flux = HttpResponse.ok(Flux.just(body))
+            micronaut = HttpResponse.ok(Publishers.just(body))
+            """);
+        Value bindings = context.getBindings("python");
+        HttpResponse<Object> flux = PythonHttpConversion.convertHttpResponse(bindings.getMember("flux"), Object.class);
+        HttpResponse<Object> micronaut = PythonHttpConversion.convertHttpResponse(bindings.getMember("micronaut"), Object.class);
+
+        context.eval("python", "body['n'].append(9)");
+        context.close();
+
+        assertNotNull(flux);
+        assertNotNull(micronaut);
+        assertCopies(List.of(Map.of("n", List.of(1))), (Publisher<?>) flux.body());
+        assertCopies(List.of(Map.of("n", List.of(1))), (Publisher<?>) micronaut.body());
+    }
+
+    @Test
+    void testConvertPublisherKeepsALazyPublisherLazy() {
+        AtomicInteger assembled = new AtomicInteger();
+        Publisher<Object> lazy = Flux.defer(() -> {
+            assembled.incrementAndGet();
+            return Flux.<Object>just("a");
+        });
+
+        Publisher<Object> converted = PythonHttpConversion.convertPublisher(lazy, Object.class);
+
+        assertEquals(0, assembled.get(), "converting a lazy publisher does not subscribe to it");
+        assertEquals(List.of("a"), Flux.from(converted).collectList().block());
+        assertEquals(1, assembled.get());
+    }
+
+    @Test
+    void testConvertHttpResponseCreatesOneStreamedBodyUnderConcurrentConversions() throws Exception {
+        int threads = 16;
+        java.util.concurrent.ExecutorService executor = java.util.concurrent.Executors.newFixedThreadPool(threads);
+        try {
+            for (int round = 0; round < 50; round++) {
+                HttpResponse<?> shared = HttpResponse.ok(Flux.defer(() -> Flux.<Object>just("a", "b")));
+                java.util.concurrent.CyclicBarrier barrier = new java.util.concurrent.CyclicBarrier(threads);
+                List<java.util.concurrent.Future<HttpResponse<?>>> futures = new ArrayList<>();
+                for (int i = 0; i < threads; i++) {
+                    Class<?> type = i % 2 == 0 ? Publisher.class : Mono.class;
+                    futures.add(executor.submit(() -> {
+                        barrier.await();
+                        return PythonHttpConversion.convertHttpResponse(shared, type);
+                    }));
+                }
+                Set<HttpResponse<?>> asPublisher = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+                Set<HttpResponse<?>> asMono = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+                for (int i = 0; i < threads; i++) {
+                    (i % 2 == 0 ? asPublisher : asMono).add(futures.get(i).get(30, java.util.concurrent.TimeUnit.SECONDS));
+                }
+
+                // one conversion of the body, and one response for each declared type, whichever thread came first
+                assertEquals(1, asPublisher.size(), "round " + round);
+                assertEquals(1, asMono.size(), "round " + round);
+                HttpResponse<?> publisherResponse = asPublisher.iterator().next();
+                assertSame(publisherResponse, PythonHttpConversion.convertHttpResponse(shared, Publisher.class));
+                assertSame(publisherResponse.body(), PythonHttpConversion.convertHttpResponse(shared, Object.class).body(),
+                    "every declared type adapts the same converted source");
+                assertEquals(List.of("a", "b"), Flux.from((Publisher<?>) publisherResponse.body()).collectList().block());
+                assertEquals("a", ((Mono<?>) asMono.iterator().next().body()).block());
+            }
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
+    void testConvertHttpResponseCopyKeepsCookiesHeadersAndTheBodyWriter() {
+        io.micronaut.http.body.MessageBodyWriter<Object> writer = (type, mediaType, object, headers, out) -> { };
+        MutableHttpResponse<Publisher<Object>> shared = HttpResponse.<Publisher<Object>>status(io.micronaut.http.HttpStatus.ACCEPTED, "Taken")
+            .body((Publisher<Object>) Flux.<Object>just("a"))
+            .cookie(io.micronaut.http.cookie.Cookie.of("session", "s1").httpOnly(true))
+            .contentType(io.micronaut.http.MediaType.APPLICATION_JSON_TYPE)
+            .characterEncoding(StandardCharsets.UTF_16)
+            .locale(java.util.Locale.CANADA_FRENCH)
+            .header("X-Shared", "1");
+        shared.bodyWriter((io.micronaut.http.body.MessageBodyWriter) writer);
+
+        HttpResponse<Publisher> copy = PythonHttpConversion.convertHttpResponse(shared, Publisher.class);
+
+        assertFalse((Object) copy == shared, "the adapted body is carried by a copy");
+        assertEquals(202, copy.code());
+        assertEquals("Taken", copy.reason());
+        io.micronaut.http.cookie.Cookie cookie = copy.getCookies().get("session");
+        assertNotNull(cookie, "the cookie of the response is kept");
+        assertEquals("s1", cookie.getValue());
+        assertTrue(cookie.isHttpOnly());
+        assertEquals(1, copy.getHeaders().getAll(io.micronaut.http.HttpHeaders.SET_COOKIE).size());
+        assertEquals(shared.getContentType(), copy.getContentType());
+        assertEquals(StandardCharsets.UTF_16, copy.getCharacterEncoding());
+        assertEquals(shared.getLocale(), copy.getLocale());
+        assertEquals(shared.getHeaders().get(io.micronaut.http.HttpHeaders.CONTENT_LANGUAGE), copy.getHeaders().get(io.micronaut.http.HttpHeaders.CONTENT_LANGUAGE));
+        assertEquals("1", copy.getHeaders().get("X-Shared"));
+        assertSame(writer, copy.getBodyWriter().orElse(null));
+    }
+
+    private static void assertCopies(List<?> expected, Publisher<?> publisher) {
+        List<?> items = Flux.from(publisher).collectList().block();
+        assertEquals(expected, items);
+        assertNotNull(items);
+        for (Object item : items) {
+            assertEquals(LinkedHashMap.class, item.getClass(), "a Java copy, not a view of the Python dict");
+        }
+    }
+
+    @Test
     void testConvertHttpResponseCopyIsDetachedFromThePythonContainer() {
         context.eval("python", """
             import java
