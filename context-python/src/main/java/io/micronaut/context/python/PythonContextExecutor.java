@@ -22,7 +22,8 @@ import org.jspecify.annotations.Nullable;
 import java.util.function.Function;
 
 /**
- * Executes a callback with exclusive access to a Python-owned polyglot context.
+ * Executes a callback in a Python-owned polyglot context: a pooled context held exclusively when the
+ * pool is enabled, otherwise the shared primary context (see {@link #withContext}).
  *
  * <p>The context, and any context-owned {@code Value}, is valid only for the duration of the
  * callback and must not be retained by the callback or its result.</p>
@@ -35,7 +36,7 @@ import java.util.function.Function;
 public interface PythonContextExecutor {
 
     /**
-     * Execute a callback using an exclusively owned Python context.
+     * Execute a callback in a Python context, held exclusively only when the pool provides it.
      *
      * <p>With the pool enabled, a thread that already holds a pooled context exclusively, such as Java
      * code called from Python running in a borrowed context, gets that context: waiting for a second
@@ -45,8 +46,9 @@ public interface PythonContextExecutor {
      *
      * <p>With pooling disabled or context reuse enabled there is no pool: every callback runs in the
      * shared primary context, a caller already executing there included. That context is not held
-     * exclusively; callbacks of other threads run in it too, serialised by the GraalPy interpreter
-     * lock.</p>
+     * exclusively: callbacks of other threads run in it at the same time. The GraalPy interpreter
+     * lock serialises only their Python execution; the Java code of the callbacks runs concurrently,
+     * so a callback synchronises any Java state it shares with other callbacks itself.</p>
      *
      * @param callback The callback
      * @param <T> The callback result type
