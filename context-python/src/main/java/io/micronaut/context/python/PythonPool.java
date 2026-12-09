@@ -836,8 +836,45 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
         if (!result.equals(created)) {
             cache.remove(created);
             closeContext(created);
+        } else {
+            // outside the pool monitor: a loop that has terminated already runs the listener at once
+            eventLoop.onTermination(() -> retireEventLoopContext(eventLoop, created));
         }
         return result;
+    }
+
+    /**
+     * Forget the context of an event loop that terminated and close it once nothing executes in it:
+     * a replacement loop gets a context of its own, so the old one would otherwise stay open until
+     * the pool closes. Marked closing at once, the context refuses new tracked calls instead of being
+     * revived; a call already running in it completes first. Runs at most once per context, and not
+     * once the pool is closing, which closes the contexts still in the map itself.
+     *
+     * @param eventLoop The terminated event loop
+     * @param context Its context
+     */
+    private void retireEventLoopContext(PythonEventLoop eventLoop, Context context) {
+        boolean retired;
+        synchronized (this) {
+            // the same monitor as closeContexts' snapshot: a context is closed by the pool or here, never both
+            retired = !closed && eventLoopContexts.remove(eventLoop, context);
+        }
+        if (!retired) {
+            return;
+        }
+        // no monitor is held while the context closes: guest code still running in it must be able to finish
+        PythonContextRegistry.closeWhenIdle(context, () -> {
+            try {
+                GraalPyContextFactory.closeContext(context);
+            } catch (RuntimeException e) {
+                // reported by closeContext; the call whose exit closes the context, or the loop's
+                // termination, must not fail for it
+                LOG.debug("Closing the Python context of a terminated event loop failed", e);
+            } finally {
+                cache.remove(context);
+                appliedInjections.remove(context);
+            }
+        });
     }
 
     /**

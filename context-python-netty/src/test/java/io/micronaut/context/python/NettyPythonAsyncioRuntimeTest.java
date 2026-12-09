@@ -15,6 +15,7 @@
  */
 package io.micronaut.context.python;
 
+import io.micronaut.context.ApplicationContext;
 import io.micronaut.context.python.netty.NettyPythonEventLoop;
 import io.micronaut.context.python.netty.NettyPythonEventLoopProvider;
 import io.micronaut.core.propagation.PropagatedContext;
@@ -34,6 +35,7 @@ import io.netty.channel.socket.nio.NioServerSocketChannel;
 import io.netty.channel.socket.nio.NioSocketChannel;
 import io.netty.handler.ssl.util.SelfSignedCertificate;
 import org.graalvm.polyglot.Context;
+import org.graalvm.polyglot.PolyglotException;
 import org.graalvm.polyglot.Value;
 import org.junit.jupiter.api.Test;
 
@@ -42,7 +44,9 @@ import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.CountDownLatch;
@@ -88,6 +92,59 @@ final class NettyPythonAsyncioRuntimeTest {
             first.shutdownGracefully(0, 0, TimeUnit.SECONDS);
             replacement.shutdownGracefully(0, 0, TimeUnit.SECONDS).await(10, TimeUnit.SECONDS);
         }
+    }
+
+    @Test
+    void theContextOfATerminatedNettyLoopIsClosedAndReplacementsDoNotAccumulateContexts() throws Exception {
+        List<Context> retired = new ArrayList<>();
+        DefaultEventLoop current = new DefaultEventLoop();
+        try (ApplicationContext applicationContext = ApplicationContext.run(Map.of(
+            "micronaut.python.pool.enabled", true,
+            "micronaut.python.pool.size", 1,
+            "micronaut.python.pool.max-event-loop-contexts", 1
+        ))) {
+            PythonPool pool = applicationContext.getBean(PythonPool.class);
+            NettyPythonEventLoopProvider provider = applicationContext.getBean(NettyPythonEventLoopProvider.class);
+            for (int replacement = 0; replacement < 3; replacement++) {
+                DefaultEventLoop loop = current;
+                // allocated the way a request does: on the loop thread, through the pool
+                Context allocated = loop.submit(() -> provider.call(loop, () -> pool.withContext(context -> {
+                    assertEquals(2, context.eval(PYTHON, "1 + 1").asInt());
+                    return context;
+                }))).get(30, TimeUnit.SECONDS);
+                Map<PythonEventLoop, Context> contexts = pool.eventLoopContextsSnapshot();
+                assertEquals(List.of(allocated), List.copyOf(contexts.values()), "only the context of the running loop remains");
+                retired.forEach(NettyPythonAsyncioRuntimeTest::assertClosed);
+
+                // termination listeners run in the order they were added: this one runs after the pool's
+                CountDownLatch terminated = new CountDownLatch(1);
+                loop.terminationFuture().addListener(future -> terminated.countDown());
+                loop.shutdownGracefully(0, 0, TimeUnit.SECONDS);
+                assertTrue(terminated.await(10, TimeUnit.SECONDS));
+                assertTrue(pool.eventLoopContextsSnapshot().isEmpty(), "the terminated loop keeps its context in the pool");
+                assertClosed(allocated);
+                retired.add(allocated);
+                current = new DefaultEventLoop();
+            }
+        } finally {
+            // terminating after the pool closed: the listener has nothing left to do
+            current.shutdownGracefully(0, 0, TimeUnit.SECONDS).await(10, TimeUnit.SECONDS);
+        }
+    }
+
+    /**
+     * A context closed with cancellation refuses evaluation: closed, or cancelled while it closed.
+     */
+    private static void assertClosed(Context context) {
+        try {
+            context.eval(PYTHON, "1");
+        } catch (IllegalStateException e) {
+            return;
+        } catch (PolyglotException e) {
+            assertTrue(e.isCancelled(), "unexpected failure of a closed context: " + e);
+            return;
+        }
+        throw new AssertionError("the context of a terminated loop is still open");
     }
 
     @Test
