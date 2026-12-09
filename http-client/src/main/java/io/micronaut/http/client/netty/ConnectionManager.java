@@ -615,6 +615,7 @@ public class ConnectionManager {
     public final void start() {
         if (running.compareAndSet(false, true)) {
             drain.set(null);
+            //noinspection AutoCloseableResource
             if (lookupExecutor().isShutdown()) {
                 resolutionExecutor.set(newResolutionExecutor());
             }
@@ -737,6 +738,7 @@ public class ConnectionManager {
             }
             sslContextWrapperProxy.clear();
             resolverGroup.close();
+            //noinspection AutoCloseableResource
             lookupExecutor().shutdownNow();
             CompletableFuture<@Nullable Void> draining = drain.get();
             if (draining != null) {
@@ -2052,6 +2054,7 @@ public class ConnectionManager {
                 }));
             };
             try {
+                //noinspection AutoCloseableResource
                 lookupExecutor().execute(lookup);
             } catch (RejectedExecutionException e) {
                 // the lookups are bounded, see MAX_RESOLUTION_THREADS: the alternative fails as one that does not connect
