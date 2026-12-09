@@ -857,9 +857,8 @@ final class PythonPooledStubGenerator {
                         arrays.add(methodParameters.get(index));
                     }
                     // the result is converted in the call, with no local a parameter of the method may be named as
-                    ExpressionDef arrayClass = PYTHON_CONVERSION.invokeStatic("commonArrayClass", TypeDef.CLASS,
-                        ExpressionDef.constant(classLiteralType(arrayReturnType)), TypeDef.OBJECT.array().instantiate(arrays));
-                    return PYTHON_CONVERSION.invokeStatic("convertValue", TypeDef.OBJECT, invoked, arrayClass)
+                    return PYTHON_CONVERSION.invokeStatic("convertGenericArray", TypeDef.OBJECT, invoked,
+                            ExpressionDef.constant(classLiteralType(arrayReturnType)), TypeDef.OBJECT.array().instantiate(arrays))
                         .cast(arrayReturnType)
                         .returning();
                 }

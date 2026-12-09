@@ -934,34 +934,47 @@ public final class PythonConversion {
     }
 
     /**
-     * Generic value conversion method that handles primitives and recursively converts collections.
-     * <p>
-     * The attempts run in this order, and the order matters: a host object that is a
-     * {@link ValueCoercible} proxy is unwrapped first (a generated wrapper that went through Python
-     * must come back as the same Java object, not a copy); a host object of the target type is
-     * returned as is; a Java enum target is resolved from the Python enum's name or value; a mapped
-     * wrapper type ({@link TargetTypeMapping}) is resolved through the wrapper registry; and only
-     * then does {@link Value#as(Class)} run, which handles primitives, strings and the collection
-     * types by GraalPy's own rules.
+     * Convert the Python result of a bridge of {@code <T> T[] m(T[] a, T[] b)} to a Java array. The type the caller
+     * chose for {@code T} is erased, so the array must be one assignable to every {@code T[]} the caller may have
+     * chosen: the runtime class of an array it passed is, as each of them is of its {@code T[]}. The arrays are
+     * tried in order, and the first whose class holds every element wins: a {@code right} of class {@code Double[]}
+     * Python returned as it is comes back a {@code Double[]}, which a caller choosing {@code Number} or
+     * {@code Comparable<?>} assigns alike. Only when no argument's class holds the elements is the array of the
+     * most specific class they share used.
      *
-     * @param value The source polyglot value
-     * @param targetType The target Java type
-     * @param <T> The target type
-     * @return The converted value or {@code null}
+     * @param value The Python result
+     * @param erased The class of the erased array the bridge declares
+     * @param arrays The arrays of the type variable the caller passed
+     * @return The Java array, or {@code null} for {@code None}
+     * @since 5.3.0
      */
+    @UsedByGeneratedCode
+    public static @Nullable Object convertGenericArray(Value value, Class<?> erased, @Nullable Object... arrays) {
+        if (isNone(value)) {
+            return null;
+        }
+        for (Object array : arrays) {
+            if (array == null) {
+                continue;
+            }
+            try {
+                return convertValue(value, array.getClass());
+            } catch (ClassCastException e) {
+                // an element the components of this array cannot hold: the next argument's class is tried
+            }
+        }
+        return convertValue(value, commonArrayClass(erased, arrays));
+    }
+
     /**
-     * The array class a bridge of {@code <T> T[] m(T[] a, T[] b)} returns a fresh Python sequence as: the array of
-     * the most specific class the components of the arrays the caller passed share, so the result is of the
-     * {@code T[]} the caller chose. A caller choosing {@code Number} for an {@code Integer[]} and a {@code Double[]}
-     * gets a {@code Number[]}.
+     * The array class of the most specific class the components of the arrays a caller passed share, for a result
+     * none of their own classes holds: an {@code Integer[]} and a {@code Double[]} share {@code Number[]}.
      *
      * @param fallback The class of the erased array the bridge declares
      * @param arrays The arrays of the type variable the caller passed
      * @return The array class
-     * @since 5.3.0
      */
-    @UsedByGeneratedCode
-    public static Class<?> commonArrayClass(Class<?> fallback, @Nullable Object... arrays) {
+    static Class<?> commonArrayClass(Class<?> fallback, @Nullable Object... arrays) {
         Class<?> common = null;
         for (Object array : arrays) {
             if (array == null) {
@@ -999,6 +1012,22 @@ public final class PythonConversion {
         return null;
     }
 
+    /**
+     * Generic value conversion method that handles primitives and recursively converts collections.
+     * <p>
+     * The attempts run in this order, and the order matters: a host object that is a
+     * {@link ValueCoercible} proxy is unwrapped first (a generated wrapper that went through Python
+     * must come back as the same Java object, not a copy); a host object of the target type is
+     * returned as is; a Java enum target is resolved from the Python enum's name or value; a mapped
+     * wrapper type ({@link TargetTypeMapping}) is resolved through the wrapper registry; and only
+     * then does {@link Value#as(Class)} run, which handles primitives, strings and the collection
+     * types by GraalPy's own rules.
+     *
+     * @param value The source polyglot value
+     * @param targetType The target Java type
+     * @param <T> The target type
+     * @return The converted value or {@code null}
+     */
     @SuppressWarnings("unchecked")
     public static <T> @Nullable T convertValue(Value value, Class<T> targetType) {
         if (isNone(value)) {

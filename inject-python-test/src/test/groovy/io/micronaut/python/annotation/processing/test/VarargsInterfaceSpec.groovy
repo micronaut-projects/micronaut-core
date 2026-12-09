@@ -262,7 +262,7 @@ class Table(ArrayRows):
         context?.close()
     }
 
-    void "a generic Java method returning one of the arrays of its type variable it was given returns an array of the class they share"() {
+    void "a generic Java method returning one of the arrays of its type variable it was given returns an array of that array's class"() {
         given:
         def context = buildContext("""
 from jakarta.inject import Singleton
@@ -278,10 +278,13 @@ class Picker(GenericArrayPicking):
         GenericArrayPicking picking = context.getBean(GenericArrayPicking)
         Double[] right = [2.5d] as Double[]
 
-        expect: 'a caller choosing T = Number gets a Number[] holding the right, not an array of the class of the left'
-        Number[] picked = GenericArrayCopyingCaller.secondNumbers(picking, [1] as Integer[], right)
-        picked.getClass() == Number[].class
-        picked as List == [2.5d]
+        expect: 'the right comes back a Double[], which a caller choosing T = Number and one choosing Comparable<?> assign alike'
+        Number[] numbers = GenericArrayCopyingCaller.secondNumbers(picking, [1] as Integer[], right)
+        numbers.getClass() == Double[].class
+        numbers as List == [2.5d]
+        Comparable<?>[] comparables = GenericArrayCopyingCaller.secondComparables(picking, [1] as Integer[], right)
+        comparables.getClass() == Double[].class
+        comparables as List == [2.5d]
 
         cleanup:
         context?.close()

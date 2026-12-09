@@ -44,4 +44,15 @@ public final class GenericArrayCopyingCaller {
         Number[] picked = picking.<Number>second(left, right);
         return picked;
     }
+
+    /**
+     * @param picking The picker
+     * @param left The integers
+     * @param right The doubles
+     * @return The array picked, as the Comparable[] javac casts it to
+     */
+    public static Comparable<?>[] secondComparables(GenericArrayPicking picking, Integer[] left, Double[] right) {
+        Comparable<?>[] picked = picking.<Comparable<?>>second(left, right);
+        return picked;
+    }
 }
