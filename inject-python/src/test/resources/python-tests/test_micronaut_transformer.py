@@ -157,11 +157,12 @@ class RuntimeTransformerTest(unittest.TestCase):
         self.assertNotIn("pyronaut.build", code)
         self.assertIn("class Plain", code)
 
-    def _runtime_code(self, source):
+    def _runtime_code(self, source, compile_tree=True):
         transformed = MicronautRuntimeTransformer(no_class_element, no_class_elements).visit(ast.parse(source))
         ast.fix_missing_locations(transformed)
         code = unparse(transformed)
-        compile(transformed, "<test>", "exec")
+        # GraalPy refuses to compile a tree with a walrus in an annotation, which its source compiles
+        compile(transformed if compile_tree else code, "<test>", "exec")
         return code
 
     def test_build_calls_under_an_alias_or_through_the_module_are_removed(self):
@@ -362,6 +363,81 @@ class RuntimeTransformerTest(unittest.TestCase):
         ):
             with self.subTest(source):
                 self.assertIn("setitem(mapping, 'key', 'value')", self._runtime_code(source))
+
+    def test_a_global_declaration_alone_does_not_rebind_the_module_s_build_name(self):
+        code = self._runtime_code(
+            "from pyronaut.build import Dependency\n"
+            "events = []\n"
+            "def outer():\n"
+            "    from pyronaut.build import Dependency\n"
+            "    def inner():\n"
+            "        global Dependency\n"
+            "        Dependency(events.append('evaluated'))\n"
+            "    return inner\n"
+            "def reader():\n"
+            "    global Dependency\n"
+            "    return Dependency\n"
+            "outer()()\n"
+        )
+        self.assertNotIn("events.append", code)
+        namespace = {}
+        exec(compile(code, "<test>", "exec"), namespace)
+        self.assertEqual([], namespace["events"])
+        # one that binds the name does
+        code = self._runtime_code(
+            "from pyronaut.build import Dependency\n"
+            "events = []\n"
+            "def setup():\n"
+            "    Dependency('ready')\n"
+            "def rebind():\n"
+            "    global Dependency\n"
+            "    Dependency = events.append\n"
+            "rebind()\n"
+            "setup()\n"
+        )
+        namespace = {}
+        exec(compile(code, "<test>", "exec"), namespace)
+        self.assertEqual(['ready'], namespace["events"])
+
+    def test_what_a_definition_evaluates_in_the_enclosing_scope_may_rebind_a_build_name(self):
+        code = self._runtime_code(
+            "from operator import *\n"
+            "from pyronaut.build import Dependency as configure\n"
+            "events = []\n"
+            "def setup():\n"
+            "    configure('ready')\n"
+            "def bind(x: (configure := events.append)):\n"
+            "    pass\n"
+            "setup()\n",
+            compile_tree=False,
+        )
+        namespace = {}
+        exec(compile(code, "<test>", "exec"), namespace)
+        self.assertEqual(['ready'], namespace["events"])
+        evaluated = {
+            "a return annotation": "def bind() -> (configure := print):\n    pass\n",
+            "a keyword-only annotation": "def bind(*, x: (configure := print)):\n    pass\n",
+            "a variadic annotation": "def bind(*args: (configure := print)):\n    pass\n",
+            "a default": "def bind(x=(configure := print)):\n    pass\n",
+            "a lambda default": "bind = lambda x=(configure := print): x\n",
+            "a decorator": "@(configure := (lambda target: target))\ndef bind():\n    pass\n",
+            "a class base": "class Bound((configure := object)):\n    pass\n",
+            "a class keyword": "class Bound(metaclass=(configure := type)):\n    pass\n",
+            "a module annotation": "value: (configure := int) = 1\n",
+            "a module annotation without a value": "value: (configure := int)\n",
+            "a comprehension": "names = [(configure := name) for name in 'ab']\n",
+            "a class body's global": "class Holder:\n    global configure\n    configure = print\n",
+        }
+        for kind, binding in evaluated.items():
+            with self.subTest(kind):
+                code = self._runtime_code(
+                    "from pyronaut.build import Dependency as configure\n"
+                    "def setup():\n"
+                    "    configure('ready')\n"
+                    + binding,
+                    compile_tree=False,
+                )
+                self.assertIn("configure('ready')", code)
 
     def test_a_name_a_function_declares_global_is_the_module_s(self):
         code = self._runtime_code(

@@ -620,11 +620,12 @@ class _ScopeBindings:
         return not imported or max(self.wildcards) > max(imported)
 
 
-def _scope_bindings(body: list, function_scope: bool) -> _ScopeBindings:
+def _scope_bindings(body: list, function_scope: bool, eager_annotations: bool = True) -> _ScopeBindings:
     """
-    What one scope's statements bind: a walrus in a comprehension binds its name in the scope; the decorators, bases
-    and defaults of a definition run in it, its body does not. An annotation without a value binds nothing; in a
-    function it makes the name the function's own.
+    What one scope's statements bind: a walrus in a comprehension binds its name in the scope; the decorators, bases,
+    keywords, defaults and, unless ``from __future__ import annotations`` defers them, the parameter and return
+    annotations of a definition run in it, its body does not. An annotation without a value binds nothing; in a
+    function it makes the name the function's own, and a function never evaluates the annotation of a local.
     """
     bound: set = set()
     calls: set = set()
@@ -657,14 +658,17 @@ def _scope_bindings(body: list, function_scope: bool) -> _ScopeBindings:
                 if alias.name != PYRONAUT_BUILD_MODULE and (alias.asname is not None or name != 'pyronaut'):
                     modules.add(name)
             continue
-        if isinstance(node, ast.AnnAssign) and node.value is None:
-            if function_scope:
+        if isinstance(node, ast.AnnAssign):
+            if node.value is not None:
+                pending.extend((node.target, node.value))
+            elif function_scope:
                 bound.update(_stored_names(node.target))
-            else:
-                # the module evaluates the annotation, and the target's own parts (an attribute's owner)
+            elif not isinstance(node.target, ast.Name):
+                # the target's own parts (an attribute's owner) are evaluated, not stored to
+                pending.append(node.target)
+            if eager_annotations and not function_scope:
+                # the module and a class body evaluate the annotation
                 pending.append(node.annotation)
-                if not isinstance(node.target, ast.Name):
-                    pending.append(node.target)
             continue
         if isinstance(node, _COMPREHENSION_NODES):
             names = {n.target.id for n in ast.walk(node) if isinstance(n, ast.NamedExpr)}
@@ -683,9 +687,41 @@ def _scope_bindings(body: list, function_scope: bool) -> _ScopeBindings:
                 pending.extend(class_keyword.value for class_keyword in node.keywords)
             else:
                 pending.extend(d for d in node.args.defaults + node.args.kw_defaults if d is not None)
+                if eager_annotations and not isinstance(node, ast.Lambda):
+                    arguments = node.args
+                    parameters = arguments.posonlyargs + arguments.args + arguments.kwonlyargs
+                    parameters += [p for p in (arguments.vararg, arguments.kwarg) if p is not None]
+                    pending.extend(p.annotation for p in parameters if p.annotation is not None)
+                    if node.returns is not None:
+                        pending.append(node.returns)
             continue
         pending.extend(ast.iter_child_nodes(node))
     return _ScopeBindings(bound, calls, modules)
+
+
+def _defers_annotations(module: ast.Module) -> bool:
+    """Whether ``from __future__ import annotations`` leaves the module's annotations unevaluated."""
+    return any(isinstance(statement, ast.ImportFrom) and statement.module == '__future__'
+               and any(alias.name == 'annotations' for alias in statement.names) for statement in module.body)
+
+
+def _declared_writes(root, kind, eager_annotations: bool) -> _ScopeBindings:
+    """
+    What the functions and class bodies in ``root``, itself included, bind of the names they declare global (``kind``
+    ast.Global) or nonlocal: a declaration alone binds nothing.
+    """
+    writes = _ScopeBindings(set(), set(), set())
+    for node in ast.walk(root):
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        declared = _declared_in_scope(node, kind)
+        if not declared:
+            continue
+        written = _scope_bindings(node.body, not isinstance(node, ast.ClassDef), eager_annotations)
+        writes.bound.update(declared & written.bound)
+        writes.calls.update(declared & written.calls)
+        writes.modules.update(declared & written.modules)
+    return writes
 
 
 def _is_wildcard_import(node) -> bool:
@@ -694,11 +730,16 @@ def _is_wildcard_import(node) -> bool:
 
 
 def _module_scope_bindings(module: ast.Module) -> _ScopeBindings:
-    """The module's _ScopeBindings: a function anywhere in it that declares a name global may rebind the module's."""
-    scope = _scope_bindings(module.body, function_scope=False)
-    declared = {name for n in ast.walk(module) if isinstance(n, ast.Global) for name in n.names}
-    for names in (scope.bound, scope.calls, scope.modules):
-        names.update(declared)
+    """
+    The module's _ScopeBindings: a function or class body anywhere in it that declares a name global and binds it
+    rebinds the module's.
+    """
+    eager_annotations = not _defers_annotations(module)
+    scope = _scope_bindings(module.body, function_scope=False, eager_annotations=eager_annotations)
+    writes = _declared_writes(module, ast.Global, eager_annotations)
+    scope.bound.update(writes.bound)
+    scope.calls.update(writes.calls)
+    scope.modules.update(writes.modules)
     for index, statement in enumerate(module.body):
         # a wildcard import may only be the module's, in any of its blocks
         if any(_is_wildcard_import(n) for n in ast.walk(statement)):
@@ -829,6 +870,8 @@ class MicronautTransformer(ast.NodeTransformer):
         # the position in the module of each of its statements, and of the one visited
         self.module_positions: dict = {}
         self.module_position = 0
+        # unless from __future__ import annotations defers them, a definition evaluates its annotations
+        self.eager_annotations = True
 
     def _span_of(self, node):
         """
@@ -928,6 +971,7 @@ class MicronautTransformer(ast.NodeTransformer):
     def visit(self, node):
         if isinstance(node, ast.Module):
             self.enclosing_scopes = [_module_scope_bindings(node)]
+            self.eager_annotations = not _defers_annotations(node)
             self.module_positions = {id(statement): index for index, statement in enumerate(node.body)}
             self.module_position = 0
         else:
@@ -1015,14 +1059,15 @@ class MicronautTransformer(ast.NodeTransformer):
             # a class body runs now, with the build names as they stand
             self._visit_field(node, 'body')
         else:
-            own = _scope_bindings(node.body if isinstance(node.body, list) else [node.body], function_scope=True)
+            own = _scope_bindings(node.body if isinstance(node.body, list) else [node.body], function_scope=True,
+                                  eager_annotations=self.eager_annotations)
             own.declared_global = _declared_in_scope(node, ast.Global)
             own.declared_nonlocal = _declared_in_scope(node, ast.Nonlocal)
             own.bound = (own.bound | _parameter_names(node.args)) - own.declared_global - own.declared_nonlocal
-            # a function nested in this one that declares a name nonlocal may rebind this one's
-            nonlocal_names = {name for n in ast.walk(node) if isinstance(n, ast.Nonlocal) for name in n.names}
-            own.calls |= nonlocal_names
-            own.modules |= nonlocal_names
+            # a function nested in this one that declares a name nonlocal and binds it may rebind this one's
+            writes = _declared_writes(node, ast.Nonlocal, self.eager_annotations)
+            own.calls |= writes.calls
+            own.modules |= writes.modules
             # what the function makes its own is unbound when its body starts, its build imports bind it again
             self._forget_build_names(own.bound)
             if self.enclosing_scopes:
