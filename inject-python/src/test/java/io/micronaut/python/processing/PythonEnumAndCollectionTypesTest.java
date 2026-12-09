@@ -131,6 +131,78 @@ final class PythonEnumAndCollectionTypesTest {
     }
 
     @Test
+    void namesTheModuleBindsOtherThanByAnEnumImportAreNotEnumBases() {
+        PythonAstParser parser = new PythonAstParser();
+        try (PythonEnvironment environment = parser.parse("""
+            from enum import Enum
+
+            IntEnum = int
+
+            def StrEnum():
+                return str
+
+            if False:
+                from mylib import Enum
+
+            class Status(IntEnum):
+                OK = 200
+
+            class Named(StrEnum()):
+                A = "a"
+
+            class Shadowed(Enum):
+                ONE = 1
+            """)) {
+            assertFalse(environment.classes().get("Status").isEnum());
+            assertFalse(environment.classes().get("Named").isEnum());
+            assertFalse(environment.classes().get("Shadowed").isEnum());
+        } finally {
+            parser.close();
+        }
+    }
+
+    @Test
+    void unboundNamesAreNotEnumBasesWithoutAStarImportOfEnum() {
+        PythonAstParser parser = new PythonAstParser();
+        try (PythonEnvironment environment = parser.parse("""
+            class Status(IntEnum):
+                OK = 200
+
+            class Kind(enum.Enum):
+                A = "a"
+            """)) {
+            assertFalse(environment.classes().get("Status").isEnum());
+            assertFalse(environment.classes().get("Kind").isEnum());
+        } finally {
+            parser.close();
+        }
+    }
+
+    @Test
+    void aStarImportOfEnumBindsTheEnumBases() {
+        PythonAstParser parser = new PythonAstParser();
+        try (PythonEnvironment environment = parser.parse("""
+            from enum import *
+
+            class Color(StrEnum):
+                RED = "red"
+
+            class Code(IntEnum):
+                OK = 200
+
+            class Kind(Enum):
+                A = "a"
+            """)) {
+            assertTrue(environment.classes().get("Color").isEnum());
+            assertEquals(List.of("RED"), environment.classes().get("Color").values());
+            assertTrue(environment.classes().get("Code").isEnum());
+            assertTrue(environment.classes().get("Kind").isEnum());
+        } finally {
+            parser.close();
+        }
+    }
+
+    @Test
     void resolvesTypingFinalAndCollectionsAbcTypes(@TempDir Path tempDir) throws Exception {
         AtomicBoolean verified = new AtomicBoolean(false);
         Path classesDir = Files.createDirectories(tempDir.resolve("classes"));

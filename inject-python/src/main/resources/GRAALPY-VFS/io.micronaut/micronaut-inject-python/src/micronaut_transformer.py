@@ -5,7 +5,7 @@ import os
 import re
 import warnings
 import java
-from micronaut_facades import FacadeRegistry, runtime_facade_annotation_names
+from micronaut_facades import FacadeRegistry, runtime_facade_annotation_names, scope_bindings
 
 PYTHON_KEYWORD_METHOD_ALIASES = {
     f"{name}_": name
@@ -770,14 +770,8 @@ class MicronautTransformer(ast.NodeTransformer):
                 # subscript (pyronaut.build.marker = ...): only the names stored to
                 self._forget_build_names(set().union(*(_stored_names(t) for t in targets)))
             return visited
-        if isinstance(node, (ast.For, ast.AsyncFor)):
-            # the iterable is evaluated before the target is bound, and the target before the body runs
-            node.iter = self.visit(node.iter)
-            node.target = self.visit(node.target)
-            self._forget_build_names(_stored_names(node.target))
-            node.body = self._visit_statements(node.body)
-            node.orelse = self._visit_statements(node.orelse)
-            return node
+        if isinstance(node, (ast.For, ast.AsyncFor, ast.While)):
+            return self._visit_loop(node)
         if isinstance(node, (ast.With, ast.AsyncWith)):
             # each item's context manager is evaluated, then bound to its name, before the next item and the body
             for item in node.items:
@@ -785,14 +779,22 @@ class MicronautTransformer(ast.NodeTransformer):
                 if item.optional_vars is not None:
                     item.optional_vars = self.visit(item.optional_vars)
                     self._forget_build_names(_stored_names(item.optional_vars))
+            entry = self._build_state()
             node.body = self._visit_statements(node.body)
+            # the context manager may suppress an exception the body raises part of the way through it
+            self._leave_partial_block(entry, node.body)
             return node
+        if isinstance(node, (ast.Try, ast.TryStar)):
+            return self._visit_try(node)
+        if isinstance(node, ast.Match):
+            return self._visit_match(node)
         if isinstance(node, ast.ExceptHandler) and node.name:
-            # except E as name binds the name for the handler's body
+            # except E as name binds the name for the handler's body, and unbinds it after
             if node.type is not None:
                 node.type = self.visit(node.type)
             self._forget_build_names({node.name})
             node.body = self._visit_statements(node.body)
+            self._forget_build_names({node.name})
             return node
         if isinstance(node, ast.ImportFrom) and (node.module != PYRONAUT_BUILD_MODULE or node.level != 0):
             # another import of the same name rebinds it (visit_Import tracks the names of an import alias by alias)
@@ -864,6 +866,96 @@ class MicronautTransformer(ast.NodeTransformer):
             else:
                 visited.extend(value)
         return visited
+
+    # A block that may not run, may run more than once or may stop part of the way through leaves a name a build
+    # name after it only where it is one on every path through it: a build import in it does not erase a callback
+    # bound before it, and a name it binds anywhere is no longer known to be a build name after it.
+
+    def _build_state(self) -> tuple:
+        return set(self.build_call_names), set(self.build_modules)
+
+    def _set_build_state(self, state: tuple):
+        self.build_call_names, self.build_modules = set(state[0]), set(state[1])
+
+    def _meet_build_states(self, states: list):
+        """The build names bound on every one of the paths the states end."""
+        self.build_call_names = set.intersection(*(state[0] for state in states))
+        self.build_modules = set.intersection(*(state[1] for state in states))
+
+    def _leave_partial_block(self, entry: tuple, statements: list):
+        """After a block that may stop at any of its statements: what is a build name before it, all through it."""
+        self._meet_build_states([entry, self._build_state()])
+        self._forget_build_names(scope_bindings(statements))
+
+    def _visit_loop(self, node):
+        """
+        A loop's body may run any number of times, none included, and an iteration runs after the one before it: a name
+        the body binds anywhere is not a build name at its start, nor after the loop unless it is one before it.
+        """
+        if isinstance(node, ast.While):
+            node.test = self.visit(node.test)
+        else:
+            # the iterable is evaluated before the target is bound, and the target before the body runs
+            node.iter = self.visit(node.iter)
+            node.target = self.visit(node.target)
+            self._forget_build_names(_stored_names(node.target))
+        self._forget_build_names(scope_bindings(node.body))
+        entry = self._build_state()
+        node.body = self._visit_statements(node.body)
+        self._meet_build_states([entry, self._build_state()])
+        node.orelse = self._visit_statements(node.orelse)
+        return node
+
+    def _visit_try(self, node):
+        """
+        The body may stop at any statement, a handler may run after any of them, and ``else`` runs after the whole
+        body; after the try, a name is a build name where it is one after ``else`` and after every handler, and where
+        ``finally``, which may run after any of them, leaves it one.
+        """
+        entry = self._build_state()
+        node.body = self._visit_statements(node.body)
+        after_body = self._build_state()
+        self._leave_partial_block(entry, node.body)
+        handler_entry = self._build_state()
+        self._set_build_state(after_body)
+        node.orelse = self._visit_statements(node.orelse)
+        ends = [self._build_state()]
+        handlers = []
+        for handler in node.handlers:
+            self._set_build_state(handler_entry)
+            handlers.append(self.visit(handler))
+            ends.append(self._build_state())
+        node.handlers = handlers
+        self._meet_build_states(ends)
+        if not node.finalbody:
+            return node
+        completed = self._build_state()
+        # finally also runs after an exception any of the other blocks raises part of the way through it
+        self._leave_partial_block(entry, node.body + node.orelse + handlers)
+        self._meet_build_states([completed, self._build_state()])
+        node.finalbody = self._visit_statements(node.finalbody)
+        after_finally = self._build_state()
+        # the statements after the try run only once finally completes after the other blocks completed
+        self._set_build_state(completed)
+        self._forget_build_names(scope_bindings(node.finalbody))
+        self.build_call_names |= after_finally[0]
+        self.build_modules |= after_finally[1]
+        return node
+
+    def _visit_match(self, node: ast.Match):
+        """No case may match, and a pattern that fails may bind some of its names: a case runs with none of them."""
+        node.subject = self.visit(node.subject)
+        self._forget_build_names(scope_bindings([case.pattern for case in node.cases]))
+        entry = self._build_state()
+        ends = [entry]
+        for case in node.cases:
+            self._set_build_state(entry)
+            if case.guard is not None:
+                case.guard = self.visit(case.guard)
+            case.body = self._visit_statements(case.body)
+            ends.append(self._build_state())
+        self._meet_build_states(ends)
+        return node
 
     def _forget_build_names(self, names: set):
         self.build_call_names.difference_update(names)

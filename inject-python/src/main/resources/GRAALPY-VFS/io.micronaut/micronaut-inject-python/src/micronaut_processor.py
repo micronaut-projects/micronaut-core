@@ -7,6 +7,8 @@ import re
 import java
 from collections import OrderedDict
 
+from micronaut_facades import SCOPE_NODES
+
 PYTHON_KEYWORD_METHOD_ALIASES = {
     f"{name}_": name
     for name in keyword.kwlist
@@ -1653,27 +1655,69 @@ class MicronautAstVisitor(ast.NodeVisitor):
     def _is_enum_class(self, node):
         """
         Determine if the given ClassDef node represents an enum class: a base bound to
-        enum.Enum, IntEnum, StrEnum or ReprEnum, under its own name, an alias, or through the
-        enum module (``enum.Enum``, ``import enum as e``). A class of the module's own that
-        takes one of those names is not the enum module's.
+        enum.Enum, IntEnum, StrEnum or ReprEnum by an import of the enum module, under its own
+        name, an alias, a star import (``from enum import *``) or through the module
+        (``enum.Enum``, ``import enum as e``). A name the module binds in any other way, an
+        assignment (``IntEnum = int``), a definition or another import, is not the enum module's.
         """
+        members, modules, star, other = self._enum_module_bindings()
         for base in node.bases:
             if isinstance(base, ast.Name):
-                imported = self.imported_types.get(base.id)
-                if imported is not None:
-                    module, _, simple = imported.rpartition('.')
-                    if module == 'enum' and simple in self._ENUM_BASE_NAMES:
-                        return True
-                elif base.id in self._ENUM_BASE_NAMES and base.id not in self.local_classes:
-                    # bound by a star import of the enum module
+                if base.id in other:
+                    continue
+                if members.get(base.id, base.id if star else None) in self._ENUM_BASE_NAMES:
                     return True
-            elif isinstance(base, ast.Attribute) and base.attr in self._ENUM_BASE_NAMES and isinstance(base.value, ast.Name):
-                module = self.imported_types.get(base.value.id)
-                if module is None and base.value.id not in self.local_classes:
-                    module = base.value.id
-                if module == 'enum':
-                    return True
+            elif (isinstance(base, ast.Attribute) and base.attr in self._ENUM_BASE_NAMES
+                  and isinstance(base.value, ast.Name) and base.value.id in modules and base.value.id not in other):
+                return True
         return False
+
+    def _enum_module_bindings(self):
+        """
+        How the module binds names at module level, computed once per module: the names an import from the
+        enum module binds (name -> member), the names ``import enum`` binds, whether it star-imports enum,
+        and the names bound in any other way.
+        """
+        tree = self.module_node
+        cached = getattr(self, "_enum_bindings_cache", None)
+        if cached is not None and cached[0] is tree:
+            return cached[1]
+        members, modules, other = {}, set(), set()
+        star = False
+        pending = list(tree.body) if tree is not None else []
+        while pending:
+            statement = pending.pop()
+            if isinstance(statement, ast.ImportFrom):
+                from_enum = statement.module == 'enum' and statement.level == 0
+                for alias in statement.names:
+                    if alias.name == '*':
+                        star = star or from_enum
+                    elif from_enum:
+                        members[alias.asname or alias.name] = alias.name
+                    else:
+                        other.add(alias.asname or alias.name)
+                continue
+            if isinstance(statement, ast.Import):
+                for alias in statement.names:
+                    if alias.name == 'enum':
+                        modules.add(alias.asname or alias.name)
+                    else:
+                        other.add(alias.asname or alias.name.split('.')[0])
+                continue
+            if isinstance(statement, ast.Name) and isinstance(statement.ctx, (ast.Store, ast.Del)):
+                other.add(statement.id)
+            elif isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                other.add(statement.name)
+            elif isinstance(statement, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)) and statement.name:
+                other.add(statement.name)
+            elif isinstance(statement, ast.MatchMapping) and statement.rest:
+                other.add(statement.rest)
+            if not isinstance(statement, SCOPE_NODES):
+                # the body of a definition, a lambda or a comprehension binds names of its own scope
+                pending.extend(ast.iter_child_nodes(statement))
+        bindings = (members, modules, star, other)
+        self._enum_bindings_cache = (tree, bindings)
+        return bindings
 
     def _extract_enum_values(self, node):
         """

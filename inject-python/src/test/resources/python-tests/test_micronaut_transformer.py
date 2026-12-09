@@ -291,6 +291,88 @@ class RuntimeTransformerTest(unittest.TestCase):
         self.assertNotIn("org:artifact", code)
         self.assertIn("configure('async')", code)
 
+    def test_a_build_import_in_a_loop_that_may_not_run_leaves_a_callback_bound(self):
+        source = (
+            "calls = []\n"
+            "def configure(value):\n"
+            "    calls.append(value)\n"
+            "for item in items:\n"
+            "    from pyronaut.build import Dependency as configure\n"
+            "configure('after for')\n"
+            "while again:\n"
+            "    from pyronaut.build import Dependency as configure\n"
+            "    again = False\n"
+            "configure('after while')\n"
+        )
+        code = self._runtime_code(source)
+        self.assertIn("configure('after for')", code)
+        self.assertIn("configure('after while')", code)
+        namespace = {"items": [], "again": False}
+        exec(compile(code, "<test>", "exec"), namespace)
+        self.assertEqual(['after for', 'after while'], namespace["calls"])
+
+    def test_a_build_import_in_a_block_that_may_stop_early_leaves_a_callback_bound(self):
+        source = (
+            "import contextlib\n"
+            "calls = []\n"
+            "def configure(value):\n"
+            "    calls.append(value)\n"
+            "with contextlib.suppress(KeyError):\n"
+            "    {}['missing']\n"
+            "    from pyronaut.build import Dependency as configure\n"
+            "configure('after with')\n"
+            "try:\n"
+            "    {}['missing']\n"
+            "    from pyronaut.build import Dependency as configure\n"
+            "except KeyError:\n"
+            "    pass\n"
+            "configure('after try')\n"
+            "try:\n"
+            "    pass\n"
+            "except KeyError:\n"
+            "    from pyronaut.build import Dependency as configure\n"
+            "configure('after except')\n"
+            "match value:\n"
+            "    case 1:\n"
+            "        from pyronaut.build import Dependency as configure\n"
+            "configure('after match')\n"
+        )
+        code = self._runtime_code(source)
+        for call in ('after with', 'after try', 'after except', 'after match'):
+            self.assertIn(f"configure('{call}')", code)
+        namespace = {"value": 2}
+        exec(compile(code, "<test>", "exec"), namespace)
+        self.assertEqual(['after with', 'after try', 'after except', 'after match'], namespace["calls"])
+
+    def test_a_build_name_a_loop_rebinds_later_in_its_body_is_kept_for_the_next_iteration(self):
+        source = (
+            "from pyronaut.build import Dependency as configure\n"
+            "calls = []\n"
+            "for value in ['first', 'second']:\n"
+            "    configure(value)\n"
+            "    configure = calls.append\n"
+        )
+        code = self._runtime_code(source)
+        self.assertIn("configure(value)", code)
+        namespace = {}
+        exec(compile(code, "<test>", "exec"), namespace)
+        self.assertEqual(['second'], namespace["calls"])
+
+    def test_a_build_import_that_always_runs_still_removes_the_calls_after_it(self):
+        source = (
+            "try:\n"
+            "    from pyronaut.build import Dependency as configure\n"
+            "finally:\n"
+            "    pass\n"
+            "configure('org:artifact:1.0')\n"
+            "for item in items:\n"
+            "    from pyronaut.build import MavenRepository as repository\n"
+            "    repository('https://repo.example')\n"
+        )
+        code = self._runtime_code(source)
+        self.assertNotIn("org:artifact", code)
+        self.assertNotIn("https://repo.example", code)
+
     def test_a_relative_import_of_a_module_named_pyronaut_build_is_the_application_s(self):
         code = self._runtime_code("from .pyronaut.build import Dependency\nDependency('mine')\n")
         self.assertIn("from .pyronaut.build import Dependency", code)
