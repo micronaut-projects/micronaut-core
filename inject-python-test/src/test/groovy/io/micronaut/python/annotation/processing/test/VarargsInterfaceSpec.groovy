@@ -214,6 +214,30 @@ class Sender(GenericArraySending):
         context?.close()
     }
 
+    void "a Java method returning an array of a type variable the Python class resolves is bridged by a pooled class returning that array"() {
+        given:
+        def context = buildContext("""
+from jakarta.inject import Singleton
+from micronaut.context.python.scope import ContextPooled
+from io.micronaut.python.annotation.processing.test import ArraySource
+
+@ContextPooled
+@Singleton
+class Names(ArraySource[str]):
+    def values(self):
+        return ["a", "b"]
+""", true, ["micronaut.python.pool.size": 2])
+        ArraySource<String> source = context.getBean(ArraySource)
+
+        expect: 'the T[] of an ArraySource[str] is a String[]'
+        source.getClass().getMethod("values").returnType == String[].class
+        String[] values = source.values()
+        values as List == ["a", "b"]
+
+        cleanup:
+        context?.close()
+    }
+
     void "a generic Java method returning an array of its type variable is bridged by a pooled class returning the erased array"() {
         given:
         def context = buildContext("""
@@ -225,15 +249,17 @@ from io.micronaut.python.annotation.processing.test import GenericArrayCopying
 @Singleton
 class Copier(GenericArrayCopying):
     def copy(self, input):
-        return input
+        return list(input)
 """, true, ["micronaut.python.pool.size": 2])
         GenericArrayCopying copying = context.getBean(GenericArrayCopying)
-        String[] input = ["a", "b"] as String[]
+        Object[] input = ["a", "b"] as Object[]
 
-        expect: 'the bridge overrides Object[] copy(Object[]), as javac erases <T> T[] copy(T[])'
+        expect: 'the bridge overrides Object[] copy(Object[]), as javac erases <T> T[] copy(T[]), and a fresh Python list is returned as that array'
         copying.getClass().getMethod("copy", Object[].class).returnType == Object[].class
         copying.getClass().getMethod("copy", Object[].class).declaringClass == copying.getClass()
-        copying.copy(input) as List == ["a", "b"]
+        Object[] copied = copying.copy(input)
+        copied.getClass() == Object[].class
+        copied as List == ["a", "b"]
 
         cleanup:
         context?.close()

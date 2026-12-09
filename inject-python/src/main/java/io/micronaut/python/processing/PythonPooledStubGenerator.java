@@ -65,6 +65,7 @@ import static io.micronaut.python.processing.PythonStubGenerator.PYTHON_CONTEXT_
 import static io.micronaut.python.processing.PythonStubGenerator.FROM_POLYGLOT_VALUE;
 import static io.micronaut.python.processing.PythonStubGenerator.POLYGLOT_VALUE;
 import static io.micronaut.python.processing.PythonStubGenerator.PYTHON_ASYNCIO_RUNTIME;
+import static io.micronaut.python.processing.PythonStubGenerator.resolvedOrFirstBound;
 import static io.micronaut.python.processing.PythonStubGenerator.PYTHON_INVOCATION;
 import static io.micronaut.python.processing.PythonStubGenerator.WITH_VARARGS;
 import static io.micronaut.python.processing.PythonStubGenerator.addReferencedPythonClassReferenceFields;
@@ -344,8 +345,33 @@ final class PythonPooledStubGenerator {
     private static ClassElement interfaceBridgeReturnType(MethodElement interfaceMethod) {
         ClassElement genericReturnType = interfaceMethod.getGenericReturnType();
         return genericReturnType instanceof GenericPlaceholderElement placeholder
-            ? placeholder.getResolved().orElse(genericReturnType)
+            ? placeholder.getResolved().map(resolved -> withUseSiteDimensions(placeholder, resolved)).orElse(genericReturnType)
             : genericReturnType;
+    }
+
+    /**
+     * The type a type variable stands for at a use site: the {@code T[]} of a {@code Source[str]} is a
+     * {@code String[]}, the variable resolved to {@code String} and the dimensions of the use site kept.
+     */
+    private static ClassElement withUseSiteDimensions(GenericPlaceholderElement placeholder, ClassElement resolved) {
+        ClassElement type = resolved;
+        if (placeholder.isArray() && !resolved.isArray()) {
+            for (int i = 0; i < placeholder.getArrayDimensions(); i++) {
+                type = type.toArray();
+            }
+        }
+        return type;
+    }
+
+    /**
+     * The type the result of a bridge is converted to, as the bridge declares it: an unresolved {@code T[]}
+     * is an array of the erasure of {@code T}, so a fresh Python list becomes the {@code Object[]} the bridge returns.
+     */
+    private static ClassElement bridgeResultType(ClassElement type) {
+        if (type instanceof GenericPlaceholderElement placeholder && placeholder.isArray()) {
+            return withUseSiteDimensions(placeholder, resolvedOrFirstBound(placeholder));
+        }
+        return type;
     }
 
     static ClassDef.ClassDefBuilder generatePooledClass(AbstractPythonClassElement element,
@@ -779,7 +805,7 @@ final class PythonPooledStubGenerator {
             }
             if (implemented != null) {
                 // converted to the type the interface's method returns (the Python int of a Supplier[int] to an Integer)
-                return returnConvertedValue(allClasses, bridgeReturnType, invoked);
+                return returnConvertedValue(allClasses, bridgeResultType(bridgeReturnType), invoked);
             }
             return bridgeReturnValue(allClasses, methodElement, invoked);
         })));

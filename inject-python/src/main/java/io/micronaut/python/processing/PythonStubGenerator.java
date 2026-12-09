@@ -4190,7 +4190,7 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
         return ClassTypeDef.of(javaTypeName(t));
     }
 
-    private static ClassElement resolvedOrFirstBound(GenericPlaceholderElement placeholder) {
+    static ClassElement resolvedOrFirstBound(GenericPlaceholderElement placeholder) {
         if (placeholder.isRawType()) {
             return firstBound(placeholder);
         }
