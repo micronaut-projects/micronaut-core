@@ -538,16 +538,16 @@ def f() -> int:
         self.assertEqual("int", self._type_name(rules, unit.node.body[1].value.body))
         self.assertLess(time.monotonic() - started, 30)
 
-    def test_a_name_reassigned_with_other_type_arguments_has_unknown_ones(self):
+    def test_a_name_reassigned_with_other_type_arguments_has_unknown_ones_where_the_assignment_may_not_run(self):
         source = '''
-def f(names: list[str], counts: list[int], more: list[str]) -> None:
+def f(names: list[str], counts: list[int], more: list[str], cond: bool) -> None:
     same = names
     same = more
     for kept in same:
         pass
-    mixed = names
-    mixed = counts
-    for lost in mixed:
+    replaced = names
+    replaced = counts
+    for replaced_element in replaced:
         pass
     walked = names
     made = [(walked := counts) for _ in []]
@@ -557,15 +557,42 @@ def f(names: list[str], counts: list[int], more: list[str]) -> None:
     made = [(agreed := more) for _ in []]
     for agreed_element in agreed:
         pass
+    branched = names
+    if cond:
+        branched = counts
+    for branched_element in branched:
+        pass
+    shorted = names
+    cond and (shorted := counts)
+    for shorted_element in shorted:
+        pass
+    looped = names
+    for _ in names:
+        for looped_element in looped:
+            pass
+        looped = counts
+    tried = names
+    try:
+        tried = counts
+    except ValueError:
+        pass
+    for tried_element in tried:
+        pass
 '''
         rules, unit = self._rules(source)
         body = unit.node.body
         # both a list[str]: the element type is kept
         self.assertEqual("str", self._element_name(rules, body[2]))
-        # a list[str] or a list[int]: a list of unknown elements
-        self.assertIsNone(self._element_name(rules, body[5]))
+        # replaced in straight-line code: the new type, its type arguments included
+        self.assertEqual("int", self._element_name(rules, body[5]))
+        # a list[str] or a list[int] where the assignment may not run: a list of unknown elements
         self.assertIsNone(self._element_name(rules, body[8]))
         self.assertEqual("str", self._element_name(rules, body[11]))
+        self.assertIsNone(self._element_name(rules, body[14]))
+        self.assertIsNone(self._element_name(rules, body[17]))
+        # a later iteration sees what the end of the previous one assigned
+        self.assertIsNone(self._element_name(rules, body[19].body[0]))
+        self.assertIsNone(self._element_name(rules, body[22]))
 
     def _element_name(self, rules, loop):
         """The element type of the iterable of a for loop, as the checker typed it."""

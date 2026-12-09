@@ -514,23 +514,36 @@ class Service:
 ''').isEmpty()
     }
 
-    void "a name a comprehension may assign a list of other elements has elements of unknown type"() {
-        expect:
-        check('''
+    void "a list of other elements a name may be assigned leaves its elements unknown, one it is assigned replaces them"() {
+        when:
+        def diagnostics = check('''
 from jakarta.inject import Singleton
 from java.util import ArrayList, HashMap
 
 @Singleton
 class Service:
-    def run(self, lists: list[ArrayList], maps: list[HashMap]) -> int:
+    def run(self, lists: list[ArrayList], maps: list[HashMap], cond: bool) -> int:
         xs = lists
         made = [(xs := maps) for _ in []]
         grown = [item.ensureCapacity(1) for item in xs]
         ys = lists
         ys = maps
         regrown = [other.ensureCapacity(1) for other in ys]
-        return len(made) + len(grown) + len(regrown)
-''').isEmpty()
+        zs = lists
+        if cond:
+            zs = maps
+        branched = [entry.ensureCapacity(1) for entry in zs]
+        ws = lists
+        for _ in made:
+            looped = [value.ensureCapacity(1) for value in ws]
+            ws = maps
+        return len(made) + len(grown) + len(regrown) + len(branched)
+''')
+
+        then:
+        diagnostics*.rule() == ['unknown-method']
+        diagnostics[0].message().contains('[ensureCapacity]')
+        diagnostics[0].span().line() == 13
     }
 
     void "a name assigned lists of the same elements keeps their type"() {

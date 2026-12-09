@@ -889,7 +889,12 @@ class Bindings:
             return self.locals[name]
         return self.of_name(name)
 
-    def assign(self, name, typed):
+    def assign(self, name, typed, conditional=True):
+        """
+        Bind a name to the type of an assignment. One that runs whenever the code after it does (conditional False)
+        replaces the type, type arguments included; one that may not run (in a branch, a loop, a comprehension) leaves
+        the name holding either type, merged by _merged_type.
+        """
         if name in self.unknown_locals:
             return
         if typed is None:
@@ -897,11 +902,12 @@ class Bindings:
             return
         previous = self.locals.get(name)
         if previous is not None:
-            typed = _merged_type(previous, typed)
-            if typed is None:
+            if (previous.kind, previous.name) != (typed.kind, typed.name):
                 # assigned different types: no flow analysis, so the name is unknown for the whole body
                 self.forget(name)
                 return
+            if conditional:
+                typed = _merged_type(previous, typed)
         self.locals[name] = typed
 
     def forget(self, name):
@@ -922,6 +928,53 @@ def _merged_type(first, second):
         if all(arg is None for arg in args):
             args = ()
     return Typed(first.kind, first.name, first.open or second.open, args, nullable=first.nullable or second.nullable)
+
+
+def _same_type(first, second):
+    """Whether two types have the same kind, name and type arguments."""
+    if first is None or second is None:
+        return first is second
+    return ((first.kind, first.name) == (second.kind, second.name) and len(first.args) == len(second.args)
+            and all(_same_type(one, other) for one, other in zip(first.args, second.args)))
+
+
+def _unconditional_bindings(function_node):
+    """
+    The ids of the assignments of a body that run whenever the code after them does: the assignment statements of
+    the body's own top level, and the assignment expressions of its top-level expressions outside the parts that
+    may not run (the later operands of and/or, the branches of a conditional expression, a lambda, all of a
+    comprehension but its first iterable). One in a branch, a loop, a try, a with or a match may be skipped.
+    """
+    unconditional = set()
+    pending = []
+    for statement in getattr(function_node, "body", ()):
+        if isinstance(statement, (ast.Assign, ast.AnnAssign)) and statement.value is not None:
+            unconditional.add(id(statement))
+            pending.append(statement.value)
+        elif isinstance(statement, (ast.Expr, ast.Return)) and statement.value is not None:
+            pending.append(statement.value)
+        elif isinstance(statement, ast.If):
+            pending.append(statement.test)
+        elif isinstance(statement, (ast.For, ast.AsyncFor)):
+            pending.append(statement.iter)
+        elif isinstance(statement, (ast.With, ast.AsyncWith)):
+            pending.extend(item.context_expr for item in statement.items)
+        elif isinstance(statement, ast.Match):
+            pending.append(statement.subject)
+    while pending:
+        node = pending.pop()
+        if isinstance(node, ast.NamedExpr):
+            unconditional.add(id(node))
+            pending.append(node.value)
+        elif isinstance(node, ast.BoolOp):
+            pending.append(node.values[0])
+        elif isinstance(node, ast.IfExp):
+            pending.append(node.test)
+        elif isinstance(node, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+            pending.append(node.generators[0].iter)
+        elif not isinstance(node, ast.Lambda):
+            pending.extend(ast.iter_child_nodes(node))
+    return unconditional
 
 
 def _own_statements(function_node):
@@ -1142,6 +1195,8 @@ class JavaReceiverRules:
         # a probe walk of a loop body (see _rebound_in) reports nothing
         self._probing = 0
         self._binding_sites = None
+        # the assignments that run whenever the code after them does: they replace a type rather than merge with it
+        self._unconditional = _unconditional_bindings(unit.node)
 
     def check(self):
         for statement in getattr(self.unit.node, "body", ()):
@@ -1267,7 +1322,10 @@ class JavaReceiverRules:
                 self.expression(test)
             for child in statements:
                 self.statement(child)
-            return {name for name in assigned if name in bindings.unknown_locals and name not in unknown_before}
+            # unknown now, or of other type arguments than before (list[ArrayList] and then list[HashMap])
+            return {name for name in assigned if name not in unknown_before and (
+                name in bindings.unknown_locals
+                or (name in locals_before and not _same_type(locals_before[name], bindings.locals.get(name))))}
         finally:
             self._probing -= 1
             bindings.locals, bindings.unknown_locals = locals_before, unknown_before
@@ -1292,9 +1350,9 @@ class JavaReceiverRules:
             if isinstance(target, ast.Name):
                 if isinstance(node, ast.AnnAssign):
                     hinted = self._hint_type(node.annotation)
-                    self.bindings.assign(target.id, hinted if hinted is not None else typed)
+                    self.bindings.assign(target.id, hinted if hinted is not None else typed, id(node) not in self._unconditional)
                 else:
-                    self.bindings.assign(target.id, typed)
+                    self.bindings.assign(target.id, typed, id(node) not in self._unconditional)
             elif isinstance(target, ast.Attribute):
                 self.expression(target.value)
             elif isinstance(target, ast.Subscript):
@@ -1405,7 +1463,7 @@ class JavaReceiverRules:
             # binds its name like an assignment: in a lambda, a name of the lambda, which is unknown there
             typed = self.expression(node.value)
             for name in _bound_names(node.target):
-                self.bindings.assign(name, typed)
+                self.bindings.assign(name, typed, id(node) not in self._unconditional)
             return typed
         for child in ast.iter_child_nodes(node):
             if isinstance(child, ast.expr):
@@ -1483,7 +1541,7 @@ class JavaReceiverRules:
 
         self._with_scoped_names(deferred, (), walk_body)
         for name, typed in merged.items():
-            self.bindings.assign(name, typed)
+            self.bindings.assign(name, typed, conditional=True)
         if isinstance(node, ast.ListComp):
             return Typed(BUILTIN, "list")
         if isinstance(node, ast.SetComp):
