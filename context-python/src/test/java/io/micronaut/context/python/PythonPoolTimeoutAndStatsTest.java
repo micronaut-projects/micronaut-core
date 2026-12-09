@@ -194,16 +194,18 @@ final class PythonPoolTimeoutAndStatsTest {
                 }
             });
             waiter.start();
-            // the count is raised in the same hold of the monitor as the wait, so once it is seen the
-            // waiter is in wait() with its deadline already running
             long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(120);
-            while (pool.statistics().waitingThreads() < 1) {
-                assertTrue(System.nanoTime() < deadline, "the borrow must wait for the held context");
-                Thread.onSpinWait();
-            }
-            long expired = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(maxWaitMillis);
             synchronized (pool) {
-                // holding the monitor past max-wait: the waiter's timed wait ends and it blocks re-entering
+                // the count is raised in the same hold of the monitor as the wait. Seen while this thread
+                // holds the monitor, the waiter is in wait(), and cannot time out and leave the pool until
+                // this thread lets go: its timed wait ends and it blocks re-entering
+                while (pool.statistics().waitingThreads() < 1) {
+                    assertTrue(waiter.isAlive(), "the borrow must wait for the held context");
+                    assertTrue(System.nanoTime() < deadline, "the borrow must wait for the held context");
+                    pool.wait(1);
+                }
+                long expired = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(maxWaitMillis);
+                // holding the monitor past max-wait
                 while (System.nanoTime() < expired) {
                     TimeUnit.NANOSECONDS.sleep(Math.max(1L, expired - System.nanoTime()));
                 }

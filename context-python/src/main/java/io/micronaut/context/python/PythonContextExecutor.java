@@ -37,10 +37,16 @@ public interface PythonContextExecutor {
     /**
      * Execute a callback using an exclusively owned Python context.
      *
-     * <p>A thread that already holds a pooled context exclusively, such as Java code called from
-     * Python running in a borrowed context, gets that context: waiting for a second one could wait
-     * forever once every context of the pool is held that way. A thread executing in a context it
-     * does not hold alone, such as the shared primary context, borrows a pooled context of its own.</p>
+     * <p>With the pool enabled, a thread that already holds a pooled context exclusively, such as Java
+     * code called from Python running in a borrowed context, gets that context: waiting for a second
+     * one could wait forever once every context of the pool is held that way. A thread executing in a
+     * context it does not hold alone, such as the shared primary context, borrows a pooled context of
+     * its own. A thread running a Python event loop gets the context of that loop.</p>
+     *
+     * <p>With pooling disabled or context reuse enabled there is no pool: every callback runs in the
+     * shared primary context, a caller already executing there included. That context is not held
+     * exclusively; callbacks of other threads run in it too, serialised by the GraalPy interpreter
+     * lock.</p>
      *
      * @param callback The callback
      * @param <T> The callback result type
