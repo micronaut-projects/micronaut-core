@@ -36,6 +36,7 @@ import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.atomic.AtomicReferenceArray;
 import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Function;
@@ -192,7 +193,7 @@ public final class ConcurrentLinkedHashMap<K, V> extends AbstractMap<K, V>
     private final Queue<Runnable> writeBuffer;
     private final AtomicLong[] readBufferWriteCount;
     private final AtomicLong[] readBufferDrainAtWriteCount;
-    private final AtomicReference<Node<K, V>>[][] readBuffers;
+    private final AtomicReferenceArray<Node<K, V>>[] readBuffers;
 
     private final AtomicReference<DrainStatus> drainStatus;
     private final EntryWeigher<? super K, ? super V> weigher;
@@ -226,14 +227,11 @@ public final class ConcurrentLinkedHashMap<K, V> extends AbstractMap<K, V>
         readBufferReadCount = new long[NUMBER_OF_READ_BUFFERS];
         readBufferWriteCount = new AtomicLong[NUMBER_OF_READ_BUFFERS];
         readBufferDrainAtWriteCount = new AtomicLong[NUMBER_OF_READ_BUFFERS];
-        readBuffers = new AtomicReference[NUMBER_OF_READ_BUFFERS][READ_BUFFER_SIZE];
+        readBuffers = new AtomicReferenceArray[NUMBER_OF_READ_BUFFERS];
         for (int i = 0; i < NUMBER_OF_READ_BUFFERS; i++) {
             readBufferWriteCount[i] = new AtomicLong();
             readBufferDrainAtWriteCount[i] = new AtomicLong();
-            readBuffers[i] = new AtomicReference[READ_BUFFER_SIZE];
-            for (int j = 0; j < READ_BUFFER_SIZE; j++) {
-                readBuffers[i][j] = new AtomicReference<>();
-            }
+            readBuffers[i] = new AtomicReferenceArray<>(READ_BUFFER_SIZE);
         }
 
         // The notification queue and listener
@@ -363,7 +361,7 @@ public final class ConcurrentLinkedHashMap<K, V> extends AbstractMap<K, V>
         counter.lazySet(writeCount + 1);
 
         final int index = (int) (writeCount & READ_BUFFER_INDEX_MASK);
-        readBuffers[bufferIndex][index].lazySet(node);
+        readBuffers[bufferIndex].lazySet(index, node);
 
         return writeCount;
     }
@@ -434,13 +432,13 @@ public final class ConcurrentLinkedHashMap<K, V> extends AbstractMap<K, V>
         final long writeCount = readBufferWriteCount[bufferIndex].get();
         for (int i = 0; i < READ_BUFFER_DRAIN_THRESHOLD; i++) {
             final int index = (int) (readBufferReadCount[bufferIndex] & READ_BUFFER_INDEX_MASK);
-            final AtomicReference<Node<K, V>> slot = readBuffers[bufferIndex][index];
-            final Node<K, V> node = slot.get();
+            final AtomicReferenceArray<Node<K, V>> buffer = readBuffers[bufferIndex];
+            final Node<K, V> node = buffer.get(index);
             if (node == null) {
                 break;
             }
 
-            slot.lazySet(null);
+            buffer.lazySet(index, null);
             applyRead(node);
             readBufferReadCount[bufferIndex]++;
         }
@@ -564,9 +562,9 @@ public final class ConcurrentLinkedHashMap<K, V> extends AbstractMap<K, V>
             }
 
             // Discard all pending reads
-            for (AtomicReference<Node<K, V>>[] buffer : readBuffers) {
-                for (AtomicReference<Node<K, V>> slot : buffer) {
-                    slot.lazySet(null);
+            for (AtomicReferenceArray<Node<K, V>> buffer : readBuffers) {
+                for (int i = 0; i < buffer.length(); i++) {
+                    buffer.lazySet(i, null);
                 }
             }
 
