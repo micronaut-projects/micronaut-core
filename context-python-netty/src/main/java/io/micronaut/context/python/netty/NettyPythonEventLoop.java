@@ -153,13 +153,18 @@ public final class NettyPythonEventLoop implements PythonEventLoop {
 
     /**
      * Runs the listener once the underlying Netty event loop has terminated, or soon after this call
-     * when it already has.
+     * when it already has. A loop without a termination future ({@code EmbeddedEventLoop}) never
+     * runs it.
      *
      * @param listener The termination listener.
      */
     @Override
     public void onTermination(Runnable listener) {
-        eventLoop.terminationFuture().addListener(future -> listener.run());
+        try {
+            eventLoop.terminationFuture().addListener(future -> listener.run());
+        } catch (UnsupportedOperationException e) {
+            // EmbeddedEventLoop does not terminate as far as anyone can observe
+        }
     }
 
     @Override

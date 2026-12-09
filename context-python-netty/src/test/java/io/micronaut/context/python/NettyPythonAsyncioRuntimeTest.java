@@ -29,6 +29,7 @@ import io.netty.channel.ChannelInitializer;
 import io.netty.channel.DefaultEventLoop;
 import io.netty.channel.EventLoop;
 import io.netty.channel.MultiThreadIoEventLoopGroup;
+import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.channel.nio.NioIoHandler;
 import io.netty.channel.socket.SocketChannel;
 import io.netty.channel.socket.nio.NioServerSocketChannel;
@@ -129,6 +130,24 @@ final class NettyPythonAsyncioRuntimeTest {
         } finally {
             // terminating after the pool closed: the listener has nothing left to do
             current.shutdownGracefully(0, 0, TimeUnit.SECONDS).await(10, TimeUnit.SECONDS);
+        }
+    }
+
+    @Test
+    void aFirstPooledCallOnAnEmbeddedChannelLoopGetsAContext() throws Exception {
+        EmbeddedChannel channel = new EmbeddedChannel();
+        try (ApplicationContext applicationContext = ApplicationContext.run(Map.of(
+            "micronaut.python.pool.enabled", true,
+            "micronaut.python.pool.size", 1
+        ))) {
+            PythonPool pool = applicationContext.getBean(PythonPool.class);
+            NettyPythonEventLoopProvider provider = applicationContext.getBean(NettyPythonEventLoopProvider.class);
+            // an EmbeddedEventLoop cannot report its termination: the context stays until the pool closes
+            int result = provider.call(channel.eventLoop(), () -> pool.withContext(context -> context.eval(PYTHON, "1 + 1").asInt()));
+            assertEquals(2, result);
+            assertEquals(1, pool.eventLoopContextsSnapshot().size());
+        } finally {
+            channel.finishAndReleaseAll();
         }
     }
 
