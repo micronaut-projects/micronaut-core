@@ -995,6 +995,14 @@ class PythonConversionTest {
         }
         assertEquals(4, runs.get());
 
+        // the route clears the body and returns the response afresh: it stays empty, and the streamed body does
+        // not run again
+        deferred.body(null);
+        CustomResponse cleared = Mono.from(PythonHttpConversion.convertPublisher(Mono.just(deferred), CustomResponse.class)).block();
+        assertSame(deferred, cleared);
+        assertTrue(cleared.getBody().isEmpty(), "the cleared body stays cleared");
+        assertEquals(4, runs.get());
+
         // the route sets a body of its own on the response and returns it afresh: that body is served, not the
         // streamed body an earlier publisher emitted it with
         deferred.body("updated");

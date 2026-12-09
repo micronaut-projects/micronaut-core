@@ -26,6 +26,7 @@ import io.micronaut.http.MutableHttpResponse;
 import io.micronaut.http.body.MessageBodyWriter;
 import io.micronaut.http.cookie.Cookie;
 import io.micronaut.http.sse.Event;
+import java.lang.ref.WeakReference;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -386,11 +387,12 @@ public final class PythonHttpConversion {
     private static StreamedBody createStreamedBody(MutableHttpResponse<?> response, Publisher<?> body) {
         @SuppressWarnings("unchecked")
         Publisher<Object> items = (Publisher<Object>) body;
-        // the value the body emitted last: the server writes it onto a response it cannot be given a copy of
-        AtomicReference<@Nullable Object> lastEmitted = new AtomicReference<>();
+        // the value the body emitted last: the server writes it onto a response it cannot be given a copy of. It is
+        // held weakly: the response the server wrote it onto holds it as long as it may need to be recognised
+        AtomicReference<@Nullable WeakReference<Object>> lastEmitted = new AtomicReference<>();
         Function<Object, @Nullable Object> mapper = item -> {
             Object converted = convertPublishedValue(item, Object.class);
-            lastEmitted.set(converted);
+            lastEmitted.set(converted == null ? null : new WeakReference<>(converted));
             return converted;
         };
         Publisher<Object> copied = PythonPublishers.mapKnownItems(items, mapper);
@@ -474,8 +476,8 @@ public final class PythonHttpConversion {
      * Gives a response that carried its converted streamed body itself its streamed body back, when the
      * server replaced it by the value the body emitted: the response is emitted again, by the publisher that
      * held it or by one the route returns it in afresh, and the body is to run again for that subscription.
-     * A body the route set in the meantime is not the value the body emitted: it is served, and the mark is
-     * dropped.
+     * A body the route set or cleared in the meantime is not the value the body emitted: it is served, and the
+     * mark is dropped.
      *
      * @param response The response
      * @return Whether the response was given its streamed body back
@@ -489,12 +491,13 @@ public final class PythonHttpConversion {
             if (served == null) {
                 return false;
             }
+            // a body the route cleared stays cleared: the server serves an empty publisher with a response of its own
             Object current = response.getBody().orElse(null);
-            if (current == null || current == served.lastEmitted().get()) {
+            if (current != null && current == served.lastEmittedValue()) {
                 ((MutableHttpResponse<Object>) response).body(served.body());
                 return true;
             }
-            if (!served.owns(current)) {
+            if (current == null || !served.owns(current)) {
                 response.removeAttribute(SERVED_STREAMED_BODY_ATTRIBUTE, StreamedBody.class);
             }
             return false;
@@ -632,10 +635,15 @@ public final class PythonHttpConversion {
      * @param body The streamed body of the response, as Python gave it
      * @param source The publisher of converted items, copied while the call holds the Python context
      * @param adaptedBodies The source adapted to each declared body type
-     * @param lastEmitted The value the body emitted last
+     * @param lastEmitted The value the body emitted last, held weakly
      */
     private record StreamedBody(Publisher<?> body, Publisher<?> source, Map<Class<?>, Object> adaptedBodies,
-                                AtomicReference<@Nullable Object> lastEmitted) {
+                                AtomicReference<@Nullable WeakReference<Object>> lastEmitted) {
+
+        @Nullable Object lastEmittedValue() {
+            WeakReference<Object> reference = lastEmitted.get();
+            return reference == null ? null : reference.get();
+        }
 
         /**
          * Whether a body is the streamed body or one of its adapted bodies.
