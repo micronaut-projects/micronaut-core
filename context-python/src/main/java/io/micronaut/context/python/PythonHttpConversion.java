@@ -20,6 +20,7 @@ import io.micronaut.core.async.publisher.Publishers;
 import io.micronaut.core.convert.ConversionService;
 import io.micronaut.core.reflect.ClassUtils;
 import io.micronaut.http.HttpHeaders;
+import io.micronaut.http.ByteBodyHttpResponse;
 import io.micronaut.http.HttpResponse;
 import io.micronaut.http.MutableHttpResponse;
 import io.micronaut.http.body.MessageBodyWriter;
@@ -111,14 +112,24 @@ public final class PythonHttpConversion {
             // the publisher holds the converted responses and emits them to every subscriber, and the server
             // changes the response it serves (it writes the value of a single publisher body onto it): each
             // subscription is emitted copies of its own, carrying the converted bodies
-            return PythonPublishers.map(copied, item -> itemType.cast(copyOfResponse(item)));
+            return PythonPublishers.map(copied, item -> itemType.cast(copyOfResponse(item, itemType)));
         }
         return copied;
     }
 
-    private static Object copyOfResponse(Object item) {
-        if (item instanceof MutableHttpResponse<?> response) {
-            return adaptedResponse(response, response.getBody().orElse(null));
+    /**
+     * A copy of a response for one subscription, when the server would write over the response it serves:
+     * one with a publisher body. A response owning a byte body is emitted as it is, as a copy would lose
+     * the bytes and leave them unclosed, and so is a response whose copy is not of the declared item type.
+     */
+    private static Object copyOfResponse(Object item, Class<?> itemType) {
+        if (item instanceof MutableHttpResponse<?> response
+            && !(item instanceof ByteBodyHttpResponse<?>)
+            && response.getBody().orElse(null) instanceof Publisher<?> body) {
+            MutableHttpResponse<?> copy = adaptedResponse(response, body);
+            if (itemType.isInstance(copy)) {
+                return copy;
+            }
         }
         return item;
     }

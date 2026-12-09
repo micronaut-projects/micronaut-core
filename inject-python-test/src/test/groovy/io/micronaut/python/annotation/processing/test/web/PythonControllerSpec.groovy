@@ -727,6 +727,41 @@ class SharedResponses:
         context?.close()
     }
 
+    void "test a published Python response owning a byte body is served with its bytes"() {
+        given:
+        def context = buildContext("""
+import java
+from micronaut.http import HttpResponse
+from micronaut.http.annotation import Controller, Get
+
+Mono = java.type("reactor.core.publisher.Mono")
+MutableByteBodyHttpResponse = java.type("io.micronaut.http.MutableByteBodyHttpResponse")
+AvailableByteArrayBody = java.type("io.micronaut.http.body.stream.AvailableByteArrayBody")
+ReadBufferFactory = java.type("io.micronaut.core.io.buffer.ReadBufferFactory")
+StandardCharsets = java.type("java.nio.charset.StandardCharsets")
+
+@Controller("/byte-responses")
+class ByteResponses:
+    @Get(value="/mono", produces="text/plain")
+    def mono(self) -> Mono[HttpResponse]:
+        body = AvailableByteArrayBody.create(ReadBufferFactory.getJdkFactory().copyOf("abc", StandardCharsets.UTF_8))
+        return Mono.just(MutableByteBodyHttpResponse.of(HttpResponse.ok(), body))
+
+""", true)
+
+        def embeddedServer = context.getBean(EmbeddedServer)
+        embeddedServer.start()
+        def client = context.createBean(HttpClient, embeddedServer.URL)
+
+        expect: "the bytes the response owns reach the wire"
+        client.toBlocking().retrieve("/byte-responses/mono") == "abc"
+        client.toBlocking().retrieve("/byte-responses/mono") == "abc"
+
+        cleanup:
+        client?.close()
+        context?.close()
+    }
+
     void "test the copy of a Netty response keeps every Set-Cookie header once"() {
         given:
         def response = HttpResponse.ok(reactor.core.publisher.Flux.just("a"))

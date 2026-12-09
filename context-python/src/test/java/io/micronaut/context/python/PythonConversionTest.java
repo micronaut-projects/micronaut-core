@@ -31,7 +31,10 @@ import java.time.ZoneOffset;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import io.micronaut.http.HttpResponse;
+import io.micronaut.core.io.buffer.ReadBufferFactory;
+import io.micronaut.http.MutableByteBodyHttpResponse;
 import io.micronaut.http.MutableHttpResponse;
+import io.micronaut.http.body.stream.AvailableByteArrayBody;
 import io.micronaut.core.async.publisher.Publishers;
 import io.micronaut.context.ApplicationContext;
 import org.graalvm.polyglot.Context;
@@ -925,6 +928,44 @@ class PythonConversionTest {
         assertFalse((Object) reconverted == asPublisher, "an adapted response handed back is copied again");
         assertSame(asPublisher.body(), reconverted.body());
         assertThrows(IllegalArgumentException.class, () -> PythonHttpConversion.convertHttpResponse(asPublisher, Integer.class));
+    }
+
+    /**
+     * A response type of its own, which a publisher may declare as its item type.
+     */
+    interface CustomResponse extends MutableHttpResponse<Object> {
+    }
+
+    @Test
+    void testConvertPublisherEmitsADeclaredResponseSubtypeWithAScalarBody() {
+        MutableHttpResponse<Object> delegate = HttpResponse.ok("scalar");
+        CustomResponse custom = (CustomResponse) java.lang.reflect.Proxy.newProxyInstance(
+            CustomResponse.class.getClassLoader(), new Class<?>[] {CustomResponse.class},
+            (proxy, method, args) -> {
+                Object result = method.invoke(delegate, args);
+                return result == delegate ? proxy : result;
+            });
+
+        Publisher<CustomResponse> responses = PythonHttpConversion.convertPublisher(Mono.just(custom), CustomResponse.class);
+
+        // a scalar body is not written over by the server: the response is emitted as it is, of its own type
+        assertSame(custom, Mono.from(responses).block());
+        assertSame(custom, Mono.from(responses).block());
+    }
+
+    @Test
+    void testConvertPublisherEmitsAResponseOwningAByteBodyAsItIs() {
+        MutableByteBodyHttpResponse<?> bytes = MutableByteBodyHttpResponse.of(HttpResponse.ok(),
+            AvailableByteArrayBody.create(ReadBufferFactory.getJdkFactory().copyOf("abc", StandardCharsets.UTF_8)));
+        try {
+            Publisher<HttpResponse> responses = PythonHttpConversion.convertPublisher(Mono.just(bytes), HttpResponse.class);
+
+            // the bytes belong to the response: a copy would send no body and leave them unclosed
+            assertSame(bytes, Mono.from(responses).block());
+            assertSame(bytes, Mono.from(responses).block());
+        } finally {
+            bytes.close();
+        }
     }
 
     @Test
