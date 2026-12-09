@@ -18,9 +18,18 @@ def http_facade():
     return Facade('pyronaut.http', True, None, members)
 
 
+def partner_facade():
+    # a second facade whose member is declared by another Java type of the same simple name, HttpResponse
+    members = {
+        'send': FacadeMember('send', 'STATIC_METHOD', 'com.partner.HttpResponse', 'send'),
+    }
+    return Facade('pyronaut.partner', True, None, members)
+
+
 def rewrite(source):
-    registry = FacadeRegistry(lambda name: None, ['pyronaut.http'])
+    registry = FacadeRegistry(lambda name: None, ['pyronaut.http', 'pyronaut.partner'])
     registry._cache['pyronaut.http'] = http_facade()
+    registry._cache['pyronaut.partner'] = partner_facade()
     rewriter = FacadeImportRewriter(registry)
     tree = rewriter.rewrite(ast.parse(source))
     return ast.unparse(tree), rewriter
@@ -491,6 +500,21 @@ class FacadeOwnerTest(unittest.TestCase):
             with self.subTest(source=source):
                 self.assertEqual(('ok', 'x'), run(source))
 
+    def test_a_generated_import_avoids_the_names_a_facade_star_import_binds(self):
+        # two Java types named HttpResponse: the star import binds the name to Micronaut's, so the type that
+        # declares send is imported under another name
+        for imports in ("from pyronaut.http import *\nfrom pyronaut.partner import send\n",
+                        "from pyronaut.partner import send\nfrom pyronaut.http import *\n"):
+            with self.subTest(imports=imports):
+                source = (
+                    imports +
+                    "def respond():\n"
+                    "    return send('x')\n"
+                    "result = (respond(), send('y'), HttpResponse.ok('z'))\n")
+                code, _ = rewrite(source)
+                self.assertIn("from com.partner import HttpResponse as _facade_HttpResponse", code)
+                self.assertEqual((('sent', 'x'), ('sent', 'y'), ('ok', 'z')), run(source))
+
 
 class FacadeClassSuiteOrderTest(unittest.TestCase):
     """The statements of a nested suite of a class body run in order: a binding stops the rewrite of later reads."""
@@ -661,18 +685,27 @@ class _HttpStatus:
     CREATED = 'created'
 
 
-_JAVA_STUBS = {'HttpResponse': _HttpResponse, 'HttpStatus': _HttpStatus, 'Get': lambda *args: (lambda f: f)}
+class _PartnerHttpResponse:
+    @staticmethod
+    def send(value):
+        return 'sent', value
+
+
+_JAVA_STUBS = {'HttpResponse': _HttpResponse, 'HttpStatus': _HttpStatus, 'Get': lambda *args: (lambda f: f),
+               'com.partner.HttpResponse': _PartnerHttpResponse}
 
 
 class _StubJavaImports(ast.NodeTransformer):
     """Replaces each import of a Java type with the binding of its stub, where the import stands."""
 
     def visit_ImportFrom(self, node: ast.ImportFrom):
-        if not (node.module or '').startswith('micronaut.'):
+        module = node.module or ''
+        if not module.startswith(('micronaut.', 'com.partner')):
             return node
         return [ast.copy_location(ast.Assign(
             targets=[ast.Name(id=alias.asname or alias.name, ctx=ast.Store())],
-            value=ast.Subscript(value=ast.Name(id='_java_stubs', ctx=ast.Load()), slice=ast.Constant(alias.name),
+            value=ast.Subscript(value=ast.Name(id='_java_stubs', ctx=ast.Load()),
+                                slice=ast.Constant(alias.name if module.startswith('micronaut.') else f'{module}.{alias.name}'),
                                 ctx=ast.Load())), node) for alias in node.names]
 
 

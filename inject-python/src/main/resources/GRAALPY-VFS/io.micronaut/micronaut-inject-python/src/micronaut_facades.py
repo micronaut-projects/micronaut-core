@@ -342,7 +342,7 @@ class FacadeImportRewriter:
     def rewrite(self, tree: ast.Module) -> ast.Module:
         if not self._imports_facades(tree):
             return tree
-        self.bound_names = module_bound_names(tree)
+        self.bound_names = module_bound_names(tree) | self._star_imported_names(tree)
         self.module_rebound = module_rebindings(tree, self.facades)
         self.statement_positions = {id(statement): index for index, statement in enumerate(tree.body)}
         _ImportPass(self).visit(tree)
@@ -359,6 +359,19 @@ class FacadeImportRewriter:
             tree.body[insert_at:insert_at] = self.generated_imports
         ast.fix_missing_locations(tree)
         return tree
+
+    def _star_imported_names(self, tree: ast.Module) -> Set[str]:
+        """
+        The names the star imports of facades bind: the rewrite expands each into imports of the members, so a
+        generated import must not use one (``from pyronaut.http import *`` binds ``HttpResponse``).
+        """
+        names: Set[str] = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and node.level == 0 and any(alias.name == '*' for alias in node.names):
+                facade = self.facades.facade(node.module)
+                if facade is not None:
+                    names.update(facade.members)
+        return names
 
     def _imports_facades(self, tree: ast.Module) -> bool:
         """Whether the module imports a facade at all, so modules without one are left untouched cheaply."""
