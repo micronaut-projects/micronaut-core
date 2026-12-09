@@ -16,7 +16,8 @@
 package io.micronaut.python.annotation.processing.test;
 
 /**
- * A Java caller of {@link GenericArrayCopying}, which assigns the result to the array type it passed.
+ * A Java caller of {@link GenericArrayCopying} and {@link GenericArrayPicking}, which assigns the result to the
+ * array type it passed.
  */
 public final class GenericArrayCopyingCaller {
 
@@ -31,5 +32,16 @@ public final class GenericArrayCopyingCaller {
     public static String[] copyStrings(GenericArrayCopying copying, String[] input) {
         String[] copied = copying.copy(input);
         return copied;
+    }
+
+    /**
+     * @param picking The picker
+     * @param left The integers
+     * @param right The doubles
+     * @return The array picked, as the Number[] javac casts it to
+     */
+    public static Number[] secondNumbers(GenericArrayPicking picking, Integer[] left, Double[] right) {
+        Number[] picked = picking.<Number>second(left, right);
+        return picked;
     }
 }

@@ -949,6 +949,56 @@ public final class PythonConversion {
      * @param <T> The target type
      * @return The converted value or {@code null}
      */
+    /**
+     * The array class a bridge of {@code <T> T[] m(T[] a, T[] b)} returns a fresh Python sequence as: the array of
+     * the most specific class the components of the arrays the caller passed share, so the result is of the
+     * {@code T[]} the caller chose. A caller choosing {@code Number} for an {@code Integer[]} and a {@code Double[]}
+     * gets a {@code Number[]}.
+     *
+     * @param fallback The class of the erased array the bridge declares
+     * @param arrays The arrays of the type variable the caller passed
+     * @return The array class
+     * @since 5.3.0
+     */
+    @UsedByGeneratedCode
+    public static Class<?> commonArrayClass(Class<?> fallback, @Nullable Object... arrays) {
+        Class<?> common = null;
+        for (Object array : arrays) {
+            if (array == null) {
+                continue;
+            }
+            Class<?> arrayClass = array.getClass();
+            if (common == null) {
+                common = arrayClass;
+                continue;
+            }
+            common = commonSuperclass(common, arrayClass);
+            if (common == null) {
+                return fallback;
+            }
+        }
+        return common == null || !fallback.isAssignableFrom(common) ? fallback : common;
+    }
+
+    private static @Nullable Class<?> commonSuperclass(Class<?> first, Class<?> second) {
+        if (first.isAssignableFrom(second)) {
+            return first;
+        }
+        if (second.isAssignableFrom(first)) {
+            return second;
+        }
+        if (first.isArray() && second.isArray()) {
+            Class<?> component = commonSuperclass(first.getComponentType(), second.getComponentType());
+            return component == null ? null : component.arrayType();
+        }
+        for (Class<?> candidate = first.getSuperclass(); candidate != null; candidate = candidate.getSuperclass()) {
+            if (candidate.isAssignableFrom(second)) {
+                return candidate;
+            }
+        }
+        return null;
+    }
+
     @SuppressWarnings("unchecked")
     public static <T> @Nullable T convertValue(Value value, Class<T> targetType) {
         if (isNone(value)) {

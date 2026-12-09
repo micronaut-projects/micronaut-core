@@ -392,26 +392,28 @@ final class PythonPooledStubGenerator {
     }
 
     /**
-     * The parameter of a method typed with the array of type variable the method returns ({@code input} of
-     * {@code <T> T[] copy(T[] input)}): the class of the array it is given is the class of the array to return.
+     * The parameters of a method typed with the array of type variable the method returns ({@code input} of
+     * {@code <T> T[] copy(T[] input)}): the classes of the arrays they are given decide the class of the array
+     * to return.
      *
      * @param method The method
      * @param returnType The return type of its bridge
-     * @return The index of the parameter, or -1
+     * @return The indexes of the parameters, empty if the return type is no such array
      */
-    private static int parameterOfReturnedArrayType(MethodElement method, ClassElement returnType) {
+    private static List<Integer> parametersOfReturnedArrayType(MethodElement method, ClassElement returnType) {
         if (!(returnType instanceof GenericPlaceholderElement returned) || !returned.isArray() || returned.getResolved().isPresent()) {
-            return -1;
+            return List.of();
         }
+        List<Integer> indexes = new ArrayList<>();
         ParameterElement[] parameters = method.getParameters();
         for (int i = 0; i < parameters.length; i++) {
             if (parameters[i].getGenericType() instanceof GenericPlaceholderElement placeholder
                 && placeholder.getVariableName().equals(returned.getVariableName())
                 && placeholder.getArrayDimensions() == returned.getArrayDimensions()) {
-                return i;
+                indexes.add(i);
             }
         }
-        return -1;
+        return indexes;
     }
 
     static ClassDef.ClassDefBuilder generatePooledClass(AbstractPythonClassElement element,
@@ -844,16 +846,22 @@ final class PythonPooledStubGenerator {
                 return invoked;
             }
             if (implemented != null) {
-                int arrayParameter = parameterOfReturnedArrayType(implemented, bridgeReturnType);
-                if (arrayParameter >= 0) {
-                    // the T[] of <T> T[] copy(T[] input) is the class of the array the caller passed (a String[]),
-                    // which a Java caller assigns the result to: a fresh Python list becomes an array of that class
-                    VariableDef.MethodParameter array = methodParameters.get(arrayParameter);
-                    return invoked.newLocal("pythonValue", value -> array.isNonNull().doIfElse(
-                        PYTHON_CONVERSION.invokeStatic("convertValue", TypeDef.OBJECT, value, array.invoke("getClass", TypeDef.CLASS))
-                            .cast(javaReturnType)
-                            .returning(),
-                        convertedToArray(value, (TypeDef.Array) javaReturnType).returning()));
+                List<Integer> arrayParameters = parametersOfReturnedArrayType(implemented, bridgeReturnType);
+                if (!arrayParameters.isEmpty()) {
+                    // the T[] of <T> T[] copy(T[] input) is the T[] the caller chose, the class of the arrays it
+                    // passed (a String[]; the Number[] an Integer[] and a Double[] share), which a Java caller
+                    // assigns the result to: a fresh Python list becomes an array of that class
+                    TypeDef.Array arrayReturnType = (TypeDef.Array) javaReturnType;
+                    List<ExpressionDef> arrays = new ArrayList<>();
+                    for (int index : arrayParameters) {
+                        arrays.add(methodParameters.get(index));
+                    }
+                    // the result is converted in the call, with no local a parameter of the method may be named as
+                    ExpressionDef arrayClass = PYTHON_CONVERSION.invokeStatic("commonArrayClass", TypeDef.CLASS,
+                        ExpressionDef.constant(classLiteralType(arrayReturnType)), TypeDef.OBJECT.array().instantiate(arrays));
+                    return PYTHON_CONVERSION.invokeStatic("convertValue", TypeDef.OBJECT, invoked, arrayClass)
+                        .cast(arrayReturnType)
+                        .returning();
                 }
                 if (javaReturnType instanceof TypeDef.Array arrayReturnType) {
                     // an array of a type variable: converted to the array the bridge declares, its dimensions

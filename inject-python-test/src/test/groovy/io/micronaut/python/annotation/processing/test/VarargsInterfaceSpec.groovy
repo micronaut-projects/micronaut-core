@@ -262,6 +262,53 @@ class Table(ArrayRows):
         context?.close()
     }
 
+    void "a generic Java method returning one of the arrays of its type variable it was given returns an array of the class they share"() {
+        given:
+        def context = buildContext("""
+from jakarta.inject import Singleton
+from micronaut.context.python.scope import ContextPooled
+from io.micronaut.python.annotation.processing.test import GenericArrayPicking
+
+@ContextPooled
+@Singleton
+class Picker(GenericArrayPicking):
+    def second(self, left, right):
+        return right
+""", true, ["micronaut.python.pool.size": 2])
+        GenericArrayPicking picking = context.getBean(GenericArrayPicking)
+        Double[] right = [2.5d] as Double[]
+
+        expect: 'a caller choosing T = Number gets a Number[] holding the right, not an array of the class of the left'
+        Number[] picked = GenericArrayCopyingCaller.secondNumbers(picking, [1] as Integer[], right)
+        picked.getClass() == Number[].class
+        picked as List == [2.5d]
+
+        cleanup:
+        context?.close()
+    }
+
+    void "a generic Java method whose array parameter is named as a local of the bridge is bridged by a pooled class"() {
+        given:
+        def context = buildContext("""
+from jakarta.inject import Singleton
+from micronaut.context.python.scope import ContextPooled
+from io.micronaut.python.annotation.processing.test import GenericArrayNaming
+
+@ContextPooled
+@Singleton
+class Namer(GenericArrayNaming):
+    def copy(self, pythonValue):
+        return list(pythonValue)
+""", true, ["micronaut.python.pool.size": 2])
+        GenericArrayNaming naming = context.getBean(GenericArrayNaming)
+
+        expect: 'the stub compiles, its local named apart from the parameter'
+        naming.copy(["a"] as String[]) as List == ["a"]
+
+        cleanup:
+        context?.close()
+    }
+
     void "a generic Java method returning an array of its type variable is bridged by a pooled class returning the erased array"() {
         given:
         def context = buildContext("""
