@@ -18,9 +18,12 @@ package io.micronaut.python.processing.element;
 import io.micronaut.core.annotation.Experimental;
 import io.micronaut.context.annotation.ConfigurationInject;
 import io.micronaut.context.annotation.ConfigurationReader;
+import io.micronaut.core.annotation.AnnotationMetadata;
 import io.micronaut.core.annotation.AnnotationUtil;
+import io.micronaut.core.annotation.Nullable;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.ConstructorElement;
+import io.micronaut.inject.ast.MethodElement;
 import io.micronaut.inject.ast.ParameterElement;
 import io.micronaut.inject.ast.annotation.ElementAnnotationMetadataFactory;
 import io.micronaut.python.processing.PythonProcessingEnvironment;
@@ -29,7 +32,9 @@ import io.micronaut.python.processing.model.ClassDef;
 import io.micronaut.python.processing.model.DecoratorDef;
 import io.micronaut.python.processing.model.FunctionDef;
 
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * Represents a Python constructor as a Micronaut {@link ConstructorElement}.
@@ -47,6 +52,8 @@ public final class PythonConstructorElement extends PythonMethodElement implemen
     private static final String SERDE_REQUIRED = "required";
     private ParameterElement[] constructorParameters;
 
+    private final PythonProcessingEnvironment constructorEnvironment;
+
     /**
      * Constructs a new {@code PythonConstructorElement} from the given {@code FunctionDef}.
      *
@@ -62,19 +69,36 @@ public final class PythonConstructorElement extends PythonMethodElement implemen
                                     AbstractPythonClassElement declaringType,
                                     AbstractPythonClassElement owningType,
                                     ElementAnnotationMetadataFactory metadataFactory) {
-        super(constructorDef, environment, declaringType, owningType, metadataFactory);
-        ClassDef classDef = constructorDef.declaringClass();
-        if (classDef != null) {
-            List<DecoratorDef> decorators = classDef.decorators();
-            for (DecoratorDef decorator : decorators) {
-                if (owningType.hasDeclaredStereotype(ConfigurationReader.class) &&
-                    decorator.name().equals("dataclass")) {
-                    // data classes usee configuration inject
-                    annotate(ConfigurationInject.class);
-                    break;
+        this(constructorDef, environment, declaringType, owningType, metadataFactory, null);
+    }
+
+    private PythonConstructorElement(FunctionDef constructorDef,
+                                     PythonProcessingEnvironment environment,
+                                     ClassElement declaringType,
+                                     ClassElement owningType,
+                                     ElementAnnotationMetadataFactory metadataFactory,
+                                     @Nullable AnnotationMetadata presetAnnotationMetadata) {
+        super(constructorDef, environment, declaringType, owningType, metadataFactory, presetAnnotationMetadata);
+        this.constructorEnvironment = environment;
+        if (presetAnnotationMetadata == null) {
+            ClassDef classDef = constructorDef.declaringClass();
+            if (classDef != null && owningType.hasDeclaredStereotype(ConfigurationReader.class)) {
+                for (DecoratorDef decorator : classDef.decorators()) {
+                    if (isDataclassDecorator(decorator)) {
+                        // data classes use configuration inject
+                        annotate(ConfigurationInject.class);
+                        break;
+                    }
                 }
             }
         }
+    }
+
+    private static boolean isDataclassDecorator(DecoratorDef decorator) {
+        String name = decorator.name();
+        return "dataclass".equals(name)
+            || "dataclasses.dataclass".equals(name)
+            || "dataclasses.dataclass".equals(decorator.annotationName());
     }
 
     @Override
@@ -95,8 +119,15 @@ public final class PythonConstructorElement extends PythonMethodElement implemen
         if (constructorParameters == null) {
             ParameterElement[] parameters = super.getParameters();
             List<ArgumentDef> arguments = getNativeType().arguments().arguments();
-            for (int i = 0; i < parameters.length && i < arguments.size(); i++) {
-                ArgumentDef argument = arguments.get(i);
+            Map<String, ArgumentDef> argumentsByName = new LinkedHashMap<>(arguments.size());
+            for (ArgumentDef argument : arguments) {
+                argumentsByName.put(argument.name(), argument);
+            }
+            for (int i = 0; i < parameters.length; i++) {
+                ArgumentDef argument = argumentsByName.get(parameters[i].getName());
+                if (argument == null) {
+                    continue;
+                }
                 if (argument.hasDefaultValue()) {
                     if (parameters[i] instanceof PythonParameterElement pythonParameter && pythonParameter.getType().isPrimitive()) {
                         // null stands for an argument that is not given, which gets the default: a primitive
@@ -125,5 +156,46 @@ public final class PythonConstructorElement extends PythonMethodElement implemen
     public ClassElement getReturnType() {
         // Constructor return type is the declaring class
         return getDeclaringType();
+    }
+
+    @Override
+    protected PythonConstructorElement copyThis() {
+        return new PythonConstructorElement(
+            getNativeType(),
+            constructorEnvironment,
+            getDeclaringType(),
+            getOwningType(),
+            getElementAnnotationMetadataFactory(),
+            null
+        );
+    }
+
+    @Override
+    public MethodElement withAnnotationMetadata(AnnotationMetadata annotationMetadata) {
+        PythonConstructorElement constructorElement = new PythonConstructorElement(
+            getNativeType(),
+            constructorEnvironment,
+            getDeclaringType(),
+            getOwningType(),
+            getElementAnnotationMetadataFactory(),
+            annotationMetadata
+        );
+        copyValues(constructorElement);
+        constructorElement.presetAnnotationMetadata = annotationMetadata;
+        return constructorElement;
+    }
+
+    @Override
+    public MethodElement withNewOwningType(ClassElement owningType) {
+        PythonConstructorElement constructorElement = new PythonConstructorElement(
+            getNativeType(),
+            constructorEnvironment,
+            getDeclaringType(),
+            owningType,
+            getElementAnnotationMetadataFactory(),
+            null
+        );
+        copyValues(constructorElement);
+        return constructorElement;
     }
 }
