@@ -675,24 +675,32 @@ final class PythonContextRegistry {
     /**
      * Run every action even when one fails: the remaining actions run before the failure
      * propagates with its own type, whatever it is, so one failing close never keeps the next
-     * gate waiting. When several fail, the last failure is the one seen.
+     * gate waiting. When several fail, the first failure is the one seen and the later ones are
+     * suppressed by it.
      *
      * @param actions The actions
      */
     static void runEach(List<Runnable> actions) {
-        runFrom(actions, 0);
+        Throwable first = null;
+        for (Runnable action : actions) {
+            try {
+                action.run();
+            } catch (Throwable t) { // NOSONAR java:S1181 every failure, whatever its type, propagates once the rest have run
+                if (first == null) {
+                    first = t;
+                } else if (first != t) {
+                    first.addSuppressed(t);
+                }
+            }
+        }
+        if (first != null) {
+            throw sneakyThrow(first);
+        }
     }
 
-    private static void runFrom(List<Runnable> actions, int index) {
-        if (index >= actions.size()) {
-            return;
-        }
-        try {
-            actions.get(index).run();
-        } finally {
-            // the failure, whatever its type, propagates once the rest have run
-            runFrom(actions, index + 1);
-        }
+    @SuppressWarnings("unchecked")
+    private static <E extends Throwable> E sneakyThrow(Throwable throwable) throws E {
+        throw (E) throwable;
     }
 
     /**
@@ -1068,9 +1076,11 @@ final class PythonContextRegistry {
          * bean reaches the contexts it has served.
          *
          * <p>Weakly held, so a prototype bean collected while this context lives on is not kept
-         * reachable by having been served here.
+         * reachable by having been served here. Synchronized, because beans publish into it from any
+         * thread without the registry lock: a {@code WeakHashMap} written concurrently loses entries,
+         * and a lost holder keeps an instance of the closed context, and with it its heap.
          */
-        final Set<PythonPooledInstance> pooledHolders = Collections.newSetFromMap(new WeakHashMap<>());
+        final Set<PythonPooledInstance> pooledHolders = Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
         /** Helper functions and cached pooled values, keyed by name or expression. */
         final Map<String, Value> helpers = new ConcurrentHashMap<>();
         /** The micronaut_runtime module imported into this context, once resolved. */
@@ -1188,6 +1198,13 @@ final class PythonContextRegistry {
             return executions.getAndSet(DROPPED_STATE) & COUNT;
         }
 
+        /**
+         * @return Whether the state was dropped from the registry: what is added to it now is never cleared
+         */
+        boolean isDropped() {
+            return (executions.get() & DROPPED_STATE) != 0;
+        }
+
         boolean isIdle() {
             long word = executions.get();
             return (word & COUNT) == 0 && (word & DROPPED_STATE) == 0;
@@ -1204,20 +1221,30 @@ final class PythonContextRegistry {
 
         private void clear(Context owner) {
             // tell each pooled bean to forget this context before the state goes. A holder's map is a
-            // ConcurrentHashMap, so this takes no monitor: clear() runs under the registry lock, and
+            // ConcurrentHashMap, so forgetting takes no monitor: clear() runs under the registry lock, and
             // taking a bean's lock here while a thread holding that bean's lock waits for the registry
-            // lock is the deadlock this ordering avoids.
-            for (PythonPooledInstance holder : List.copyOf(pooledHolders)) {
-                holder.forget(owner);
+            // lock is the deadlock this ordering avoids. The set's own monitor is safe to take: no thread
+            // holds it while taking the registry lock, and a holder that publishes after the snapshot
+            // sees the state dropped and forgets the context itself. Each holder forgets only what it
+            // published into this state: a replacement published into the state created since stays
+            List<PythonPooledInstance> holders;
+            synchronized (pooledHolders) {
+                holders = List.copyOf(pooledHolders);
+                pooledHolders.clear();
             }
-            pooledHolders.clear();
+            for (PythonPooledInstance holder : holders) {
+                holder.forget(owner, this);
+            }
             coroutineClasses.clear();
             uninitializedInstanceFactories.clear();
             preparedIntroductionClasses.clear();
             asyncFunctionKinds.clear();
             helpers.clear();
             classes.clear();
-            scopedProxies.clear();
+            synchronized (scopedProxies) {
+                // every other access holds the map's monitor; a call in flight may still resolve a proxy
+                scopedProxies.clear();
+            }
             viewedValues.clear();
             handedOverCopies.clear();
             foreignEnumMembers.clear();

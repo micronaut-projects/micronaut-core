@@ -95,8 +95,11 @@ public final class PythonPooledInstance {
      * <p>A {@link ConcurrentHashMap} rather than a synchronized map: this is the
      * read path of every call on a pooled bean that owns its instances, and it should not queue behind
      * a lock, least of all one shared with every other context.
+     *
+     * <p>Each entry is a {@link Publication} of its own rather than the value, so that removing one
+     * publication cannot remove a later one: a factory may hand out the same value again.
      */
-    private final Map<Context, Value> instances = new ConcurrentHashMap<>();
+    private final Map<Context, Publication> instances = new ConcurrentHashMap<>();
 
     /**
      * Builds this bean's value for a context, when the value is not a plain instance of the class.
@@ -202,7 +205,8 @@ public final class PythonPooledInstance {
     @UsedByGeneratedCode
     public static PythonPooledInstance seeded(PythonContextRuntime.PythonClassReference classReference, Value existing) {
         PythonPooledInstance holder = new PythonPooledInstance(classReference, null, null);
-        holder.publish(existing.getContext(), existing);
+        Context context = existing.getContext();
+        holder.publish(context, existing, PythonContextRegistry.state(context));
         return holder;
     }
 
@@ -226,13 +230,22 @@ public final class PythonPooledInstance {
      * @return The instance belonging to that context
      */
     public Value in(Context context) {
-        Value existing = instances.get(context);
+        Publication existing = instances.get(context);
         if (existing != null) {
-            return existing;
+            if (!existing.state.isDropped()) {
+                return existing.value;
+            }
+            // a late publisher stored this into a state the context was reset from, and has not yet seen
+            // that and released it: it is not this caller's instance. Remove that publication only, never a
+            // replacement another caller has published since
+            instances.remove(context, existing);
         }
+        // the state the instance is built for, looked up before construction: a reset while the factory or the
+        // constructor runs drops it, and the instance is then released rather than kept for the state created since
+        PythonContextRegistry.ContextState state = PythonContextRegistry.state(context);
         if (valueFactory != null) {
             Value produced = valueFactory.apply(context);
-            return publish(context, produced);
+            return publish(context, produced, state);
         }
         PythonContextRuntime.PythonClassReference reference = classReference;
         if (constructorArguments == null || reference == null) {
@@ -245,27 +258,87 @@ public final class PythonPooledInstance {
             ? type.newInstance(PythonCoercion.coerceDependenciesToContext(context, constructorArguments))
             : type;
         attachOwner(created);
-        return publish(context, created);
+        return publish(context, created, state);
     }
 
     /**
      * Stores this context's instance and tells the context to call {@link #forget} when it closes.
      *
-     * <p>Registering with the context takes the registry's lock, which is safe only because this class
-     * holds no lock of its own: {@code ContextState.clear} calls {@link #forget} while holding that
-     * lock, so a bean-level monitor here would be the other half of a deadlock.
+     * <p>Registering with the context takes no lock but the monitor of the context's set of holders
+     * (and the registry's lock when the context has no state yet), which is safe only because this
+     * class holds no lock of its own: {@code ContextState.clear} calls {@link #forget} while holding the
+     * registry's lock, so a bean-level monitor here would be the other half of a deadlock. A state that
+     * was dropped while this registered is never cleared again, so the instance is forgotten here.
      *
      * @param context The context
      * @param instance The instance created for it
+     * @param state The state of the context, looked up before the instance was created
      * @return The stored instance, which is an earlier one when two threads raced
      */
-    private Value publish(Context context, Value instance) {
-        Value prior = instances.putIfAbsent(context, instance);
-        if (prior != null) {
-            return prior;
+    private Value publish(Context context, Value instance, PythonContextRegistry.ContextState state) {
+        Publication publication = new Publication(instance, state);
+        Publication stored = store(context, publication);
+        if (stored != publication) {
+            return stored.value;
         }
-        PythonContextRegistry.state(context).pooledHolders.add(this);
+        state.pooledHolders.add(this);
+        releaseIfDropped(state, context, publication);
         return instance;
+    }
+
+    /**
+     * Stores a publication for a context unless one of a live state is there already.
+     *
+     * <p>A publication of a dropped state found in the way is not an earlier winner: a late publisher
+     * stored it after the context was reset, and releases it only once it sees the state dropped. Until
+     * then it is removed here, by identity so a replacement is never dropped, and the store retried.
+     *
+     * @param context The context
+     * @param publication The publication to store
+     * @return The publication now stored: the given one, or the earlier one of a live state
+     */
+    Publication store(Context context, Publication publication) {
+        while (true) {
+            Publication prior = instances.putIfAbsent(context, publication);
+            if (prior == null) {
+                return publication;
+            }
+            if (!prior.state.isDropped()) {
+                return prior;
+            }
+            instances.remove(context, prior);
+        }
+    }
+
+    /**
+     * Forgets an instance this bean published into a state that was dropped while it registered.
+     *
+     * <p>The context was unregistered or reset after the state was looked up: its {@code clear()} ran or
+     * took its snapshot before the instance registered, so nothing would tell this bean to forget it.
+     * Only that publication goes: once the state was cleared, another thread may already have published a
+     * replacement into the state created since, and that one stays, even when it holds the same value.
+     *
+     * @param state The state the instance registered with
+     * @param context The context
+     * @param publication The publication of the instance
+     */
+    void releaseIfDropped(PythonContextRegistry.ContextState state, Context context, Publication publication) {
+        if (state.isDropped()) {
+            state.pooledHolders.remove(this);
+            instances.remove(context, publication);
+        }
+    }
+
+    /**
+     * The current publication for a context. For tests of a late publisher, which needs the
+     * publication it made rather than its value.
+     *
+     * @param context The context
+     * @return The publication, or {@code null} when the context has none
+     */
+    @Nullable
+    Publication publication(Context context) {
+        return instances.get(context);
     }
 
     /**
@@ -279,13 +352,37 @@ public final class PythonPooledInstance {
     }
 
     /**
-     * Drops this context's instance, because the context is closing.
+     * Drops the instance this bean published into a state of the context, because that state is dropped.
+     *
+     * <p>Only that publication goes. Between the teardown's snapshot of the state's holders and this call,
+     * a publisher that saw the state dropped may have released its entry, and another thread published a
+     * replacement into the state created since: that one belongs to the new state and stays.
      *
      * <p>Takes no monitor: {@code ContextState.clear} calls this under the registry lock.
      *
-     * @param context The context being closed
+     * @param context The context being closed or reset
+     * @param state The state being dropped
      */
-    void forget(Context context) {
-        instances.remove(context);
+    void forget(Context context, PythonContextRegistry.ContextState state) {
+        Publication publication = instances.get(context);
+        if (publication != null && publication.state == state) {
+            instances.remove(context, publication);
+        }
+    }
+
+    /**
+     * One publication of an instance for a context. Compared by identity, unlike the {@link Value} it
+     * holds, so that a late publisher removes its own entry and never a later one of the same value.
+     * It names the state of the context it registered with, so that the teardown of that state forgets
+     * this publication and never a replacement published into the state created since.
+     */
+    static final class Publication {
+        final Value value;
+        final PythonContextRegistry.ContextState state;
+
+        Publication(Value value, PythonContextRegistry.ContextState state) {
+            this.value = value;
+            this.state = state;
+        }
     }
 }
