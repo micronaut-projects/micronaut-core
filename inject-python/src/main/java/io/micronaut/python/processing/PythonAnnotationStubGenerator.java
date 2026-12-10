@@ -44,6 +44,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.IntFunction;
 import javax.lang.model.element.Modifier;
 import org.jspecify.annotations.Nullable;
 
@@ -299,14 +300,28 @@ final class PythonAnnotationStubGenerator {
         return resolved.getName();
     }
 
-    private static Object[] arrayElements(Object defaultValue) {
-        if (defaultValue instanceof Collection<?> collection) {
-            return collection.toArray();
+    static Object[] arrayElements(Object defaultValue) {
+        return switch (defaultValue) {
+            case Collection<?> collection -> collection.toArray();
+            case Object[] objects -> objects;
+            case int[] ints -> boxArray(ints.length, i -> ints[i]);
+            case long[] longs -> boxArray(longs.length, i -> longs[i]);
+            case double[] doubles -> boxArray(doubles.length, i -> doubles[i]);
+            case float[] floats -> boxArray(floats.length, i -> floats[i]);
+            case boolean[] booleans -> boxArray(booleans.length, i -> booleans[i]);
+            case byte[] bytes -> boxArray(bytes.length, i -> bytes[i]);
+            case short[] shorts -> boxArray(shorts.length, i -> shorts[i]);
+            case char[] chars -> boxArray(chars.length, i -> chars[i]);
+            default -> new Object[] {defaultValue};
+        };
+    }
+
+    private static Object[] boxArray(int length, IntFunction<Object> getter) {
+        Object[] elements = new Object[length];
+        for (int i = 0; i < length; i++) {
+            elements[i] = getter.apply(i);
         }
-        if (defaultValue.getClass().isArray()) {
-            return (Object[]) defaultValue;
-        }
-        return new Object[] {defaultValue};
+        return elements;
     }
 
     /**

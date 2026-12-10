@@ -2,11 +2,6 @@ plugins {
     id 'groovy-gradle-plugin'
 }
 
-repositories {
-    mavenCentral()
-    gradlePluginPortal()
-}
-
 dependencies {
     implementation libs.htmlsanitycheck
     implementation(providers.gradleProperty("micronaut-build-version").map { "io.micronaut.build.internal:micronaut-gradle-plugins:${it}" }.get())

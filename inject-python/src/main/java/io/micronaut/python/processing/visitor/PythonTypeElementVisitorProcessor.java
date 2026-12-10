@@ -51,10 +51,12 @@ import io.micronaut.python.processing.staticcompile.EventLoopSafety;
 import io.micronaut.python.processing.staticcompile.Ir;
 import io.micronaut.python.processing.staticcompile.StaticCompilationPlan;
 import io.micronaut.sourcegen.model.ObjectDef;
+import org.jspecify.annotations.Nullable;
 
 import java.io.IOException;
 import java.io.OutputStream;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -76,6 +78,8 @@ public final class PythonTypeElementVisitorProcessor {
     private final ClassLoader classLoader;
     private final TypeElementVisitor.VisitorKind visitorKind;
 
+    // the visitors found for the build, where a build with more than one pass looks them up once
+    private final @Nullable Collection<? extends TypeElementVisitor<?, ?>> preloadedVisitors;
     // the visitors and the order they run in, which the guest languages share
     private GuestTypeElementVisitors visitors;
 
@@ -90,8 +94,29 @@ public final class PythonTypeElementVisitorProcessor {
     @Internal
     public PythonTypeElementVisitorProcessor(ClassLoader classLoader,
                                              TypeElementVisitor.VisitorKind visitorKind) {
+        this(classLoader, visitorKind, null);
+    }
+
+    @Internal
+    public PythonTypeElementVisitorProcessor(ClassLoader classLoader,
+                                             TypeElementVisitor.VisitorKind visitorKind,
+                                             @Nullable Collection<? extends TypeElementVisitor<?, ?>> preloadedVisitors) {
         this.classLoader = classLoader;
         this.visitorKind = visitorKind;
+        this.preloadedVisitors = preloadedVisitors;
+    }
+
+    /**
+     * Load enabled core {@link TypeElementVisitor} instances once so aggregating and isolating
+     * passes can reuse the same service-loader lookup.
+     *
+     * @param classLoader The visitor class loader
+     * @return The loaded visitors
+     * @since 5.3.1
+     */
+    @Internal
+    public static Collection<? extends TypeElementVisitor<?, ?>> loadVisitors(ClassLoader classLoader) {
+        return GuestTypeElementVisitors.find(classLoader, PythonTypeElementVisitorProcessor::warning);
     }
 
     /**
@@ -100,7 +125,8 @@ public final class PythonTypeElementVisitorProcessor {
      * @param environment The processing environment
      */
     public synchronized void init(PythonProcessingEnvironment environment) {
-        this.visitors = GuestTypeElementVisitors.load(classLoader, this::isSupportedVisitorKind, PythonTypeElementVisitorProcessor::warning);
+        Collection<? extends TypeElementVisitor<?, ?>> found = preloadedVisitors != null ? preloadedVisitors : loadVisitors(classLoader);
+        this.visitors = GuestTypeElementVisitors.of(found, this::isSupportedVisitorKind);
         visitors.start(environment.visitorContext());
     }
 

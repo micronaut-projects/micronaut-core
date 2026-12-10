@@ -38,7 +38,6 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
-import java.util.function.BiFunction;
 
 /**
  * A file manager implementation that stores all output in memory.
@@ -92,12 +91,7 @@ final class InMemoryJavaFileManager extends ForwardingJavaFileManager<JavaFileMa
                                       String relativeName) throws IOException {
         if (location.isOutputLocation()) {
             final URI uri = uriForFileObject(location, packageName, relativeName);
-            return inMemoryFileObjects.computeIfPresent(uri, new BiFunction<URI, JavaFileObject, JavaFileObject>() {
-                @Override
-                public JavaFileObject apply(URI uri, JavaFileObject javaFileObject) {
-                    return new InMemoryJavaFileManager.InMemoryJavaFileObject(uri);
-                }
-            });
+            return inMemoryFileObjects.get(uri);
         } else {
             return super.getFileForInput(location, packageName, relativeName);
         }
@@ -108,12 +102,7 @@ final class InMemoryJavaFileManager extends ForwardingJavaFileManager<JavaFileMa
             throws IOException {
         if (location.isOutputLocation()) {
             final URI uri = uriForJavaFileObject(location, className, kind);
-            return inMemoryFileObjects.computeIfPresent(uri, new BiFunction<URI, JavaFileObject, JavaFileObject>() {
-                @Override
-                public JavaFileObject apply(URI uri, JavaFileObject javaFileObject) {
-                    return new InMemoryJavaFileManager.InMemoryJavaFileObject(uri);
-                }
-            });
+            return inMemoryFileObjects.get(uri);
         } else {
             return super.getJavaFileForInput(location, className, kind);
         }
@@ -173,6 +162,7 @@ final class InMemoryJavaFileManager extends ForwardingJavaFileManager<JavaFileMa
                 public void close() throws IOException {
                     final byte[] bytes = toByteArray();
                     data = Optional.of(bytes);
+                    lastModified = System.currentTimeMillis();
                     super.close();
                 }
             };

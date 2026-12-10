@@ -16,13 +16,16 @@
 package io.micronaut.context.python;
 
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.time.DayOfWeek;
 import java.time.Duration;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -163,6 +166,22 @@ class PythonConversionTest {
             """);
 
         assertEquals(TestLanguage.JAVA, PythonConversion.convertValue(language, TestLanguage.class));
+    }
+
+    @Test
+    void testConvertPythonEnumMemberToFinalJdkEnum() {
+        Value day = context.eval("python", """
+            from enum import Enum
+
+            class Day(Enum):
+                MONDAY = 1
+                TUESDAY = 2
+
+            Day.MONDAY
+            """);
+
+        assertEquals(DayOfWeek.MONDAY, PythonConversion.convertValue(day, DayOfWeek.class));
+        assertEquals(DayOfWeek.TUESDAY, PythonConversion.convertValue(context.eval("python", "'TUESDAY'"), DayOfWeek.class));
     }
 
     @Test
@@ -605,6 +624,80 @@ class PythonConversionTest {
         Object result = PythonCoercion.coerceToContext(model, context, Object.class);
 
         assertSame(model, result);
+    }
+
+    @Test
+    void aDictConvertsToAMapInTheOrderOfItsKeys() {
+        Value dict = context.eval("python", "{'b': 1, 'a': 2, 'c': 3}");
+
+        assertEquals(List.of("b", "a", "c"), new ArrayList<>(PythonConversion.convertMap(dict, String.class, Integer.class).keySet()));
+        assertEquals(List.of("b", "a", "c"), new ArrayList<>(((Map<?, ?>) PythonConversion.convertValue(dict, Map.class)).keySet()));
+    }
+
+    @Test
+    void aJavaMapCoercedToAContextKeepsTheOrderOfItsKeys() {
+        Map<String, Integer> map = new LinkedHashMap<>();
+        map.put("b", 1);
+        map.put("a", 2);
+        map.put("c", 3);
+
+        Object result = PythonCoercion.coerceToContext(map, context);
+
+        assertEquals(List.of("b", "a", "c"), new ArrayList<>(((Map<?, ?>) result).keySet()));
+    }
+
+    @Test
+    void aCollectionOrIterableParameterIsCoercedAsAListParameterIs() {
+        Value object = context.eval("python", "object()");
+        Value isSame = context.eval("python", "lambda a, b: a is b");
+        ValueCoercible wrapper = () -> object;
+        List<Object> list = new ArrayList<>(List.of(wrapper));
+
+        for (Class<?> declaredType : List.of(List.class, Collection.class, Iterable.class)) {
+            Object result = PythonCoercion.coerceToContext(list, context, declaredType);
+            // a list holding a Python object reaches Python as a native list of that object
+            assertTrue(result instanceof Value coerced && coerced.hasArrayElements() && coerced.getArraySize() == 1
+                    && isSame.execute(coerced.getArrayElement(0), object).asBoolean(),
+                declaredType.getSimpleName() + ": " + result);
+        }
+        assertSame(list, PythonCoercion.coerceToContext(list, context, Object.class));
+    }
+
+    @Test
+    void aPlainJdkCollectionForACollectionParameterIsCoercedAsAListIs() {
+        Value object = context.eval("python", "object()");
+        Value isSame = context.eval("python", "lambda a, b: a is b");
+        ValueCoercible wrapper = () -> object;
+        ArrayDeque<Object> deque = new ArrayDeque<>(List.of(wrapper));
+
+        for (Class<?> declaredType : List.of(Collection.class, Iterable.class)) {
+            Object result = PythonCoercion.coerceToContext(deque, context, declaredType);
+            // a list holding a Python object reaches Python as a native list of that object
+            assertTrue(result instanceof Value coerced && coerced.hasArrayElements() && coerced.getArraySize() == 1
+                    && isSame.execute(coerced.getArrayElement(0), object).asBoolean(),
+                declaredType.getSimpleName() + ": " + result);
+        }
+    }
+
+    @Test
+    void anAdvisedCollectionKeepsTheWrapperOfABeanOfAnotherContext() {
+        try (Context other = Context.newBuilder("python").allowAllAccess(true).build()) {
+            Value foreign = other.eval("python", "object()");
+            ValueCoercible wrapper = () -> foreign;
+            Value local = context.eval("python", "object()");
+            ValueCoercible own = () -> local;
+
+            Object list = PythonCoercion.coerceAdvisedValue(new ArrayList<>(List.of(wrapper, own)), context, null);
+            assertTrue(list instanceof List<?> coerced && coerced.size() == 2 && coerced.get(0) == wrapper && coerced.get(1) == local,
+                String.valueOf(list));
+            Object nested = PythonCoercion.coerceAdvisedValue(List.of(List.of(wrapper)), context, List.class);
+            assertTrue(nested instanceof List<?> outer && outer.get(0) instanceof List<?> inner && inner.get(0) == wrapper,
+                String.valueOf(nested));
+            Object map = PythonCoercion.coerceAdvisedValue(Map.of("key", wrapper), context, null);
+            assertTrue(map instanceof Map<?, ?> coerced && coerced.get("key") == wrapper, String.valueOf(map));
+            Object array = PythonCoercion.coerceAdvisedValue(new Object[] {wrapper}, context, null);
+            assertTrue(array instanceof Object[] coerced && coerced[0] == wrapper, String.valueOf(array));
+        }
     }
 
     @Test
@@ -1073,5 +1166,22 @@ class PythonConversionTest {
         public Optional<String> findById(ID id) {
             return Optional.ofNullable(rows.get(id));
         }
+    }
+
+    @Test
+    void convertValueFastPathsAndNestedTemporalCoercionPreserveValues() {
+        assertEquals("hello", PythonConversion.convertValue(context.eval("python", "'hello'"), String.class));
+        assertEquals(42, PythonConversion.convertValue(context.eval("python", "42"), int.class));
+        assertEquals(42L, PythonConversion.convertValue(context.eval("python", "42"), Long.class));
+        assertEquals(List.of(1, 2), PythonConversion.convertValue(context.eval("python", "[1, 2]"), List.class));
+
+        LocalDate today = LocalDate.of(2026, 12, 7);
+        Duration span = Duration.ofSeconds(30);
+        Object coerced = PythonCoercion.coerceToContext(List.of(today, span, List.of("a", 1)), context, List.class);
+        assertNotNull(coerced);
+        // the values are Python objects, so the lists are native Python lists
+        assertEquals("[datetime.date(2026, 12, 7), datetime.timedelta(seconds=30), ['a', 1]]", coerced.toString());
+        Value pyCheck = context.eval("python", "lambda x: [type(x[0]).__name__, x[0].year, int(x[1].total_seconds()), list(x[2])]");
+        assertEquals(List.of("date", 2026, 30, List.of("a", 1)), PythonConversion.convertValue(pyCheck.execute(coerced), List.class));
     }
 }

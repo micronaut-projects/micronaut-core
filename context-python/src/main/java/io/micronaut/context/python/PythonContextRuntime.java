@@ -94,6 +94,10 @@ public final class PythonContextRuntime {
     };
     private static final String RUNTIME_MODULE_NAME = "micronaut_runtime";
     private static final String RUNTIME_MODULE_RESOURCE = "META-INF/GRAALPY-VFS/micronaut-application/src/micronaut_runtime.py";
+    private static final String HOT_PATCH_MODULE_NAME = "micronaut_hot_patch";
+    private static final String HOT_PATCH_MODULE_RESOURCE = "META-INF/GRAALPY-VFS/micronaut-application/src/micronaut_hot_patch.py";
+    private static final String HOT_PATCH_HELPER = "__micronaut_hot_patch";
+    private static final AtomicReference<@Nullable String> HOT_PATCH_MODULE_FALLBACK_SOURCE = new AtomicReference<>();
     private static final Source IMPORT_RUNTIME_MODULE_SOURCE = Source.newBuilder(PYTHON, "__import__('" + RUNTIME_MODULE_NAME + "')", "micronaut-import-runtime.py").cached(true).buildLiteral();
     /**
      * The module serving the Java packages, types and annotations the compiled Python sources import; see
@@ -103,6 +107,13 @@ public final class PythonContextRuntime {
     private static final String JAVA_IMPORTS_MODULE_RESOURCE = "META-INF/GRAALPY-VFS/micronaut-application/src/micronaut_java_imports.py";
     private static final Source IMPORT_JAVA_IMPORTS_MODULE_SOURCE = Source.newBuilder(PYTHON, "__import__('" + JAVA_IMPORTS_MODULE_NAME + "')", "micronaut-import-java-imports.py").cached(true).buildLiteral();
     private static final AtomicReference<@Nullable String> JAVA_IMPORTS_MODULE_FALLBACK_SOURCE = new AtomicReference<>();
+    /**
+     * The module the compiled Python sources bind the names of {@code pyronaut.build} to at run time (its build calls
+     * and compiler switches); see {@link #installJavaImportFinder(Context)}.
+     */
+    private static final String PYRONAUT_BUILD_MODULE_NAME = "micronaut_pyronaut_build";
+    private static final String PYRONAUT_BUILD_MODULE_RESOURCE = "META-INF/GRAALPY-VFS/micronaut-application/src/micronaut_pyronaut_build.py";
+    private static final AtomicReference<@Nullable String> PYRONAUT_BUILD_MODULE_FALLBACK_SOURCE = new AtomicReference<>();
     private static final String INSTALL_RUNTIME_MODULE_FINDER = "__micronaut_install_runtime_module_finder";
     /**
      * Installs a meta path finder that serves runtime modules from their classpath source when the
@@ -762,9 +773,9 @@ public final class PythonContextRuntime {
     }
 
     private static Value getOrCreateValue(Context context, String expression) {
-        // no context monitor around the eval: GraalPy holds its GIL across host calls, so a thread
-        // waiting for the monitor while owning the GIL and one owning the monitor while waiting for
-        // the GIL would deadlock; the concurrent map settles a duplicate evaluation instead
+        // no monitor around the eval, which would make every other caller wait for it, and no compute
+        // function of the map, which a re-entrant eval would fail as a recursive update: the
+        // concurrent map settles a duplicate evaluation instead
         PythonContextRegistry.ContextState state = PythonContextRegistry.state(context);
         String key = "value:" + expression;
         Value value = state.helpers.get(key);
@@ -1492,7 +1503,7 @@ public final class PythonContextRuntime {
             // Binding the class once lets subsequent allocations execute without arguments.
             // Passing a Python class to execute on every allocation makes GraalPy probe it for
             // special positional/keyword argument markers, raising internal AttributeErrors.
-            // As in getOrCreateValue, bind outside map monitors to preserve GIL lock ordering.
+            // As in getOrCreateValue, bind outside the map's compute functions, which run no guest code.
             factory = helper(context, NEW_UNINITIALIZED_INSTANCE)
                 .invokeMember("__get__", findClass(classReference, context));
             Value existing = state.uninitializedInstanceFactories.putIfAbsent(key, factory);
@@ -1744,10 +1755,12 @@ public final class PythonContextRuntime {
      * A function of the {@code micronaut_runtime} module, resolved once per context.
      * <p>
      * Helpers are stored per context because Graal values cannot be shared across contexts. Their
-     * initialization deliberately takes no Java monitor, because GraalPy operations acquire the
-     * Python GIL: a thread that owns the GIL and re-enters the runtime from Python would deadlock with
-     * a thread holding the monitor while waiting for the GIL. Concurrent first calls are safe instead
-     * because the module import is serialised by the Python import lock and the caches are atomic.
+     * initialization takes no Java monitor, which would make every caller wait for the import of the
+     * module. Concurrent first calls are safe without one, because the module import is serialised by
+     * the Python import lock and the caches are atomic. By default a thread waiting for a monitor in
+     * a host call does not hold the GIL, so a monitor would only serialise callers that need not wait;
+     * Python code that keeps the GIL during host calls ({@code polyglot.gil_locked_during_interop})
+     * would deadlock against it, which is one more reason to take none.
      *
      * @param context The context
      * @param name The function name
@@ -1759,6 +1772,9 @@ public final class PythonContextRuntime {
         Value helper = state.helpers.get(name);
         if (helper != null) {
             return helper;
+        }
+        if (HOT_PATCH_HELPER.equals(name)) {
+            installRuntimeModuleFinder(context, HOT_PATCH_MODULE_NAME, HOT_PATCH_MODULE_RESOURCE, HOT_PATCH_MODULE_FALLBACK_SOURCE);
         }
         helper = runtimeModule(context, state).getMember(name);
         if (helper == null) {
@@ -1833,9 +1849,16 @@ public final class PythonContextRuntime {
      * import. The module is small and does not import the runtime module, whose import stays deferred
      * to the first bridge call.
      *
+     * <p>The module the compiled sources bind the names of {@code pyronaut.build} to is served from the
+     * classpath too, where the virtual file system of the context does not carry it: an application module
+     * imports it, as does unpickling a build call in a context that has run no application module yet. The
+     * finder comes after the path finder, so the copy of the virtual file system wins where there is one; the
+     * module itself is imported by its first user.</p>
+     *
      * @param context The context
      */
     static void installJavaImportFinder(Context context) {
+        installRuntimeModuleFinder(context, PYRONAUT_BUILD_MODULE_NAME, PYRONAUT_BUILD_MODULE_RESOURCE, PYRONAUT_BUILD_MODULE_FALLBACK_SOURCE);
         try {
             context.eval(IMPORT_JAVA_IMPORTS_MODULE_SOURCE);
         } catch (PolyglotException e) {

@@ -92,8 +92,20 @@ public final class GuestTypeElementVisitors {
      * @param warnings Is told of a visitor that cannot be used, and why
      * @return The visitors that are enabled, in the order they run in
      */
-    @SuppressWarnings("rawtypes")
     public static GuestTypeElementVisitors load(ClassLoader classLoader, Predicate<TypeElementVisitor.VisitorKind> kinds, Consumer<String> warnings) {
+        return of(find(classLoader, warnings), kinds);
+    }
+
+    /**
+     * Finds the visitors of every kind on the class path of the build, for a build that runs them in more than one
+     * pass to look them up once.
+     *
+     * @param classLoader The class loader the visitors are registered with
+     * @param warnings Is told of a visitor that cannot be used, and why
+     * @return The visitors that are enabled, one of each class
+     */
+    @SuppressWarnings({"rawtypes", "unchecked"})
+    public static List<TypeElementVisitor<?, ?>> find(ClassLoader classLoader, Consumer<String> warnings) {
         Map<Class<?>, TypeElementVisitor> found = new LinkedHashMap<>();
         Collection<TypeElementVisitor> candidates = SoftServiceLoader.load(TypeElementVisitor.class, classLoader)
             .disableFork()
@@ -123,8 +135,19 @@ public final class GuestTypeElementVisitors {
                 }
             }
         }
+        List<TypeElementVisitor<?, ?>> visitors = new ArrayList<>(found.size());
+        found.values().forEach(visitor -> visitors.add((TypeElementVisitor<?, ?>) visitor));
+        return visitors;
+    }
+
+    /**
+     * @param found Visitors found with {@link #find(ClassLoader, Consumer)}
+     * @param kinds Which kinds of visitor are wanted
+     * @return Those of the kinds wanted, in the order they run in
+     */
+    public static GuestTypeElementVisitors of(Collection<? extends TypeElementVisitor<?, ?>> found, Predicate<TypeElementVisitor.VisitorKind> kinds) {
         List<Loaded> loaded = new ArrayList<>(found.size());
-        for (TypeElementVisitor<?, ?> visitor : found.values()) {
+        for (TypeElementVisitor<?, ?> visitor : found) {
             if (!kinds.test(visitor.getVisitorKind())) {
                 continue;
             }

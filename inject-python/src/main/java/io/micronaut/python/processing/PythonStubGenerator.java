@@ -194,6 +194,7 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
     private static final String PYTHON_REPR_METHOD = "__repr__";
     private static final String TO_STRING_METHOD_KEY = TO_STRING_METHOD + "()";
     private static final String AS_STRING_METHOD = "asString";
+    private static final String ENUM_STRING_VALUE = "enumStringValue";
     private static final String VALUE_PARAMETER = "value";
     private static final String NEW_INSTANCE = "newInstance";
     private static final String NEW_INTRODUCTION = "newIntroduction";
@@ -4258,10 +4259,12 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
                 .addAnnotation(Override.class)
                 .addModifiers(Modifier.PUBLIC)
                 .returns(TypeDef.STRING)
-                .build((aThis, parameters) -> aThis.invoke(AS_POLYGLOT_VALUE, POLYGLOT_VALUE)
-                    .invoke(GET_MEMBER, POLYGLOT_VALUE, ExpressionDef.constant(VALUE_PARAMETER))
-                    .invoke(AS_STRING_METHOD, TypeDef.STRING)
-                    .returning()));
+                // the value of an IntEnum member, or of any member that is not a str, has no asString()
+                .build((aThis, parameters) -> PYTHON_CONVERSION.invokeStatic(
+                    ENUM_STRING_VALUE,
+                    TypeDef.STRING,
+                    aThis.invoke(AS_POLYGLOT_VALUE, POLYGLOT_VALUE)
+                ).returning()));
         }
         return enumBuilder.build();
     }
@@ -4294,7 +4297,7 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
         for (String enumConstant : enumConstants) {
             ExpressionDef enumName = ExpressionDef.constant(enumConstant);
             ExpressionDef enumValue = PYTHON_CONVERSION.invokeStatic(
-                "enumStringValue",
+                ENUM_STRING_VALUE,
                 TypeDef.STRING,
                 PYTHON_CONTEXT_RUNTIME.invokeStatic(
                     ENUM_VALUE,

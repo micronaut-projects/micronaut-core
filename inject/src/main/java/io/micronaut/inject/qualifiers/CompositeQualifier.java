@@ -56,6 +56,9 @@ final class CompositeQualifier<T> implements Qualifier<T> {
     @Override
     public <BT extends BeanType<T>> Collection<BT> filter(Class<T> beanType, Collection<BT> candidates) {
         for (Qualifier<T> qualifier : qualifiers) {
+            if (candidates.isEmpty()) {
+                return candidates;
+            }
             candidates = qualifier.filter(beanType, candidates);
         }
         return candidates;
@@ -64,6 +67,9 @@ final class CompositeQualifier<T> implements Qualifier<T> {
     @Override
     public <BT extends QualifiedBeanType<T>> Collection<BT> filterQualified(Class<T> beanType, Collection<BT> candidates) {
         for (Qualifier<T> qualifier : qualifiers) {
+            if (candidates.isEmpty()) {
+                return candidates;
+            }
             candidates = qualifier.filterQualified(beanType, candidates);
         }
         return candidates;

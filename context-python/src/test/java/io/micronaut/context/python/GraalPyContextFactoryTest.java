@@ -16,6 +16,7 @@
 package io.micronaut.context.python;
 
 import io.micronaut.context.ApplicationContext;
+import io.micronaut.context.exceptions.ConfigurationException;
 import io.micronaut.http.HttpRequest;
 import io.micronaut.logging.LoggingSystem;
 import org.graalvm.polyglot.Context;
@@ -44,6 +45,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -170,6 +172,55 @@ final class GraalPyContextFactoryTest {
     }
 
     @Test
+    void aBuilderSettingTheContextFactoryFixesIsRejectedRatherThanIgnored() {
+        for (String setting : List.of(
+            "allow-experimental-options",
+            "allow-create-process",
+            "allow-environment-access",
+            "allow-value-sharing",
+            "allow-polyglot-access",
+            "allow-host-class-lookup",
+            "engine",
+            "log-handler"
+        )) {
+            String property = "graalpy.context." + setting;
+            // the context is built at startup, which fails
+            RuntimeException failure = assertThrows(RuntimeException.class, () -> ApplicationContext.run(Map.of(property, "false")).close(), property);
+            Throwable cause = failure;
+            while (cause != null && !(cause instanceof ConfigurationException)) {
+                cause = cause.getCause();
+            }
+            assertNotNull(cause, () -> property + " failed with " + failure);
+            assertTrue(cause.getMessage().contains(property), cause.getMessage());
+        }
+    }
+
+    @Test
+    void aBuilderSettingTheContextFactoryLeavesAloneStillApplies() {
+        // allowed, a Python thread starts, runs its target and joins
+        try (ApplicationContext applicationContext = ApplicationContext.run(Map.of("graalpy.context.allow-create-thread", true))) {
+            Context context = applicationContext.getBean(Context.class);
+            Value ran = context.eval(PYTHON, """
+                import threading
+                ran = []
+                t = threading.Thread(target=lambda: ran.append(threading.current_thread() is not threading.main_thread()))
+                t.start()
+                t.join()
+                ran
+                """);
+            assertEquals(1, ran.getArraySize());
+            assertTrue(ran.getArrayElement(0).asBoolean(), "the target ran on the new thread");
+        }
+        // refused, starting one fails
+        try (ApplicationContext applicationContext = ApplicationContext.run(Map.of("graalpy.context.allow-create-thread", false))) {
+            Context context = applicationContext.getBean(Context.class);
+            PolyglotException refused = assertThrows(PolyglotException.class,
+                () -> context.eval(PYTHON, "import threading\nt = threading.Thread(target=lambda: None)\nt.start()\nt.join()"));
+            assertTrue(refused.getMessage().toLowerCase(java.util.Locale.ROOT).contains("thread"), refused.getMessage());
+        }
+    }
+
+    @Test
     void restrictedHostClassLookupAllowsArraysOfVisibleComponentTypes() {
         try (ApplicationContext applicationContext = ApplicationContext.run(Map.of(
             "graalpy.context.host-class-lookup", List.of("com.example", "org.slf4j.Logger")
@@ -245,6 +296,58 @@ final class GraalPyContextFactoryTest {
                 imports = sys.modules['micronaut_java_imports']
                 imports._micronaut_java_imports_cache is None and \\
                     'io.micronaut.context.python.GraalPyContextFactoryTest$DataclassWrapper' in imports._micronaut_interop_types
+                """).asBoolean());
+        }
+    }
+
+    @Test
+    void aPickledBuildCallReadsBackInAContextNoApplicationModuleRanIn() {
+        // what the compiled sources bind the names of pyronaut.build to: a build call or a switch pickled in one
+        // context reads back as the runtime module's in another, which imports the module as it unpickles
+        String pickled;
+        try (ApplicationContext applicationContext = ApplicationContext.run()) {
+            pickled = applicationContext.getBean(Context.class).eval(PYTHON, """
+                import base64, pickle
+                from micronaut_pyronaut_build import CompileStatic, Dependency
+                base64.b64encode(pickle.dumps(({Dependency: 'handler'}, CompileStatic))).decode()
+                """).asString();
+        }
+        try (ApplicationContext applicationContext = ApplicationContext.run()) {
+            Context context = applicationContext.getBean(Context.class);
+            context.getBindings(PYTHON).putMember("pickled", pickled);
+            assertFalse(context.eval(PYTHON, "import sys; 'micronaut_pyronaut_build' in sys.modules").asBoolean());
+            assertTrue(context.eval(PYTHON, """
+                import base64, pickle, sys
+                table, switch = pickle.loads(base64.b64decode(pickled))
+                runtime = sys.modules['micronaut_pyronaut_build']
+                list(table.items()) == [(runtime.Dependency, 'handler')] and switch is runtime.CompileStatic
+                """).asBoolean());
+        }
+    }
+
+    @Test
+    void aReloadOfTheRuntimeModuleKeepsTheBuildCallsTheApplicationHolds() {
+        // a reused context's reset reloads every module of the context with importlib.reload, the runtime module of
+        // pyronaut.build included (the reset swallows what a reload raises and reloads the standard library first, so
+        // which modules it reaches varies; the reload is run here as it runs it): what a module imported before holds
+        // stays the build call hold tells apart, and pickles as itself
+        try (ApplicationContext applicationContext = ApplicationContext.run()) {
+            Context context = applicationContext.getBean(Context.class);
+            context.eval(PYTHON, """
+                import importlib, pickle, sys
+                from micronaut_pyronaut_build import Dependency as held_dependency, CompileStatic as held_switch
+                from micronaut_pyronaut_build import hold as held_hold
+                # the reload runs the module's source again, which imports threading again
+                sys.modules['micronaut_pyronaut_build'].threading = None
+                importlib.reload(sys.modules['micronaut_pyronaut_build'])
+                """);
+            assertTrue(context.eval(PYTHON, "sys.modules['micronaut_pyronaut_build'].threading is not None").asBoolean(),
+                "the module's source ran again");
+            assertTrue(context.eval(PYTHON, """
+                runtime = sys.modules['micronaut_pyronaut_build']
+                (held_dependency is runtime.Dependency and held_switch is runtime.CompileStatic
+                    and not held_hold(held_dependency) and not runtime.hold(held_dependency)
+                    and next(iter(pickle.loads(pickle.dumps({held_dependency: 'handler'})))) is held_dependency)
                 """).asBoolean());
         }
     }

@@ -69,12 +69,20 @@ public final class TypeFacts {
     private static final String FLOAT_TYPE = "float";
     private static final String DOUBLE_TYPE = "double";
     private static final String BOOLEAN_TYPE = "boolean";
+    private static final String JAVA_LANG_INTEGER = "java.lang.Integer";
+    private static final String JAVA_LANG_LONG = "java.lang.Long";
+    private static final String JAVA_LANG_SHORT = "java.lang.Short";
+    private static final String JAVA_LANG_BYTE = "java.lang.Byte";
+    private static final String JAVA_LANG_DOUBLE = "java.lang.Double";
+    private static final String JAVA_LANG_FLOAT = "java.lang.Float";
+    private static final String JAVA_LANG_BOOLEAN = "java.lang.Boolean";
+    private static final String JAVA_LANG_CHARACTER = "java.lang.Character";
 
     private static final Set<String> JAVA_STRING = Set.of("java.lang.String", "java.lang.CharSequence", OBJECT_TYPE, "java.io.Serializable", "java.lang.Comparable");
-    private static final Set<String> JAVA_CHAR = Set.of("char", "java.lang.Character");
-    private static final Set<String> JAVA_INTEGRAL = Set.of("int", "long", SHORT_TYPE, "byte", "java.lang.Integer", "java.lang.Long", "java.lang.Short", "java.lang.Byte", "java.lang.Number", "java.math.BigInteger", "java.math.BigDecimal");
-    private static final Set<String> JAVA_FLOATING = Set.of(DOUBLE_TYPE, FLOAT_TYPE, "java.lang.Double", "java.lang.Float", "java.lang.Number", "java.math.BigDecimal");
-    private static final Set<String> JAVA_BOOLEAN = Set.of(BOOLEAN_TYPE, "java.lang.Boolean");
+    private static final Set<String> JAVA_CHAR = Set.of("char", JAVA_LANG_CHARACTER);
+    private static final Set<String> JAVA_INTEGRAL = Set.of("int", "long", SHORT_TYPE, "byte", JAVA_LANG_INTEGER, JAVA_LANG_LONG, JAVA_LANG_SHORT, JAVA_LANG_BYTE, "java.lang.Number", "java.math.BigInteger", "java.math.BigDecimal");
+    private static final Set<String> JAVA_FLOATING = Set.of(DOUBLE_TYPE, FLOAT_TYPE, JAVA_LANG_DOUBLE, JAVA_LANG_FLOAT, "java.lang.Number", "java.math.BigDecimal");
+    private static final Set<String> JAVA_BOOLEAN = Set.of(BOOLEAN_TYPE, JAVA_LANG_BOOLEAN);
     private static final Set<String> JAVA_LIST = Set.of("java.util.List", "java.util.Collection", "java.lang.Iterable", "java.util.ArrayList", "java.util.SequencedCollection");
     private static final Set<String> JAVA_SET = Set.of("java.util.Set", "java.util.Collection", "java.lang.Iterable", "java.util.HashSet");
     private static final Set<String> JAVA_MAP = Set.of("java.util.Map", "java.util.HashMap", "java.util.LinkedHashMap");
@@ -83,6 +91,8 @@ public final class TypeFacts {
     private final VisitorContext visitorContext;
     private final Map<String, Optional<AnnotationDescription>> annotations = new HashMap<>();
     private final Map<String, Optional<TypeDescription>> types = new HashMap<>();
+    private final Map<String, Optional<ClassElement>> resolvedClasses = new HashMap<>();
+    private final Map<String, Boolean> introspectedTypes = new HashMap<>();
     private final Map<String, Boolean> assignable = new HashMap<>();
     private final Map<String, Boolean> interfaces = new HashMap<>();
 
@@ -159,11 +169,13 @@ public final class TypeFacts {
      * @return Whether it is introspected; {@code true} for an unknown or incomplete type
      */
     public boolean isIntrospected(String qualifiedName) {
-        Boolean result = complete(() -> {
-            ClassElement element = resolveClass(qualifiedName);
-            return element == null || element.hasStereotype(INTROSPECTED);
+        return introspectedTypes.computeIfAbsent(qualifiedName, name -> {
+            Boolean result = complete(() -> {
+                ClassElement element = resolveClass(name);
+                return element == null || element.hasStereotype(INTROSPECTED);
+            });
+            return result == null || result;
         });
-        return result == null || result;
     }
 
     /**
@@ -201,23 +213,45 @@ public final class TypeFacts {
         if (from.equals(to) || OBJECT_TYPE.equals(to)) {
             return true;
         }
+        if ("void".equals(from) || "void".equals(to)) {
+            return from.equals(to);
+        }
         if (from.startsWith(PYTHON_TYPE_PREFIX)) {
             return pythonValueFits(from.substring(PYTHON_TYPE_PREFIX.length()), to);
         }
         if (to.endsWith("[]") || from.endsWith("[]")) {
-            return from.equals(to);
+            if (from.endsWith("[]") && to.endsWith("[]")) {
+                String fromComponent = from.substring(0, from.length() - 2);
+                String toComponent = to.substring(0, to.length() - 2);
+                if (PRIMITIVES.contains(fromComponent) || PRIMITIVES.contains(toComponent)) {
+                    return fromComponent.equals(toComponent);
+                }
+                return computeAssignable(fromComponent, toComponent);
+            }
+            if (from.endsWith("[]")) {
+                return "java.lang.Cloneable".equals(to) || "java.io.Serializable".equals(to);
+            }
+            return false;
         }
         ClassElement source = resolveClass(from);
         ClassElement target = resolveClass(to);
+        if (PRIMITIVES.contains(from) || PRIMITIVES.contains(to)) {
+            if (numericWidening(from, to)) {
+                return true;
+            }
+            if (PRIMITIVES.contains(from) && !PRIMITIVES.contains(to) && !PRIMITIVES.contains(unbox(to))) {
+                ClassElement boxedSource = resolveClass(box(from));
+                return boxedSource == null || target == null || boxedSource.isAssignable(target);
+            }
+            // an unknown reference never causes a report, whatever it is passed to
+            return !PRIMITIVES.contains(from) && source == null;
+        }
         if (source == null || target == null) {
             // an unknown side never causes a report
             return true;
         }
         if (PythonJavaTypes.isSameOrBoxedType(source, target)) {
             return true;
-        }
-        if (PRIMITIVES.contains(from) || PRIMITIVES.contains(to)) {
-            return numericWidening(from, to);
         }
         return source.isAssignable(target);
     }
@@ -228,22 +262,42 @@ public final class TypeFacts {
         if (f.equals(t)) {
             return true;
         }
+        if ("char".equals(f)) {
+            return "int".equals(t) || "long".equals(t) || FLOAT_TYPE.equals(t) || DOUBLE_TYPE.equals(t);
+        }
+        if ("char".equals(t)) {
+            return false;
+        }
         List<String> order = List.of("byte", SHORT_TYPE, "int", "long", FLOAT_TYPE, DOUBLE_TYPE);
         int fi = order.indexOf(f);
         int ti = order.indexOf(t);
         return fi >= 0 && ti >= 0 && fi <= ti;
     }
 
+    private static String box(String name) {
+        return switch (name) {
+            case "int" -> JAVA_LANG_INTEGER;
+            case "long" -> JAVA_LANG_LONG;
+            case SHORT_TYPE -> JAVA_LANG_SHORT;
+            case "byte" -> JAVA_LANG_BYTE;
+            case DOUBLE_TYPE -> JAVA_LANG_DOUBLE;
+            case FLOAT_TYPE -> JAVA_LANG_FLOAT;
+            case BOOLEAN_TYPE -> JAVA_LANG_BOOLEAN;
+            case "char" -> JAVA_LANG_CHARACTER;
+            default -> name;
+        };
+    }
+
     private static String unbox(String name) {
         return switch (name) {
-            case "java.lang.Integer" -> "int";
-            case "java.lang.Long" -> "long";
-            case "java.lang.Short" -> SHORT_TYPE;
-            case "java.lang.Byte" -> "byte";
-            case "java.lang.Double" -> DOUBLE_TYPE;
-            case "java.lang.Float" -> FLOAT_TYPE;
-            case "java.lang.Boolean" -> BOOLEAN_TYPE;
-            case "java.lang.Character" -> "char";
+            case JAVA_LANG_INTEGER -> "int";
+            case JAVA_LANG_LONG -> "long";
+            case JAVA_LANG_SHORT -> SHORT_TYPE;
+            case JAVA_LANG_BYTE -> "byte";
+            case JAVA_LANG_DOUBLE -> DOUBLE_TYPE;
+            case JAVA_LANG_FLOAT -> FLOAT_TYPE;
+            case JAVA_LANG_BOOLEAN -> BOOLEAN_TYPE;
+            case JAVA_LANG_CHARACTER -> "char";
             default -> name;
         };
     }
@@ -512,15 +566,19 @@ public final class TypeFacts {
      * ({@code a.b.Outer$Nested}) when the dotted name resolves to nothing.
      */
     private @Nullable ClassElement resolveClass(String qualifiedName) {
+        return resolvedClasses.computeIfAbsent(qualifiedName, this::loadClass).orElse(null);
+    }
+
+    private Optional<ClassElement> loadClass(String qualifiedName) {
         String candidate = qualifiedName;
         while (true) {
             Optional<ClassElement> element = visitorContext.getClassElement(candidate);
             if (element.isPresent()) {
-                return element.get();
+                return element;
             }
             int lastDot = candidate.lastIndexOf('.');
             if (lastDot <= 0) {
-                return null;
+                return Optional.empty();
             }
             candidate = candidate.substring(0, lastDot) + '$' + candidate.substring(lastDot + 1);
         }

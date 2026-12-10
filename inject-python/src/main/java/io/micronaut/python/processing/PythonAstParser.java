@@ -56,6 +56,7 @@ import java.io.PrintWriter;
 import java.io.StringWriter;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
@@ -174,6 +175,9 @@ public final class PythonAstParser {
     // The trees of the last transform(), kept so the model and the runtime bytecode come from them
     // without a second parse. They hold one AST per source until the next transform() or close().
     private final IdentityHashMap<TransformResult, TransformArtifacts> transformArtifacts = new IdentityHashMap<>();
+    // The globals the parser itself defines; every other global is the state of a compilation, which
+    // resetCompilationState() releases.
+    private final Set<String> parserGlobals;
 
     public PythonAstParser() {
         this(PythonAstParser.class.getClassLoader());
@@ -198,16 +202,22 @@ public final class PythonAstParser {
             closeFileSystem(fileSystem);
             throw e;
         }
-        context.initialize(PYTHON);
-        context.eval(COMPILE_RUNTIME_AST_SOURCE);
-        Value bindings = context.getBindings(PYTHON);
-        // Dependency application sources are not mounted in the processor's Python environment.
-        bindings.putMember("callback_is_dependency_python_module", (Function<String, Boolean>) name -> {
-            String resource = "META-INF/" + PythonAnnotationProcessor.APPLICATION_SRC_PATH + name.replace('.', '/');
-            return effectiveClassLoader.getResource(resource + ".py") != null
-                || effectiveClassLoader.getResource(resource + "/__init__.py") != null;
-        });
-        runtimeAstCompiler = bindings.getMember("_mn_compile_runtime_ast");
+        try {
+            context.initialize(PYTHON);
+            context.eval(COMPILE_RUNTIME_AST_SOURCE);
+            Value bindings = context.getBindings(PYTHON);
+            // Dependency application sources are not mounted in the processor's Python environment.
+            bindings.putMember("callback_is_dependency_python_module", (Function<String, Boolean>) name -> {
+                String resource = "META-INF/" + PythonAnnotationProcessor.APPLICATION_SRC_PATH + name.replace('.', '/');
+                return effectiveClassLoader.getResource(resource + ".py") != null
+                    || effectiveClassLoader.getResource(resource + "/__init__.py") != null;
+            });
+            runtimeAstCompiler = bindings.getMember("_mn_compile_runtime_ast");
+            parserGlobals = Set.copyOf(bindings.getMemberKeys());
+        } catch (RuntimeException e) {
+            close();
+            throw e;
+        }
         PipelineTimings.stop(PipelineTimings.CONTEXT, started);
     }
 
@@ -753,7 +763,12 @@ public final class PythonAstParser {
      * @return The script definitions, in module order
      */
     public List<ScriptDef> staticScripts() {
-        Value scripts = context.getBindings(PYTHON).getMember("static_scripts");
+        Value bindings = context.getBindings(PYTHON);
+        Value planner = bindings.getMember("static_planner");
+        if (planner == null || planner.isNull()) {
+            return List.of();
+        }
+        Value scripts = bindings.getMember("static_scripts");
         if (scripts == null || scripts.isNull()) {
             return List.of();
         }
@@ -815,15 +830,20 @@ public final class PythonAstParser {
             String path = source.getPath();
             currentSource[0] = path != null ? path : source.getName();
             boolean processed = false;
-            for (String srcDir : srcDirs) {
-                moduleClassNames.clear();
-                if (path == null) {
+            if (path == null) {
+                for (String srcDir : srcDirs) {
+                    moduleClassNames.clear();
                     String packageName = getPackageNameOfSource(srcDir, source);
                     String fileName = source.getName();
                     String effectiveName = fileName == null || fileName.isBlank() ? "Unnamed" : fileName;
                     diagnostics.addAll(evaluateProcessor(bindings, source.getCharacters(), parsedSource.tree(), packageName, effectiveName, effectiveName, srcDir, visitorContext));
                     processed = true;
-                } else if (isWithinSourceDir(srcDir, path)) {
+                }
+            } else {
+                // a source belongs to one root, so it is modelled once, in the package that root gives it
+                String srcDir = sourceDirOf(srcDirs, path);
+                if (srcDir != null) {
+                    moduleClassNames.clear();
                     String packageName = getPackageNameOfSource(srcDir, source);
                     diagnostics.addAll(evaluateProcessor(bindings, source.getCharacters(), parsedSource.tree(), packageName, source.getName(), path, srcDir, visitorContext));
                     processed = true;
@@ -915,9 +935,54 @@ public final class PythonAstParser {
         if (srcDir == null || path == null) {
             return false;
         }
+        // a whole directory: /proj/py does not contain /proj/py2/a.py
         String normalizedSrcDir = normalizePath(srcDir);
+        if (!normalizedSrcDir.endsWith("/")) {
+            normalizedSrcDir += "/";
+        }
         String normalizedPath = normalizePath(path);
         return normalizedPath.startsWith(normalizedSrcDir) || normalizedPath.startsWith("/private" + normalizedSrcDir);
+    }
+
+    /**
+     * Whether a directory met while walking a source directory is another of the source directories,
+     * nested in it: that one owns its sources, so they are found once, when it is walked.
+     *
+     * @param srcDirs The source directories
+     * @param walked The source directory being walked
+     * @param directory The directory met
+     * @return Whether the directory is another source directory
+     */
+    static boolean isNestedSourceDir(String[] srcDirs, java.nio.file.Path walked, java.nio.file.Path directory) {
+        java.nio.file.Path normalized = directory.toAbsolutePath().normalize();
+        if (normalized.equals(walked.toAbsolutePath().normalize())) {
+            return false;
+        }
+        for (String srcDir : srcDirs) {
+            if (java.nio.file.Path.of(srcDir).toAbsolutePath().normalize().equals(normalized)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * The source directory a source belongs to: the innermost of those that contain it, so a root
+     * nested in another one gives its sources their package, and a source is never taken for one of
+     * two roots at once.
+     *
+     * @param srcDirs The source directories
+     * @param path The path of the source
+     * @return The directory, or {@code null} when none contains the source
+     */
+    static @Nullable String sourceDirOf(Collection<String> srcDirs, String path) {
+        String innermost = null;
+        for (String srcDir : srcDirs) {
+            if (isWithinSourceDir(srcDir, path) && (innermost == null || normalizePath(srcDir).length() > normalizePath(innermost).length())) {
+                innermost = srcDir;
+            }
+        }
+        return innermost;
     }
 
     private static String normalizePath(String path) {
@@ -933,10 +998,9 @@ public final class PythonAstParser {
     private static String sourceRootOf(List<String> srcDirs, Source source) {
         String path = source.getPath();
         if (path != null) {
-            for (String srcDir : srcDirs) {
-                if (isWithinSourceDir(srcDir, path)) {
-                    return srcDir;
-                }
+            String srcDir = sourceDirOf(srcDirs, path);
+            if (srcDir != null) {
+                return srcDir;
             }
         }
         return "";
@@ -1230,7 +1294,7 @@ public final class PythonAstParser {
         TransformResult transformedCode = transform(visitorContext, sources);
 
         // Then process the transformed tree
-        return requireNoErrors(parse(sources, artifacts(transformedCode).tree(), packageName, null));
+        return requireNoErrors(parse(sources, artifacts(transformedCode).tree(), packageName, visitorContext));
     }
 
     private static @Language("python") String getSource() {
@@ -1271,13 +1335,19 @@ public final class PythonAstParser {
             transformed_tree = transformer.visit(tree)
             # The diagnostic runtime source is only read by tests and error reports, so it is
             # produced on demand instead of costing a parse, a transformer pass and an unparse per file.
-            def diagnostic_runtime_code(source=src, package_name=package_name, source_root=source_root):
-                diagnostic_runtime_transformer = MicronautTransformer(
-                    callback_get_class_element, callback_get_class_elements, True, package_name, source_root,
-                    python_source_dirs=python_source_dirs,
-                    callback_is_dependency_python_module=callback_is_dependency_python_module
+            # It may be read after the compilation released its globals, so it binds what it uses.
+            def diagnostic_runtime_code(source=src, package_name=package_name, source_root=source_root,
+                                        get_class_element=callback_get_class_element,
+                                        get_class_elements=callback_get_class_elements,
+                                        source_dirs=python_source_dirs,
+                                        is_dependency_python_module=callback_is_dependency_python_module,
+                                        transformer_type=MicronautTransformer, parse=ast.parse, render=unparse):
+                diagnostic_runtime_transformer = transformer_type(
+                    get_class_element, get_class_elements, True, package_name, source_root,
+                    python_source_dirs=source_dirs,
+                    callback_is_dependency_python_module=is_dependency_python_module
                 )
-                return unparse(diagnostic_runtime_transformer.visit(ast.parse(source)))
+                return render(diagnostic_runtime_transformer.visit(parse(source)))
             executable_runtime_tree = ast.parse(src)
             missing_decorator_code = transformer.get_missing_runtime_decorator_code(executable_runtime_tree)
             runtime_transformer = MicronautRuntimeTransformer(
@@ -1296,7 +1366,7 @@ public final class PythonAstParser {
                 ast.fix_missing_locations(transformed_runtime_tree)
             {
                 "tree": transformed_tree,
-                "code": lambda tree=transformed_tree: unparse(tree),
+                "code": lambda tree=transformed_tree, render=unparse: render(tree),
                 "runtimeCode": diagnostic_runtime_code,
                 "runtimeTree": transformed_runtime_tree,
                 "runtimeRequired": runtime_transformer.modified,
@@ -1332,6 +1402,23 @@ public final class PythonAstParser {
 
             CallCollector().visit(ast.parse(src))
             """;
+    }
+
+    /**
+     * Releases what the last compilation left in the context: the trees of its sources and every global the
+     * drivers bound for it, among them the callbacks, the visitor context, the transformers and the visitor,
+     * which hold the class elements of a javac task that has ended. The globals the parser defines when it is
+     * created stay. A {@link TransformResult} of the compilation still renders its code afterwards, since the
+     * functions it renders with keep what they need.
+     */
+    void resetCompilationState() {
+        transformArtifacts.clear();
+        Value bindings = context.getBindings(PYTHON);
+        for (String name : Set.copyOf(bindings.getMemberKeys())) {
+            if (!parserGlobals.contains(name)) {
+                bindings.removeMember(name);
+            }
+        }
     }
 
     public void close() {
