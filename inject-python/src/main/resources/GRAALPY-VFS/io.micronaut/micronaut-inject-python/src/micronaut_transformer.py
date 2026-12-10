@@ -590,7 +590,8 @@ class _ScopeBindings:
     What the statements of the module or of a function bind anywhere in it, for a function nested in it, whose body
     reads a name of the nearest scope binding it when it runs, after any of these bindings may have run.
     """
-    __slots__ = ('bound', 'calls', 'modules', 'declared_global', 'declared_nonlocal', 'wildcards', 'build_imports')
+    __slots__ = ('bound', 'calls', 'modules', 'declared_global', 'declared_nonlocal', 'wildcards', 'build_imports',
+                 'imports_build_package')
 
     def __init__(self, bound: set, calls: set, modules: set):
         # every name the scope binds, or makes its own: a build name bound in it stays one only where nothing else
@@ -609,6 +610,9 @@ class _ScopeBindings:
         # any name, and of its statements that import a build name, unconditionally, by (name, module) as rebinds reads
         self.wildcards: list = []
         self.build_imports: dict = {}
+        # a function's: whether it holds an unaliased import pyronaut.build, which binds the name of the build module
+        # the rewritten reads of pyronaut.build use (MicronautRuntimeTransformer.build_runtime_name) beside pyronaut
+        self.imports_build_package = False
 
     def rebinds(self, name: str, module: bool) -> bool:
         """Whether the scope may bind a build call's name (``module``: the path pyronaut.build is read through) otherwise."""
@@ -810,29 +814,193 @@ def _function_global_writes(module: ast.Module, eager_annotations: bool) -> _Sco
 # the expressions that may run a function of the module: a call, an await, a comprehension (a generator it iterates)
 _CALLING_NODES = (ast.Call, ast.Await, ast.YieldFrom) + _COMPREHENSION_NODES
 
+# the methods only building a class's object, or a subclass, runs: a call of the class, a class statement deriving it
+_CONSTRUCTION_METHODS = frozenset({'__init__', '__new__', '__init_subclass__'})
 
-def _may_call(nodes: list) -> bool:
+# the builtins whose result is a value of a builtin type: iterating it, or entering it, runs none of the module's code
+_BUILTIN_VALUE_FUNCTIONS = frozenset({'range', 'open', 'list', 'tuple', 'dict', 'set', 'frozenset', 'str', 'bytes',
+                                      'bytearray', 'sorted', 'memoryview'})
+
+# the expressions whose value is of a builtin type
+_BUILTIN_VALUE_NODES = (ast.Constant, ast.List, ast.Tuple, ast.Set, ast.Dict, ast.JoinedStr, ast.ListComp, ast.SetComp,
+                        ast.DictComp)
+
+
+def _run_nodes(nodes: list):
     """
-    Whether nodes may run a function of the module where they run: a call, an await, a comprehension, a decorator, a
-    class statement (its metaclass, a base's __init_subclass__), a with statement (its context manager) or a for loop
-    (its iterator); not in the bodies of the functions and lambdas they define, which do not run there.
+    The nodes that run where nodes run: not the bodies of the functions and lambdas they define, which run when these
+    are called, but their decorators and defaults, and the body of a class they define.
     """
     pending = list(nodes)
     while pending:
         node = pending.pop()
-        if isinstance(node, _CALLING_NODES + (ast.ClassDef, ast.With, ast.AsyncWith, ast.For, ast.AsyncFor)):
-            return True
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            if node.decorator_list:
-                return True
+        yield node
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
             arguments = node.args
-            pending.extend(d for d in arguments.defaults + arguments.kw_defaults if d is not None)
-            continue
-        if isinstance(node, ast.Lambda):
-            pending.extend(d for d in node.args.defaults + node.args.kw_defaults if d is not None)
+            pending.extend(default for default in arguments.defaults + arguments.kw_defaults if default is not None)
+            if not isinstance(node, ast.Lambda):
+                pending.extend(node.decorator_list)
             continue
         pending.extend(ast.iter_child_nodes(node))
-    return False
+
+
+class _WriterGraph:
+    """
+    The functions and classes of a module that may bind a name they declare global when they run (W): those binding
+    one, or a class body in them binding one, and those that may run another, to a fixed point. A function may run one
+    it calls by name, a class may run its methods and those of its bases. Where a member of W escapes (is read other
+    than as the function a call or a decorator applies, or as a base: passed, stored, returned; a lambda, a generator,
+    a coroutine and a method other than a constructor's are values the code holding them runs), a call of an unknown
+    function may run it: one of a parameter, of a name bound to a value, of an attribute; so may iterating a value, or
+    entering it, that is not of a builtin type. A builtin no name of the module shadows runs none.
+    """
+
+    def __init__(self, module: ast.Module | None = None, eager_annotations: bool = True):
+        self.writers: set = set()
+        self.escapes = False
+        # the names bound only to functions and classes of the module, undecorated: a call of one runs that
+        self.known: set = set()
+        self.known_classes: set = set()
+        self.shadowed: set = set()
+        if module is None:
+            return
+        defined: dict = {}
+        bound: set = set()
+        decorated: set = set()
+        applied: set = set()
+        reads: list = []
+        for node in ast.walk(module):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                defined.setdefault(node.name, []).append(node)
+                if node.decorator_list:
+                    decorated.add(node.name)
+                applied.update(id(expression) for expression in node.decorator_list)
+                if isinstance(node, ast.ClassDef):
+                    applied.update(id(expression) for expression in node.bases)
+                    applied.update(id(keyword.value) for keyword in node.keywords)
+            elif isinstance(node, ast.Call):
+                applied.add(id(node.func))
+            elif isinstance(node, ast.Name):
+                if isinstance(node.ctx, ast.Load):
+                    reads.append(node)
+                else:
+                    bound.add(node.id)
+            elif isinstance(node, ast.arg):
+                bound.add(node.arg)
+            elif isinstance(node, ast.alias):
+                if node.name != '*':
+                    bound.add((node.asname or node.name).split('.')[0])
+            elif isinstance(node, ast.ExceptHandler):
+                if node.name:
+                    bound.add(node.name)
+            elif isinstance(node, (ast.MatchAs, ast.MatchStar)):
+                if node.name:
+                    bound.add(node.name)
+            elif isinstance(node, ast.MatchMapping):
+                if node.rest:
+                    bound.add(node.rest)
+        self.shadowed = bound | set(defined)
+        self.known = set(defined) - bound - decorated
+        self.known_classes = {name for name in self.known
+                              if all(isinstance(node, ast.ClassDef) for node in defined[name])}
+        escaping_reads = {node.id for node in reads if id(node) not in applied}
+        methods = {id(node) for definitions in defined.values() for definition in definitions
+                   if isinstance(definition, ast.ClassDef) for node in _scope_nodes(definition.body)
+                   if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                   and node.name not in _CONSTRUCTION_METHODS}
+        units = []
+        for node in ast.walk(module):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                declared = _declared_in_scope(node, ast.Global)
+                writes = (bool(declared & _scope_bindings(node.body, True, eager_annotations).bound)
+                          or bool(_class_global_writes(node.body, eager_annotations).bound))
+                deferred = (isinstance(node, ast.AsyncFunctionDef) or id(node) in methods
+                            or any(isinstance(inner, (ast.Yield, ast.YieldFrom)) for inner in _scope_nodes(node.body)))
+                units.append((node, node.name, writes, deferred, list(_run_nodes(node.body))))
+            elif isinstance(node, ast.Lambda):
+                units.append((node, None, False, True, list(_run_nodes([node.body]))))
+            elif isinstance(node, ast.GeneratorExp):
+                units.append((node, None, False, True, list(_run_nodes([node]))[1:]))
+        classes = [node for node in ast.walk(module) if isinstance(node, ast.ClassDef)]
+        members: set = set()
+        changed = True
+        while changed:
+            changed = False
+            self.writers = {name for node, name, *_ in units if name and id(node) in members} | {
+                node.name for node in classes if id(node) in members}
+            self.escapes = bool(self.writers & escaping_reads) or any(
+                deferred for node, _, _, deferred, _ in units if id(node) in members)
+            for node, _, writes, _, run in units:
+                if id(node) not in members and (writes or any(self.node_runs_writer(inner) for inner in run)):
+                    members.add(id(node))
+                    changed = True
+            for node in classes:
+                if id(node) not in members and (
+                        any(id(inner) in members for inner in _scope_nodes(node.body)
+                            if isinstance(inner, (ast.FunctionDef, ast.AsyncFunctionDef)))
+                        or any(self._runs_applied(base) for base in node.bases + [k.value for k in node.keywords])):
+                    members.add(id(node))
+                    changed = True
+
+    def _builtin(self, name: str) -> bool:
+        return name in _BUILTIN_NAMES and name not in self.shadowed
+
+    def _runs_applied(self, function) -> bool:
+        """Whether applying a value, calling it or deriving a class from it, may run a member of W."""
+        if isinstance(function, ast.Name):
+            if function.id in self.writers:
+                return True
+            if function.id in self.known or self._builtin(function.id):
+                return False
+        return self.escapes
+
+    def _of_known_type(self, value) -> bool:
+        """Whether a value is of a builtin type, or of a class of the module outside W: its methods run no member."""
+        if isinstance(value, _BUILTIN_VALUE_NODES):
+            return True
+        if isinstance(value, ast.Call) and isinstance(value.func, ast.Name):
+            name = value.func.id
+            return ((name in self.known_classes and name not in self.writers)
+                    or (self._builtin(name) and name in _BUILTIN_VALUE_FUNCTIONS))
+        return False
+
+    def protocol_runs_writer(self, value) -> bool:
+        """Whether iterating a value, or entering and leaving it as a context manager, may run a member of W."""
+        return self.escapes and not self._of_known_type(value)
+
+    def node_runs_writer(self, node) -> bool:
+        """
+        Whether a node may run a member of W where it runs, its own parts aside: a call, an await, a comprehension's
+        iterations, a definition's decorators, a class statement's bases and metaclass, a with or a for statement.
+        """
+        if not self.writers:
+            return False
+        if isinstance(node, ast.Call):
+            return self._runs_applied(node.func)
+        if isinstance(node, (ast.Await, ast.YieldFrom)):
+            value = node.value
+            if (isinstance(value, ast.Call) and isinstance(value.func, ast.Name) and value.func.id in self.known
+                    and value.func.id not in self.writers):
+                return False
+            return self.escapes
+        if isinstance(node, _COMPREHENSION_NODES):
+            return any(self.protocol_runs_writer(generator.iter) for generator in node.generators)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            # a decorator called with arguments returns the function applied
+            if any(self.escapes if isinstance(decorator, ast.Call) else self._runs_applied(decorator)
+                   for decorator in node.decorator_list):
+                return True
+            return isinstance(node, ast.ClassDef) and any(
+                self._runs_applied(base) for base in node.bases + [keyword.value for keyword in node.keywords])
+        if isinstance(node, (ast.With, ast.AsyncWith)):
+            return any(self.protocol_runs_writer(item.context_expr) for item in node.items)
+        if isinstance(node, (ast.For, ast.AsyncFor)):
+            return self.protocol_runs_writer(node.iter)
+        return False
+
+    def may_run_writer(self, nodes: list) -> bool:
+        """Whether nodes may run a member of W where they run (_run_nodes)."""
+        return bool(self.writers) and any(self.node_runs_writer(node) for node in _run_nodes(nodes))
 
 
 def _is_wildcard_import(node) -> bool:
@@ -1153,10 +1321,15 @@ class MicronautTransformer(ast.NodeTransformer):
         # what the functions of the module, and the class bodies in them, bind of the names they declare global: a
         # call may run them at any time
         self.function_global_writes = _ScopeBindings(set(), set(), set())
+        self.writer_graph = _WriterGraph()
+        # the names a class body visited has bound to a build name by an import of its own, on every path: its
+        # reads of them are its own, whatever binds the module's
+        self.class_own_builds: set = set()
         # the class or function whose body is visited (None for the module's), and the names a generated statement
         # binds in a scope that the scope must declare global, by the id of its node
         self.scope_node = None
         self.scope_globals: dict = {}
+        self.scope_nonlocals: dict = {}
         # the loops of the scope enclosing the node visited, innermost last: the states at their breaks, and what a
         # break in them runs on its way out, outermost first: ('finally', the _block_rebindings of a finally block and
         # its _certain_build_names) and ('unbind', the target of the except handler it leaves)
@@ -1263,6 +1436,7 @@ class MicronautTransformer(ast.NodeTransformer):
             self.eager_annotations = not _defers_annotations(node)
             self.imports_before_definitions = _imports_run_before_definitions(node)
             self.function_global_writes = _function_global_writes(node, self.eager_annotations)
+            self.writer_graph = _WriterGraph(node, self.eager_annotations)
             self.module_positions = {id(statement): index for index, statement in enumerate(node.body)}
             self.module_position = 0
         else:
@@ -1270,13 +1444,15 @@ class MicronautTransformer(ast.NodeTransformer):
             if position is not None:
                 self.module_position = position
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+            # the decorators, a class's body, its metaclass and its bases' __init_subclass__ run: read before the body
+            # is visited, which rewrites its build imports
+            runs_writer = not isinstance(node, ast.Lambda) and self.writer_graph.may_run_writer([node])
             # generic_visit keeps the bindings of the body in it; the definition binds its name
             try:
                 return super().visit(node)
             finally:
                 if not isinstance(node, ast.Lambda):
-                    if isinstance(node, ast.ClassDef) or node.decorator_list:
-                        # the decorators, a class's metaclass and its bases' __init_subclass__ run
+                    if runs_writer:
                         self._forget_called_global_writes()
                     self._forget_build_names({node.name})
         if isinstance(node, ast.If):
@@ -1316,10 +1492,12 @@ class MicronautTransformer(ast.NodeTransformer):
             return self._visit_loop(node)
         if isinstance(node, (ast.With, ast.AsyncWith)):
             # each item's context manager is evaluated, then bound to its name, before the next item and the body
-            for item in node.items:
+            entered = [self.writer_graph.protocol_runs_writer(item.context_expr) for item in node.items]
+            for item, enters_writer in zip(node.items, entered):
                 item.context_expr = self.visit(item.context_expr)
                 # the context manager is entered
-                self._forget_called_global_writes()
+                if enters_writer:
+                    self._forget_called_global_writes()
                 if item.optional_vars is not None:
                     item.optional_vars = self.visit(item.optional_vars)
                     self._forget_build_names(_stored_names(item.optional_vars))
@@ -1328,7 +1506,8 @@ class MicronautTransformer(ast.NodeTransformer):
             node.body = self._visit_statements(node.body)
             # the context manager may suppress an exception the body raises part of the way through it, and is exited
             self._leave_partial_block(entry, rebindings)
-            self._forget_called_global_writes()
+            if any(entered):
+                self._forget_called_global_writes()
             return node
         if isinstance(node, (ast.Try, ast.TryStar)):
             return self._visit_try(node)
@@ -1366,7 +1545,7 @@ class MicronautTransformer(ast.NodeTransformer):
                     # the bindings of the Java classes a wildcard import of a package replaces it with
                     self._forget_build_names(scope_bindings(statements))
                 return visited
-        if isinstance(node, _CALLING_NODES):
+        if isinstance(node, _CALLING_NODES) and self.writer_graph.node_runs_writer(node):
             # what it calls runs after its arguments are evaluated
             visited = super().visit(node)
             self._forget_called_global_writes()
@@ -1390,6 +1569,8 @@ class MicronautTransformer(ast.NodeTransformer):
                 self._visit_field(node, field)
         enclosing = (set(self.build_call_names), set(self.build_modules))
         enclosing_class = self.class_enclosing
+        enclosing_own = self.class_own_builds
+        self.class_own_builds = set()
         if isinstance(node, ast.ClassDef):
             # a class body runs now, with the build names as they stand; what it binds is the class's: the functions
             # in it, and a name it unbinds, read the scope enclosing the class
@@ -1437,6 +1618,10 @@ class MicronautTransformer(ast.NodeTransformer):
             own.declared_global = _declared_in_scope(node, ast.Global)
             own.declared_nonlocal = _declared_in_scope(node, ast.Nonlocal)
             own.bound = (own.bound | _parameter_names(node.args)) - own.declared_global - own.declared_nonlocal
+            own.imports_build_package = isinstance(node.body, list) and any(
+                isinstance(statement, ast.Import)
+                and any(alias.name == PYRONAUT_BUILD_MODULE and alias.asname is None for alias in statement.names)
+                for statement in _scope_nodes(node.body))
             # a function nested in this one that declares a name nonlocal and binds it may rebind this one's
             writes = _declared_writes(node, ast.Nonlocal, self.eager_annotations)
             own.calls |= writes.calls
@@ -1472,6 +1657,7 @@ class MicronautTransformer(ast.NodeTransformer):
                 self.class_enclosing = enclosing_class
                 self.scope_node = enclosing_scope_node
         self.build_call_names, self.build_modules = enclosing
+        self.class_own_builds = enclosing_own
         if isinstance(node, ast.ClassDef) and class_globals:
             if enclosing_class is None:
                 # the statements after the class read what it, and the classes nested in it, bound of the names they
@@ -1501,21 +1687,27 @@ class MicronautTransformer(ast.NodeTransformer):
         """Has the scope of the statement visited declare a name global, once, at the top of its body."""
         self.scope_globals.setdefault(id(self.scope_node), set()).add(name)
 
+    def _declare_nonlocal_in_scope(self, name: str):
+        """Has the scope of the statement visited declare a name nonlocal, once, at the top of its body."""
+        self.scope_nonlocals.setdefault(id(self.scope_node), set()).add(name)
+
     def _declare_scope_globals(self, node):
         """
         Declares the names generated statements of a class or function body bind in the module global, before any
         statement of the body (after its docstring), as Python requires of a name a scope binds before declaring it.
         """
-        names = self.scope_globals.pop(id(node), None)
-        if not names or not isinstance(node.body, list):
+        declarations = [kind(names=sorted(names)) for kind, names in (
+            (ast.Global, self.scope_globals.pop(id(node), None)),
+            (ast.Nonlocal, self.scope_nonlocals.pop(id(node), None))) if names]
+        if not declarations or not isinstance(node.body, list):
             return
         first = node.body[0] if node.body else None
         docstring = (isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant)
                      and isinstance(first.value.value, str))
-        declaration = ast.Global(names=sorted(names))
-        if first is not None:
-            ast.copy_location(declaration, first)
-        node.body.insert(1 if docstring else 0, declaration)
+        for declaration in reversed(declarations):
+            if first is not None:
+                ast.copy_location(declaration, first)
+            node.body.insert(1 if docstring else 0, declaration)
 
     def _declares_nonlocal(self, name: str) -> bool:
         """Whether the scope of the statement visited, a class body or a function, declares a name nonlocal."""
@@ -1523,6 +1715,24 @@ class MicronautTransformer(ast.NodeTransformer):
                                                                        ast.ClassDef)):
             return False
         return name in _declared_in_scope(self.scope_node, ast.Nonlocal)
+
+    def _binds_build_package_nonlocally(self) -> bool:
+        """
+        Whether the function a scope declaring pyronaut nonlocal reads it from binds it by an unaliased import
+        pyronaut.build, which binds the name of the build module beside it (functions declaring it nonlocal in between
+        bind that function's).
+        """
+        scopes = self.enclosing_scopes[1:]
+        if isinstance(self.scope_node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            # its own
+            scopes = scopes[:-1]
+        name = PYRONAUT_BUILD_MODULE.split('.')[0]
+        for scope in reversed(scopes):
+            if name in scope.declared_global:
+                return False
+            if name in scope.bound:
+                return scope.imports_build_package
+        return False
 
     def _declares_global(self, name: str) -> bool:
         """Whether the scope of the statement visited, a class body or a function, declares a name global."""
@@ -1625,15 +1835,17 @@ class MicronautTransformer(ast.NodeTransformer):
         state = (set(self.build_call_names), set(self.build_modules))
         if self.class_enclosing is not None:
             state += tuple(set(part) for part in self.class_enclosing[:2] + self.class_enclosing[4:])
+            state += (set(self.class_own_builds),)
         return state
 
     def _set_build_state(self, state: tuple):
         self.build_call_names, self.build_modules = set(state[0]), set(state[1])
         if self.class_enclosing is not None:
             # in place: the classes nested in the class body share them
-            for current, value in zip(self.class_enclosing[:2] + self.class_enclosing[4:], state[2:]):
+            for current, value in zip(self.class_enclosing[:2] + self.class_enclosing[4:], state[2:6]):
                 current.clear()
                 current.update(value)
+            self.class_own_builds = set(state[6])
 
     def _meet_build_states(self, states: list):
         """The build names bound on every one of the paths the states end."""
@@ -1652,7 +1864,7 @@ class MicronautTransformer(ast.NodeTransformer):
         function_scope = self.class_enclosing is None and len(self.enclosing_scopes) > 1
         own = _scope_bindings(statements, function_scope, self.eager_annotations)
         written = _class_global_writes(statements, self.eager_annotations)
-        if _may_call(statements):
+        if self.writer_graph.may_run_writer(statements):
             # a call in the block may run a function binding a name it declares global
             written = _ScopeBindings(set(), written.calls | self.function_global_writes.calls,
                                      written.modules | self.function_global_writes.modules)
@@ -1670,7 +1882,9 @@ class MicronautTransformer(ast.NodeTransformer):
         """
         saved = self.build_call_names, self.build_modules
         saved_class = self.class_enclosing
+        saved_own = self.class_own_builds
         self.build_call_names, self.build_modules = set(), set()
+        self.class_own_builds = set()
         # (the bindings a class body reads of the scope enclosing it are not those of the statements)
         self.class_enclosing = None if saved_class is None else (
             (set(saved_class[0]), set(saved_class[1])) + saved_class[2:4] + (set(saved_class[4]), set(saved_class[5])))
@@ -1680,6 +1894,7 @@ class MicronautTransformer(ast.NodeTransformer):
         finally:
             self.build_call_names, self.build_modules = saved
             self.class_enclosing = saved_class
+            self.class_own_builds = saved_own
 
     def _bind_certainly(self, statements: list):
         for statement in statements:
@@ -1690,7 +1905,7 @@ class MicronautTransformer(ast.NodeTransformer):
                 self._track_build_module_import(statement)
             elif isinstance(statement, ast.If):
                 self._forget_build_kinds(*self._block_rebindings([statement.test])[:2])
-                if _may_call([statement.test]):
+                if self.writer_graph.may_run_writer([statement.test]):
                     self._forget_called_global_writes()
                 before = self.build_call_names, self.build_modules
                 self.build_call_names, self.build_modules = set(before[0]), set(before[1])
@@ -1732,8 +1947,17 @@ class MicronautTransformer(ast.NodeTransformer):
             return
         calls = {name for name in writes.calls if self._reads_module_name(name)}
         modules = {module for module in writes.modules if self._reads_module_name(module.split('.')[0])}
-        self._forget_build_kinds(calls, modules)
-        if self.class_enclosing is not None:
+        if self.class_enclosing is None:
+            self._forget_build_kinds(calls, modules)
+        else:
+            # a class body reads the module's binding of a name it declares global, and its own of one it has bound
+            # by an import of its own: the call binds the module's
+            declared = self.class_enclosing[3]
+            self._forget_build_kinds(
+                {name for name in writes.calls
+                 if name in declared or (name in calls and name not in self.class_own_builds)},
+                {module for module in writes.modules if module.split('.')[0] in declared
+                 or (module in modules and module.split('.')[0] not in self.class_own_builds)})
             self.class_enclosing[0].difference_update(calls)
             self.class_enclosing[1].difference_update(modules)
             self.class_enclosing[4].difference_update(writes.calls)
@@ -1763,9 +1987,11 @@ class MicronautTransformer(ast.NodeTransformer):
             node.test = self.visit(node.test)
         else:
             # the iterable is evaluated before the target is bound, and the target before the body runs
+            iterates_writer = self.writer_graph.protocol_runs_writer(node.iter)
             node.iter = self.visit(node.iter)
             # the iterator runs before each iteration
-            self._forget_called_global_writes()
+            if iterates_writer:
+                self._forget_called_global_writes()
             node.target = self.visit(node.target)
             self._forget_build_names(_stored_names(node.target))
         self._forget_rebindings(self._block_rebindings(_reaching_loop_head(node.body)[0]))
@@ -1900,6 +2126,7 @@ class MicronautTransformer(ast.NodeTransformer):
 
     def _forget_build_names(self, names: set):
         self.build_call_names.difference_update(names)
+        self.class_own_builds.difference_update(names)
         self.build_modules = {module for module in self.build_modules if module.split('.')[0] not in names}
 
     def _is_build_call(self, node: ast.Expr) -> bool:
@@ -1925,6 +2152,7 @@ class MicronautTransformer(ast.NodeTransformer):
             if alias.name == PYRONAUT_BUILD_MODULE:
                 # import pyronaut.build -> pyronaut.build.Dependency(...); as pb -> pb.Dependency(...)
                 self.build_modules.add(alias.asname or alias.name)
+                self._own_class_build((alias.asname or alias.name).split('.')[0])
 
     def _track_build_import_from(self, node: ast.ImportFrom):
         """Tracks the names a ``from pyronaut.build import ...`` binds, in their order."""
@@ -1937,6 +2165,12 @@ class MicronautTransformer(ast.NodeTransformer):
                 self._forget_build_names({name})
                 if member in PYRONAUT_BUILD_CALLS:
                     self.build_call_names.add(name)
+                    self._own_class_build(name)
+
+    def _own_class_build(self, name: str):
+        """A class body binds a name to a build name by an import of its own, unless it declares the name global."""
+        if self.class_enclosing is not None and name not in self.class_enclosing[3]:
+            self.class_own_builds.add(name)
 
     def visit_Expr(self, node: ast.Expr):
         if self._is_build_call(node):
@@ -3523,6 +3757,11 @@ class MicronautRuntimeTransformer(MicronautTransformer):
                 # pyronaut global binds the module's, which the module's reads of pyronaut.build after it read; the
                 # scope declares it once, at the top of its body (an import in each arm of an if binds it twice)
                 self._declare_global_in_scope(self.build_runtime_name)
+            elif (alias.asname is None and self._declares_nonlocal('pyronaut')
+                  and self._binds_build_package_nonlocally()):
+                # one declaring it nonlocal binds that of the function it reads pyronaut from, where that function
+                # binds it too
+                self._declare_nonlocal_in_scope(self.build_runtime_name)
             statements.extend(
                 ast.copy_location(statement, node)
                 for statement in ast.parse(pyronaut_build_module_runtime_code(alias.asname, self.build_runtime_name)).body
@@ -3532,14 +3771,18 @@ class MicronautRuntimeTransformer(MicronautTransformer):
         return statements
 
     def visit_Attribute(self, node: ast.Attribute):
+        package = PYRONAUT_BUILD_MODULE.split('.')[0]
         if (isinstance(node.ctx, ast.Load) and PYRONAUT_BUILD_MODULE in self.build_modules
                 and _dotted_name(node) == PYRONAUT_BUILD_MODULE
-                and not self._declares_nonlocal(PYRONAUT_BUILD_MODULE.split('.')[0])):
+                and (not self._declares_nonlocal(package) or self._binds_build_package_nonlocally())):
             # @pyronaut.build.CompileStatic after an unaliased import: read through the name the import is bound to,
             # which is bound where pyronaut is: a scope reading pyronaut as a global it declares reads it as one too,
-            # not as a function enclosing the scope binds it (one reading pyronaut as nonlocal keeps the read)
-            if self._declares_global(PYRONAUT_BUILD_MODULE.split('.')[0]):
+            # not as a function enclosing the scope binds it; one reading pyronaut as nonlocal reads it as the
+            # function binding pyronaut binds it, where that function's import binds it (otherwise it keeps the read)
+            if self._declares_global(package):
                 self._declare_global_in_scope(self.build_runtime_name)
+            elif self._declares_nonlocal(package):
+                self._declare_nonlocal_in_scope(self.build_runtime_name)
             self.modified = True
             return ast.copy_location(ast.Name(id=self.build_runtime_name, ctx=ast.Load()), node)
         return super().visit_Attribute(node)

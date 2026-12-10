@@ -1170,6 +1170,164 @@ class RuntimeTransformerTest(unittest.TestCase):
                                   "len('x')\n"
                                   "configure(build_only())\n")
         self.assertNotIn("build_only", code)
+        # so does one where no call may run such a function: one nothing calls, nor reads otherwise
+        code = self._runtime_code("events = []\n"
+                                  "def rebind():\n"
+                                  "    global configure\n"
+                                  "    configure = events.append\n"
+                                  "def other():\n"
+                                  "    return 'x'.upper()\n"
+                                  "from pyronaut.build import Dependency as configure\n"
+                                  "len('x')\n"
+                                  "other().lower()\n"
+                                  "for _ in range(2):\n"
+                                  "    pass\n"
+                                  "configure(build_only())\n")
+        self.assertNotIn("build_only", code)
+
+    def test_a_call_forgets_a_global_only_where_it_may_run_a_function_binding_it(self):
+        # what runs between the build import of configure and configure('after'), and whether the call is removed;
+        # where it is kept, rebind() has run and the callback records 'after'
+        prelude = (
+            "events = []\n"
+            "def rebind():\n"
+            "    global configure\n"
+            "    configure = events.append\n"
+        )
+        rows = {
+            "a function calling it": ("def outer():\n    rebind()\n"
+                                      "from pyronaut.build import Dependency as configure\n"
+                                      "outer()\n", False),
+            "a function calling one calling it": ("def outer():\n    middle()\n"
+                                                  "def middle():\n    rebind()\n"
+                                                  "from pyronaut.build import Dependency as configure\n"
+                                                  "outer()\n", False),
+            "a function calling another": ("def outer():\n    return len('x')\n"
+                                           "from pyronaut.build import Dependency as configure\n"
+                                           "outer()\n", True),
+            "a function stored and called through a value": ("hooks = [rebind]\n"
+                                                             "from pyronaut.build import Dependency as configure\n"
+                                                             "hooks[0]()\n", False),
+            "a function passed to a builtin, then called": ("hook = getattr(rebind, '__call__')\n"
+                                                            "from pyronaut.build import Dependency as configure\n"
+                                                            "hook()\n", False),
+            "a lambda calling it": ("run = lambda: rebind()\n"
+                                    "from pyronaut.build import Dependency as configure\n"
+                                    "run()\n", False),
+            "a class whose constructor calls it": ("class Rebinding:\n"
+                                                   "    def __init__(self):\n"
+                                                   "        rebind()\n"
+                                                   "from pyronaut.build import Dependency as configure\n"
+                                                   "Rebinding()\n", False),
+            "a class whose constructor calls it, and a method call": (
+                "class Rebinding:\n"
+                "    def __init__(self):\n"
+                "        rebind()\n"
+                "from pyronaut.build import Dependency as configure\n"
+                "'x'.upper()\n", True),
+            "a generator calling it, iterated by a for loop": ("def generate():\n"
+                                                               "    rebind()\n"
+                                                               "    yield 1\n"
+                                                               "values = generate()\n"
+                                                               "from pyronaut.build import Dependency as configure\n"
+                                                               "for _ in values:\n"
+                                                               "    pass\n", False),
+        }
+        for name, (between, removed) in rows.items():
+            with self.subTest(name):
+                code = self._runtime_code(prelude + between + "configure('after')\n")
+                self.assertEqual(not removed, "configure('after')" in code, code)
+                namespace = {}
+                exec(compile(code, "<test>", "exec"), namespace)
+                if not removed:
+                    self.assertEqual(['after'], namespace["events"])
+
+    def test_a_call_binding_a_global_leaves_a_class_body_s_own_build_name(self):
+        # (the module's binding of configure before the class)
+        for name, module_binding in {"a build alias": "from pyronaut.build import Dependency as configure\n",
+                                     "no binding": ""}.items():
+            with self.subTest(name):
+                code = self._runtime_code(
+                    "events = []\n"
+                    "def rebind():\n"
+                    "    global configure\n"
+                    "    configure = events.append\n"
+                    + module_binding +
+                    "class Holder:\n"
+                    "    from pyronaut.build import Dependency as configure\n"
+                    "    rebind()\n"
+                    "    configure(build_only())\n"
+                    "configure('after')\n")
+                self.assertNotIn("build_only", code)
+                self.assertIn("configure('after')", code)
+                namespace = {}
+                exec(compile(code, "<test>", "exec"), namespace)
+                self.assertEqual(['after'], namespace["events"])
+
+    def test_a_scope_reading_pyronaut_as_nonlocal_reads_the_build_module_its_function_imports(self):
+        # the package's own build lacks CompileStatic: a read left qualified fails
+        saved = sys.modules.get('pyronaut')
+        package = types.ModuleType('pyronaut')
+        package.build = types.SimpleNamespace()
+        sys.modules['pyronaut'] = package
+        try:
+            rows = {
+                "a function": (
+                    "def outer():\n"
+                    "    import pyronaut.build\n"
+                    "    def inner():\n"
+                    "        nonlocal pyronaut\n"
+                    "        @pyronaut.build.CompileStatic\n"
+                    "        def method():\n"
+                    "            return 'inner'\n"
+                    "        return method()\n"
+                    "    return inner()\n"
+                    "result = outer()\n"),
+                "a function between, and one importing it again": (
+                    "def outer():\n"
+                    "    import pyronaut.build\n"
+                    "    def middle():\n"
+                    "        nonlocal pyronaut\n"
+                    "        def inner():\n"
+                    "            nonlocal pyronaut\n"
+                    "            import pyronaut.build\n"
+                    "            @pyronaut.build.CompileStatic\n"
+                    "            def method():\n"
+                    "                return 'inner'\n"
+                    "            return method()\n"
+                    "        return inner()\n"
+                    "    return middle()\n"
+                    "result = outer()\n"),
+                "a class body": (
+                    "def outer():\n"
+                    "    import pyronaut.build\n"
+                    "    class Holder:\n"
+                    "        nonlocal pyronaut\n"
+                    "        @pyronaut.build.CompileStatic\n"
+                    "        def method(self):\n"
+                    "            return 'inner'\n"
+                    "    return Holder().method()\n"
+                    "result = outer()\n"),
+            }
+            for name, source in rows.items():
+                with self.subTest(name):
+                    code = self._runtime_code(source)
+                    namespace = {}
+                    exec(compile(code, "<test>", "exec"), namespace)
+                    self.assertEqual('inner', namespace["result"])
+            # a function binding pyronaut otherwise binds no build module: the read stays as it is
+            code = self._runtime_code("def outer():\n"
+                                      "    import pyronaut\n"
+                                      "    def inner():\n"
+                                      "        nonlocal pyronaut\n"
+                                      "        return pyronaut.build\n"
+                                      "    return inner()\n")
+            self.assertIn("return pyronaut.build", code)
+        finally:
+            if saved is None:
+                sys.modules.pop('pyronaut', None)
+            else:
+                sys.modules['pyronaut'] = saved
 
     def test_a_read_of_pyronaut_build_resolves_where_pyronaut_does(self):
         code = self._runtime_code(
