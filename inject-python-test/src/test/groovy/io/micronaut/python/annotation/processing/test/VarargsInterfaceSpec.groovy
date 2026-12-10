@@ -410,6 +410,10 @@ from io.micronaut.python.annotation.processing.test import GenericArrayPicking
 @Singleton
 class Picker(GenericArrayPicking):
     def second(self, left, right):
+        if left is right:
+            left[0] = "first"
+            right[0] = "last"
+            return right
         right[0] = left[0]
         right[0][0] = "changed"
         return right
@@ -430,6 +434,14 @@ class Picker(GenericArrayPicking):
         and: 'holding what Python then assigned to it through the right'
         inner.getClass() == String[].class
         inner as List == ["changed"]
+
+        when: 'the same array is passed as both arguments'
+        Object[] items = ["start"] as Object[]
+        Object[] same = picking.second(items, items)
+
+        then: 'Python sees one object, as Java does, and the array holds the last write'
+        same.is(items)
+        items as List == ["last"]
 
         cleanup:
         context?.close()
