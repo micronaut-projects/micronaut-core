@@ -1046,8 +1046,9 @@ public final class PythonConversion {
             || Array.getLength(array) != copy.length) {
             return null;
         }
-        boolean holdsArrays = !array.getClass().getComponentType().isPrimitive();
-        @Nullable ArrayCopy[] nested = holdsArrays ? new ArrayCopy[copy.length] : null;
+        // the nested bookkeeping only for an array holding arrays (not for a flat String[]); the copy is registered
+        // before its nested arrays are visited, so one holding itself finds it
+        @Nullable ArrayCopy[] nested = holdsArrays(array) ? new ArrayCopy[copy.length] : null;
         ArrayCopy arrayCopy = new ArrayCopy(array, copy, copy.clone(), nested);
         visited.put(array, arrayCopy);
         if (nested != null) {
@@ -1059,6 +1060,18 @@ public final class PythonConversion {
             }
         }
         return arrayCopy;
+    }
+
+    private static boolean holdsArrays(Object array) {
+        if (array.getClass().getComponentType().isPrimitive()) {
+            return false;
+        }
+        for (Object element : (Object[]) array) {
+            if (element != null && element.getClass().isArray()) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
