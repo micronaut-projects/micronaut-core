@@ -1056,7 +1056,8 @@ public final class PythonConversion {
 
     /**
      * Writes what Python assigned to the copy an array argument reached Python as to the array, and what it
-     * assigned to the copies of the arrays nested in it to those arrays: the slots Python assigned, all of them
+     * assigned to the copies of the arrays nested in it to those arrays, also when Python cleared or replaced the
+     * slot holding one afterwards: the slots Python assigned, all of them
      * or, when one cannot be held by the component type of its array, none. A slot Python left as it was keeps the
      * element of the array, which the copy holds a conversion of (a nested {@code String[]} as an
      * {@code Object[]}).
@@ -1084,13 +1085,14 @@ public final class PythonConversion {
         @Nullable Object[] made = arrayCopy.made();
         Class<?> componentType = arrayCopy.array().getClass().getComponentType();
         for (int i = 0; i < copy.length; i++) {
+            // what Python assigned inside a nested array reaches it whatever the slot holds now: Python may have
+            // cleared or replaced the slot after writing to it, and the caller may hold the array itself
+            ArrayCopy nested = arrayCopy.nested() == null ? null : arrayCopy.nested()[i];
+            if (nested != null && !collectWrites(nested, writes)) {
+                return false;
+            }
             Object element = copy[i];
             if (element == made[i]) {
-                // left as it was: the array nested in it may still have been assigned to
-                ArrayCopy nested = arrayCopy.nested() == null ? null : arrayCopy.nested()[i];
-                if (nested != null && nested.copy() == element && !collectWrites(nested, writes)) {
-                    return false;
-                }
                 continue;
             }
             if (element == null) {
