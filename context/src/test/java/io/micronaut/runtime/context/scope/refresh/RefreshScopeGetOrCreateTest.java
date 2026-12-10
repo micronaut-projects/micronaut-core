@@ -21,6 +21,15 @@ import io.micronaut.inject.BeanDefinition;
 import io.micronaut.inject.BeanIdentifier;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -57,6 +66,45 @@ class RefreshScopeGetOrCreateTest {
         String resultA = assertDoesNotThrow(() -> refreshScope.getOrCreate(contextA));
         assertEquals("beanA", resultA);
         assertEquals("beanB", refreshScope.getOrCreate(contextB));
+    }
+
+    @Test
+    void concurrentFirstCallsCreateOneTarget() throws Exception {
+        var refreshScope = new RefreshScope(null);
+        var id = new StubBeanIdentifier("A", 42);
+        var creations = new AtomicInteger();
+        var context = new StubBeanCreationContext<>(id, "beanA") {
+            @Override
+            public CreatedBean<String> create() {
+                creations.incrementAndGet();
+                try {
+                    Thread.sleep(50);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new IllegalStateException(e);
+                }
+                return super.create();
+            }
+        };
+        int threads = 16;
+        ExecutorService executor = Executors.newFixedThreadPool(threads);
+        CountDownLatch start = new CountDownLatch(1);
+        List<Future<String>> results = new ArrayList<>();
+        try {
+            for (int i = 0; i < threads; i++) {
+                results.add(executor.submit(() -> {
+                    start.await();
+                    return refreshScope.getOrCreate(context);
+                }));
+            }
+            start.countDown();
+            for (Future<String> result : results) {
+                assertEquals("beanA", result.get(30, TimeUnit.SECONDS));
+            }
+        } finally {
+            executor.shutdownNow();
+        }
+        assertEquals(1, creations.get());
     }
 
     /**
