@@ -482,7 +482,7 @@ public final class PythonHttpConversion {
      * @param response The response
      * @return Whether the response was given its streamed body back
      */
-    @SuppressWarnings({"unchecked", "ReferenceEquality"}) // the value the server wrote, not an equal one
+    @SuppressWarnings("ReferenceEquality") // the value the server wrote, not an equal one
     private static boolean restoreServedStreamedBody(MutableHttpResponse<?> response) {
         ReentrantLock lock = streamedBodyLock(response);
         lock.lock();
@@ -494,7 +494,7 @@ public final class PythonHttpConversion {
             // a body the route cleared stays cleared: the server serves an empty publisher with a response of its own
             Object current = response.getBody().orElse(null);
             if (current != null && current == served.lastEmittedValue()) {
-                ((MutableHttpResponse<Object>) response).body(served.body());
+                response.body(served.body());
                 return true;
             }
             if (current == null || !served.owns(current)) {
@@ -569,7 +569,7 @@ public final class PythonHttpConversion {
                 // a response type of its own, which the copy carrying a streamed body is not: the response
                 // carries the converted body itself, and is given its streamed body back when emitted again
                 markServedStreamedBody(mutable);
-                return itemType.cast(((MutableHttpResponse<Object>) mutable).body(convertedBody));
+                return itemType.cast(mutable.body(convertedBody));
             }
             return itemType.cast(converted);
         }
