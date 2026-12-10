@@ -1108,6 +1108,89 @@ class RuntimeTransformerTest(unittest.TestCase):
                 if removed:
                     exec(compile(code, "<test>", "exec"), {})
 
+    def test_what_may_call_a_function_binding_a_global_forgets_it(self):
+        # what runs between the build import of configure and configure('after'): whether the call is removed; where
+        # it is kept, rebind() has run and the callback records 'after'
+        prelude = (
+            "events = []\n"
+            "def rebind(*arguments):\n"
+            "    global configure\n"
+            "    configure = events.append\n"
+            "    return [1]\n"
+            "class Base:\n"
+            "    def __init_subclass__(cls):\n"
+            "        rebind()\n"
+            "class Rebinding:\n"
+            "    def __enter__(self):\n"
+            "        rebind()\n"
+            "    def __exit__(self, *exception):\n"
+            "        return False\n"
+            "REBINDING = Rebinding()\n"
+            "from pyronaut.build import Dependency as configure\n"
+        )
+        rows = {
+            "nothing calling": ("marker = 1\n", True),
+            "a call": ("rebind()\n", False),
+            "a call in an assignment": ("marker = rebind()\n", False),
+            "a decorator": ("@rebind\ndef decorated():\n    pass\n", False),
+            "a class statement": ("class Child(Base):\n    pass\n", False),
+            "a with statement": ("with REBINDING:\n    pass\n", False),
+            "a for loop": ("for _ in rebind():\n    pass\n", False),
+            "a call in an if": ("if rebind():\n    pass\n", False),
+            "a break through a finally calling after its import": (
+                "for i in range(1):\n"
+                "    try:\n"
+                "        break\n"
+                "    finally:\n"
+                "        from pyronaut.build import Dependency as configure\n"
+                "        rebind()\n"
+                "else:\n"
+                "    from pyronaut.build import Dependency as configure\n", False),
+            "a break through a finally calling before its import": (
+                "for i in range(1):\n"
+                "    try:\n"
+                "        break\n"
+                "    finally:\n"
+                "        rebind()\n"
+                "        from pyronaut.build import Dependency as configure\n"
+                "else:\n"
+                "    from pyronaut.build import Dependency as configure\n", True),
+            "a call at the end of a loop": ("for i in range(2):\n    rebind()\n", False),
+        }
+        for name, (between, removed) in rows.items():
+            with self.subTest(name):
+                code = self._runtime_code(prelude + between + "configure('after')\n")
+                self.assertEqual(not removed, "configure('after')" in code, code)
+                namespace = {}
+                exec(compile(code, "<test>", "exec"), namespace)
+                if not removed:
+                    self.assertEqual(['after'], namespace["events"])
+        # a module without a function binding a global keeps its build calls after a call
+        code = self._runtime_code("from pyronaut.build import Dependency as configure\n"
+                                  "len('x')\n"
+                                  "configure(build_only())\n")
+        self.assertNotIn("build_only", code)
+
+    def test_a_read_of_pyronaut_build_resolves_where_pyronaut_does(self):
+        code = self._runtime_code(
+            "def define():\n"
+            "    class Outer:\n"
+            "        global pyronaut\n"
+            "        import pyronaut.build\n"
+            "        class Inner:\n"
+            "            global pyronaut\n"
+            "            @pyronaut.build.CompileStatic\n"
+            "            def method(self):\n"
+            "                return 'inner'\n"
+            "        result = Inner().method()\n"
+            "    import pyronaut.build\n"
+            "    return Outer.result\n"
+            "result = define()\n"
+        )
+        namespace = {}
+        exec(compile(code, "<test>", "exec"), namespace)
+        self.assertEqual('inner', namespace["result"])
+
     def test_a_class_body_reads_the_names_it_declares_global_from_the_module(self):
         # (source, the calls kept, what they record)
         rows = {

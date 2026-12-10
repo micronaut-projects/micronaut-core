@@ -807,6 +807,34 @@ def _function_global_writes(module: ast.Module, eager_annotations: bool) -> _Sco
     return writes
 
 
+# the expressions that may run a function of the module: a call, an await, a comprehension (a generator it iterates)
+_CALLING_NODES = (ast.Call, ast.Await, ast.YieldFrom) + _COMPREHENSION_NODES
+
+
+def _may_call(nodes: list) -> bool:
+    """
+    Whether nodes may run a function of the module where they run: a call, an await, a comprehension, a decorator, a
+    class statement (its metaclass, a base's __init_subclass__), a with statement (its context manager) or a for loop
+    (its iterator); not in the bodies of the functions and lambdas they define, which do not run there.
+    """
+    pending = list(nodes)
+    while pending:
+        node = pending.pop()
+        if isinstance(node, _CALLING_NODES + (ast.ClassDef, ast.With, ast.AsyncWith, ast.For, ast.AsyncFor)):
+            return True
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            if node.decorator_list:
+                return True
+            arguments = node.args
+            pending.extend(d for d in arguments.defaults + arguments.kw_defaults if d is not None)
+            continue
+        if isinstance(node, ast.Lambda):
+            pending.extend(d for d in node.args.defaults + node.args.kw_defaults if d is not None)
+            continue
+        pending.extend(ast.iter_child_nodes(node))
+    return False
+
+
 def _is_wildcard_import(node) -> bool:
     return (isinstance(node, ast.ImportFrom) and any(alias.name == '*' for alias in node.names)
             and not (node.module == PYRONAUT_BUILD_MODULE and node.level == 0))
@@ -1247,6 +1275,9 @@ class MicronautTransformer(ast.NodeTransformer):
                 return super().visit(node)
             finally:
                 if not isinstance(node, ast.Lambda):
+                    if isinstance(node, ast.ClassDef) or node.decorator_list:
+                        # the decorators, a class's metaclass and its bases' __init_subclass__ run
+                        self._forget_called_global_writes()
                     self._forget_build_names({node.name})
         if isinstance(node, ast.If):
             return self._visit_branches(node)
@@ -1287,14 +1318,17 @@ class MicronautTransformer(ast.NodeTransformer):
             # each item's context manager is evaluated, then bound to its name, before the next item and the body
             for item in node.items:
                 item.context_expr = self.visit(item.context_expr)
+                # the context manager is entered
+                self._forget_called_global_writes()
                 if item.optional_vars is not None:
                     item.optional_vars = self.visit(item.optional_vars)
                     self._forget_build_names(_stored_names(item.optional_vars))
             entry = self._build_state()
             rebindings = self._block_rebindings(node.body)
             node.body = self._visit_statements(node.body)
-            # the context manager may suppress an exception the body raises part of the way through it
+            # the context manager may suppress an exception the body raises part of the way through it, and is exited
             self._leave_partial_block(entry, rebindings)
+            self._forget_called_global_writes()
             return node
         if isinstance(node, (ast.Try, ast.TryStar)):
             return self._visit_try(node)
@@ -1332,6 +1366,11 @@ class MicronautTransformer(ast.NodeTransformer):
                     # the bindings of the Java classes a wildcard import of a package replaces it with
                     self._forget_build_names(scope_bindings(statements))
                 return visited
+        if isinstance(node, _CALLING_NODES):
+            # what it calls runs after its arguments are evaluated
+            visited = super().visit(node)
+            self._forget_called_global_writes()
+            return visited
         return super().visit(node)
 
     def generic_visit(self, node):
@@ -1478,6 +1517,13 @@ class MicronautTransformer(ast.NodeTransformer):
             ast.copy_location(declaration, first)
         node.body.insert(1 if docstring else 0, declaration)
 
+    def _declares_nonlocal(self, name: str) -> bool:
+        """Whether the scope of the statement visited, a class body or a function, declares a name nonlocal."""
+        if self.scope_node is None or not isinstance(self.scope_node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                                                       ast.ClassDef)):
+            return False
+        return name in _declared_in_scope(self.scope_node, ast.Nonlocal)
+
     def _declares_global(self, name: str) -> bool:
         """Whether the scope of the statement visited, a class body or a function, declares a name global."""
         if self.class_enclosing is not None:
@@ -1606,6 +1652,10 @@ class MicronautTransformer(ast.NodeTransformer):
         function_scope = self.class_enclosing is None and len(self.enclosing_scopes) > 1
         own = _scope_bindings(statements, function_scope, self.eager_annotations)
         written = _class_global_writes(statements, self.eager_annotations)
+        if _may_call(statements):
+            # a call in the block may run a function binding a name it declares global
+            written = _ScopeBindings(set(), written.calls | self.function_global_writes.calls,
+                                     written.modules | self.function_global_writes.modules)
         global_calls = {name for name in written.calls if self._reads_module_name(name)}
         global_modules = {module for module in written.modules if self._reads_module_name(module.split('.')[0])}
         wildcard = any(_is_wildcard_import(node) for node in _scope_nodes(statements))
@@ -1619,12 +1669,17 @@ class MicronautTransformer(ast.NodeTransformer):
         one may bind the name otherwise; an if binds what both its blocks do, another statement with blocks nothing.
         """
         saved = self.build_call_names, self.build_modules
+        saved_class = self.class_enclosing
         self.build_call_names, self.build_modules = set(), set()
+        # (the bindings a class body reads of the scope enclosing it are not those of the statements)
+        self.class_enclosing = None if saved_class is None else (
+            (set(saved_class[0]), set(saved_class[1])) + saved_class[2:4] + (set(saved_class[4]), set(saved_class[5])))
         try:
             self._bind_certainly(statements)
             return self.build_call_names, self.build_modules
         finally:
             self.build_call_names, self.build_modules = saved
+            self.class_enclosing = saved_class
 
     def _bind_certainly(self, statements: list):
         for statement in statements:
@@ -1635,6 +1690,8 @@ class MicronautTransformer(ast.NodeTransformer):
                 self._track_build_module_import(statement)
             elif isinstance(statement, ast.If):
                 self._forget_build_kinds(*self._block_rebindings([statement.test])[:2])
+                if _may_call([statement.test]):
+                    self._forget_called_global_writes()
                 before = self.build_call_names, self.build_modules
                 self.build_call_names, self.build_modules = set(before[0]), set(before[1])
                 self._bind_certainly(statement.body)
@@ -1644,6 +1701,7 @@ class MicronautTransformer(ast.NodeTransformer):
                 self.build_call_names &= after_body[0]
                 self.build_modules &= after_body[1]
             else:
+                # (what the statement may call binds is in its rebindings)
                 rebindings = self._block_rebindings([statement])
                 if rebindings[4]:
                     self.build_call_names.clear()
@@ -1663,6 +1721,23 @@ class MicronautTransformer(ast.NodeTransformer):
             enclosing_modules.difference_update(global_modules)
             self.class_enclosing[4].difference_update(module_calls)
             self.class_enclosing[5].difference_update(module_modules)
+
+    def _forget_called_global_writes(self):
+        """
+        A call may run a function of the module that binds a name it declares global (or a class body in one): where
+        the scope reads the module's name, and in the module's names a class body reads, it is not a build name after.
+        """
+        writes = self.function_global_writes
+        if not (writes.calls or writes.modules):
+            return
+        calls = {name for name in writes.calls if self._reads_module_name(name)}
+        modules = {module for module in writes.modules if self._reads_module_name(module.split('.')[0])}
+        self._forget_build_kinds(calls, modules)
+        if self.class_enclosing is not None:
+            self.class_enclosing[0].difference_update(calls)
+            self.class_enclosing[1].difference_update(modules)
+            self.class_enclosing[4].difference_update(writes.calls)
+            self.class_enclosing[5].difference_update(writes.modules)
 
     def _forget_build_kinds(self, calls: set, modules: set):
         """Forgets the build calls bound by the names ``calls``, and pyronaut.build read through the paths ``modules``."""
@@ -1689,6 +1764,8 @@ class MicronautTransformer(ast.NodeTransformer):
         else:
             # the iterable is evaluated before the target is bound, and the target before the body runs
             node.iter = self.visit(node.iter)
+            # the iterator runs before each iteration
+            self._forget_called_global_writes()
             node.target = self.visit(node.target)
             self._forget_build_names(_stored_names(node.target))
         self._forget_rebindings(self._block_rebindings(_reaching_loop_head(node.body)[0]))
@@ -3456,8 +3533,13 @@ class MicronautRuntimeTransformer(MicronautTransformer):
 
     def visit_Attribute(self, node: ast.Attribute):
         if (isinstance(node.ctx, ast.Load) and PYRONAUT_BUILD_MODULE in self.build_modules
-                and _dotted_name(node) == PYRONAUT_BUILD_MODULE):
-            # @pyronaut.build.CompileStatic after an unaliased import: read through the name the import is bound to
+                and _dotted_name(node) == PYRONAUT_BUILD_MODULE
+                and not self._declares_nonlocal(PYRONAUT_BUILD_MODULE.split('.')[0])):
+            # @pyronaut.build.CompileStatic after an unaliased import: read through the name the import is bound to,
+            # which is bound where pyronaut is: a scope reading pyronaut as a global it declares reads it as one too,
+            # not as a function enclosing the scope binds it (one reading pyronaut as nonlocal keeps the read)
+            if self._declares_global(PYRONAUT_BUILD_MODULE.split('.')[0]):
+                self._declare_global_in_scope(self.build_runtime_name)
             self.modified = True
             return ast.copy_location(ast.Name(id=self.build_runtime_name, ctx=ast.Load()), node)
         return super().visit_Attribute(node)
