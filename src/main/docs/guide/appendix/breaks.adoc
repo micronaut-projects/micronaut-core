@@ -1,6 +1,26 @@
 
 This section documents breaking changes between Micronaut versions
 
+=== Requests from other origins are rejected on endpoints and on loopback servers (5.3)
+
+The CORS filter now answers a request that carries an `Origin` header with `403 Forbidden` when the origin is neither the host and port of the request nor allowed by name by a CORS configuration, if the request is:
+
+* to a management endpoint, or another route marked with ann:http.annotation.SameOrigin[], whatever its host, or
+* to a server bound to a loopback address, such as `127.0.0.1` or `localhost`, as <<devMode, development mode>> binds it, unless `micronaut.server.cors.localhost-pass-through` is set.
+
+The CORS preflight of such a request, which a configuration of any origin used to grant, is answered with `403 Forbidden` as well, unless a configuration names the origin.
+
+In particular:
+
+* A page served from another port of the same machine, such as a front-end development server on `http://localhost:3000`, can no longer post to an application bound to `localhost`, as in development mode, without a CORS configuration that lists `http://localhost:3000`. Previously, any local origin was accepted on `localhost`.
+* A CORS configuration that allows any origin, such as `micronaut.server.cors.enabled: true` without `configurations`, no longer lets other origins reach the endpoints or a server bound to a loopback address. List the origins by name or pattern.
+* A dashboard on another origin that calls the management endpoints needs a CORS configuration that lists it.
+* An endpoint is checked when its class is compiled against Micronaut 5.3, whose `@Endpoint` carries ann:http.annotation.SameOrigin[]. The endpoints of a module compiled against an earlier version are checked once the module is released for Micronaut 5.3.
+* An application bound to a loopback address behind a reverse proxy on the same machine that rewrites the `Host` header, such as nginx with its default `proxy_set_header Host $proxy_host`, rejects the requests of its own pages that carry an `Origin`, such as form posts, until <<hostResolution, Host Resolution>> is configured to read the public host from the proxy's headers.
+* The checks run after the drive-by localhost protection, so a subclass of api:http.server.cors.CorsFilter[] that overrides `shouldDenyToPreventDriveByLocalhostAttack` to accept an origin no longer accepts it on a checked request. Name the origin in a CORS configuration instead.
+
+Set `micronaut.server.cors.origin-check` to `none` to restore the previous behaviour. See <<corsOriginCheck, Requests from Other Origins>>.
+
 === Host resolution ignores forwarded headers by default (5.3)
 
 Earlier versions used `Forwarded` and `X-Forwarded-*` headers automatically to resolve the request's host, scheme and port. Starting with Micronaut 5.3, the default resolver uses the `Host` header, then the request URI, then the embedded server URI. Behind a reverse proxy, this can change the host in generated URLs and HTTP-to-HTTPS redirects.
@@ -11,6 +31,18 @@ To use the public address supplied by a trusted proxy, enable the header family 
 * Set `micronaut.server.host-resolution.allow-xforwarded` to `true` for `X-Forwarded-Host`, `X-Forwarded-Proto` and `X-Forwarded-Port`.
 
 Both properties default to `false`. Enabling both restores the previous header precedence. See <<hostResolution, Host Resolution>>.
+
+=== Servers bound to a loopback address check the `Host` header (5.3)
+
+A listener bound to a loopback address, such as `127.0.0.1` or `localhost`, now answers only requests whose `Host`, or HTTP/2 and HTTP/3 `:authority`, is `localhost`, a name ending in `.localhost`, a loopback address, the host of `micronaut.server.host`, or a host listed in the new `micronaut.server.allowed-hosts-on-loopback`. Other requests, WebSocket handshakes included, are answered with `421 Misdirected Request` before any filter or route runs. Development mode binds the server to `localhost` in run mode, so this applies there by default. Listeners bound to the wildcard address or to another address are not affected. See <<loopbackHostCheck, Host Check on Loopback Listeners>>.
+
+This affects a loopback-bound application that is reached under another name, for example:
+
+* a name in `/etc/hosts` that points to `127.0.0.1`
+* a development container or tunnel whose forwarded port is reached under its own name
+* a reverse proxy on the same machine that forwards the client's `Host` unchanged
+
+List such names in `micronaut.server.allowed-hosts-on-loopback`, or set `micronaut.server.loopback-host-check` to `false` to restore the previous behaviour.
 
 === `HttpRequest.getRemoteAddress()` is nullable (5.3)
 

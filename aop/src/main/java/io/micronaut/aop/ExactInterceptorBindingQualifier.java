@@ -16,13 +16,16 @@
 package io.micronaut.aop;
 
 import io.micronaut.aop.internal.InterceptorBindings;
+import io.micronaut.core.annotation.AnnotationClassValue;
 import io.micronaut.core.annotation.AnnotationMetadata;
 import io.micronaut.core.annotation.AnnotationUtil;
 import io.micronaut.core.annotation.AnnotationValue;
 import io.micronaut.core.annotation.Experimental;
+import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.naming.NameUtils;
 import io.micronaut.core.util.ObjectUtils;
 import io.micronaut.inject.BeanType;
+import io.micronaut.inject.annotation.AnnotationMetadataHierarchy;
 import io.micronaut.inject.qualifiers.FilteringQualifier;
 import io.micronaut.inject.qualifiers.InterceptorBindingQualifier;
 import org.jspecify.annotations.Nullable;
@@ -30,11 +33,14 @@ import org.jspecify.annotations.Nullable;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * Qualifies beans by their interceptor bindings the way the interceptor registry selects the interceptors of an
@@ -74,25 +80,27 @@ public final class ExactInterceptorBindingQualifier<T> extends FilteringQualifie
      * binds no members.
      */
     private final Map<String, List<List<AnnotationValue<?>>>> pointOccurrences;
-    private final Set<String> interceptorTypes;
     /**
      * The interceptor types which resolve to a class, a bean of a subtype of which qualifies as well.
      */
-    private final List<Class<?>> interceptorClasses;
+    private final Set<Class<?>> interceptorClasses;
+    /**
+     * The interceptor type names whose {@link AnnotationClassValue} has no resolved class.
+     */
+    private final Set<String> unresolvedInterceptorTypes;
 
     private ExactInterceptorBindingQualifier(InterceptorKind kind,
                                              Map<String, List<List<AnnotationValue<?>>>> pointOccurrences,
-                                             Map<String, @Nullable Class<?>> interceptorTypes) {
+                                             @Nullable Set<Class<?>> interceptorClasses,
+                                             @Nullable Set<String> unresolvedInterceptorTypes) {
         this.kind = kind;
         this.pointOccurrences = pointOccurrences;
-        this.interceptorTypes = interceptorTypes.keySet();
-        List<Class<?>> classes = new ArrayList<>(interceptorTypes.size());
-        for (Class<?> type : interceptorTypes.values()) {
-            if (type != null) {
-                classes.add(type);
-            }
-        }
-        this.interceptorClasses = classes;
+        this.interceptorClasses = interceptorClasses == null || interceptorClasses.isEmpty()
+            ? Collections.emptySet()
+            : Collections.unmodifiableSet(interceptorClasses);
+        this.unresolvedInterceptorTypes = unresolvedInterceptorTypes == null || unresolvedInterceptorTypes.isEmpty()
+            ? Collections.emptySet()
+            : Collections.unmodifiableSet(unresolvedInterceptorTypes);
     }
 
     /**
@@ -108,20 +116,54 @@ public final class ExactInterceptorBindingQualifier<T> extends FilteringQualifie
      * @return The qualifier
      */
     public static <T> ExactInterceptorBindingQualifier<T> of(AnnotationMetadata interceptionPoint, InterceptorKind kind) {
-        Map<String, List<List<AnnotationValue<?>>>> occurrences = new LinkedHashMap<>();
-        Map<String, @Nullable Class<?>> interceptorTypes = new LinkedHashMap<>();
-        for (AnnotationValue<?> binding : InterceptorBindings.resolveInterceptorValues(interceptionPoint, kind)) {
-            binding.annotationClassValue(InterceptorBindingQualifier.META_MEMBER_INTERCEPTOR_TYPE)
-                .ifPresent(type -> interceptorTypes.put(type.getName(), type.getType().orElse(null)));
+        return of(interceptionPoint, kind, InterceptorBindings.resolveInterceptorValues(interceptionPoint, kind));
+    }
+
+    /**
+     * Qualifies the beans bound to an interception point using pre-resolved interceptor bindings.
+     *
+     * @param interceptionPoint The metadata of the interception point
+     * @param kind              The kind of the bindings to compare
+     * @param resolvedBindings  The bindings already resolved via {@link InterceptorBindings#resolveInterceptorValues}
+     * @param <T>               The bean type
+     * @return The qualifier
+     */
+    @Internal
+    public static <T> ExactInterceptorBindingQualifier<T> of(AnnotationMetadata interceptionPoint,
+                                                             InterceptorKind kind,
+                                                             Collection<AnnotationValue<?>> resolvedBindings) {
+        if (resolvedBindings.isEmpty()) {
+            return new ExactInterceptorBindingQualifier<>(kind, Collections.emptyMap(), null, null);
+        }
+        Map<String, List<List<AnnotationValue<?>>>> occurrences = LinkedHashMap.newLinkedHashMap(resolvedBindings.size());
+        Set<Class<?>> resolvedClasses = null;
+        Set<String> unresolvedTypes = null;
+        for (AnnotationValue<?> binding : resolvedBindings) {
+            AnnotationClassValue<?> typeValue = binding.annotationClassValue(InterceptorBindingQualifier.META_MEMBER_INTERCEPTOR_TYPE).orElse(null);
+            if (typeValue != null) {
+                Class<?> resolvedType = typeValue.getType().orElse(null);
+                if (resolvedType != null) {
+                    if (resolvedClasses == null) {
+                        resolvedClasses = new LinkedHashSet<>(4);
+                    }
+                    resolvedClasses.add(resolvedType);
+                } else {
+                    if (unresolvedTypes == null) {
+                        unresolvedTypes = new LinkedHashSet<>(2);
+                    }
+                    unresolvedTypes.add(typeValue.getName());
+                }
+            }
             String annotationName = binding.stringValue().orElse(null);
             if (annotationName == null) {
                 continue;
             }
             List<AnnotationValue<?>> bound =
                 InterceptorBindingQualifier.resolveDeclaredOccurrences(binding, interceptionPoint, true);
-            occurrences.computeIfAbsent(annotationName, k -> new ArrayList<>(2)).add(bound != null ? bound : List.of());
+            occurrences.computeIfAbsent(annotationName, k -> new ArrayList<>(2))
+                .add(bound != null ? bound : List.of());
         }
-        return new ExactInterceptorBindingQualifier<>(kind, occurrences, interceptorTypes);
+        return new ExactInterceptorBindingQualifier<>(kind, occurrences, resolvedClasses, unresolvedTypes);
     }
 
     /**
@@ -144,21 +186,40 @@ public final class ExactInterceptorBindingQualifier<T> extends FilteringQualifie
         Map<String, List<AnnotationValue<?>>> grouped = group(occurrences);
         Map<String, List<List<AnnotationValue<?>>>> pointOccurrences = LinkedHashMap.newLinkedHashMap(grouped.size());
         grouped.forEach((name, group) -> pointOccurrences.put(name, List.of(group)));
-        return new ExactInterceptorBindingQualifier<>(kind, pointOccurrences, Map.of());
+        return new ExactInterceptorBindingQualifier<>(kind, pointOccurrences, null, null);
     }
 
     @Override
     public boolean doesQualify(Class<T> beanType, BeanType<T> candidate) {
         Class<T> candidateType = candidate.getBeanType();
-        if (interceptorTypes.contains(candidateType.getName())) {
-            return true;
-        }
         for (Class<?> interceptorClass : interceptorClasses) {
             if (interceptorClass.isAssignableFrom(candidateType)) {
                 return true;
             }
         }
+        if (!unresolvedInterceptorTypes.isEmpty() && unresolvedInterceptorTypes.contains(candidateType.getName())) {
+            return true;
+        }
         return matches(candidate.getAnnotationMetadata());
+    }
+
+    /**
+     * Whether the given bean instance matches any explicit {@code interceptorType} binding on this point.
+     *
+     * @param bean The interceptor instance
+     * @return Whether the bean matches an explicit interceptor type binding
+     */
+    @Internal
+    public boolean matchesInterceptorType(Object bean) {
+        if (interceptorClasses.isEmpty() && unresolvedInterceptorTypes.isEmpty()) {
+            return false;
+        }
+        for (Class<?> interceptorClass : interceptorClasses) {
+            if (interceptorClass.isInstance(bean)) {
+                return true;
+            }
+        }
+        return !unresolvedInterceptorTypes.isEmpty() && unresolvedInterceptorTypes.contains(bean.getClass().getName());
     }
 
     /**
@@ -169,20 +230,68 @@ public final class ExactInterceptorBindingQualifier<T> extends FilteringQualifie
      * @return Whether the candidate is bound to the point
      */
     public boolean matches(AnnotationMetadata candidateMetadata) {
+        if (pointOccurrences.isEmpty()) {
+            return false;
+        }
+        AnnotationMetadata targetMetadata = candidateMetadata.getTargetAnnotationMetadata();
+        if (targetMetadata instanceof AnnotationMetadataHierarchy) {
+            return matchesBindings(candidateMetadata, InterceptorBindings.resolveInterceptorValues(candidateMetadata, kind));
+        }
+        List<AnnotationValue<InterceptorBinding>> bindings = targetMetadata.getAnnotationValuesByType(InterceptorBinding.class);
+        if (bindings.isEmpty()) {
+            return false;
+        }
         boolean bound = false;
-        for (AnnotationValue<?> binding : InterceptorBindings.resolveInterceptorValues(candidateMetadata, kind)) {
+        for (AnnotationValue<InterceptorBinding> binding : bindings) {
+            String annotationName = bindingNameOfKind(binding);
+            if (annotationName != null) {
+                bound = true;
+                List<List<AnnotationValue<?>>> point = pointOccurrences.get(annotationName);
+                if (point == null) {
+                    return false;
+                }
+                List<AnnotationValue<?>> candidateOccurrences =
+                    InterceptorBindingQualifier.resolveDeclaredOccurrences(binding, candidateMetadata, false);
+                if (candidateOccurrences != null
+                    && !applies(point, candidateOccurrences, binding.booleanValue(InterceptorBinding.META_MATCH_ALL_OCCURRENCES).orElse(false))) {
+                    return false;
+                }
+            }
+        }
+        return bound;
+    }
+
+    /**
+     * The name of the annotation a binding binds, when the binding is of the kind of this qualifier.
+     *
+     * @param binding The binding
+     * @return The annotation name or {@code null} if the binding names no annotation or is of another kind
+     */
+    private @Nullable String bindingNameOfKind(AnnotationValue<InterceptorBinding> binding) {
+        String annotationName = binding.stringValue().orElse(null);
+        if (annotationName == null) {
+            return null;
+        }
+        InterceptorKind specifiedKind = binding.enumValue("kind", InterceptorKind.class).orElse(null);
+        return specifiedKind != null && specifiedKind != kind ? null : annotationName;
+    }
+
+    private boolean matchesBindings(AnnotationMetadata candidateMetadata, Collection<AnnotationValue<?>> bindings) {
+        boolean bound = false;
+        for (AnnotationValue<?> binding : bindings) {
             String annotationName = binding.stringValue().orElse(null);
             if (annotationName == null) {
                 continue;
             }
             bound = true;
-            if (!pointOccurrences.containsKey(annotationName)) {
+            List<List<AnnotationValue<?>>> point = pointOccurrences.get(annotationName);
+            if (point == null) {
                 return false;
             }
             List<AnnotationValue<?>> candidateOccurrences =
                 InterceptorBindingQualifier.resolveDeclaredOccurrences(binding, candidateMetadata, false);
             if (candidateOccurrences != null
-                && !applies(annotationName, candidateOccurrences, binding.booleanValue(InterceptorBinding.META_MATCH_ALL_OCCURRENCES).orElse(false))) {
+                && !applies(point, candidateOccurrences, binding.booleanValue(InterceptorBinding.META_MATCH_ALL_OCCURRENCES).orElse(false))) {
                 return false;
             }
         }
@@ -205,12 +314,13 @@ public final class ExactInterceptorBindingQualifier<T> extends FilteringQualifie
      * @return Whether the candidate has at least one occurrence and every one of them applies at the point
      */
     public boolean matches(Collection<? extends AnnotationValue<?>> candidateOccurrences) {
-        if (candidateOccurrences.isEmpty()) {
+        if (candidateOccurrences.isEmpty() || pointOccurrences.isEmpty()) {
             return false;
         }
         Map<String, List<AnnotationValue<?>>> grouped = group(candidateOccurrences);
         for (Map.Entry<String, List<AnnotationValue<?>>> group : grouped.entrySet()) {
-            if (!pointOccurrences.containsKey(group.getKey()) || !applies(group.getKey(), group.getValue(), true)) {
+            List<List<AnnotationValue<?>>> point = pointOccurrences.get(group.getKey());
+            if (point == null || !applies(point, group.getValue(), true)) {
                 return false;
             }
         }
@@ -246,8 +356,7 @@ public final class ExactInterceptorBindingQualifier<T> extends FilteringQualifie
     /**
      * Whether the occurrences of a binding annotation on the candidate apply at the point, which has the annotation.
      */
-    private boolean applies(String annotationName, List<AnnotationValue<?>> candidateOccurrences, boolean matchAllOccurrences) {
-        List<List<AnnotationValue<?>>> point = pointOccurrences.getOrDefault(annotationName, List.of());
+    private static boolean applies(List<List<AnnotationValue<?>>> point, List<AnnotationValue<?>> candidateOccurrences, boolean matchAllOccurrences) {
         boolean boundByOccurrences = false;
         boolean boundByNoOccurrences = false;
         for (List<AnnotationValue<?>> occurrences : point) {
@@ -299,7 +408,10 @@ public final class ExactInterceptorBindingQualifier<T> extends FilteringQualifie
             return false;
         }
         ExactInterceptorBindingQualifier<?> that = (ExactInterceptorBindingQualifier<?>) o;
-        return kind == that.kind && interceptorTypes.equals(that.interceptorTypes) && samePoint(pointOccurrences, that.pointOccurrences);
+        return kind == that.kind
+            && interceptorClasses.equals(that.interceptorClasses)
+            && unresolvedInterceptorTypes.equals(that.unresolvedInterceptorTypes)
+            && samePoint(pointOccurrences, that.pointOccurrences);
     }
 
     /**
@@ -376,7 +488,7 @@ public final class ExactInterceptorBindingQualifier<T> extends FilteringQualifie
 
     @Override
     public int hashCode() {
-        return ObjectUtils.hash(kind, pointOccurrences, interceptorTypes);
+        return 31 * ObjectUtils.hash(kind, pointOccurrences, interceptorClasses) + unresolvedInterceptorTypes.hashCode();
     }
 
     @Override
@@ -384,7 +496,7 @@ public final class ExactInterceptorBindingQualifier<T> extends FilteringQualifie
         return pointOccurrences.keySet().stream()
             .map(name -> "@InterceptorBinding(" + NameUtils.getShortenedName(name) + ", exact)")
             .collect(Collectors.joining(" "))
-            + interceptorTypes.stream()
+            + Stream.concat(interceptorClasses.stream().map(Class::getName), unresolvedInterceptorTypes.stream())
             .map(type -> " @InterceptorBinding(interceptorType = " + NameUtils.getShortenedName(type) + ")")
             .collect(Collectors.joining());
     }
