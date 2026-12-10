@@ -177,8 +177,8 @@ public final class PytestAssertionRewriting {
 
     /**
      * The pytest the directories hold, as their Python sources are: those of pytest and of the packages it
-     * imports (pluggy, say), each by its path and content, under the real path of each directory, which the
-     * finder reads from. An environment of its own for each installation, upgrade, removal or change of
+     * imports (pluggy, say), each by its path and content, and the links among them, by where they lead,
+     * under the real path of each directory, which the finder reads from. An environment of its own for each installation, upgrade, removal or change of
      * pytest or of a package in them.
      *
      * @param roots The directories
@@ -193,10 +193,10 @@ public final class PytestAssertionRewriting {
                 update(digest, "missing");
                 continue;
             }
-            // links are not followed: the sources the reader reads are under a real root, where the walk finds them
+            // links are not followed, but where each one leads is part of the environment, as the finder imports through it
             try (Stream<Path> files = Files.walk(realRoot)) {
-                files.filter(file -> file.toString().endsWith(".py"))
-                    .map(file -> realRoot.relativize(file) + "=" + contentHash(file))
+                files.filter(file -> Files.isSymbolicLink(file) || file.toString().endsWith(".py"))
+                    .map(file -> realRoot.relativize(file) + "=" + stamp(realRoot, file))
                     .sorted()
                     .forEach(entry -> update(digest, entry));
             } catch (IOException | UncheckedIOException e) {
@@ -206,14 +206,26 @@ public final class PytestAssertionRewriting {
         return HexFormat.of().formatHex(digest.digest());
     }
 
-    private static String contentHash(Path file) {
-        if (!Files.isRegularFile(file)) {
-            return "other";
+    /**
+     * A file or link under a real root, as the reader sees it: where a link leads, and the content of a
+     * Python source. Like the reader, it reads nothing whose real path is outside the root.
+     */
+    private static String stamp(Path realRoot, Path file) {
+        Path real = realPath(file);
+        if (real == null) {
+            return "missing";
+        }
+        if (!real.startsWith(realRoot)) {
+            return "outside";
+        }
+        String stamp = Files.isSymbolicLink(file) ? "link:" + realRoot.relativize(real) + ";" : "";
+        if (!file.toString().endsWith(".py") || !Files.isRegularFile(real)) {
+            return stamp;
         }
         try {
-            return HexFormat.of().formatHex(sha256().digest(Files.readAllBytes(file)));
+            return stamp + HexFormat.of().formatHex(sha256().digest(Files.readAllBytes(real)));
         } catch (IOException e) {
-            return "unreadable";
+            return stamp + "unreadable";
         }
     }
 

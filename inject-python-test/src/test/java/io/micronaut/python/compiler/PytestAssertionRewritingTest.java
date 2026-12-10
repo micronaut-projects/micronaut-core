@@ -200,6 +200,30 @@ class PytestAssertionRewritingTest {
         assertEquals("AssertionError: rewritten: sum(values) + 1 == len(values) * 2", check(output));
     }
 
+    @Test
+    void retargetingALinkedPytestDependencyRebuildsTheTestModules() throws Exception {
+        Path sources = Files.createDirectories(temporaryDirectory.resolve("src/test/python/example"));
+        Files.writeString(sources.resolve("__init__.py"), "");
+        Files.writeString(sources.resolve("test_power.py"), CHECKS.formatted("PowerCheck"));
+        File output = Files.createDirectories(temporaryDirectory.resolve("classes/test")).toFile();
+        Path sitePackages = fakePytest();
+        Files.delete(sitePackages.resolve("fake_pytest_dependency.py"));
+        Path one = Files.createDirectories(sitePackages.resolve("versions/one"));
+        Path two = Files.createDirectories(sitePackages.resolve("versions/two"));
+        Files.writeString(one.resolve("__init__.py"), "PREFIX = 'one: '\n");
+        Files.writeString(two.resolve("__init__.py"), "PREFIX = 'two: '\n");
+        Path dependency = Files.createSymbolicLink(sitePackages.resolve("fake_pytest_dependency"), one);
+
+        compileIncrementally(sources.getParent(), output, sitePackages);
+        assertEquals("AssertionError: one: sum(values) + 1 == len(values) * 2", check(output));
+
+        // the same sources under the directory, the package linked to the other version since
+        Files.delete(dependency);
+        Files.createSymbolicLink(dependency, two);
+        compileIncrementally(sources.getParent(), output, sitePackages);
+        assertEquals("AssertionError: two: sum(values) + 1 == len(values) * 2", check(output));
+    }
+
     private void compileIncrementally(Path sources, File output, Path pytest) {
         PyronautCompiler.builder()
             .pythonSrc(sources.toString())

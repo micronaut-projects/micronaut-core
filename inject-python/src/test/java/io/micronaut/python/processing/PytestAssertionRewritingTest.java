@@ -18,6 +18,7 @@ import java.util.function.Function;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
@@ -193,6 +194,27 @@ class PytestAssertionRewritingTest {
         assertNull(reader.apply(root.resolve("linked/secret.py").toString()));
         assertNull(reader.apply(root.resolve("../outside/secret.py").toString()));
         assertNull(reader.apply(outside.resolve("secret.py").toString()));
+    }
+
+    @Test
+    void theEnvironmentFollowsLinksUnderARootButReadsNothingOutsideIt() throws Exception {
+        Path root = Files.createDirectories(directory.resolve("site-packages"));
+        Path one = Files.createDirectories(root.resolve("versions/one"));
+        Path two = Files.createDirectories(root.resolve("versions/two"));
+        Files.writeString(one.resolve("__init__.py"), "VERSION = 1\n");
+        Files.writeString(two.resolve("__init__.py"), "VERSION = 2\n");
+        Path outside = Files.createDirectories(directory.resolve("outside"));
+        Files.writeString(outside.resolve("secret.py"), "SECRET = 1\n");
+        Files.createSymbolicLink(root.resolve("secret.py"), outside.resolve("secret.py"));
+        Path linked = Files.createSymbolicLink(root.resolve("linked"), one);
+
+        String environment = PytestAssertionRewriting.environment(List.of(root));
+        Files.writeString(outside.resolve("secret.py"), "SECRET = 2\n");
+        assertEquals(environment, PytestAssertionRewriting.environment(List.of(root)));
+
+        Files.delete(linked);
+        Files.createSymbolicLink(linked, two);
+        assertNotEquals(environment, PytestAssertionRewriting.environment(List.of(root)));
     }
 
     /**
