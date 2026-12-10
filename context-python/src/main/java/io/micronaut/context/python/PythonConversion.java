@@ -1542,7 +1542,8 @@ public final class PythonConversion {
     }
 
     /**
-     * The copy an array argument reached Python as.
+     * The copy an array argument reached Python as. Two copies are the same only when they are one object, as
+     * there is one copy for each array: the arrays are compared and hashed by identity, not by content.
      *
      * @param array The array argument
      * @param copy The copy Python received
@@ -1550,6 +1551,21 @@ public final class PythonConversion {
      * @param nested The copies of the arrays nested in the array, by slot, or {@code null} for none
      */
     record ArrayCopy(Object array, @Nullable Object[] copy, @Nullable Object[] made, @Nullable ArrayCopy @Nullable [] nested) {
+
+        @Override
+        public boolean equals(@Nullable Object other) {
+            return this == other;
+        }
+
+        @Override
+        public int hashCode() {
+            return System.identityHashCode(this);
+        }
+
+        @Override
+        public String toString() {
+            return "ArrayCopy[array=" + array.getClass().getTypeName() + ", length=" + copy.length + "]";
+        }
     }
 
     private record ArrayWrite(Object array, int index, @Nullable Object value) {

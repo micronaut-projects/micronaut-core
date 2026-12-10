@@ -340,20 +340,32 @@ final class PythonPooledStubGenerator {
      * overrides it, which Java inherits in its place ({@code interface Child extends Parent { default greet() }}).
      * As in Java, the default overrides the abstract method when the interface declaring the default extends the
      * one declaring the abstract method, whichever interfaces of the class they are reached through: a class of
-     * {@code Alias extends Parent} and {@code Child} inherits the default too.
+     * {@code Alias extends Parent} and {@code Child} inherits the default too. The signatures are compared as the
+     * type arguments the class gives each interface resolve them, as Java compares them: a class of
+     * {@code Alias extends Parent<String>} and {@code Defaults<String> extends Parent<T>} inherits the default
+     * {@code accept(T)} for the {@code accept(String)} of {@code Alias}.
+     *
+     * @param element The pooled class
+     * @param anInterface The interface of the class declaring or inheriting the abstract method
+     * @param method The abstract method, as the interface declares it
+     * @param resolved The abstract method, as the type arguments the class gives the interface resolve it
      */
-    private static boolean hasInheritedDefault(ClassElement element, ClassElement anInterface, MethodElement method) {
-        JavaSignature signature = JavaSignature.of(method);
+    private static boolean hasInheritedDefault(ClassElement element, ClassElement anInterface, MethodElement method, MethodElement resolved) {
+        List<JavaSignature> signatures = List.of(JavaSignature.of(method), JavaSignature.of(resolved));
         String declaringType = method.getDeclaringType().getName();
         for (ClassElement other : element.getInterfaces()) {
             if (other.getName().equals(anInterface.getName())) {
                 continue;
             }
-            for (MethodElement candidate : other.getRawClassElement().getMethods()) {
+            List<MethodElement> rawCandidates = other.getRawClassElement().getMethods();
+            List<MethodElement> resolvedCandidates = other.getMethods();
+            for (int i = 0; i < rawCandidates.size(); i++) {
+                MethodElement candidate = rawCandidates.get(i);
                 ClassElement candidateType = candidate.getDeclaringType();
                 if (!candidate.isAbstract() && !candidate.isStatic() && !candidate.isPrivate()
                     && !candidateType.getName().equals(declaringType) && candidateType.isAssignable(declaringType)
-                    && signature.equals(JavaSignature.of(candidate))) {
+                    && (signatures.contains(JavaSignature.of(candidate))
+                    || signatures.contains(JavaSignature.of(PythonStubGenerator.resolvedInterfaceMethod(candidate, resolvedCandidates, i))))) {
                     return true;
                 }
             }
@@ -527,7 +539,8 @@ final class PythonPooledStubGenerator {
                     MethodElement resolved = PythonStubGenerator.resolvedInterfaceMethod(method, resolvedMethods, i);
                     interfaceBridges.merge(JavaSignature.of(resolved), new InterfaceBridge(python, resolved),
                         (existing, candidate) -> narrowerReturnType(candidate.signature(), existing.signature()) ? candidate : existing);
-                } else if (method.isAbstract() && !isObjectMethod(method) && !hasInheritedDefault(element, anInterface, method)) {
+                } else if (method.isAbstract() && !isObjectMethod(method)
+                    && !hasInheritedDefault(element, anInterface, method, PythonStubGenerator.resolvedInterfaceMethod(method, resolvedMethods, i))) {
                     // a default method keeps its Java body, as does one a more specific interface of the class
                     // gives a default body; Comparator's equals(Object) is Object's
                     throw new ProcessingException(element, "The pooled class [" + element.getSimpleName() + "] implements the Java interface ["

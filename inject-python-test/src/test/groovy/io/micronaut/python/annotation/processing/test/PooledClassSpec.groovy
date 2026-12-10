@@ -338,6 +338,28 @@ class DefaultFirst(DefaultGreeting, AliasGreeting):
         context?.close()
     }
 
+    void "pooled class listing a specialized sibling and a generic interface giving the method a default body inherits the default"() {
+        given:
+        def context = buildContext("""
+from jakarta.inject import Singleton
+from micronaut.context.python.scope import ContextPooled
+from io.micronaut.python.annotation.processing.test import StringGreeting, DefaultGenericGreeting
+
+@ContextPooled
+@Singleton
+class SpecializedFirst(StringGreeting, DefaultGenericGreeting[str]):
+    def name(self) -> str:
+        return "specialized first"
+""", true, ["micronaut.python.pool.size": 2])
+        def bean = context.getBean(context.classLoader.loadClass("python.SpecializedFirst"))
+
+        expect:
+        ((StringGreeting) bean).greet("there") == "default there"
+
+        cleanup:
+        context?.close()
+    }
+
     void "pooled class listing an interface declaring the method again and a sibling giving it a default body is reported, as in Java"() {
         when:
         buildContext('''
