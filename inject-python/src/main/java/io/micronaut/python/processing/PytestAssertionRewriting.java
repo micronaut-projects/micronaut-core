@@ -21,6 +21,7 @@ import org.graalvm.polyglot.Source;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -28,6 +29,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
 import java.util.function.Function;
+import java.util.stream.Stream;
 
 /**
  * Pytest's assertion rewriting applied to the runtime tree of the test modules.
@@ -177,8 +179,9 @@ public final class PytestAssertionRewriting {
     }
 
     /**
-     * The pytest the directories hold, as the files of pytest that change the rewriting are: an
-     * environment of its own for each installation, upgrade or removal of pytest in them.
+     * The pytest the directories hold, as the files of pytest that change the rewriting are, and as the
+     * modules and packages installed next to it are, which pytest imports (pluggy, say): an environment
+     * of its own for each installation, upgrade or removal of pytest or of a package in them.
      *
      * @param roots The directories
      * @return The environment, the same for the same files
@@ -195,6 +198,13 @@ public final class PytestAssertionRewriting {
                     environment.append("missing");
                 }
                 environment.append('\n');
+            }
+            // an installation adds a top-level module or package, and its metadata directory, which names its version
+            try (Stream<Path> entries = Files.list(root)) {
+                entries.map(entry -> entry.getFileName().toString()).sorted()
+                    .forEach(entry -> environment.append(root).append(File.separatorChar).append(entry).append('\n'));
+            } catch (IOException | UncheckedIOException e) {
+                environment.append(root).append("=missing\n");
             }
         }
         return environment.toString();

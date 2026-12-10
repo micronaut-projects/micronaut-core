@@ -14,9 +14,11 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Optional;
+import java.util.function.Function;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
@@ -168,6 +170,29 @@ class PytestAssertionRewritingTest {
         } finally {
             parser.close();
         }
+    }
+
+    @Test
+    void theReaderReadsOnlyPythonSourcesWhoseRealPathIsUnderARoot() throws Exception {
+        Path root = Files.createDirectories(directory.resolve("site-packages"));
+        Path outside = Files.createDirectories(directory.resolve("outside"));
+        Files.writeString(root.resolve("inside.py"), "INSIDE = 1\n");
+        Files.writeString(root.resolve("notes.txt"), "text\n");
+        Files.writeString(outside.resolve("secret.py"), "SECRET = 1\n");
+        Files.createSymbolicLink(root.resolve("linked.py"), outside.resolve("secret.py"));
+        Files.createSymbolicLink(root.resolve("linked"), outside);
+        Files.createSymbolicLink(root.resolve("alias.py"), root.resolve("inside.py"));
+
+        Function<String, String> reader = PytestAssertionRewriting.reader(List.of(root));
+
+        assertEquals("INSIDE = 1\n", reader.apply(root.resolve("inside.py").toString()));
+        assertEquals("INSIDE = 1\n", reader.apply(root.resolve("alias.py").toString()));
+        assertNull(reader.apply(root.resolve("notes.txt").toString()));
+        assertNull(reader.apply(root.resolve("missing.py").toString()));
+        assertNull(reader.apply(root.resolve("linked.py").toString()));
+        assertNull(reader.apply(root.resolve("linked/secret.py").toString()));
+        assertNull(reader.apply(root.resolve("../outside/secret.py").toString()));
+        assertNull(reader.apply(outside.resolve("secret.py").toString()));
     }
 
     /**

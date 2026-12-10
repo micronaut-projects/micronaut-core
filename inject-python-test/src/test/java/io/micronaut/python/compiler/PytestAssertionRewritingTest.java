@@ -50,6 +50,8 @@ class PytestAssertionRewritingTest {
                     return type(error).__name__
         """;
 
+    private static final String DEPENDENCY = "PREFIX = 'rewritten: '\n";
+
     @TempDir
     Path temporaryDirectory;
 
@@ -147,6 +149,25 @@ class PytestAssertionRewritingTest {
         assertEquals("AssertionError: rewritten: sum(values) + 1 == len(values) * 2", check(output));
     }
 
+    @Test
+    void installingAPytestDependencyIntoTheDirectoryRebuildsTheTestModules() throws Exception {
+        Path sources = Files.createDirectories(temporaryDirectory.resolve("src/test/python/example"));
+        Files.writeString(sources.resolve("__init__.py"), "");
+        Files.writeString(sources.resolve("test_power.py"), CHECKS.formatted("PowerCheck"));
+        File output = Files.createDirectories(temporaryDirectory.resolve("classes/test")).toFile();
+        Path sitePackages = fakePytest();
+        Files.delete(sitePackages.resolve("fake_pytest_dependency.py"));
+
+        // pytest does not import without its dependency
+        compileIncrementally(sources.getParent(), output, sitePackages);
+        assertEquals("AssertionError: ", check(output));
+
+        // the same option, sources and pytest, with its dependency installed into the directory since
+        Files.writeString(sitePackages.resolve("fake_pytest_dependency.py"), DEPENDENCY);
+        compileIncrementally(sources.getParent(), output, sitePackages);
+        assertEquals("AssertionError: rewritten: sum(values) + 1 == len(values) * 2", check(output));
+    }
+
     private void compileIncrementally(Path sources, File output, Path pytest) {
         PyronautCompiler.builder()
             .pythonSrc(sources.toString())
@@ -175,7 +196,7 @@ class PytestAssertionRewritingTest {
         Path assertion = Files.createDirectories(root.resolve("_pytest/assertion"));
         Files.writeString(root.resolve("_pytest/__init__.py"), "");
         Files.writeString(assertion.resolve("__init__.py"), "");
-        Files.writeString(root.resolve("fake_pytest_dependency.py"), "PREFIX = 'rewritten: '\n");
+        Files.writeString(root.resolve("fake_pytest_dependency.py"), DEPENDENCY);
         Files.writeString(assertion.resolve("rewrite.py"), """
             import ast
             from fake_pytest_dependency import PREFIX
