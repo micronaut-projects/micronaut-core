@@ -529,4 +529,51 @@ final class PythonContextResetTest {
 
         assertEquals("p22", context.eval(PYTHON, "import reset_scope_consumer; reset_scope_consumer.VALUE").asString());
     }
+
+    @Test
+    void aParameterNamedLikeAFalseGlobalGuardsAnImportThatRuns() throws IOException {
+        Files.writeString(sources.resolve("reset_param_provider.py"), "VALUE = 'p1'\n");
+        Files.writeString(sources.resolve("reset_param_consumer.py"), """
+            enabled = False
+
+            def load(enabled):
+                if enabled:
+                    from reset_param_provider import VALUE
+                    return VALUE
+
+            VALUE = load(True)
+            """);
+        // the provider first in sys.modules: the reverse order alone reloads the consumer first
+        context.eval(PYTHON, "import reset_param_provider, reset_param_consumer");
+
+        Files.writeString(sources.resolve("reset_param_provider.py"), "VALUE = 'p22'\n");
+        PythonContextRuntime.resetContext();
+
+        assertEquals("p22", context.eval(PYTHON, "import reset_param_consumer; reset_param_consumer.VALUE").asString());
+    }
+
+    @Test
+    void aMethodReadsTheGlobalGuardRatherThanItsClassAttribute() throws IOException {
+        Files.writeString(sources.resolve("reset_method_provider.py"), "VALUE = 'p1'\n");
+        Files.writeString(sources.resolve("reset_method_consumer.py"), """
+            enabled = True
+
+            class Loader:
+                enabled = False
+
+                def load(self):
+                    if enabled:
+                        from reset_method_provider import VALUE
+                        return VALUE
+
+            VALUE = Loader().load()
+            """);
+        // the provider first in sys.modules: the reverse order alone reloads the consumer first
+        context.eval(PYTHON, "import reset_method_provider, reset_method_consumer");
+
+        Files.writeString(sources.resolve("reset_method_provider.py"), "VALUE = 'p22'\n");
+        PythonContextRuntime.resetContext();
+
+        assertEquals("p22", context.eval(PYTHON, "import reset_method_consumer; reset_method_consumer.VALUE").asString());
+    }
 }

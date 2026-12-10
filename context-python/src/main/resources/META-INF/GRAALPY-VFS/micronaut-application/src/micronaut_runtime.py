@@ -1563,7 +1563,7 @@ def _micronaut_module_imports(module, name):
         package = name if hasattr(module, "__path__") else name.rpartition(".")[0]
     executed = []
     deferred = []
-    module_scope = _micronaut_scope_bindings(tree)
+    module_scope = (_micronaut_scope_bindings(tree), False)
 
     def add(imported, qualified):
         # importing a.b.c imports a and a.b first
@@ -1573,11 +1573,11 @@ def _micronaut_module_imports(module, name):
     def visit(node, imported, scopes):
         for child in ast.iter_child_nodes(node):
             if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
-                visit(child, deferred, [_micronaut_scope_bindings(child)] + scopes)
+                visit(child, deferred, _micronaut_nested_scopes(child, False, scopes))
                 continue
             if isinstance(child, ast.ClassDef):
                 # the class body executes with the module, in a scope of its own
-                visit(child, imported, [_micronaut_scope_bindings(child)] + scopes)
+                visit(child, imported, _micronaut_nested_scopes(child, True, scopes))
                 continue
             if isinstance(child, ast.If) and _micronaut_is_type_checking(child.test, scopes):
                 # imports for type checkers only, which never run
@@ -1607,6 +1607,8 @@ _MICRONAUT_BINDS_TYPE_CHECKING = "TYPE_CHECKING"
 _MICRONAUT_BINDS_TYPING = "typing"
 _MICRONAUT_BINDS_FALSE = "False"
 _MICRONAUT_BINDS_OTHER = "other"
+# the key of a star import, which binds names the scope does not spell
+_MICRONAUT_STAR = "*"
 
 
 def _micronaut_scope_bindings(scope):
@@ -1628,10 +1630,23 @@ def _micronaut_scope_bindings(scope):
             continue
         if isinstance(node, ast.Lambda):
             continue
+        if isinstance(node, ast.arg):
+            # a parameter of the scope, a function or a lambda
+            bind(node.arg, _MICRONAUT_BINDS_OTHER)
+            continue
+        if isinstance(node, ast.ExceptHandler) and node.name:
+            bind(node.name, _MICRONAUT_BINDS_OTHER)
+        elif type(node).__name__ in ("MatchAs", "MatchStar") and getattr(node, "name", None):
+            bind(node.name, _MICRONAUT_BINDS_OTHER)
+        elif type(node).__name__ == "MatchMapping" and getattr(node, "rest", None):
+            bind(node.rest, _MICRONAUT_BINDS_OTHER)
         if isinstance(node, ast.ImportFrom):
             from_typing = node.level == 0 and node.module in ("typing", "typing_extensions")
             for alias in node.names:
                 if alias.name == "*":
+                    if not from_typing:
+                        # any name, a guard's included, may come from the other module
+                        bind(_MICRONAUT_STAR, _MICRONAUT_BINDS_OTHER)
                     continue
                 bind(alias.asname or alias.name, _MICRONAUT_BINDS_TYPE_CHECKING
                      if from_typing and alias.name == "TYPE_CHECKING" else _MICRONAUT_BINDS_OTHER)
@@ -1660,13 +1675,24 @@ def _micronaut_scope_bindings(scope):
     return bindings
 
 
+def _micronaut_nested_scopes(node, is_class, scopes):
+    """The scopes a name read in the body of a function, lambda or class resolves in, innermost first: its own, then
+    the enclosing ones but for the namespaces of enclosing classes, which a nested scope never reads."""
+    return [(_micronaut_scope_bindings(node), is_class)] + [scope for scope in scopes if not scope[1]]
+
+
 def _micronaut_resolve_binding(name, scopes):
     """What a name read in the innermost of the scopes stands for: the binding of the first scope that binds it,
-    or for a name no scope binds, the builtin or star-imported ``TYPE_CHECKING`` and ``typing``."""
-    for scope in scopes:
-        kinds = scope.get(name)
+    or for a name no scope binds, the builtin or star-imported ``TYPE_CHECKING`` and ``typing``. A star import of
+    another module in a scope on the way may bind it to anything."""
+    star = set()
+    for bindings, _ in scopes:
+        kinds = bindings.get(name)
         if kinds is not None:
-            return kinds
+            return kinds | star
+        star |= bindings.get(_MICRONAUT_STAR, set())
+    if star:
+        return star
     if name == "TYPE_CHECKING":
         return {_MICRONAUT_BINDS_TYPE_CHECKING}
     if name in ("typing", "typing_extensions"):
