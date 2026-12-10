@@ -346,10 +346,11 @@ class PyronautCompilerStaticCompilationTest {
     }
 
     @Test
-    void aRawResultOfAGenericMethodIsReturnedAtTheDeclaredParameterizedType(@TempDir Path directory) throws IOException {
+    void aRawResultReturnedAtAHintWithTypeArgumentsIsLeftToPython(@TempDir Path directory) throws IOException {
         Path output = Files.createDirectories(directory.resolve("output"));
-        // Mono.just(T) is typed as a raw Mono: returned as it is, javac would infer T from the declared
-        // Mono<HttpResponse<Object>> and refuse the MutableByteBodyHttpResponse<?> it is given
+        // Mono.just(T) is typed as a raw Mono, while the stub declares Mono<HttpResponse<Object>>: returned as it is,
+        // javac would infer T from it and fail the build on the MutableByteBodyHttpResponse<?>; returned through the
+        // raw type, the String of Mono.just("text") would reach a Java caller reading an HttpResponse unchecked
         PyronautCompiler.builder()
             .pythonCode("""
                 import java
@@ -368,6 +369,10 @@ class PyronautCompilerStaticCompilationTest {
                     def mono(self) -> Mono[HttpResponse]:
                         body = AvailableByteArrayBody.create(ReadBufferFactory.getJdkFactory().copyOf("abc", StandardCharsets.UTF_8))
                         return Mono.just(MutableByteBodyHttpResponse.of(HttpResponse.ok(), body))
+
+                    @Get(value="/text", produces="text/plain")
+                    def text(self) -> Mono[HttpResponse]:
+                        return Mono.just("text")
                 """)
             .staticCompilation(StaticCompilationMode.ALL)
             .targetDir(output.toFile())
@@ -378,9 +383,10 @@ class PyronautCompilerStaticCompilationTest {
         try (var paths = Files.walk(output)) {
             generated = Files.readString(paths.filter(path -> path.getFileName().toString().equals("RawResults.java")).findFirst().orElseThrow());
         }
-        // compiled, not delegated to Python, and returned through Object and the raw type
-        assertTrue(generated.contains("Mono.just(MutableByteBodyHttpResponse.of("), generated);
-        assertTrue(generated.contains("(Mono) PythonConversion.asObject(Mono.just("), generated);
+        // the build passes, and neither body is compiled: both call the Python method
+        assertFalse(generated.contains("Mono.just("), generated);
+        assertTrue(generated.contains("public Mono<HttpResponse<Object>> mono()"), generated);
+        assertTrue(generated.contains("public Mono<HttpResponse<Object>> text()"), generated);
     }
 
     @Test
