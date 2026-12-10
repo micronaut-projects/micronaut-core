@@ -802,6 +802,25 @@ public class NettyHttpServerConfiguration extends HttpServerConfiguration {
     }
 
     /**
+     * {@inheritDoc} The hosts the {@link #getListeners() listeners} bind to are answered too.
+     */
+    @Override
+    @Internal
+    public Set<String> getLoopbackHostNames() {
+        Set<String> names = super.getLoopbackHostNames();
+        List<NettyListenerConfiguration> explicit = listeners;
+        if (explicit == null || explicit.isEmpty()) {
+            return names;
+        }
+        // a listener's host can change after it was set here, so these are not cached
+        Set<String> all = new HashSet<>(names);
+        for (NettyListenerConfiguration listener : explicit) {
+            addLoopbackHostName(all, listener.getHost());
+        }
+        return all;
+    }
+
+    /**
      * Parse incoming JSON data eagerly, before route binding. Default value
      * {@value DEFAULT_EAGER_PARSING}.
      *

@@ -27,6 +27,7 @@ import reactor.core.CoreSubscriber;
 import reactor.core.publisher.Operators;
 import reactor.util.context.Context;
 
+import java.util.Objects;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -91,6 +92,11 @@ final class PieceReaderPublisher<I, T> implements Publisher<T>, Subscription, Co
      */
     private @Nullable Throwable readerFailure;
     private boolean done;
+    /**
+     * Maps a failure of the reader before it is signalled, see
+     * {@link PieceReaders#mapReaderFailures}: only read when the reader failed.
+     */
+    private final AtomicReference<Function<Throwable, Throwable>> readerFailureMapper = new AtomicReference<>(Function.identity());
     private boolean upstreamCancelRequested;
     private boolean upstreamCancelled;
 
@@ -121,6 +127,23 @@ final class PieceReaderPublisher<I, T> implements Publisher<T>, Subscription, Co
         this.reader = reader;
         this.foreignDiscard = foreignDiscard;
         this.context = Operators.enableOnDiscard(Context.empty(), this::discardObject);
+    }
+
+    /**
+     * Map the failures of the reader, e.g. of the decoding of an element, before they are
+     * signalled. The failures of the input are signalled as they are.
+     *
+     * @param mapper The mapper of a failure of the reader, ignored once the publisher was
+     *               subscribed to
+     */
+    void mapReaderFailures(Function<Throwable, Throwable> mapper) {
+        if (!subscribed.get()) {
+            readerFailureMapper.set(mapper);
+        }
+    }
+
+    private Throwable mapReaderFailure(Throwable failure) {
+        return Objects.requireNonNull(readerFailureMapper.get()).apply(failure);
     }
 
     @Override
@@ -279,7 +302,15 @@ final class PieceReaderPublisher<I, T> implements Publisher<T>, Subscription, Co
                     return;
                 }
                 if (emitted < demand) {
-                    T element = reader.poll();
+                    T element;
+                    try {
+                        element = reader.poll();
+                    } catch (Exception | Error e) {
+                        // the element failed to decode
+                        terminate(true);
+                        subscriber.onError(mapReaderFailure(e));
+                        return;
+                    }
                     if (element != null) {
                         subscriber.onNext(element);
                         emitted++;
@@ -313,7 +344,7 @@ final class PieceReaderPublisher<I, T> implements Publisher<T>, Subscription, Co
                     // a requested poll found no other element, or the reader is empty: the end
                     terminate(false);
                     if (readerFailure != null) {
-                        subscriber.onError(readerFailure);
+                        subscriber.onError(mapReaderFailure(readerFailure));
                     } else {
                         subscriber.onComplete();
                     }
