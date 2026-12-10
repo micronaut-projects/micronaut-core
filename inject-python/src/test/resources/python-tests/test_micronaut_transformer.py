@@ -1190,11 +1190,36 @@ class RuntimeTransformerTest(unittest.TestCase):
         # where it is kept, rebind() has run and the callback records 'after'
         prelude = (
             "events = []\n"
-            "def rebind():\n"
+            "def rebind(*arguments):\n"
             "    global configure\n"
             "    configure = events.append\n"
         )
         rows = {
+            "a key function of a builtin": ("from pyronaut.build import Dependency as configure\n"
+                                            "sorted([1], key=rebind)\n", False),
+            "a builtin of literals, where a function escapes": ("hooks = [rebind]\n"
+                                                                "from pyronaut.build import Dependency as configure\n"
+                                                                "len('x')\n", True),
+            "a handler invoked through its registry": ("callbacks = []\n"
+                                                       "@callbacks.append\n"
+                                                       "def handler():\n"
+                                                       "    rebind()\n"
+                                                       "from pyronaut.build import Dependency as configure\n"
+                                                       "callbacks[0]()\n", False),
+            "an annotation of a function a function defines": ("def install():\n"
+                                                               "    def listener(value: rebind()):\n"
+                                                               "        pass\n"
+                                                               "from pyronaut.build import Dependency as configure\n"
+                                                               "install()\n", False),
+            "a return annotation of a function a function defines": (
+                "def install():\n"
+                "    def listener() -> rebind():\n"
+                "        pass\n"
+                "from pyronaut.build import Dependency as configure\n"
+                "install()\n", False),
+            "an annotation of a function the module defines": ("from pyronaut.build import Dependency as configure\n"
+                                                               "def listener(*values: rebind()):\n"
+                                                               "    pass\n", False),
             "a function calling it": ("def outer():\n    rebind()\n"
                                       "from pyronaut.build import Dependency as configure\n"
                                       "outer()\n", False),
@@ -1241,6 +1266,11 @@ class RuntimeTransformerTest(unittest.TestCase):
                 exec(compile(code, "<test>", "exec"), namespace)
                 if not removed:
                     self.assertEqual(['after'], namespace["events"])
+        # annotations a module defers run nowhere
+        code = self._runtime_code("from __future__ import annotations\n" + prelude
+                                  + rows["an annotation of a function a function defines"][0]
+                                  + "configure(build_only())\n")
+        self.assertNotIn("build_only", code)
 
     def test_a_call_binding_a_global_leaves_a_class_body_s_own_build_name(self):
         # (the module's binding of configure before the class)

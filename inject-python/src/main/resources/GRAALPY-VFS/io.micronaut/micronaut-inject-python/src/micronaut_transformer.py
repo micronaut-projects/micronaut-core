@@ -826,10 +826,11 @@ _BUILTIN_VALUE_NODES = (ast.Constant, ast.List, ast.Tuple, ast.Set, ast.Dict, as
                         ast.DictComp)
 
 
-def _run_nodes(nodes: list):
+def _run_nodes(nodes: list, eager_annotations: bool = True):
     """
     The nodes that run where nodes run: not the bodies of the functions and lambdas they define, which run when these
-    are called, but their decorators and defaults, and the body of a class they define.
+    are called, but their decorators, defaults and (``eager_annotations``: unless the module defers them) parameter
+    and return annotations, and the body of a class they define.
     """
     pending = list(nodes)
     while pending:
@@ -840,19 +841,46 @@ def _run_nodes(nodes: list):
             pending.extend(default for default in arguments.defaults + arguments.kw_defaults if default is not None)
             if not isinstance(node, ast.Lambda):
                 pending.extend(node.decorator_list)
+                if eager_annotations:
+                    parameters = arguments.posonlyargs + arguments.args + arguments.kwonlyargs + [
+                        parameter for parameter in (arguments.vararg, arguments.kwarg) if parameter is not None]
+                    pending.extend(parameter.annotation for parameter in parameters
+                                   if parameter.annotation is not None)
+                    if node.returns is not None:
+                        pending.append(node.returns)
             continue
         pending.extend(ast.iter_child_nodes(node))
+
+
+def _is_literal(value) -> bool:
+    """Whether an expression is a literal of a builtin type, made of literals: no method of it runs the module's code."""
+    if isinstance(value, ast.Constant):
+        return True
+    if isinstance(value, (ast.List, ast.Tuple, ast.Set)):
+        return all(_is_literal(element) for element in value.elts)
+    if isinstance(value, ast.Dict):
+        return all(key is not None and _is_literal(key) for key in value.keys) and all(
+            _is_literal(element) for element in value.values)
+    if isinstance(value, ast.JoinedStr):
+        return all(isinstance(part, ast.Constant)
+                   or (isinstance(part, ast.FormattedValue) and _is_literal(part.value)
+                       and (part.format_spec is None or _is_literal(part.format_spec)))
+                   for part in value.values)
+    return False
 
 
 class _WriterGraph:
     """
     The functions and classes of a module that may bind a name they declare global when they run (W): those binding
     one, or a class body in them binding one, and those that may run another, to a fixed point. A function may run one
-    it calls by name, a class may run its methods and those of its bases. Where a member of W escapes (is read other
-    than as the function a call or a decorator applies, or as a base: passed, stored, returned; a lambda, a generator,
-    a coroutine and a method other than a constructor's are values the code holding them runs), a call of an unknown
-    function may run it: one of a parameter, of a name bound to a value, of an attribute; so may iterating a value, or
-    entering it, that is not of a builtin type. A builtin no name of the module shadows runs none.
+    it calls by name, a class may run its methods and those of its bases. What a function calls is what its body
+    runs: the decorators, defaults and eager annotations of the functions it defines too. Where a member of W escapes
+    (is read other than as the function a call applies: passed, stored, returned, a decorator or a base; a decorated
+    one, which its decorators receive as a value; a lambda, a generator, a coroutine and a method other than a
+    constructor's are values the code holding them runs), a call of an unknown function may run it: one of a
+    parameter, of a name bound to a value, of an attribute, and one of a builtin unless every argument is a literal
+    (a builtin calls the callables it is passed, and the methods of the values); so may iterating a value, or entering
+    it, that is not of a builtin type. Where none escapes, a builtin no name of the module shadows runs none.
     """
 
     def __init__(self, module: ast.Module | None = None, eager_annotations: bool = True):
@@ -862,6 +890,7 @@ class _WriterGraph:
         self.known: set = set()
         self.known_classes: set = set()
         self.shadowed: set = set()
+        self.eager_annotations = eager_annotations
         if module is None:
             return
         defined: dict = {}
@@ -874,10 +903,6 @@ class _WriterGraph:
                 defined.setdefault(node.name, []).append(node)
                 if node.decorator_list:
                     decorated.add(node.name)
-                applied.update(id(expression) for expression in node.decorator_list)
-                if isinstance(node, ast.ClassDef):
-                    applied.update(id(expression) for expression in node.bases)
-                    applied.update(id(keyword.value) for keyword in node.keywords)
             elif isinstance(node, ast.Call):
                 applied.add(id(node.func))
             elif isinstance(node, ast.Name):
@@ -914,13 +939,13 @@ class _WriterGraph:
                 declared = _declared_in_scope(node, ast.Global)
                 writes = (bool(declared & _scope_bindings(node.body, True, eager_annotations).bound)
                           or bool(_class_global_writes(node.body, eager_annotations).bound))
-                deferred = (isinstance(node, ast.AsyncFunctionDef) or id(node) in methods
+                deferred = (isinstance(node, ast.AsyncFunctionDef) or id(node) in methods or bool(node.decorator_list)
                             or any(isinstance(inner, (ast.Yield, ast.YieldFrom)) for inner in _scope_nodes(node.body)))
-                units.append((node, node.name, writes, deferred, list(_run_nodes(node.body))))
+                units.append((node, node.name, writes, deferred, list(_run_nodes(node.body, eager_annotations))))
             elif isinstance(node, ast.Lambda):
-                units.append((node, None, False, True, list(_run_nodes([node.body]))))
+                units.append((node, None, False, True, list(_run_nodes([node.body], eager_annotations))))
             elif isinstance(node, ast.GeneratorExp):
-                units.append((node, None, False, True, list(_run_nodes([node]))[1:]))
+                units.append((node, None, False, True, list(_run_nodes([node], eager_annotations))[1:]))
         classes = [node for node in ast.walk(module) if isinstance(node, ast.ClassDef)]
         members: set = set()
         changed = True
@@ -929,7 +954,8 @@ class _WriterGraph:
             self.writers = {name for node, name, *_ in units if name and id(node) in members} | {
                 node.name for node in classes if id(node) in members}
             self.escapes = bool(self.writers & escaping_reads) or any(
-                deferred for node, _, _, deferred, _ in units if id(node) in members)
+                deferred for node, _, _, deferred, _ in units if id(node) in members) or any(
+                node.decorator_list for node in classes if id(node) in members)
             for node, _, writes, _, run in units:
                 if id(node) not in members and (writes or any(self.node_runs_writer(inner) for inner in run)):
                     members.add(id(node))
@@ -976,7 +1002,12 @@ class _WriterGraph:
         if not self.writers:
             return False
         if isinstance(node, ast.Call):
-            return self._runs_applied(node.func)
+            function = node.func
+            if isinstance(function, ast.Name) and self._builtin(function.id):
+                # a builtin calls a callable it is passed, and the methods of a value of a type of the module
+                return self.escapes and not all(
+                    _is_literal(argument) for argument in node.args + [keyword.value for keyword in node.keywords])
+            return self._runs_applied(function)
         if isinstance(node, (ast.Await, ast.YieldFrom)):
             value = node.value
             if (isinstance(value, ast.Call) and isinstance(value.func, ast.Name) and value.func.id in self.known
@@ -1000,7 +1031,8 @@ class _WriterGraph:
 
     def may_run_writer(self, nodes: list) -> bool:
         """Whether nodes may run a member of W where they run (_run_nodes)."""
-        return bool(self.writers) and any(self.node_runs_writer(node) for node in _run_nodes(nodes))
+        return bool(self.writers) and any(self.node_runs_writer(node)
+                                          for node in _run_nodes(nodes, self.eager_annotations))
 
 
 def _is_wildcard_import(node) -> bool:
