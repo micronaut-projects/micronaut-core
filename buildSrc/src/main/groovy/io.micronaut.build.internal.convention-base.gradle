@@ -15,10 +15,10 @@ micronautBuild {
 }
 
 repositories {
-    // TEMPORARY: resolves the micronaut-sourcegen 2.2.1-SNAPSHOT built from
-    // micronaut-projects/micronaut-sourcegen#518, which the Java source generator needs.
+    // TEMPORARY: resolves the micronaut-sourcegen 2.2.4-SNAPSHOT built from
+    // micronaut-projects/micronaut-sourcegen#518, which the Java source generator needs. Added to the
+    // repositories of the project, which the shared build plugin declares, rather than replacing them.
     mavenLocal()
-    mavenCentral()
 }
 
 configurations.all {

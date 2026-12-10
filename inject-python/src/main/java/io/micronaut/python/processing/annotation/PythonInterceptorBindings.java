@@ -64,8 +64,9 @@ final class PythonInterceptorBindings {
      */
     void apply(MutableAnnotationMetadata annotationMetadata, ElementDef element) {
         Map<String, BindingDefinition> bindingAnnotationNames = new LinkedHashMap<>();
+        Set<String> visited = new LinkedHashSet<>();
         for (DecoratorDef decorator : element.decorators()) {
-            collectBindingAnnotationNames(decorator, bindingAnnotationNames);
+            collectBindingAnnotationNames(decorator, bindingAnnotationNames, visited);
         }
         if (bindingAnnotationNames.isEmpty()) {
             return;
@@ -125,22 +126,26 @@ final class PythonInterceptorBindings {
         return binding.build();
     }
 
-    private void collectBindingAnnotationNames(DecoratorDef decorator, Map<String, BindingDefinition> bindingAnnotationNames) {
+    private void collectBindingAnnotationNames(DecoratorDef decorator, Map<String, BindingDefinition> bindingAnnotationNames, Set<String> visited) {
+        String annotationName = lookups.binaryClassName(decorator.annotationName());
+        if (!visited.add(annotationName)) {
+            return;
+        }
         DecoratorDef resolvedDecorator = resolveDecoratorDefinition(decorator);
         if (hasDirectAroundStereotype(resolvedDecorator)) {
             bindingAnnotationNames.putIfAbsent(
-                lookups.binaryClassName(decorator.annotationName()),
+                annotationName,
                 new BindingDefinition(InterceptorKind.AROUND, interceptorType(resolvedDecorator))
             );
         }
         if (hasDirectIntroductionStereotype(resolvedDecorator)) {
             bindingAnnotationNames.putIfAbsent(
-                lookups.binaryClassName(decorator.annotationName()),
-                new BindingDefinition(InterceptorKind.INTRODUCTION, null)
+                annotationName,
+                new BindingDefinition(InterceptorKind.INTRODUCTION, interceptorType(resolvedDecorator))
             );
         }
         for (DecoratorDef stereotype : resolvedDecorator.stereotypes()) {
-            collectBindingAnnotationNames(stereotype, bindingAnnotationNames);
+            collectBindingAnnotationNames(stereotype, bindingAnnotationNames, visited);
         }
     }
 

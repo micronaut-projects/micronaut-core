@@ -18,10 +18,19 @@ package io.micronaut.context.python;
 import org.junit.jupiter.api.Test;
 
 import java.math.BigDecimal;
+import java.math.BigInteger;
 import java.math.MathContext;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.NoSuchElementException;
 import java.util.Set;
+import java.util.TreeMap;
+import java.util.TreeSet;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -214,6 +223,269 @@ final class PythonStaticTest {
         assertTrue(PythonStatic.contains("abc", "b"));
         IllegalStateException error = assertThrows(IllegalStateException.class, () -> PythonStatic.contains("abc", null));
         assertTrue(error.getMessage().startsWith("TypeError"), error.getMessage());
+        IllegalStateException intError = assertThrows(IllegalStateException.class, () -> PythonStatic.contains("123", 1));
+        assertTrue(intError.getMessage().startsWith("TypeError"), intError.getMessage());
+    }
+
+    @Test
+    void truthyHandlesBigNumbersAndArrays() {
+        assertTrue(PythonStatic.truthy(new BigDecimal("1e-400")));
+        assertFalse(PythonStatic.truthy(BigDecimal.ZERO));
+        assertTrue(PythonStatic.truthy(BigInteger.ONE.shiftLeft(200)));
+        assertFalse(PythonStatic.truthy(BigInteger.ZERO));
+        assertFalse(PythonStatic.truthy(new byte[0]));
+        assertTrue(PythonStatic.truthy(new byte[] { 1 }));
+        assertFalse(PythonStatic.truthy(new Object[0]));
+        assertTrue(PythonStatic.truthy(new Object[] { "a" }));
+    }
+
+    @Test
+    void sameAndContainsCompareNumbersAndSetsAcrossJavaTypes() {
+        assertTrue(PythonStatic.contains(List.of(1), 1L));
+        assertTrue(PythonStatic.contains(List.of(1.0), 1L));
+        assertTrue(PythonStatic.contains(List.of(true), 1L));
+        assertTrue(PythonStatic.contains(Set.of(1), 1L));
+        assertTrue(PythonStatic.contains(Map.of(1, "v"), 1L));
+        assertEquals("v", PythonStatic.item(Map.of(1, "v"), 1L));
+        assertTrue(PythonStatic.contains(List.of(Set.of(1)), Set.of(1L)));
+        // GraalPy holds every NaN the same object: float('nan') in [float('nan')] is True there
+        assertTrue(PythonStatic.contains(List.of(Double.NaN), Double.valueOf(Double.NaN)));
+        assertTrue(PythonStatic.contains(List.of(List.of(Double.NaN)), List.of(Double.valueOf(Double.NaN))));
+        assertFalse(PythonStatic.contains(List.of(1.0), Double.NaN));
+    }
+
+    @Test
+    void dictsAndSetsStoreOneEntryForPythonEqualKeys() {
+        Map<Object, Object> map = PythonStatic.map(1L, "long", true, "bool", 1.0, "float");
+        assertEquals(Map.of(1L, "float"), map);
+        PythonStatic.setItem(map, true, "assigned");
+        assertEquals(1, map.size());
+        assertEquals("assigned", PythonStatic.item(map, 1L));
+        assertEquals("assigned", PythonStatic.get(map, 1.0, null));
+        PythonStatic.put(map, BigInteger.ONE, "put");
+        assertEquals(Map.of(1L, "put"), map);
+
+        Map<Object, Object> javaMap = new HashMap<>(Map.of(1, "int"));
+        PythonStatic.setItem(javaMap, 1L, "long");
+        assertEquals(Map.of(1, "long"), javaMap);
+        PythonStatic.setItem(javaMap, 0.0, "zero");
+        PythonStatic.setItem(javaMap, -0.0, "negative zero");
+        PythonStatic.setItem(javaMap, false, "false");
+        assertEquals(Map.of(1, "long", 0.0, "false"), javaMap);
+        assertTrue(PythonStatic.contains(javaMap, 0L));
+        assertFalse(PythonStatic.contains(javaMap, 2L));
+        assertTrue(PythonStatic.contains(Map.of(0.5f, "half"), 0.5));
+        assertTrue(PythonStatic.contains(Map.of(Double.POSITIVE_INFINITY, "inf"), Float.POSITIVE_INFINITY));
+        assertFalse(PythonStatic.contains(Map.of(0.1f, "tenth"), 0.1));
+
+        Map<Object, Object> merged = PythonStatic.putAll(PythonStatic.map(1L, "a"), Map.of(true, "b"));
+        assertEquals(Map.of(1L, "b"), merged);
+        assertEquals(Map.of(1L, "b"), PythonStatic.copyOfMap(merged));
+
+        Set<Object> set = PythonStatic.set(1L, true, 1.0, 2);
+        assertEquals(Set.of(1L, 2), set);
+        PythonStatic.add(set, 2L);
+        PythonStatic.add(set, BigInteger.TWO);
+        assertEquals(2, set.size());
+        assertEquals(1, PythonStatic.copyOfSet(List.of(1, 1L, true)).size());
+    }
+
+    @Test
+    void aNaNKeyFindsAnyNaNAsGraalPyDoes() {
+        // GraalPy compares floats by value for is: {float('nan'): 1}[float('nan')] is 1, and
+        // {float('nan'), float('nan')} has one element
+        Double nan = Double.NaN;
+        Double otherNan = Double.valueOf(Double.NaN);
+        Double otherBits = Double.longBitsToDouble(0x7ff8000000000001L);
+        Map<Object, Object> map = PythonStatic.map(nan, "nan");
+        assertEquals("nan", PythonStatic.item(map, nan));
+        assertEquals("nan", PythonStatic.item(map, otherNan));
+        assertEquals("nan", PythonStatic.item(map, otherBits));
+        assertEquals("nan", PythonStatic.item(map, Float.NaN));
+        assertFalse(PythonStatic.contains(map, 1.0));
+        PythonStatic.setItem(map, otherNan, "replaced");
+        assertEquals(1, map.size());
+        assertSame(nan, map.keySet().iterator().next());
+        assertEquals("replaced", PythonStatic.get(map, Float.NaN, "default"));
+        Set<Object> set = PythonStatic.set(nan, otherNan);
+        assertEquals(1, set.size());
+        assertTrue(PythonStatic.contains(set, Float.NaN));
+        assertThrows(NoSuchElementException.class, () -> PythonStatic.item(PythonStatic.map(1.0, "one"), nan));
+    }
+
+    @Test
+    void tupleKeysFindPythonEqualTuplesInEitherInsertionOrder() {
+        // {(1,): 'int'}[(True,)] and [(1.0,)] are 'int', and assigning through either keeps the first key
+        Map<Object, Object> byInt = PythonStatic.map(PythonStatic.tuple(1L), "int");
+        assertEquals("int", PythonStatic.item(byInt, PythonStatic.tuple(true)));
+        assertEquals("int", PythonStatic.item(byInt, PythonStatic.tuple(1.0)));
+        PythonStatic.setItem(byInt, PythonStatic.tuple(true), "bool");
+        PythonStatic.setItem(byInt, PythonStatic.tuple(1.0), "float");
+        assertEquals(Map.of(List.of(1L), "float"), byInt);
+        assertEquals(List.of(1L), byInt.keySet().iterator().next());
+
+        Map<Object, Object> byBool = PythonStatic.map(PythonStatic.tuple(true), "bool");
+        assertEquals("bool", PythonStatic.item(byBool, PythonStatic.tuple(1L)));
+        assertEquals("bool", PythonStatic.get(byBool, PythonStatic.tuple(1.0), null));
+        PythonStatic.setItem(byBool, PythonStatic.tuple(1L), "int");
+        assertEquals(Map.of(List.of(true), "int"), byBool);
+
+        Map<Object, Object> nested = PythonStatic.map(PythonStatic.tuple(PythonStatic.tuple(1L, "a"), 2.0), "nested");
+        assertEquals("nested", PythonStatic.item(nested, PythonStatic.tuple(PythonStatic.tuple(1.0, "a"), 2L)));
+        assertFalse(PythonStatic.contains(nested, PythonStatic.tuple(PythonStatic.tuple(1.0, "b"), 2L)));
+
+        Set<Object> set = PythonStatic.set(PythonStatic.tuple(0L, 1L));
+        assertTrue(PythonStatic.contains(set, PythonStatic.tuple(-0.0, true)));
+        PythonStatic.add(set, PythonStatic.tuple(false, 1.0));
+        assertEquals(1, set.size());
+
+        // more forms than there are keys: the tuple keys are compared one by one
+        Map<Object, Object> wide = PythonStatic.map(PythonStatic.tuple(1L, 2L, 3L, 4L, 5L, 6L), "wide");
+        assertEquals("wide", PythonStatic.item(wide, PythonStatic.tuple(1.0, 2.0, 3.0, 4.0, 5.0, 6.0)));
+        PythonStatic.setItem(wide, PythonStatic.tuple(true, 2.0, 3L, 4.0, 5L, 6.0), "replaced");
+        assertEquals(Map.of(List.of(1L, 2L, 3L, 4L, 5L, 6L), "replaced"), wide);
+    }
+
+    @Test
+    void tupleKeysFindEveryJavaFormOfANumberInEitherInsertionOrder() {
+        // a Java call can return any boxed form of an int or a float: {(1,): 'v'}[(1,)] whichever form each 1 is
+        for (Object javaForm : List.<Object>of(BigInteger.ONE, (short) 1, (byte) 1, 1, 1.0f)) {
+            String form = javaForm.getClass().getName();
+            Map<Object, Object> javaFirst = PythonStatic.map(PythonStatic.tuple(javaForm), "java");
+            assertEquals("java", PythonStatic.item(javaFirst, PythonStatic.tuple(1L)), form);
+            assertTrue(PythonStatic.contains(javaFirst, PythonStatic.tuple(true)), form);
+            PythonStatic.setItem(javaFirst, PythonStatic.tuple(1L), "replaced");
+            assertEquals(1, javaFirst.size(), form);
+            assertSame(javaForm, ((List<?>) javaFirst.keySet().iterator().next()).getFirst(), form);
+            assertEquals("replaced", PythonStatic.item(javaFirst, PythonStatic.tuple(1.0)), form);
+
+            Map<Object, Object> longFirst = PythonStatic.map(PythonStatic.tuple(1L), "long");
+            assertEquals("long", PythonStatic.item(longFirst, PythonStatic.tuple(javaForm)), form);
+            PythonStatic.setItem(longFirst, PythonStatic.tuple(javaForm), "replaced");
+            assertEquals(Map.of(List.of(1L), "replaced"), longFirst, form);
+        }
+
+        // tuples copied from Java collections
+        Map<Object, Object> copied = PythonStatic.copyOfMap(
+            Map.of(PythonStatic.copyOfTuple(List.of(BigInteger.ONE, (short) 2)), "copied"));
+        assertEquals("copied", PythonStatic.item(copied, PythonStatic.tuple(1L, 2.0)));
+        PythonStatic.setItem(copied, PythonStatic.tuple(true, 2L), "replaced");
+        assertEquals(1, copied.size());
+        assertEquals("replaced", PythonStatic.item(copied, PythonStatic.copyOfTuple(List.of(1.0f, (byte) 2))));
+        Set<Object> copiedSet = PythonStatic.copyOfSet(
+            List.of(PythonStatic.tuple(1.0f, BigInteger.TWO), PythonStatic.tuple(1L, 2L), PythonStatic.tuple(true, (short) 2)));
+        assertEquals(1, copiedSet.size());
+        Set<Object> longSet = PythonStatic.copyOfSet(List.of(PythonStatic.tuple(1L, 2L), PythonStatic.tuple(1.0f, BigInteger.TWO)));
+        assertEquals(1, longSet.size());
+        assertTrue(PythonStatic.contains(longSet, PythonStatic.tuple(1L, (byte) 2)));
+    }
+
+    @Test
+    void tupleKeysOfALargeDictAreFoundByHashInEveryForm() {
+        // more keys than forms: the forms of the tuple are looked up by hash, every one of them
+        Map<Object, Object> many = new LinkedHashMap<>();
+        for (int i = 0; i < 400; i++) {
+            PythonStatic.setItem(many, PythonStatic.tuple((short) i, BigInteger.valueOf(i), (byte) 1), i);
+        }
+        assertEquals(400, many.size());
+        assertEquals(5, PythonStatic.item(many, PythonStatic.tuple(5L, 5.0, true)));
+        assertEquals(7, PythonStatic.item(many, PythonStatic.tuple(7, 7L, 1.0f)));
+        assertFalse(PythonStatic.contains(many, PythonStatic.tuple(5L, 6L, 1L)));
+        PythonStatic.setItem(many, PythonStatic.tuple(5.0, 5, 1L), "replaced");
+        assertEquals(400, many.size());
+        assertEquals("replaced", PythonStatic.item(many, PythonStatic.tuple((byte) 5, (short) 5, BigInteger.ONE)));
+        List<?> kept = (List<?>) many.keySet().stream().skip(5).findFirst().orElseThrow();
+        assertEquals(List.of((short) 5, BigInteger.valueOf(5), (byte) 1), kept);
+    }
+
+    @Test
+    void javaSetsCompareAsPythonSetsInEitherOrder() {
+        // Set.of(1, 1L) holds two Python-equal elements: it is Python's {1}, which is not {1, 2} and is {1}
+        Set<Object> duplicated = Set.of(1, 1L);
+        assertFalse(PythonStatic.contains(List.of(Set.of(1, 2)), duplicated));
+        assertFalse(PythonStatic.contains(List.of(duplicated), Set.of(1, 2)));
+        assertTrue(PythonStatic.contains(List.of(Set.of(1)), duplicated));
+        assertTrue(PythonStatic.contains(List.of(duplicated), Set.of(true)));
+        assertFalse(PythonStatic.contains(List.of(Set.of(1, 2, 3)), Set.of(1, 2)));
+        assertFalse(PythonStatic.contains(List.of(Set.of(1, 2)), Set.of(1, 2, 3)));
+    }
+
+    @Test
+    void membershipOfAKeyLeavesAnAccessOrderedMapAsItIs() {
+        // a lookup of the value would move the key to the end, and fail the iterator walking the map
+        Map<Object, Object> accessOrdered = new LinkedHashMap<>(16, 0.75f, true);
+        accessOrdered.put(1L, "a");
+        accessOrdered.put(2L, "b");
+        Iterator<Object> keys = accessOrdered.keySet().iterator();
+        assertEquals(1L, keys.next());
+        assertTrue(PythonStatic.contains(accessOrdered, 1L));
+        assertTrue(PythonStatic.contains(accessOrdered, true));
+        assertEquals(2L, keys.next());
+        assertEquals(List.of(1L, 2L), new ArrayList<>(accessOrdered.keySet()));
+    }
+
+    @Test
+    void aJavaBigDecimalIsNoPythonNumberAndComparesWithEquals() {
+        // GraalPy holds a java.math.BigDecimal a foreign object, not a number: BigDecimal("0.50") == 0.5 and
+        // BigDecimal("0.50") == BigDecimal("0.5") are both False, and neither finds the other as a dict key
+        BigDecimal stored = new BigDecimal("0.50");
+        Map<Object, Object> decimalFirst = PythonStatic.map(stored, "decimal");
+        assertFalse(PythonStatic.contains(decimalFirst, 0.5));
+        assertFalse(PythonStatic.contains(decimalFirst, new BigDecimal("0.5")));
+        assertEquals("decimal", PythonStatic.item(decimalFirst, new BigDecimal("0.50")));
+        PythonStatic.setItem(decimalFirst, 0.5, "float");
+        assertEquals(Map.of(stored, "decimal", 0.5, "float"), decimalFirst);
+
+        Map<Object, Object> floatFirst = PythonStatic.map(0.5, "float");
+        assertFalse(PythonStatic.contains(floatFirst, stored));
+        PythonStatic.setItem(floatFirst, stored, "decimal");
+        assertEquals(2, floatFirst.size());
+
+        assertFalse(PythonStatic.contains(List.of(new BigDecimal("0.5")), 0.5));
+        assertFalse(PythonStatic.contains(List.of(BigDecimal.ONE), 1L));
+        assertTrue(PythonStatic.contains(List.of(BigDecimal.ONE), new BigDecimal("1")));
+    }
+
+    @Test
+    void sortedJavaCollectionsMissWithoutComparingIncompatibleForms() {
+        // a TreeMap compares a key with the stored ones and refuses an Integer among Longs
+        TreeMap<Long, String> tree = new TreeMap<>(Map.of(1L, "one"));
+        assertEquals("default", PythonStatic.get(tree, 2L, "default"));
+        assertFalse(PythonStatic.contains(tree, 2L));
+        assertEquals("one", PythonStatic.item(tree, true));
+        assertEquals("one", PythonStatic.item(tree, 1.0));
+        assertFalse(PythonStatic.contains(tree, Double.NaN));
+        PythonStatic.setItem(tree, 2L, "two");
+        assertEquals(Map.of(1L, "one", 2L, "two"), tree);
+
+        TreeSet<Long> sorted = new TreeSet<>(Set.of(1L));
+        assertFalse(PythonStatic.contains(sorted, 2L));
+        PythonStatic.add(sorted, 2L);
+        PythonStatic.add(sorted, 1.0);
+        assertEquals(Set.of(1L, 2L), sorted);
+        assertTrue(PythonStatic.contains(sorted, true));
+    }
+
+    @Test
+    void hostNumbersOtherThanPythonNumbersCompareWithEquals() {
+        AtomicInteger one = new AtomicInteger(1);
+        assertFalse(PythonStatic.contains(List.of(one), true));
+        assertFalse(PythonStatic.contains(List.of(true), one));
+        assertFalse(PythonStatic.contains(List.of(1L), one));
+        assertTrue(PythonStatic.contains(List.of(one), one));
+        assertFalse(PythonStatic.contains(Map.of(1L, "v"), one));
+        assertFalse(PythonStatic.contains(Map.of(one, "v"), 1L));
+    }
+
+    @Test
+    void numericConversionsRejectOverflowAndNameTuplesCorrectly() {
+        BigInteger huge = BigInteger.TEN.pow(400);
+        assertThrows(ArithmeticException.class, () -> PythonStatic.toDouble(huge));
+        assertThrows(ArithmeticException.class, () -> PythonStatic.toFloat((Object) huge));
+        assertEquals(3L, PythonStatic.toInt(new BigDecimal("3.9")));
+        assertThrows(ArithmeticException.class, () -> PythonStatic.toInt(new BigDecimal("1e30")));
+        ClassCastException tupleError = assertThrows(ClassCastException.class, () -> PythonStatic.toInt(PythonStatic.tuple(1L)));
+        assertTrue(tupleError.getMessage().endsWith("not tuple"), tupleError.getMessage());
     }
 
     @Test

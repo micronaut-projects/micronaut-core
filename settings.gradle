@@ -1,5 +1,10 @@
+
 pluginManagement {
     repositories {
+        maven {
+            name = providers.gradleProperty('mavenCentralMirrorName').get()
+            url = uri(providers.gradleProperty('mavenCentralMirrorUrl').get())
+        }
         gradlePluginPortal()
         mavenCentral()
     }
@@ -12,9 +17,13 @@ enableFeaturePreview("TYPESAFE_PROJECT_ACCESSORS")
 
 dependencyResolutionManagement {
     repositories {
-        // TEMPORARY: resolves the micronaut-sourcegen 2.2.1-SNAPSHOT built from
+        // TEMPORARY: resolves the micronaut-sourcegen 2.2.4-SNAPSHOT built from
         // micronaut-projects/micronaut-sourcegen#518, which the Java source generator needs.
         mavenLocal()
+        maven {
+            name = providers.gradleProperty('mavenCentralMirrorName').get()
+            url = uri(providers.gradleProperty('mavenCentralMirrorUrl').get())
+        }
         mavenCentral()
     }
 }

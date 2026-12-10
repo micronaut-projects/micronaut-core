@@ -38,6 +38,8 @@ import io.netty.channel.socket.DatagramPacket;
 import io.netty.channel.socket.SocketChannel;
 import io.netty.handler.ssl.SslHandler;
 import io.netty.resolver.AddressResolverGroup;
+import io.netty.util.concurrent.Future;
+import io.netty.util.concurrent.GenericFutureListener;
 import org.graalvm.polyglot.Context;
 import org.graalvm.polyglot.Source;
 import org.graalvm.polyglot.Value;
@@ -149,6 +151,32 @@ public final class NettyPythonEventLoop implements PythonEventLoop {
     @Override
     public double time() {
         return System.nanoTime() / 1_000_000_000.0d;
+    }
+
+    /**
+     * Runs the listener once the underlying Netty event loop has terminated, or soon after this call
+     * when it already has. A loop without a termination future ({@code EmbeddedEventLoop}) never
+     * runs it.
+     *
+     * @param listener The termination listener.
+     * @return A handle that removes the listener from the termination future
+     */
+    @Override
+    public Runnable onTermination(Runnable listener) {
+        Future<?> termination;
+        try {
+            termination = eventLoop.terminationFuture();
+        } catch (UnsupportedOperationException e) {
+            // EmbeddedEventLoop does not terminate as far as anyone can observe
+            return () -> { };
+        }
+        return listen(termination, listener);
+    }
+
+    private static <V> Runnable listen(Future<V> termination, Runnable listener) {
+        GenericFutureListener<Future<V>> onTerminated = future -> listener.run();
+        termination.addListener(onTerminated);
+        return () -> termination.removeListener(onTerminated);
     }
 
     @Override
