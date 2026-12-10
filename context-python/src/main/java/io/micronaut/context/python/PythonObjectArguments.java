@@ -308,7 +308,13 @@ final class PythonObjectArguments {
         for (int i = 0; i < arguments.length && i < passed.length; i++) {
             Object argument = passed[i];
             if (arguments[i] == returned && arrayCopies[i] instanceof PythonConversion.ArrayCopy arrayCopy && argument != null) {
-                return PythonConversion.writeElements(arrayCopy) ? context.asValue(argument) : result;
+                List<PythonConversion.ArrayCopy> allCopies = new ArrayList<>(arrayCopies.length);
+                for (Object copy : arrayCopies) {
+                    if (copy instanceof PythonConversion.ArrayCopy each) {
+                        allCopies.add(each);
+                    }
+                }
+                return PythonConversion.writeElements(arrayCopy, allCopies) ? context.asValue(argument) : result;
             }
         }
         return result;

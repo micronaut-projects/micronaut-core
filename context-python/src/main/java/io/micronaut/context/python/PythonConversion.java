@@ -1064,11 +1064,15 @@ public final class PythonConversion {
      * {@code Object[]}).
      *
      * @param arrayCopy The copy of the array argument
+     * @param allCopies The copies of every array argument of the call, so that a copy of another argument Python
+     *                  assigned to a slot (as {@code right[0] = left[0]} does) is written as that argument's array
      * @return Whether the elements were written
      */
-    static boolean writeElements(ArrayCopy arrayCopy) {
+    static boolean writeElements(ArrayCopy arrayCopy, Iterable<ArrayCopy> allCopies) {
         Map<Object, Object> originals = new IdentityHashMap<>();
-        recordOriginals(arrayCopy, originals);
+        for (ArrayCopy copy : allCopies) {
+            recordOriginals(copy, originals);
+        }
         List<ArrayWrite> writes = new ArrayList<>();
         if (!collectWrites(arrayCopy, originals, writes)) {
             return false;
