@@ -1475,6 +1475,62 @@ class RuntimeTransformerTest(unittest.TestCase):
                 self.assertNotIn("is not", code)
                 exec(compile(code, "<test>", "exec"), {})
 
+    def test_each_build_call_is_a_distinct_object_at_run_time(self):
+        for source in ("from pyronaut.build import Dependency, MavenRepository\n",
+                       "from pyronaut.build import *\n"):
+            with self.subTest(source):
+                code = self._runtime_code(
+                    source
+                    + "table = {Dependency: 'library', MavenRepository: 'repository'}\n"
+                    + "result = (table[Dependency], table[MavenRepository], len(table), Dependency('x'))\n")
+                namespace = {}
+                exec(compile(code, "<test>", "exec"), namespace)
+                self.assertEqual(('library', 'repository', 2, None), namespace["result"])
+
+    def test_a_guarded_call_reads_its_name_once(self):
+        source = (
+            "events = []\n"
+            "def rebind(*arguments):\n"
+            "    global configure\n"
+            "    configure = events.append\n"
+            "class Options:\n"
+            "    def keys(self):\n"
+            "        rebind()\n"
+            "        return []\n"
+            "class Namespace(dict):\n"
+            "    reads = 0\n"
+            "    def __getitem__(self, key):\n"
+            "        if key == 'configure':\n"
+            "            Namespace.reads += 1\n"
+            "            if Namespace.reads == 1:\n"
+            "                return events.append\n"
+            "            return lambda *arguments: events.append('second')\n"
+            "        return super().__getitem__(key)\n"
+            "class Meta(type):\n"
+            "    @classmethod\n"
+            "    def __prepare__(metacls, name, bases, **options):\n"
+            "        return Namespace()\n"
+            "from pyronaut.build import Dependency as configure\n"
+            "print('ready')\n"
+            "class Settings(metaclass=Meta):\n"
+            "    configure('ready')\n"
+            "def run():\n"
+            "    configure(build_only())\n"
+            "run()\n"
+            "configure(build_only())\n"
+        )
+        code = self._runtime_code(source)
+        self.assertIn("is not", code)
+        namespace = {}
+        exec(compile(code, "<test>", "exec"), namespace)
+        # the class body's name is read once: its first callback runs, and the temporary is gone from the class and
+        # the module; the module's name still holds the build call, so neither later call runs nor evaluates build_only
+        self.assertEqual(['ready'], namespace["events"])
+        self.assertEqual(1, namespace["Namespace"].reads)
+        self.assertEqual([], [name for name in vars(namespace["Settings"]) if name.startswith("_pyronaut")])
+        self.assertEqual([], [name for name in namespace if name.startswith("_pyronaut_build_callee")])
+        self.assertIn("_pyronaut_build_callee_configure('ready')", code)
+
     def test_nested_calls_of_builtins_are_judged_once_each(self):
         import micronaut_transformer
         graph = micronaut_transformer._WriterGraph
