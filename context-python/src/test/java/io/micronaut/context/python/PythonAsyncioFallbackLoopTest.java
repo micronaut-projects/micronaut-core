@@ -165,6 +165,39 @@ final class PythonAsyncioFallbackLoopTest {
     }
 
     @Test
+    void anOffloadedCoroutineHoldsTheContextItsCallerLeasedForIt() throws Exception {
+        try (ApplicationContext applicationContext = ApplicationContext.run(Map.of(
+            "micronaut.python.pool.enabled", true,
+            "micronaut.python.pool.size", 1
+        ))) {
+            PythonPool pool = applicationContext.getBean(PythonPool.class);
+            AtomicReference<Context> leased = new AtomicReference<>();
+            AtomicReference<Context> seen = new AtomicReference<>();
+            // the worker runs the coroutine for the caller, which has returned: host calls of the coroutine
+            // get the context leased for it rather than one of their own
+            Supplier<String> callback = () -> pool.withContext(inner -> {
+                seen.set(inner);
+                return Thread.currentThread().getName();
+            });
+            CompletionStage<?> stage = startOnNonBlockingThread(() -> pool.withLeasedContextUntilComplete(c -> {
+                leased.set(c);
+                Value coroutine = c.eval(PYTHON, """
+                    async def call(callback):
+                        return callback.get()
+                    call
+                    """).execute(callback);
+                return PythonAsyncioRuntime.toCompletionStage(coroutine);
+            }));
+
+            String worker = stage.toCompletableFuture().get(60, TimeUnit.SECONDS).toString();
+            assertNotEquals("test-event-loop", worker);
+            assertEquals(leased.get(), seen.get(), "the coroutine's host call did not get the context leased for it");
+            awaitTrue(() -> pool.availableContextCount() == 1, "the context was not released once the coroutine finished");
+            assertEquals(0, pool.overflowContextCount());
+        }
+    }
+
+    @Test
     void cancellingACoroutineWhoseWorkerIsQueuedKeepsItsPooledContextUntilTheWorkerHasRun() throws Exception {
         try (ApplicationContext applicationContext = ApplicationContext.run(Map.of(
             "micronaut.python.pool.enabled", true,
