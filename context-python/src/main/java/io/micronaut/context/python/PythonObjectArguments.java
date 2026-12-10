@@ -301,7 +301,7 @@ final class PythonObjectArguments {
      * @param passed The arguments the caller passed, before their conversion to the context
      * @return The result, or the array argument it is the copy of
      */
-    Value passedBack(Value result, Object[] passed) {
+    Value passedBack(Value result, @Nullable Object[] passed) {
         if (arrayCopies == null || !result.isHostObject() || !(result.asHostObject() instanceof Object[] returned)) {
             return result;
         }
@@ -327,7 +327,7 @@ final class PythonObjectArguments {
      * @param pythonArguments The arguments converted to the context
      * @return The snapshots by argument, or {@code null} when no argument is a copied array
      */
-    private static @Nullable Object @Nullable [] arrayCopies(Object[] passed, Object[] pythonArguments) {
+    private static @Nullable Object @Nullable [] arrayCopies(@Nullable Object[] passed, Object[] pythonArguments) {
         @Nullable Object[] copies = null;
         Map<Object, PythonConversion.ArrayCopy> visited = new IdentityHashMap<>();
         for (int i = 0; i < passed.length && i < pythonArguments.length; i++) {

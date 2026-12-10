@@ -1042,7 +1042,7 @@ public final class PythonConversion {
         if (seen != null) {
             return seen;
         }
-        if (!(passedCopy instanceof Object[] copy) || copy == array || !array.getClass().isArray()
+        if (!(passedCopy instanceof @Nullable Object[] copy) || copy == array || !array.getClass().isArray()
             || Array.getLength(array) != copy.length) {
             return null;
         }
@@ -1135,7 +1135,7 @@ public final class PythonConversion {
         if (!collected.add(arrayCopy)) {
             return true;
         }
-        Object[] copy = arrayCopy.copy();
+        @Nullable Object[] copy = arrayCopy.copy();
         @Nullable Object[] made = arrayCopy.made();
         Class<?> componentType = arrayCopy.array().getClass().getComponentType();
         for (int i = 0; i < copy.length; i++) {
@@ -1145,7 +1145,7 @@ public final class PythonConversion {
             if (nested != null && !collectWrites(nested, originals, collected, writes)) {
                 return false;
             }
-            Object element = copy[i];
+            @Nullable Object element = copy[i];
             if (element == made[i]) {
                 continue;
             }
@@ -1549,7 +1549,7 @@ public final class PythonConversion {
      * @param made The elements of the copy as it was made
      * @param nested The copies of the arrays nested in the array, by slot, or {@code null} for none
      */
-    record ArrayCopy(Object array, Object[] copy, @Nullable Object[] made, @Nullable ArrayCopy @Nullable [] nested) {
+    record ArrayCopy(Object array, @Nullable Object[] copy, @Nullable Object[] made, @Nullable ArrayCopy @Nullable [] nested) {
     }
 
     private record ArrayWrite(Object array, int index, @Nullable Object value) {
