@@ -1888,19 +1888,27 @@ def _micronaut_installation_directories():
     for directory in directories:
         if isinstance(directory, str) and directory:
             normalized.add(_micronaut_normalized_directory(directory))
-    # the file system root contains everything
-    return [directory for directory in normalized if directory.count("/") > 1]
+    return [directory for directory in normalized if not _micronaut_is_file_system_root(directory)]
+
+
+def _micronaut_is_file_system_root(directory):
+    """Whether a normalized directory is the root of a file system (``/``, ``C:/``), which contains every module."""
+    return directory.count("/") <= 1
 
 
 def _micronaut_application_source_roots(installation):
     """The source roots of the application: the source directory of the virtual file system, and the other
-    entries of sys.path that lie outside the Python installation."""
+    entries of sys.path that lie outside the Python installation. A file system root, such as the working
+    directory of a container started in ``/``, is none: it would hold every module the installation directories
+    do not name."""
     import os
     roots = [_micronaut_normalized_directory(root) for root in _micronaut_vfs_source_roots()]
     for entry in sys.path:
         if not isinstance(entry, str):
             continue
         root = _micronaut_normalized_directory(entry or os.getcwd())
+        if _micronaut_is_file_system_root(root):
+            continue
         if root not in roots and not any(root.startswith(directory) for directory in installation):
             roots.append(root)
     return roots

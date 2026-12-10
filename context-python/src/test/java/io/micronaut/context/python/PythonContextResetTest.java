@@ -133,4 +133,83 @@ final class PythonContextResetTest {
             exited == 3 and 'reset_exiting' not in sys.modules
             """).asBoolean(), "a module that raised SystemExit must execute again on its next import");
     }
+
+    @Test
+    void aModuleDeletedBetweenRunsIsForgotten() throws IOException {
+        Files.writeString(sources.resolve("reset_deleted.py"), "VALUE = 1\n");
+        context.eval(PYTHON, "import reset_deleted");
+
+        Files.delete(sources.resolve("reset_deleted.py"));
+        PythonContextRuntime.resetContext();
+
+        assertTrue(context.eval(PYTHON, "import sys; 'reset_deleted' not in sys.modules").asBoolean());
+        PolyglotException failure = assertThrows(PolyglotException.class, () -> context.eval(PYTHON, "import reset_deleted"));
+        assertTrue(failure.getMessage().contains("ModuleNotFoundError") || failure.getMessage().contains("No module named"), failure.getMessage());
+    }
+
+    @Test
+    void modulesInAnImportCycleReload() throws IOException {
+        Files.writeString(sources.resolve("reset_cycle_a.py"), """
+            import reset_cycle_b
+            VALUE = 'a1'
+
+            def other():
+                return reset_cycle_b.VALUE
+            """);
+        Files.writeString(sources.resolve("reset_cycle_b.py"), """
+            import reset_cycle_a
+            VALUE = 'b1'
+
+            def other():
+                return reset_cycle_a.VALUE
+            """);
+        context.eval(PYTHON, "import reset_cycle_a");
+
+        Files.writeString(sources.resolve("reset_cycle_a.py"), """
+            import reset_cycle_b
+            VALUE = 'a22'
+
+            def other():
+                return reset_cycle_b.VALUE
+            """);
+        Files.writeString(sources.resolve("reset_cycle_b.py"), """
+            import reset_cycle_a
+            VALUE = 'b22'
+
+            def other():
+                return reset_cycle_a.VALUE
+            """);
+        PythonContextRuntime.resetContext();
+
+        assertEquals("b22 a22", context.eval(PYTHON, """
+            import reset_cycle_a, reset_cycle_b
+            reset_cycle_a.other() + ' ' + reset_cycle_b.other()
+            """).asString());
+    }
+
+    @Test
+    void aFileSystemRootOnTheSysPathIsNoSourceRoot(@TempDir Path elsewhere) throws IOException {
+        // a module of a directory the installation directories do not name, imported from its location
+        Files.writeString(elsewhere.resolve("reset_elsewhere.py"), "VALUE = 1\n");
+        context.getBindings(PYTHON).putMember("__reset_test_elsewhere", elsewhere.resolve("reset_elsewhere.py").toString());
+        context.eval(PYTHON, """
+            import importlib.util, sys
+            __reset_spec = importlib.util.spec_from_file_location('reset_elsewhere', __reset_test_elsewhere)
+            __reset_elsewhere = importlib.util.module_from_spec(__reset_spec)
+            sys.modules['reset_elsewhere'] = __reset_elsewhere
+            __reset_spec.loader.exec_module(__reset_elsewhere)
+            sys.path.append('/')
+            """);
+        try {
+            Files.writeString(elsewhere.resolve("reset_elsewhere.py"), "VALUE = 22\n");
+            PythonContextRuntime.resetContext();
+
+            assertTrue(context.eval(PYTHON, """
+                import sys
+                sys.modules.get('reset_elsewhere') is __reset_elsewhere and __reset_elsewhere.VALUE == 1
+                """).asBoolean(), "a module outside the source roots must not be reloaded when / is on sys.path");
+        } finally {
+            context.eval(PYTHON, "import sys; sys.path.remove('/'); sys.modules.pop('reset_elsewhere', None)");
+        }
+    }
 }
