@@ -1818,3 +1818,197 @@ def _micronaut_hot_patch(relative_paths):
     # parameter layouts are cached by function, and a patched function may lay out its defaults differently
     _micronaut_positional_layouts.clear()
     return [patch.module.__name__ for patch in patches]
+
+
+# the modules of the Micronaut runtime, which hold the state of the context: caches, import finders, interop types
+_MICRONAUT_RUNTIME_MODULES = frozenset((
+    "micronaut_runtime", "micronaut_java_imports", "micronaut_asyncio", "micronaut_pyronaut_build",
+))
+
+
+def __micronaut_reload_application_modules():
+    """Reloads the application modules of this context, as ``importlib.reload`` does, for a context reused by
+    another run of the application.
+
+    An application module is one whose source file lies under a source root of the application: the
+    ``src`` directory of the virtual file system, or any other ``sys.path`` directory outside the Python
+    installation (the standard library, GraalPy's modules and the installed packages). Built-in modules,
+    the standard library, installed packages, the Micronaut runtime modules, the modules the compiler
+    generates (``__micronaut_*``) and ``__main__``, which runs once when the context starts, are left as
+    they are.
+
+    A module is reloaded after the application modules it imports, so that ``from greeting import MESSAGE``
+    binds the edited value. A module that fails to reload is removed from ``sys.modules``: the next import
+    executes it again and raises its error where the application imports it, as a new interpreter would.
+    Returns the ``(name, traceback)`` of each module that failed.
+    """
+    import traceback
+    importlib.invalidate_caches()
+    modules = _micronaut_application_modules()
+    failures = []
+    for name in _micronaut_reload_order(modules):
+        module = modules[name]
+        if sys.modules.get(name) is not module:
+            # a module reloaded before it replaced or removed this one
+            continue
+        try:
+            importlib.reload(module)
+        except (Exception, SystemExit):
+            failures.append((name, traceback.format_exc()))
+            _micronaut_forget_module(name, module)
+    return failures
+
+
+def _micronaut_normalized_directory(path):
+    import os
+    return os.path.normcase(os.path.normpath(os.path.abspath(path))).replace("\\", "/").rstrip("/") + "/"
+
+
+def _micronaut_installation_directories():
+    """The directories of the Python installation: its prefixes, the standard library and the installed packages."""
+    import site
+    import sysconfig
+    directories = [sys.prefix, sys.base_prefix, sys.exec_prefix, sys.base_exec_prefix]
+    for scheme_vars in (None, {"base": sys.base_prefix, "platbase": sys.base_exec_prefix}):
+        try:
+            paths = sysconfig.get_paths(vars=scheme_vars)
+        except Exception:
+            continue
+        directories.extend(paths.get(key) for key in ("stdlib", "platstdlib", "purelib", "platlib"))
+    try:
+        directories.extend(site.getsitepackages())
+    except Exception:
+        pass
+    try:
+        directories.append(site.getusersitepackages())
+    except Exception:
+        pass
+    normalized = set()
+    for directory in directories:
+        if isinstance(directory, str) and directory:
+            normalized.add(_micronaut_normalized_directory(directory))
+    # the file system root contains everything
+    return [directory for directory in normalized if directory.count("/") > 1]
+
+
+def _micronaut_application_source_roots(installation):
+    """The source roots of the application: the source directory of the virtual file system, and the other
+    entries of sys.path that lie outside the Python installation."""
+    import os
+    roots = [_micronaut_normalized_directory(root) for root in _micronaut_vfs_source_roots()]
+    for entry in sys.path:
+        if not isinstance(entry, str):
+            continue
+        root = _micronaut_normalized_directory(entry or os.getcwd())
+        if root not in roots and not any(root.startswith(directory) for directory in installation):
+            roots.append(root)
+    return roots
+
+
+def _micronaut_application_modules():
+    """The application modules this context has imported, by name, in the order of sys.modules."""
+    installation = _micronaut_installation_directories()
+    roots = _micronaut_application_source_roots(installation)
+    modules = {}
+    for name, module in list(sys.modules.items()):
+        if not isinstance(name, str) or name == "__main__" or name.startswith("__micronaut") \
+                or name in _MICRONAUT_RUNTIME_MODULES:
+            continue
+        file = getattr(module, "__file__", None)
+        if not isinstance(file, str) or not file.endswith((".py", ".pyc")):
+            # built-in, frozen, extension and namespace modules
+            continue
+        path = _micronaut_normalized_directory(file).rstrip("/")
+        for root in roots:
+            if path.startswith(root):
+                # an installation inside a source root, such as a virtual environment in the project directory
+                if not any(path.startswith(directory) and directory.startswith(root) for directory in installation):
+                    modules[name] = module
+                break
+    return modules
+
+
+def _micronaut_module_imports(module, name):
+    """The names of the modules the current source of a module imports when it executes, read from its source."""
+    import ast
+    import importlib.util
+    try:
+        loader = getattr(getattr(module, "__spec__", None), "loader", None) or getattr(module, "__loader__", None)
+        source = loader.get_source(name) if loader is not None and hasattr(loader, "get_source") else None
+        tree = ast.parse(source, getattr(module, "__file__", None) or name) if source is not None else None
+    except Exception:
+        # the reload reports a source it cannot read or parse
+        return []
+    if tree is None:
+        return []
+    package = getattr(module, "__package__", None)
+    if package is None:
+        package = name if hasattr(module, "__path__") else name.rpartition(".")[0]
+    imported = []
+
+    def add(qualified):
+        # importing a.b.c imports a and a.b first
+        parts = qualified.split(".")
+        imported.extend(".".join(parts[:i]) for i in range(1, len(parts) + 1))
+
+    def visit(node):
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+                # a function imports when it is called, from the modules in place by then
+                continue
+            if isinstance(child, ast.Import):
+                for alias in child.names:
+                    add(alias.name)
+            elif isinstance(child, ast.ImportFrom):
+                try:
+                    source_module = importlib.util.resolve_name("." * child.level + (child.module or ""), package) \
+                        if child.level else child.module
+                except (ImportError, ValueError):
+                    continue
+                if source_module:
+                    add(source_module)
+                    # from a package import a submodule
+                    imported.extend(source_module + "." + alias.name for alias in child.names if alias.name != "*")
+            visit(child)
+    visit(tree)
+    return imported
+
+
+def _micronaut_reload_order(modules):
+    """The application modules, each after the application modules it imports; an import cycle is broken in the
+    reverse order of sys.modules, which holds a module before the modules its first execution imported."""
+    dependencies = {}
+    for name, module in modules.items():
+        dependencies[name] = [imported for imported in dict.fromkeys(_micronaut_module_imports(module, name))
+                              if imported != name and imported in modules]
+    order = []
+    state = {}
+    for start in reversed(list(modules)):
+        if start in state:
+            continue
+        state[start] = False
+        stack = [(start, iter(dependencies[start]))]
+        while stack:
+            name, pending = stack[-1]
+            dependency = next(pending, None)
+            if dependency is None:
+                stack.pop()
+                state[name] = True
+                order.append(name)
+            elif dependency not in state:
+                state[dependency] = False
+                stack.append((dependency, iter(dependencies[dependency])))
+    return order
+
+
+def _micronaut_forget_module(name, module):
+    """Removes a module from sys.modules and from its package, so that the next import executes it again."""
+    if sys.modules.get(name) is module:
+        del sys.modules[name]
+    parent_name, _, child = name.rpartition(".")
+    parent = sys.modules.get(parent_name) if parent_name else None
+    if parent is not None and getattr(parent, child, None) is module:
+        try:
+            delattr(parent, child)
+        except AttributeError:
+            pass
