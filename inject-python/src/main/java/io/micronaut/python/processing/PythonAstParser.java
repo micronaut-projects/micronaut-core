@@ -1277,6 +1277,7 @@ public final class PythonAstParser {
     private static @Language("python") String getTransformSource() {
         return """
             import ast
+            import copy
             from micronaut_transformer import MicronautRuntimeTransformer, MicronautTransformer, _Diagnostic, unparse
             from micronaut_facades import FacadeImportRewriter, FacadeRegistry
 
@@ -1322,11 +1323,20 @@ public final class PythonAstParser {
                 ast.fix_missing_locations(transformed_runtime_tree)
             # pytest's import hook would compile the test module again, without the runtime transforms, so its
             # assertion rewriting is applied here and the bytecode carries both (see PytestAssertionRewriting)
+            pytest_diagnostics = []
             if pytest_rewrite and any(isinstance(node, ast.Assert) for node in ast.walk(transformed_runtime_tree)):
                 rewrite_asserts = _mn_pytest_rewrite_asserts(pytest_roots, callback_read_pytest_source)
                 if rewrite_asserts is not None:
-                    rewrite_asserts(transformed_runtime_tree, str(src).encode('utf-8'), source_path, None)
-                    runtime_required = True
+                    # the rewriter edits the tree in place: on a failure a copy is discarded and the asserts stay plain
+                    rewritten_tree = copy.deepcopy(transformed_runtime_tree)
+                    try:
+                        rewrite_asserts(rewritten_tree, str(src).encode('utf-8'), source_path, None)
+                        transformed_runtime_tree = rewritten_tree
+                        runtime_required = True
+                    except Exception as error:
+                        pytest_diagnostics.append(_Diagnostic.warning("pytest-assertion-rewrite",
+                            "The assertions of this test module were left plain: pytest's assertion rewriting failed with "
+                            + type(error).__name__ + ": " + str(error), None))
             {
                 "tree": transformed_tree,
                 "code": lambda tree=transformed_tree: unparse(tree),
@@ -1337,7 +1347,7 @@ public final class PythonAstParser {
                 "javaClassImports": transformer.get_java_class_imports(),
                 "exportedTypes": transformer.get_exported_types(),
                 "allClassNames": transformer.all_class_names,
-                "validationErrors": transformer.validation_errors + ([_Diagnostic.error("facade-import", message, transformer._span_of(error_node) if error_node is not None else None) for message, error_node in zip(facade_rewriter.validation_errors, facade_rewriter.validation_error_nodes)] if facade_rewriter is not None else []),
+                "validationErrors": transformer.validation_errors + pytest_diagnostics + ([_Diagnostic.error("facade-import", message, transformer._span_of(error_node) if error_node is not None else None) for message, error_node in zip(facade_rewriter.validation_errors, facade_rewriter.validation_error_nodes)] if facade_rewriter is not None else []),
                 "facades": facade_rewriter.imported_facades if facade_rewriter is not None else []
             }
             """;

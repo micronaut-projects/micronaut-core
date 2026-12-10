@@ -135,7 +135,8 @@ public class PythonAnnotationProcessor extends AbstractInjectAnnotationProcessor
      * The compiler option naming the directories pytest is installed in (path separated), set when processing test
      * sources: the asserts of {@code test_*.py}, {@code *_test.py} and {@code conftest.py} are then rewritten as pytest
      * rewrites them, in their runtime bytecode, which keeps the runtime transformations. Pytest runs with
-     * {@code --assert=plain}. Unset, or when pytest does not import from the directories, asserts are left alone.
+     * {@code --assert=plain}. Unset, or when pytest does not import from the directories, asserts are left alone, as
+     * are those of modules matched only by a custom {@code python_files} setting.
      * @since 5.3.0
      */
     public static final String PYTEST_PATH_OPTION = PytestAssertionRewriting.OPTION;

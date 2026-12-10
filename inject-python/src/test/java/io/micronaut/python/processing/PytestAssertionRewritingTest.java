@@ -3,6 +3,7 @@ package io.micronaut.python.processing;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.visitor.VisitorContext;
 import io.micronaut.python.compiler.PythonBytecodeCompiler;
+import io.micronaut.python.processing.diagnostic.PythonDiagnostic;
 import org.graalvm.polyglot.Source;
 import org.graalvm.polyglot.Value;
 import org.junit.jupiter.api.Test;
@@ -21,9 +22,9 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
  * Pytest's assertion rewriting of the runtime tree of test modules, with the pytest the system property
- * {@code micronaut.test.pytest.path} names (the {@code site-packages} of an environment with pytest; the
- * build passes {@code -Ppytest-path=...} on). Without it the test is skipped: the processor side is covered
- * with a stand-in for pytest by {@code PytestAssertionRewritingTest} of inject-python-test.
+ * {@code micronaut.test.pytest.path} names (the {@code site-packages} of an environment with pytest, which the
+ * build installs pytest into for the Python CI, or {@code -Ppytest-path=...}), and with stand-ins for pytest. The
+ * processor side is covered with a stand-in by {@code PytestAssertionRewritingTest} of inject-python-test.
  */
 class PytestAssertionRewritingTest {
 
@@ -64,6 +65,84 @@ class PytestAssertionRewritingTest {
         } finally {
             parser.close();
         }
+    }
+
+    @Test
+    void aFailingRewriteLeavesThePlainAssertsWithAWarning() throws Exception {
+        // a rewriter that edits the tree, then fails: the bytecode is compiled from the tree as it was
+        Path pytest = fakePytest("""
+            import ast
+
+            def rewrite_asserts(mod, source, module_path=None, config=None):
+                mod.body = [ast.Pass()]
+                raise TypeError('an unexpected signature')
+            """);
+        PythonAstParser parser = new PythonAstParser();
+        try {
+            parser.pytestRoots(List.of(pytest));
+            Path testModule = directory.resolve("test_sample.py");
+            Files.writeString(testModule, SOURCE);
+
+            PythonAstParser.TransformResult result = parser.transform(
+                visitorContext(), Source.newBuilder(PythonAstParser.PYTHON, testModule.toFile()).build()).get(0);
+
+            assertFalse(parser.requiresRuntimeBytecode(result));
+            List<PythonDiagnostic> warnings = result.validationErrors().stream()
+                .filter(diagnostic -> diagnostic.rule().equals("pytest-assertion-rewrite"))
+                .toList();
+            assertEquals(1, warnings.size(), result.validationErrors().toString());
+            assertEquals(PythonDiagnostic.Kind.WARNING, warnings.get(0).kind());
+            assertTrue(warnings.get(0).message().contains("TypeError: an unexpected signature"), warnings.get(0).message());
+            assertEquals("", failure(parser, result, "test_sum"));
+        } finally {
+            parser.close();
+        }
+    }
+
+    @Test
+    void noLaterImportIsServedFromThePytestDirectories() throws Exception {
+        Path pytest = fakePytest("""
+            def rewrite_asserts(mod, source, module_path=None, config=None):
+                pass
+            """);
+        Files.writeString(pytest.resolve("only_in_the_pytest_directories.py"), "VALUE = 1\n");
+        PythonAstParser parser = new PythonAstParser();
+        try {
+            parser.pytestRoots(List.of(pytest));
+            Path testModule = directory.resolve("test_sample.py");
+            Files.writeString(testModule, SOURCE);
+
+            parser.transform(visitorContext(), Source.newBuilder(PythonAstParser.PYTHON, testModule.toFile()).build());
+
+            Value imported = parser.context().eval(PythonAstParser.PYTHON, """
+                def _imported():
+                    import sys
+                    import _pytest.assertion.rewrite
+                    finders = [type(finder).__name__ for finder in sys.meta_path if type(finder).__name__ == '_MnPytestFinder']
+                    try:
+                        import only_in_the_pytest_directories
+                        return 'imported'
+                    except ImportError:
+                        return 'not imported, finders: ' + str(finders)
+                _imported
+                """);
+            assertEquals("not imported, finders: []", imported.execute().asString());
+        } finally {
+            parser.close();
+        }
+    }
+
+    /**
+     * A directory holding a stand-in for pytest's assertion rewriting module.
+     */
+    private Path fakePytest(String rewrite) throws Exception {
+        Path root = directory.resolve("site-packages");
+        Path assertion = root.resolve("_pytest/assertion");
+        Files.createDirectories(assertion);
+        Files.writeString(root.resolve("_pytest/__init__.py"), "");
+        Files.writeString(assertion.resolve("__init__.py"), "");
+        Files.writeString(assertion.resolve("rewrite.py"), rewrite);
+        return root;
     }
 
     /**

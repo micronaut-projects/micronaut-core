@@ -40,10 +40,12 @@ import java.util.function.Function;
  *
  * <p>The rewriting is requested with {@link #OPTION}, naming the directories pytest is installed in
  * (the {@code site-packages} of the environment the tests run in), and applies to the modules pytest
- * collects by default: {@code test_*.py}, {@code *_test.py} and {@code conftest.py}. The processor's
- * Python context reads no host files, so pytest and the packages it imports are imported from those
- * directories through a finder that reads only files under them. When pytest cannot be imported the
- * asserts are left as they are.</p>
+ * collects by default: {@code test_*.py}, {@code *_test.py} and {@code conftest.py}. A module matched
+ * only by a custom {@code python_files} setting keeps plain asserts. The processor's Python context
+ * reads no host files, so pytest and the packages it imports are imported from those directories
+ * through a finder that reads only files under them, installed only while pytest is imported. When
+ * pytest cannot be imported the asserts are left as they are, and when rewriting a module fails its
+ * asserts are left as they are with a warning.</p>
  *
  * @since 5.3.0
  */
@@ -60,7 +62,8 @@ final class PytestAssertionRewriting {
     /**
      * Defines {@code _mn_pytest_rewrite_asserts(roots)}, which returns pytest's {@code rewrite_asserts},
      * or {@code None} when pytest does not import from the roots. Modules of the standard library are
-     * never taken from the roots, and a submodule is only when its package was.
+     * never taken from the roots, and a submodule is only when its package was. The finder is on
+     * {@code sys.meta_path} only while pytest is imported.
      */
     static final Source SOURCE = Source.newBuilder(PythonAstParser.PYTHON, """
         import sys as _mn_pytest_sys
@@ -76,9 +79,9 @@ final class PytestAssertionRewriting {
                 exec(compile(self.source, module.__spec__.origin, 'exec', dont_inherit=True), module.__dict__)
 
         class _MnPytestFinder:
-            def __init__(self, read):
+            def __init__(self, read, roots):
                 self.read = read
-                self.roots = ()
+                self.roots = roots
 
             def find_spec(self, name, path=None, target=None):
                 import importlib.util
@@ -102,22 +105,20 @@ final class PytestAssertionRewriting {
                             )
                 return None
 
-        _mn_pytest_finder = None
         _mn_pytest_rewriters = {}
 
         def _mn_pytest_rewrite_asserts(roots, read):
-            global _mn_pytest_finder
             roots = tuple(str(root) for root in roots)
             if roots not in _mn_pytest_rewriters:
-                if _mn_pytest_finder is None:
-                    _mn_pytest_finder = _MnPytestFinder(read)
-                    _mn_pytest_sys.meta_path.insert(0, _mn_pytest_finder)
-                _mn_pytest_finder.read = read
-                _mn_pytest_finder.roots = roots
+                # the finder is installed only while pytest is imported, so no later import is served from the roots
+                finder = _MnPytestFinder(read, roots)
+                _mn_pytest_sys.meta_path.insert(0, finder)
                 try:
                     from _pytest.assertion.rewrite import rewrite_asserts
                 except Exception:
                     rewrite_asserts = None
+                finally:
+                    _mn_pytest_sys.meta_path.remove(finder)
                 _mn_pytest_rewriters[roots] = rewrite_asserts
             return _mn_pytest_rewriters[roots]
         """, "micronaut-pytest-rewrite.py").cached(true).buildLiteral();
