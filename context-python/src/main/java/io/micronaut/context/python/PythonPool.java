@@ -1111,7 +1111,7 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
         borrows.incrementAndGet();
         long maxWaitNanosLimit = maxWait != null && maxWait.isPositive() ? maxWait.toNanos() : 0L;
         boolean waited = false;
-        boolean overflow = false;
+        boolean overflow;
         synchronized (this) {
             boolean countingWait = false;
             try {
