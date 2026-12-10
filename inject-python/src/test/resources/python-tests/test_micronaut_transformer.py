@@ -3,6 +3,7 @@ Unit tests for micronaut_transformer.py, run inside GraalPy by PythonSourceUnitT
 """
 import ast
 import os
+import re
 import sys
 import tempfile
 import types
@@ -140,6 +141,25 @@ class EnsureNonEmptyBodiesTest(unittest.TestCase):
         compile(transformed, "<test>", "exec")
 
 
+class _GeneratedCode(str):
+    """
+    A module the runtime transformer generated, which runs as it is. A call it keeps but guards (a name that may still
+    hold a build call), ``if _pyronaut_build_build_hold(configure):`` then ``_pyronaut_build_build_take()('x')``, is a
+    call it keeps: ``in`` and ``count`` find it as written, ``configure('x')``, as the tests asking whether a call is
+    kept or erased read it.
+    """
+    _GUARDED_CALL = re.compile(r"if (\w+)_build_hold\((\w+)\):\n(\s*)\1_build_take\(\)\(")
+
+    def _as_written(self) -> str:
+        return self._GUARDED_CALL.sub(lambda match: match.group(3) + match.group(2) + "(", str(self))
+
+    def __contains__(self, text) -> bool:
+        return str.__contains__(self, text) or text in self._as_written()
+
+    def count(self, text, *arguments) -> int:
+        return self._as_written().count(text, *arguments)
+
+
 class RuntimeTransformerTest(unittest.TestCase):
     def test_source_without_java_constructs_is_unchanged(self):
         source = "class Plain:\n    def hello(self):\n        return 'hi'\n"
@@ -163,7 +183,7 @@ class RuntimeTransformerTest(unittest.TestCase):
         code = unparse(transformed)
         # GraalPy refuses to compile a tree with a walrus in an annotation, which its source compiles
         compile(transformed if compile_tree else code, "<test>", "exec")
-        return code
+        return _GeneratedCode(code)
 
     def test_build_calls_under_an_alias_or_through_the_module_are_removed(self):
         code = self._runtime_code("from pyronaut.build import Dependency as Dep\nDep('org:artifact:1.0')\nx = 1\n")
@@ -1452,7 +1472,7 @@ class RuntimeTransformerTest(unittest.TestCase):
         for call in ("bytes('ready', 'utf-8')", "print('ready')"):
             with self.subTest(call):
                 code = self._runtime_code(prelude + call + "\nconfigure(build_only())\n")
-                self.assertIn("is not", code)
+                self.assertIn("_build_hold(configure)", str(code))
                 namespace = {}
                 exec(compile(code, "<test>", "exec"), namespace)
                 self.assertEqual([], namespace["events"])
@@ -1462,7 +1482,7 @@ class RuntimeTransformerTest(unittest.TestCase):
                 self.assertEqual([], namespace["events"])
         # where the name holds the application's callback, the guard calls it with its arguments
         code = self._runtime_code(prelude + recording + "consume(*map(rebind, [1]))\nconfigure(build_only())\n")
-        self.assertIn("is not", code)
+        self.assertIn("_build_hold(configure)", str(code))
         namespace = {}
         exec(compile(code, "<test>", "exec"), namespace)
         self.assertEqual(['evaluated', 'ready'], namespace["events"])
@@ -1472,7 +1492,7 @@ class RuntimeTransformerTest(unittest.TestCase):
             with self.subTest(source):
                 code = self._runtime_code(source)
                 self.assertNotIn("build_only", code)
-                self.assertNotIn("is not", code)
+                self.assertNotIn("_build_hold(", str(code))
                 exec(compile(code, "<test>", "exec"), {})
 
     def test_each_build_call_is_a_distinct_object_at_run_time(self):
@@ -1520,7 +1540,7 @@ class RuntimeTransformerTest(unittest.TestCase):
             "configure(build_only())\n"
         )
         code = self._runtime_code(source)
-        self.assertIn("is not", code)
+        self.assertIn("_build_hold(configure)", str(code))
         namespace = {}
         exec(compile(code, "<test>", "exec"), namespace)
         # the class body's name is read once: its first callback runs, and the temporary is gone from the class and
@@ -1528,8 +1548,52 @@ class RuntimeTransformerTest(unittest.TestCase):
         self.assertEqual(['ready'], namespace["events"])
         self.assertEqual(1, namespace["Namespace"].reads)
         self.assertEqual([], [name for name in vars(namespace["Settings"]) if name.startswith("_pyronaut")])
-        self.assertEqual([], [name for name in namespace if name.startswith("_pyronaut_build_callee")])
-        self.assertIn("_pyronaut_build_callee_configure('ready')", code)
+        self.assertEqual([], [name for name in vars(namespace["Settings"]) if name.startswith("_pyronaut")])
+
+    def test_a_guarded_call_binds_no_name_where_it_runs(self):
+        with self.subTest("an Enum body"):
+            self._assert_an_enum_keeps_its_members()
+        with self.subTest("a function's locals()"):
+            self._assert_a_function_s_locals_are_its_parameters()
+
+    def _assert_an_enum_keeps_its_members(self):
+        # the guard binds nothing in the class body: an Enum has its declared members alone
+        source = (
+            "import enum\n"
+            "events = []\n"
+            "def unrelated():\n"
+            "    from pyronaut.build import Dependency as emit\n"
+            "emit = events.append\n"
+            "class Color(enum.Enum):\n"
+            "    RED = 1\n"
+            "    emit('ready')\n"
+            "    GREEN = 2\n"
+            "members = [member.name for member in Color]\n"
+        )
+        code = self._runtime_code(source)
+        namespace = {}
+        exec(compile(code, "<test>", "exec"), namespace)
+        self.assertEqual(['RED', 'GREEN'], namespace["members"])
+        self.assertEqual(['ready'], namespace["events"])
+        self.assertIn("_build_hold(emit)", str(code))
+
+    def _assert_a_function_s_locals_are_its_parameters(self):
+        # nor in a function: its locals() are its parameters
+        source = (
+            "events = []\n"
+            "def unrelated():\n"
+            "    from pyronaut.build import Dependency as configure\n"
+            "def configure(**options):\n"
+            "    events.append(options)\n"
+            "def run(port):\n"
+            "    configure(**locals())\n"
+            "run(8080)\n"
+        )
+        code = self._runtime_code(source)
+        namespace = {}
+        exec(compile(code, "<test>", "exec"), namespace)
+        self.assertEqual([{'port': 8080}], namespace["events"])
+        self.assertIn("_build_hold(configure)", str(code))
 
     def test_nested_calls_of_builtins_are_judged_once_each(self):
         import micronaut_transformer

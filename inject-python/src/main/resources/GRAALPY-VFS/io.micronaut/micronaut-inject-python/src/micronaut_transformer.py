@@ -482,18 +482,36 @@ PYRONAUT_BUILD_SENTINEL_RUNTIME_CODE = '''
 def {name}(*arguments, **members):
     return None
 '''
-# the guarded statement: the name is read once, into a name of the generated prefix local to the scope (a class body's
-# namespace, a function's locals, the module's globals), compared by identity alone with each sentinel (no == nor
-# __hash__ of what it holds runs), and called; the temporary is deleted however the call ends, so no class or module
-# keeps it. Reading the name raises what the call would have, before the temporary is bound. The call takes the place
-# of the placeholder statement.
+# the helpers of a guarded statement, ``if {hold}(configure): {take}()(build_only())``, defined once at the top of the
+# module next to the sentinels: the statement reads its name once, as the argument of hold, and binds no name in its
+# own scope (a class body's namespace, an Enum's included, or a function's locals(), stay as the application wrote
+# them). hold compares what it is given with each sentinel by identity alone (no == nor __hash__ of it runs) and holds
+# it, where it is none, on a stack of the thread running it; take, the callee expression of the call, which Python
+# evaluates before the arguments, hands it back. Nothing runs between the two but the if: an argument running another
+# guarded statement runs after take, a thread holds its own stack, and a generator or coroutine suspends at a yield or
+# an await of the arguments only after take, so no suspension leaves an entry held. The names start with the generated
+# prefix (_unused_prefix) and the thread-local storage is made in a function of their own, so no name of the module is
+# bound but hold and take.
 PYRONAUT_BUILD_GUARD_RUNTIME_CODE = '''
-{callee} = {name}
-try:
-    if {checks}:
-        {callee}
-finally:
-    del {callee}
+def {name}(sentinels):
+    import threading
+    held = threading.local()
+
+    def hold(callee):
+        for sentinel in sentinels:
+            if callee is sentinel:
+                return False
+        stack = getattr(held, 'stack', None)
+        if stack is None:
+            stack = held.stack = []
+        stack.append(callee)
+        return True
+
+    def take():
+        return held.stack.pop()
+    return hold, take
+{hold}, {take} = {name}(({sentinels},))
+del {name}
 '''
 # the name ``pyronaut.build`` is read through at run time after an unaliased ``import pyronaut.build``, which leaves
 # ``pyronaut`` to the other imports binding it (``import pyronaut.http``); the names generated for pyronaut.build start
@@ -4039,6 +4057,8 @@ class MicronautRuntimeTransformer(MicronautTransformer):
         # build calls are bound to (visit_Expr)
         self.possible_build_calls: set = set()
         self.build_call_members: set = set()
+        # whether a statement is guarded: the module then defines the guard's helpers (PYRONAUT_BUILD_GUARD_RUNTIME_CODE)
+        self.guards_build_calls = False
 
     def visit_Module(self, node: ast.Module) -> ast.Module:
         if self._precomputed_annotation_functions is None:
@@ -4063,6 +4083,12 @@ class MicronautRuntimeTransformer(MicronautTransformer):
                 for statement in ast.parse(PYRONAUT_BUILD_SENTINEL_RUNTIME_CODE.format(
                     name=pyronaut_build_sentinel(self.build_runtime_name, member))).body
             ]
+            if self.guards_build_calls:
+                hold, take = self._build_guard_helpers()
+                sentinel_nodes.extend(ast.parse(PYRONAUT_BUILD_GUARD_RUNTIME_CODE.format(
+                    name=f'{self.build_runtime_name}_build_guard', hold=hold, take=take,
+                    sentinels=', '.join(pyronaut_build_sentinel(self.build_runtime_name, member)
+                                        for member in sorted(self.build_call_members)))).body)
             mark_generated(sentinel_nodes)
             self.modified = True
             insert_at = self._generated_code_insert_index(node)
@@ -4356,29 +4382,33 @@ class MicronautRuntimeTransformer(MicronautTransformer):
                 and call.func.id in self.possible_build_calls):
             # a name a build import binds, which the analysis cannot tell still holds a build call: the call runs
             # only where the name holds something else, its arguments evaluated only then (they may name what exists
-            # only in the build), the name read once (PYRONAUT_BUILD_GUARD_RUNTIME_CODE). A guard is only ever a
-            # statement (no comprehension or lambda holds one), and its temporary is local to the statement's scope:
-            # the scope declares no generated name global or nonlocal. A call through an attribute (pb.Dependency(...))
-            # is left as written: its path would have to be evaluated apart from the call
+            # only in the build), the name read once and no name bound (PYRONAUT_BUILD_GUARD_RUNTIME_CODE). A guard is
+            # only ever a statement: no comprehension or lambda holds one. A call through an attribute
+            # (pb.Dependency(...)) is left as written: its path would have to be evaluated apart from the call
             self.modified = True
             return self._guarded_build_call(visited)
         return visited
 
-    def _guarded_build_call(self, statement: ast.Expr) -> list:
-        """A statement calling a name that may hold a build call, run only where it holds none, on the call's line."""
+    def _build_guard_helpers(self) -> tuple:
+        """The names of the guard's helpers, hold and take (PYRONAUT_BUILD_GUARD_RUNTIME_CODE)."""
+        return f'{self.build_runtime_name}_build_hold', f'{self.build_runtime_name}_build_take'
+
+    def _guarded_build_call(self, statement: ast.Expr) -> ast.If:
+        """
+        A statement calling a name that may hold a build call, run only where it holds none, on the call's line:
+        ``if {hold}(configure): {take}()(arguments)``.
+        """
+        self.guards_build_calls = True
+        hold, take = self._build_guard_helpers()
         call = statement.value
-        # named after the name it reads, so the call reads as written: _pyronaut_build_callee_configure(...)
-        callee = f'{self.build_runtime_name}_callee_{call.func.id}'
-        checks = ' and '.join(f'{callee} is not {pyronaut_build_sentinel(self.build_runtime_name, member)}'
-                              for member in sorted(self.build_call_members))
-        guard = ast.parse(PYRONAUT_BUILD_GUARD_RUNTIME_CODE.format(callee=callee, name=call.func.id, checks=checks)).body
-        for generated in guard:
-            for part in ast.walk(generated):
-                if isinstance(part, (ast.stmt, ast.expr)):
-                    ast.copy_location(part, statement)
-        # the placeholder: the statement, calling what was read
-        guard[1].body[0].body = [statement]
-        statement.value.func = ast.copy_location(ast.Name(id=callee, ctx=ast.Load()), call.func)
+        held = ast.Call(func=ast.Name(id=hold, ctx=ast.Load()), args=[call.func], keywords=[])
+        guard = ast.If(test=held, body=[statement], orelse=[])
+        for part in (guard, held, held.func):
+            ast.copy_location(part, statement)
+        taken = ast.Call(func=ast.Name(id=take, ctx=ast.Load()), args=[], keywords=[])
+        for part in (taken, taken.func):
+            ast.copy_location(part, call.func)
+        call.func = taken
         return guard
 
     def _java_type_assignment_name(self, node: ast.Assign) -> str | None:
