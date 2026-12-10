@@ -54,6 +54,8 @@ public final class StaticBodyGenerator {
     private static final TypeDef DOUBLE = TypeDef.Primitive.DOUBLE;
     private static final TypeDef BOOLEAN = TypeDef.Primitive.BOOLEAN;
     private static final String VALUE_OF = "valueOf";
+    private static final String TO_LONG = "toLong";
+    private static final String TO_DOUBLE = "toDouble";
     private static final String OBJECT = "java.lang.Object";
     private static final String SHORT = "short";
     private static final String FLOAT = "float";
@@ -840,6 +842,14 @@ public final class StaticBodyGenerator {
     }
 
     /**
+     * An element of a collection or an iterator as a boxed number: converted once by the runtime, which
+     * keeps a null element null.
+     */
+    private static ExpressionDef boxedElement(String method, Class<?> boxed, ExpressionDef value) {
+        return PYTHON_STATIC.invokeStatic(method, List.of(TypeDef.OBJECT), ClassTypeDef.of(boxed), value);
+    }
+
+    /**
      * A value of one Java type at another: integers widen to long and narrow back exactly,
      * integers widen to double, references are cast.
      */
@@ -858,11 +868,21 @@ public final class StaticBodyGenerator {
             return value;
         }
         if (OBJECT.equals(from)) {
-            // an element of a collection or an iterator: unboxed as the host boundary would convert it
+            // an element of a collection or an iterator: unboxed as the host boundary would convert it;
+            // a boxed target keeps a null element (None), as the cast to it did
             return switch (to) {
-                case Ir.LONG -> PYTHON_STATIC.invokeStatic("toLong", List.of(TypeDef.OBJECT), LONG, value);
-                case Ir.DOUBLE -> PYTHON_STATIC.invokeStatic("toDouble", List.of(TypeDef.OBJECT), DOUBLE, value);
+                case Ir.LONG -> PYTHON_STATIC.invokeStatic(TO_LONG, List.of(TypeDef.OBJECT), LONG, value);
+                case Ir.DOUBLE -> PYTHON_STATIC.invokeStatic(TO_DOUBLE, List.of(TypeDef.OBJECT), DOUBLE, value);
                 case Ir.BOOLEAN -> value.cast(ClassTypeDef.of(Boolean.class));
+                case "int", SHORT, "byte" -> cast(PYTHON_STATIC.invokeStatic(TO_LONG, List.of(TypeDef.OBJECT), LONG, value), Ir.LONG, to);
+                case FLOAT -> PYTHON_STATIC.invokeStatic(TO_DOUBLE, List.of(TypeDef.OBJECT), DOUBLE, value).cast(TypeDef.Primitive.FLOAT);
+                case "char" -> value.cast(ClassTypeDef.of(Character.class));
+                case "java.lang.Long" -> boxedElement("toBoxedLong", Long.class, value);
+                case "java.lang.Double" -> boxedElement("toBoxedDouble", Double.class, value);
+                case "java.lang.Integer" -> boxedElement("toBoxedInteger", Integer.class, value);
+                case "java.lang.Short" -> boxedElement("toBoxedShort", Short.class, value);
+                case "java.lang.Byte" -> boxedElement("toBoxedByte", Byte.class, value);
+                case "java.lang.Float" -> boxedElement("toBoxedFloat", Float.class, value);
                 default -> value.cast(type(to));
             };
         }

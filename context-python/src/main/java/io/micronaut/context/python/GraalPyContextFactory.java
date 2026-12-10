@@ -129,7 +129,6 @@ public class GraalPyContextFactory implements BeanDestroyedEventListener<org.gra
             import keyword
             import java
             from polyglot import register_interop_type
-            host_members = java.type('io.micronaut.context.python.PythonHostMembers')
 
             class MicronautJavaObject:
                 __slots__ = ()
@@ -141,15 +140,12 @@ public class GraalPyContextFactory implements BeanDestroyedEventListener<org.gra
                         except AttributeError:
                             pass  # report the spelling the caller used, not the stripped one
                     if not name.startswith('__'):
-                        member = host_members.inheritedMember(self, name)
-                        if member is not None:
-                            return member
-                        alias = instance_members.methodAlias(self, name)
-                        if alias is not None:
-                            return getattr(self, alias)
-                        getter = instance_members.propertyGetter(self, name)
-                        if getter is not None:
-                            return getattr(self, getter)()
+                        resolved = instance_members.lookupFallback(self, name)
+                        if resolved is not None:
+                            if isinstance(resolved, str):
+                                target = resolved[2:]
+                                return getattr(self, target)() if resolved[0] == 'P' else getattr(self, target)
+                            return resolved
                     raise AttributeError(f"foreign object has no attribute '{name}'")
 
             register_interop_type(java.type('java.lang.Object'), MicronautJavaObject)
@@ -596,11 +592,12 @@ public class GraalPyContextFactory implements BeanDestroyedEventListener<org.gra
                 .exceptionHandler(GraalPyExceptionHandler.RETHROW_HOST_RUNTIME_EXCEPTION)
                 // Python reaches Java through java.type(...) and "from a.b import C". By default the
                 // filter accepts every class the application class loader can load, the application's
-                // own packages included, which is what generated and user Python code needs. That also
-                // exposes java.lang.Runtime, ProcessBuilder and the like, so an application that runs
-                // Python it trusts less than its Java can narrow the surface with
-                // graalpy.context.host-class-lookup; the filter then keeps the JDK, Jakarta and framework
-                // packages the generated code depends on and adds only the configured packages.
+                // own packages included, which is what generated and user Python code needs.
+                // graalpy.context.host-class-lookup narrows the libraries Python can look up: the filter
+                // then keeps the JDK, Jakarta and framework packages the generated code depends on and
+                // adds only the configured packages. The JDK stays visible, java.lang.Runtime and
+                // ProcessBuilder included, and the context lets Python start processes and read the
+                // environment: the setting is not a sandbox.
                 .allowHostClassLookup(contextConfiguration.hostClassFilter());
             resolveVirtualEnvExecutable(System.getenv())
                 .ifPresent(executable -> builder.option("python.Executable", executable.toString()));

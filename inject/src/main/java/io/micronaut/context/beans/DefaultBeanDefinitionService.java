@@ -51,6 +51,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.Iterator;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
@@ -61,7 +62,6 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicReferenceFieldUpdater;
 import java.util.function.Function;
 import java.util.function.Predicate;
-import java.util.stream.Collectors;
 
 /**
  * The default implementation of {@link BeanDefinitionService}.
@@ -88,16 +88,30 @@ public final class DefaultBeanDefinitionService implements BeanDefinitionService
     private final boolean eagerInitStereotypesPresent;
     private final boolean eagerInitSingletons;
 
-    // The collection should be modified only when new bean definition is added
-    // That shouldn't happen that often, so we can use CopyOnWriteArrayList
-
-    private final CopyOnWriteArrayList<BeanDefinitionProducer> disabledBeans = new CopyOnWriteArrayList<>();
+    /**
+     * The disabled beans with the reasons they are disabled, in the order they were first tracked. A set, as a
+     * condition that fails again, for a definition evaluated more than once, tracks the same bean with the same
+     * reasons again: appending those would grow this without bound. Guarded by itself.
+     */
+    private final Set<DisabledBean<?>> disabledBeans = new LinkedHashSet<>();
 
     private static final Function<Class<?>, List<BeanDefinitionProducer>> COMPUTE_INDEXES_FN = new Function<Class<?>, List<BeanDefinitionProducer>>() {
         // Keep an anonymous class for performance
         @Override
         public List<BeanDefinitionProducer> apply(Class<?> indexedType) {
             return new ArrayList<>(20);
+        }
+    };
+
+    // The index of a running context is appended to by registerSingleton, from the caller's thread, while
+    // lookups iterate it. Published index lists are therefore copy on write, as all and disabledBeans are.
+    // The index is built with the plain lists above and converted once, in createBeans: building a
+    // copy-on-write list by repeated add would copy the array on every bean.
+    private static final Function<Class<?>, List<BeanDefinitionProducer>> COMPUTE_PUBLISHED_INDEXES_FN = new Function<Class<?>, List<BeanDefinitionProducer>>() {
+        // Keep an anonymous class for performance
+        @Override
+        public List<BeanDefinitionProducer> apply(Class<?> indexedType) {
+            return new CopyOnWriteArrayList<>();
         }
     };
 
@@ -200,7 +214,8 @@ public final class DefaultBeanDefinitionService implements BeanDefinitionService
         if (reference == null) {
             return;
         }
-        requireBeans().all.add(producer);
+        Beans loaded = requireBeans();
+        loaded.all.add(producer);
         Class<?> beanType = reference.getBeanType();
         boolean beanTypeIndexAdded = false;
         Set<Class<?>> exposedTypes = reference.getExposedTypes();
@@ -210,17 +225,17 @@ public final class DefaultBeanDefinitionService implements BeanDefinitionService
             exposedTypes = ReflectionUtils.getAllClassesInHierarchy(beanType);
         }
         for (Class<?> exposedType : exposedTypes) {
-            resolveTypeIndex(exposedType).add(producer);
+            resolveTypeIndex(loaded, exposedType).add(producer);
             if (beanType.equals(exposedType)) {
                 beanTypeIndexAdded = true;
             }
         }
         if (!beanTypeIndexAdded) {
-            resolveTypeIndex(beanType).add(producer);
+            resolveTypeIndex(loaded, beanType).add(producer);
         }
         for (Class<?> indexedType : reference.getIndexes()) {
             if (indexedType != beanType && !exposedTypes.contains(indexedType)) {
-                resolveTypeIndex(indexedType).add(producer);
+                resolveTypeIndex(loaded, indexedType).add(producer);
             }
         }
     }
@@ -439,7 +454,9 @@ public final class DefaultBeanDefinitionService implements BeanDefinitionService
             producersByDefinitionName = null;
             replacingProducers = null;
         }
-        disabledBeans.clear();
+        synchronized (disabledBeans) {
+            disabledBeans.clear();
+        }
         additionalBeanDefinitions.clear();
         additionalBeanConfigurations.clear();
     }
@@ -470,11 +487,14 @@ public final class DefaultBeanDefinitionService implements BeanDefinitionService
             Argument<Object> argument = (Argument<Object>) beanType.getGenericBeanType();
             @SuppressWarnings("unchecked")
             Qualifier<Object> declaredQualifier = (Qualifier<Object>) beanType.getDeclaredQualifier();
-            this.disabledBeans.add(new BeanDefinitionProducer(new DisabledBean<>(
+            DisabledBean<Object> disabledBean = new DisabledBean<>(
                 argument,
                 declaredQualifier,
                 reasons
-            )));
+            );
+            synchronized (disabledBeans) {
+                disabledBeans.add(disabledBean);
+            }
         } catch (Exception | NoClassDefFoundError e) {
             // it is theoretically possible that resolving the generic type results in an error
             // in this case just ignore this as the maps built here are purely to aid error diagnosis
@@ -539,14 +559,17 @@ public final class DefaultBeanDefinitionService implements BeanDefinitionService
 
     @Override
     public List<DisabledBean<?>> getDisabledBeans(BeanContext beanContext) {
-        return disabledBeans.stream()
-            .map(producer -> (DisabledBean<?>) producer.reference)
-            .filter(Objects::nonNull)
-            .collect(Collectors.toList());
+        synchronized (disabledBeans) {
+            return new ArrayList<>(disabledBeans);
+        }
     }
 
     private Collection<BeanDefinitionProducer> resolveTypeIndex(Class<?> indexedType) {
-        return requireBeans().beanIndex.computeIfAbsent(indexedType, COMPUTE_INDEXES_FN);
+        return resolveTypeIndex(requireBeans(), indexedType);
+    }
+
+    private static Collection<BeanDefinitionProducer> resolveTypeIndex(Beans beans, Class<?> indexedType) {
+        return beans.beanIndex.computeIfAbsent(indexedType, COMPUTE_PUBLISHED_INDEXES_FN);
     }
 
     @Override
@@ -676,13 +699,18 @@ public final class DefaultBeanDefinitionService implements BeanDefinitionService
             indexBean(indexByType, beanDefinitionProducer);
         }
 
+        ConcurrentHashMap<Class<?>, List<BeanDefinitionProducer>> publishedIndex = new ConcurrentHashMap<>(indexByType.size());
+        for (Map.Entry<Class<?>, List<BeanDefinitionProducer>> indexed : indexByType.entrySet()) {
+            publishedIndex.put(indexed.getKey(), new CopyOnWriteArrayList<>(indexed.getValue()));
+        }
+
         return new Beans(
             eagerInitBeans,
             processedBeans,
             parallelBeans,
             new CopyOnWriteArrayList<>(all),
             proxyTargetBeans,
-            new ConcurrentHashMap<>(indexByType),
+            publishedIndex,
             byConfiguration
         );
     }
@@ -744,7 +772,7 @@ public final class DefaultBeanDefinitionService implements BeanDefinitionService
         List<BeanDefinitionProducer> parallelBeans,
         List<BeanDefinitionProducer> all,
         List<BeanDefinitionProducer> proxyTargetBeans,
-        Map<Class<?>, List<BeanDefinitionProducer>> beanIndex,
+        ConcurrentHashMap<Class<?>, List<BeanDefinitionProducer>> beanIndex,
         List<Map.Entry<BeanConfiguration, List<BeanDefinitionProducer>>> byConfiguration
     ) {
     }
@@ -837,7 +865,12 @@ public final class DefaultBeanDefinitionService implements BeanDefinitionService
                                                      @Nullable Predicate<BeanDefinitionReference<T>> refPredicate,
                                                      @Nullable Predicate<BeanDefinition<T>> defPredicate) {
             Object defObject = this.definition;
-            if (defObject != DEFINITION_DISABLED_SENTINEL && defObject != null) {
+            if (defObject == DEFINITION_DISABLED_SENTINEL) {
+                // Disabled for good, nothing replaces the sentinel: evaluating the conditions again could not
+                // enable the definition, and would track it as disabled once more on every lookup
+                return null;
+            }
+            if (defObject != null) {
                 if (refPredicate != null) {
                     BeanDefinitionReference<T> ref = (BeanDefinitionReference<T>) reference;
                     if (ref == null || !refPredicate.test(ref)) {

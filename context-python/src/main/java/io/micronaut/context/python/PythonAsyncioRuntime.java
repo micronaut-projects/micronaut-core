@@ -32,6 +32,7 @@ import org.slf4j.LoggerFactory;
 import reactor.core.scheduler.NonBlocking;
 import reactor.core.scheduler.Schedulers;
 
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
@@ -64,7 +65,13 @@ public final class PythonAsyncioRuntime {
     private static final String PUBLISHER_AWAITABLE_NAME = "__micronaut_publisher_awaitable";
     private static final String REACTIVE_CONTEXT_NAME = "__micronaut_current_reactive_context";
     private static final String JAVA_STAGE_MEMBER = "_micronaut_java_stage";
-    private static final AtomicReference<RuntimeState> STATE = new AtomicReference<>(new RuntimeState(true, List.of(), null, null, 0, ConcurrentHashMap.newKeySet(), ConcurrentHashMap.newKeySet()));
+    private static final AtomicReference<RuntimeState> STATE = new AtomicReference<>(RuntimeState.defaults());
+    /**
+     * The settings of the running applications, the one in effect last; guarded by the class monitor.
+     * Applications nest (see {@link PythonApplicationRuntime}): one that closes removes its own settings
+     * only, and the enclosing application's are in effect again.
+     */
+    private static final List<InstalledState> INSTALLED = new ArrayList<>();
     private static final ExecutorAdapter EXECUTOR_ADAPTER = new ExecutorAdapter();
     private static final String ASYNCIO_MODULE_NAME = "micronaut_asyncio";
     private static final String ASYNCIO_MODULE_BINDING = "__micronaut_asyncio_module";
@@ -133,14 +140,29 @@ public final class PythonAsyncioRuntime {
      * @return A publisher of the coroutine's result, empty when the coroutine returns {@code None}.
      */
     @UsedByGeneratedCode
-    @SuppressWarnings("unchecked")
     public static Publisher<Object> toPublisher(Value value) {
+        return toPublisher(value, UnaryOperator.identity());
+    }
+
+    /**
+     * As {@link #toPublisher(Value)}, with the operation of the coroutine passed through a function
+     * once, when the first subscription starts it: what the function attaches runs once for the
+     * computation every subscriber shares, and the subscribers receive the result of the future it
+     * returns, so an action that future waits for runs before any of them receives the result.
+     *
+     * @param value The Python coroutine or awaitable value.
+     * @param started Applied to the operation of the coroutine when it starts
+     * @return A publisher of the result of the future {@code started} returns, empty when it is {@code null}.
+     * @since 5.3.0
+     */
+    @SuppressWarnings("unchecked")
+    public static Publisher<Object> toPublisher(Value value, UnaryOperator<CompletableFuture<Object>> started) {
         if (value.isHostObject() && value.asHostObject() instanceof Publisher<?> publisher) {
             return (Publisher<Object>) publisher;
         }
         return PythonPublishers.deferred(reactiveContext -> {
             return reactiveContext.propagatedContext().propagate(
-                () -> toCompletionStage(value, reactiveContext).toCompletableFuture()
+                () -> started.apply(toCompletionStage(value, reactiveContext).toCompletableFuture())
             );
         });
     }
@@ -152,10 +174,11 @@ public final class PythonAsyncioRuntime {
      * @param value The Python result value.
      * @param reactiveContext The reactive context the publishers awaited by the coroutine are
      *                        subscribed in, or {@code null} for the propagated context of the caller
-     * @return A stage that completes when the Python awaitable completes.
+     * @return A stage that completes when the Python awaitable completes, with {@code null} when it
+     *         returns {@code None}
      */
     @SuppressWarnings("FutureReturnValueIgnored")
-    static CompletionStage<Object> toCompletionStage(Value value, @Nullable PythonReactiveContext reactiveContext) {
+    static CompletionStage<@Nullable Object> toCompletionStage(Value value, @Nullable PythonReactiveContext reactiveContext) {
         RuntimeState runtimeState = state();
         if (!runtimeState.enabled()) {
             throw new IllegalStateException("Python asyncio support is disabled. Set micronaut.python.asyncio.enabled=true to enable async Python bridge methods.");
@@ -165,7 +188,7 @@ public final class PythonAsyncioRuntime {
             future.complete(null);
             return future;
         }
-        CompletionStage<Object> javaStage = javaStage(value);
+        CompletionStage<@Nullable Object> javaStage = javaStage(value);
         if (javaStage != null) {
             return javaStage;
         }
@@ -181,7 +204,13 @@ public final class PythonAsyncioRuntime {
                 scheduler.run();
             } else {
                 try {
-                    eventLoop.execute(PropagatedContext.wrapCurrent(scheduler));
+                    // the loop runs the scheduling as guest work of its own: tracked by a frame, and
+                    // refused once the context is closing rather than starting a task in it
+                    eventLoop.execute(PropagatedContext.wrapCurrent(() -> {
+                        if (!PythonContextRegistry.tryWithExecutionFrame(context, scheduler)) {
+                            future.completeExceptionally(new IllegalStateException("The Python context is closing"));
+                        }
+                    }));
                 } catch (Throwable e) {
                     future.completeExceptionally(e);
                 }
@@ -219,20 +248,34 @@ public final class PythonAsyncioRuntime {
                 + "micronaut.python.pool.max-event-loop-contexts.", Thread.currentThread().getName());
         }
         try {
+            // the worker holds an execution of the context from its submission: a cancel of the future
+            // while the worker waits in the queue must not leave the context idle, and so lent to
+            // another caller, before the worker has entered it
+            PythonContextRegistry.enterExecution(context);
+        } catch (RuntimeException e) {
+            future.completeExceptionally(e);
+            return true;
+        }
+        try {
             // the worker runs guest code of its own: host calls of the coroutine resolve this context
             Runnable tracked = () -> {
                 try {
-                    PythonContextRegistry.withTrackedExecutionFrame(context, () -> {
-                        scheduler.run();
-                        return null;
-                    });
+                    if (!future.isDone()) {
+                        PythonContextRegistry.withTrackedExecutionFrame(context, () -> {
+                            scheduler.run();
+                            return null;
+                        });
+                    }
                 } catch (Throwable e) { // NOSONAR nothing else observes this worker: any failure must complete the future
                     future.completeExceptionally(e);
+                } finally {
+                    PythonContextRegistry.exitExecution(context);
                 }
             };
             executor.execute(PropagatedContext.wrapCurrent(tracked));
             return true;
         } catch (RuntimeException e) {
+            PythonContextRegistry.exitExecution(context);
             LOG.debug("The blocking executor refused a Python coroutine; it runs on the calling thread", e);
             return false;
         }
@@ -344,13 +387,13 @@ public final class PythonAsyncioRuntime {
      * bridge gets that stage back as it is, without a loop driving it on the calling thread.
      */
     @SuppressWarnings("unchecked")
-    private static @Nullable CompletionStage<Object> javaStage(Value value) {
+    private static @Nullable CompletionStage<@Nullable Object> javaStage(Value value) {
         if (!value.hasMember(JAVA_STAGE_MEMBER)) {
             return null;
         }
         Value member = value.getMember(JAVA_STAGE_MEMBER);
         if (member != null && member.isHostObject() && member.asHostObject() instanceof CompletionStage<?> stage) {
-            return (CompletionStage<Object>) stage;
+            return (CompletionStage<@Nullable Object>) stage;
         }
         return null;
     }
@@ -369,8 +412,8 @@ public final class PythonAsyncioRuntime {
         }
         Value future;
         PythonEventLoop eventLoop = currentEventLoop(runtimeState);
-        // guest calls run without the context monitor: GraalPy's GIL serialises them, and a monitor
-        // held while waiting for the GIL deadlocks against a Python thread re-entering the runtime
+        // guest calls take no Java monitor: the GIL already serialises guest code, and a monitor held
+        // across a call would make every other caller wait for as long as the Python code runs
         scheduler(context);
         future = awaitableFactory(context).execute(eventLoop, TimeUnit.NANOSECONDS, EXECUTOR_ADAPTER, stage.toCompletableFuture());
         stage.whenComplete((result, throwable) -> {
@@ -380,8 +423,10 @@ public final class PythonAsyncioRuntime {
             if (eventLoop != null) {
                 try {
                     eventLoop.execute(completion);
-                } catch (Throwable e) {
-                    completeAwaitable(context, future, null, e);
+                } catch (RuntimeException e) {
+                    // the loop is shut down: nothing can resume the awaiting task, and completing its
+                    // future here would run guest code of the loop on the completing thread
+                    LOG.debug("The event loop refused an awaitable completion", e);
                 }
             } else {
                 completion.run();
@@ -450,13 +495,54 @@ public final class PythonAsyncioRuntime {
             maxEventLoops, ConcurrentHashMap.newKeySet(), ConcurrentHashMap.newKeySet()));
     }
 
+    /**
+     * Put the asyncio settings of an application in effect, in front of those of an enclosing
+     * application, until {@link #uninstall(Object)} removes them.
+     *
+     * @param owner The owner of the settings, one per application context
+     * @param enabled Whether async bridge execution is enabled
+     * @param maxEventLoops The cap of event loops with a dedicated context, or {@code 0} for no cap
+     * @param providers The event loop providers of the application
+     * @param executorServiceProvider The blocking executor provider, or {@code null} when unavailable
+     */
+    @SuppressWarnings("ReferenceEquality") // one entry per owner instance
+    static synchronized void install(Object owner,
+                                     boolean enabled,
+                                     int maxEventLoops,
+                                     Collection<PythonEventLoopProvider> providers,
+                                     @Nullable BeanProvider<ExecutorService> executorServiceProvider) {
+        RuntimeState installed = new RuntimeState(enabled, List.copyOf(providers), null, executorServiceProvider, maxEventLoops,
+            ConcurrentHashMap.newKeySet(), ConcurrentHashMap.newKeySet());
+        INSTALLED.removeIf(entry -> entry.owner == owner);
+        INSTALLED.add(new InstalledState(owner, installed));
+        STATE.set(installed);
+    }
+
+    /**
+     * Remove the settings {@link #install} put in effect for an owner, wherever they are: the settings
+     * of the enclosing application are in effect again, or the defaults when none is left, and the
+     * settings of an application installed later are not touched.
+     *
+     * @param owner The owner of the settings
+     */
+    @SuppressWarnings("ReferenceEquality") // one entry per owner instance
+    static synchronized void uninstall(Object owner) {
+        INSTALLED.removeIf(entry -> entry.owner == owner);
+        STATE.set(INSTALLED.isEmpty() ? RuntimeState.defaults() : INSTALLED.getLast().state);
+    }
+
     private static RuntimeState state() {
         return Objects.requireNonNull(STATE.get(), "state");
     }
 
     private static synchronized void updateState(UnaryOperator<RuntimeState> updater) {
         // read-modify-write under the class monitor so concurrent configuration calls keep each other's fields
-        STATE.set(updater.apply(state()));
+        RuntimeState updated = updater.apply(state());
+        STATE.set(updated);
+        if (!INSTALLED.isEmpty()) {
+            // the settings in effect are the last application's: they stay changed when another one closes
+            INSTALLED.getLast().state = updated;
+        }
     }
 
     private static @Nullable PythonEventLoop currentEventLoop(RuntimeState runtimeState) {
@@ -478,19 +564,41 @@ public final class PythonAsyncioRuntime {
         if (admitted.contains(eventLoop)) {
             return true;
         }
+        boolean newlyAdmitted = false;
         synchronized (admitted) {
             if (admitted.contains(eventLoop)) {
                 return true;
             }
             if (admitted.size() < maxEventLoops) {
                 admitted.add(eventLoop);
-                return true;
+                newlyAdmitted = true;
             }
         }
-        if (runtimeState.refusedLoops().add(eventLoop)) {
+        if (newlyAdmitted) {
+            eventLoop.onTermination(() -> {
+                admitted.remove(eventLoop);
+                runtimeState.refusedLoops().remove(eventLoop);
+            });
+            return true;
+        }
+        Set<PythonEventLoop> refused = runtimeState.refusedLoops();
+        if (refused.add(eventLoop)) {
             LOG.warn("Event loop {} gets no dedicated Python context: the {} allowed by micronaut.python.pool.max-event-loop-contexts are in use; its requests run Python through the shared pool", eventLoop, maxEventLoops);
+            // a loop refused until it terminates is never admitted, so nothing else would forget it
+            eventLoop.onTermination(() -> refused.remove(eventLoop));
         }
         return false;
+    }
+
+    /**
+     * Whether an event loop was refused a dedicated context by the settings in effect and has not
+     * terminated since.
+     *
+     * @param eventLoop The event loop
+     * @return {@code true} when the loop is remembered as refused
+     */
+    static boolean isRefused(PythonEventLoop eventLoop) {
+        return state().refusedLoops().contains(eventLoop);
     }
 
     /**
@@ -557,15 +665,15 @@ public final class PythonAsyncioRuntime {
     }
 
     private static Value scheduler(Context context) {
-        return asyncioModule(context).getMember(SCHEDULER_NAME);
+        return asyncioHelper(context, SCHEDULER_NAME);
     }
 
     private static Value awaitableFactory(Context context) {
-        return asyncioModule(context).getMember(AWAITABLE_FACTORY_NAME);
+        return asyncioHelper(context, AWAITABLE_FACTORY_NAME);
     }
 
     private static Value awaitableCompleter(Context context) {
-        return asyncioModule(context).getMember(AWAITABLE_COMPLETER_NAME);
+        return asyncioHelper(context, AWAITABLE_COMPLETER_NAME);
     }
 
     private static Value asyncioModule(Context context) {
@@ -754,8 +862,10 @@ public final class PythonAsyncioRuntime {
                     }
                     try {
                         eventLoop.execute(() -> completeAwaitable(context, future, completedResult, completedFailure));
-                    } catch (Throwable e) {
-                        completeAwaitable(context, future, null, e);
+                    } catch (RuntimeException e) {
+                        // the loop is shut down: nothing can resume the awaiting task, and completing its
+                        // future here would run guest code of the loop on this worker
+                        LOG.debug("The event loop refused the completion of an executor call", e);
                     }
                 });
             } catch (Throwable e) {
@@ -809,8 +919,10 @@ public final class PythonAsyncioRuntime {
      * CompletableFuture variant that can propagate Java cancellation to a Python task.
      */
     @Experimental
-    public static final class PythonCompletableFuture extends CompletableFuture<Object> {
+    public static final class PythonCompletableFuture extends CompletableFuture<@Nullable Object> {
         private static final Runnable CANCELLED = new CancelledCallback();
+        /** Set once the future completed otherwise: the callback, and the Python task it holds, is dropped. */
+        private static final Runnable COMPLETED = new CancelledCallback();
         private final AtomicReference<@Nullable Runnable> cancelCallback = new AtomicReference<>();
 
         /**
@@ -825,9 +937,101 @@ public final class PythonAsyncioRuntime {
                 }
                 return;
             }
-            if (isCancelled() && this.cancelCallback.compareAndSet(cancelCallback, CANCELLED)) {
-                cancelCallback.run();
+            // done first: a cancel landing between the two reads would otherwise look like a completion
+            // and its callback would be dropped before cancel() takes it
+            if (isDone()) {
+                if (isCancelled()) {
+                    if (this.cancelCallback.compareAndSet(cancelCallback, CANCELLED)) {
+                        cancelCallback.run();
+                    }
+                } else {
+                    // completed before the callback was set: nothing will cancel the task, so it is not kept
+                    this.cancelCallback.compareAndSet(cancelCallback, COMPLETED);
+                }
             }
+        }
+
+        @Override
+        public boolean complete(@Nullable Object value) {
+            boolean completed = super.complete(value);
+            if (completed) {
+                forgetCancelCallback();
+            }
+            return completed;
+        }
+
+        @Override
+        public boolean completeExceptionally(Throwable ex) {
+            boolean completed = super.completeExceptionally(ex);
+            if (completed) {
+                forgetCancelCallback();
+            }
+            return completed;
+        }
+
+        /**
+         * Drop the cancellation of a future that completed otherwise: it holds the Python task and its
+         * loop, which a caller keeping the result stage would otherwise keep reachable, and with them
+         * the context.
+         */
+        private void forgetCancelCallback() {
+            Runnable callback = cancelCallback.get();
+            if (callback != CANCELLED) {
+                cancelCallback.compareAndSet(callback, COMPLETED);
+            }
+        }
+
+        /**
+         * Cancel a Python task of a Micronaut event loop when this future is cancelled. The cancelling
+         * thread (a Reactor timer, a client event loop) runs no guest code: the callback is queued on
+         * the loop, which runs it inside an execution frame of its context.
+         *
+         * @param eventLoop The event loop of the task
+         * @param callback The Python callable cancelling the task
+         */
+        public void cancelOnLoop(PythonEventLoop eventLoop, Value callback) {
+            setCancelCallback(() -> {
+                try {
+                    eventLoop.executeCallback(callback);
+                } catch (RuntimeException e) {
+                    // the loop is shutting down: nothing can run the task any longer
+                    LOG.debug("The event loop refused the cancellation of a Python task", e);
+                }
+            });
+        }
+
+        /**
+         * Cancel a Python task of a Python loop running on another thread when this future is
+         * cancelled. The callable (a thread-safe hand-off to that loop) runs on the cancelling thread
+         * inside an execution frame of its context, so a close of the context sees it. A closing
+         * context still takes it while something executes in it, the worker driving the task
+         * included: the close waits for that worker, which only the cancel may end, and it is skipped
+         * once the context is idle. A failure is logged rather than thrown out of
+         * {@link #cancel(boolean)}, which has cancelled this future already.
+         *
+         * @param callback The Python callable cancelling the task
+         */
+        public void cancelInContext(Value callback) {
+            Context context = callback.getContext();
+            setCancelCallback(() -> {
+                try {
+                    if (!PythonContextRegistry.tryWithExecutionFrameWhileBusy(context, callback::executeVoid)) {
+                        LOG.debug("Skipping the cancellation of a Python task whose context is closing");
+                    }
+                } catch (RuntimeException e) {
+                    // the loop closed meanwhile, or the context did: the task is gone with it
+                    LOG.debug("The cancellation of a Python task failed", e);
+                }
+            });
+        }
+
+        /**
+         * @return Whether this future still holds a callback cancelling its Python task; for tests of
+         * what a completed future keeps reachable
+         */
+        boolean holdsCancelCallback() {
+            Runnable callback = cancelCallback.get();
+            return callback != null && callback != CANCELLED && callback != COMPLETED;
         }
 
         @Override
@@ -879,5 +1083,22 @@ public final class PythonAsyncioRuntime {
                                 int maxEventLoops,
                                 Set<PythonEventLoop> admittedLoops,
                                 Set<PythonEventLoop> refusedLoops) {
+        static RuntimeState defaults() {
+            return new RuntimeState(true, List.of(), null, null, 0, ConcurrentHashMap.newKeySet(), ConcurrentHashMap.newKeySet());
+        }
+    }
+
+    /**
+     * The settings of one application, by the owner that installed them.
+     */
+    private static final class InstalledState {
+        private final Object owner;
+        /** Guarded by the class monitor of {@link PythonAsyncioRuntime}. */
+        private RuntimeState state;
+
+        InstalledState(Object owner, RuntimeState state) {
+            this.owner = owner;
+            this.state = state;
+        }
     }
 }

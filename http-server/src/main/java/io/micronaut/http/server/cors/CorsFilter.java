@@ -879,7 +879,7 @@ public class CorsFilter implements Ordered, ConditionalFilter {
         }
         if (CollectionUtils.isEmpty(methods) &&
             staticResourceResolver != null &&
-            staticResourceResolver.resolve(request.getUri().getPath()).isPresent()) {
+            staticResourceResolver.resolveRequest(request.getUri().getRawPath(), request.getUri().getPath()).isPresent()) {
             methods.add(HttpMethod.GET);
         }
         return methods;

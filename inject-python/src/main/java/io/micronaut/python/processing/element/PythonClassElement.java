@@ -930,7 +930,8 @@ public sealed class PythonClassElement extends AbstractPythonClassElement permit
             return;
         }
         Set<String> interfaceNames = new LinkedHashSet<>();
-        collectIntroductionInterfaceNames(javaVisitorContext, getNativeType().decorators(), interfaceNames);
+        Set<String> visited = new LinkedHashSet<>();
+        collectIntroductionInterfaceNames(javaVisitorContext, getNativeType().decorators(), interfaceNames, visited);
         if (interfaceNames.isEmpty()) {
             return;
         }
@@ -946,33 +947,47 @@ public sealed class PythonClassElement extends AbstractPythonClassElement permit
         }
     }
 
-    private void collectIntroductionInterfaceNames(JavaVisitorContext javaVisitorContext, List<DecoratorDef> decorators, Set<String> interfaceNames) {
+    private void collectIntroductionInterfaceNames(JavaVisitorContext javaVisitorContext,
+                                                   List<DecoratorDef> decorators,
+                                                   Set<String> interfaceNames,
+                                                   Set<String> visited) {
         for (DecoratorDef decorator : decorators) {
-            if (Introduction.class.getName().equals(decorator.annotationName())) {
+            String annotationName = decorator.annotationName();
+            if (Introduction.class.getName().equals(annotationName)) {
                 collectIntroductionInterfaceNames(decorator.members().get("interfaces"), interfaceNames);
             }
-            javaVisitorContext.getClassElement(decorator.annotationName())
+            if (!Introduction.class.getName().equals(annotationName) && !visited.add("D:" + annotationName)) {
+                continue;
+            }
+            javaVisitorContext.getClassElement(annotationName)
                 .map(annotationElement -> annotationElement.getAnnotation(Introduction.class))
                 .ifPresent(introduction -> collectIntroductionInterfaceNames(introduction, interfaceNames));
-            javaVisitorContext.getClassElement(decorator.annotationName()).filter(annotationElement -> decorator.members().isEmpty()).ifPresent(annotationElement ->
+            javaVisitorContext.getClassElement(annotationName).filter(annotationElement -> decorator.members().isEmpty()).ifPresent(annotationElement ->
                 environment.annotationMetadataBuilder()
                     .mapAnnotation(decorator)
-                    .forEach(annotationValue -> collectIntroductionInterfaceNames(javaVisitorContext, annotationValue, interfaceNames))
+                    .forEach(annotationValue -> collectIntroductionInterfaceNames(javaVisitorContext, annotationValue, interfaceNames, visited))
             );
-            collectIntroductionInterfaceNames(javaVisitorContext, decorator.stereotypes(), interfaceNames);
+            collectIntroductionInterfaceNames(javaVisitorContext, decorator.stereotypes(), interfaceNames, visited);
         }
     }
 
-    private void collectIntroductionInterfaceNames(JavaVisitorContext javaVisitorContext, AnnotationValue<?> annotationValue, Set<String> interfaceNames) {
-        if (Introduction.class.getName().equals(annotationValue.getAnnotationName())) {
+    private void collectIntroductionInterfaceNames(JavaVisitorContext javaVisitorContext,
+                                                   AnnotationValue<?> annotationValue,
+                                                   Set<String> interfaceNames,
+                                                   Set<String> visited) {
+        String annotationName = annotationValue.getAnnotationName();
+        if (Introduction.class.getName().equals(annotationName)) {
             collectIntroductionInterfaceNames(annotationValue, interfaceNames);
         }
-        javaVisitorContext.getClassElement(annotationValue.getAnnotationName())
+        if (!Introduction.class.getName().equals(annotationName) && !visited.add("A:" + annotationName)) {
+            return;
+        }
+        javaVisitorContext.getClassElement(annotationName)
             .map(annotationElement -> annotationElement.getAnnotation(Introduction.class))
             .ifPresent(introduction -> collectIntroductionInterfaceNames(introduction, interfaceNames));
         List<AnnotationValue<?>> stereotypes = annotationValue.getStereotypes();
         if (stereotypes != null) {
-            stereotypes.forEach(stereotype -> collectIntroductionInterfaceNames(javaVisitorContext, stereotype, interfaceNames));
+            stereotypes.forEach(stereotype -> collectIntroductionInterfaceNames(javaVisitorContext, stereotype, interfaceNames, visited));
         }
     }
 

@@ -27,6 +27,8 @@ import java.util.function.Supplier;
 import org.jspecify.annotations.Nullable;
 import org.reactivestreams.Publisher;
 import org.reactivestreams.Subscriber;
+import org.reactivestreams.Subscription;
+import reactor.core.CoreSubscriber;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import reactor.util.context.Context;
@@ -69,21 +71,57 @@ public final class PythonPublishers {
     }
 
     /**
+     * Run an action when a publisher completes or fails, before the subscriber receives the signal (for
+     * a {@code Mono} with a value, before the value): an operator reading state the action updates sees
+     * it updated. A cancelled subscription does not run it. The Reactor context of the subscriber is
+     * kept, as {@link #map(Publisher, Function)} keeps it.
+     *
+     * @param publisher The source publisher
+     * @param action The action
+     * @param <T> The item type
+     * @return The publisher
+     * @since 5.3.0
+     */
+    public static <T> Publisher<T> doOnTerminate(Publisher<T> publisher, Runnable action) {
+        if (REACTOR_AVAILABLE) {
+            return Reactor.doOnTerminate(publisher, action);
+        }
+        return subscriber -> publisher.subscribe(new TerminateSubscriber<>(subscriber, action));
+    }
+
+    /**
      * A publisher that starts a deferred computation (a Python coroutine) when it is first
      * subscribed, in the reactive context of that subscriber, and shares the result with every
      * subscriber: a cancelled subscription does not cancel the shared future, so a later subscriber
      * (a {@code timeout().retry()}) still receives the result.
      *
-     * @param starter Starts the computation in the given context
-     * @return The publisher
+     * @param starter Starts the computation in the given context; its future completes with
+     *                {@code null} for no result
+     * @return The publisher, empty when the computation's result is {@code null}
      */
-    public static Publisher<Object> deferred(Function<PythonReactiveContext, CompletableFuture<Object>> starter) {
+    public static Publisher<Object> deferred(Function<PythonReactiveContext, CompletableFuture<@Nullable Object>> starter) {
         if (REACTOR_AVAILABLE) {
             return Reactor.deferred(starter);
         }
-        Supplier<CompletableFuture<Object>> started = SupplierUtil.memoized(() -> starter.apply(new PythonReactiveContext(null, PropagatedContext.getOrEmpty())));
+        Supplier<CompletableFuture<@Nullable Object>> started = SupplierUtil.memoized(() -> starter.apply(new PythonReactiveContext(null, PropagatedContext.getOrEmpty())));
         // each subscriber cancels a copy, never the shared future
         return Publishers.fromCompletableFuture(() -> started.get().copy());
+    }
+
+    /**
+     * The reactive context of a subscriber: its Reactor context, when it is a Reactor subscriber, and
+     * the propagated context found there or else the one of the subscribing thread.
+     *
+     * @param subscriber The subscriber
+     * @return The reactive context, or {@code null} when the subscriber has neither
+     */
+    static @Nullable PythonReactiveContext subscriberContext(Subscriber<?> subscriber) {
+        if (REACTOR_AVAILABLE) {
+            return Reactor.subscriberContext(subscriber);
+        }
+        return PropagatedContext.find()
+            .map(propagatedContext -> new PythonReactiveContext(null, propagatedContext))
+            .orElse(null);
     }
 
     /**
@@ -147,7 +185,14 @@ public final class PythonPublishers {
             return Flux.from(publisher).map(mapper);
         }
 
-        static Publisher<Object> deferred(Function<PythonReactiveContext, CompletableFuture<Object>> starter) {
+        static <T> Publisher<T> doOnTerminate(Publisher<T> publisher, Runnable action) {
+            if (publisher instanceof Mono<T> mono) {
+                return mono.doOnTerminate(action);
+            }
+            return Flux.from(publisher).doOnTerminate(action);
+        }
+
+        static Publisher<Object> deferred(Function<PythonReactiveContext, CompletableFuture<@Nullable Object>> starter) {
             Started started = new Started();
             // suppressCancel: the future is shared with every subscriber, one cancelling must not fail the others
             return Mono.deferContextual(contextView -> Mono.fromFuture(started.get(contextView, starter), true));
@@ -163,6 +208,17 @@ public final class PythonPublishers {
             }
         }
 
+        static @Nullable PythonReactiveContext subscriberContext(Subscriber<?> subscriber) {
+            ContextView contextView = subscriber instanceof CoreSubscriber<?> coreSubscriber ? coreSubscriber.currentContext() : Context.empty();
+            PropagatedContext propagatedContext = ReactorPropagation.findPropagatedContext(contextView)
+                .orElseGet(PropagatedContext::getOrEmpty);
+            if (contextView.isEmpty() && propagatedContext.isEmpty()) {
+                // nothing to carry: the generator's tasks run as they did without a context
+                return null;
+            }
+            return new PythonReactiveContext(contextView.isEmpty() ? null : Context.of(contextView), propagatedContext);
+        }
+
         static Object withPropagatedContext(Object reactorContext, PropagatedContext propagatedContext) {
             return ReactorPropagation.addPropagatedContext((Context) reactorContext, propagatedContext);
         }
@@ -171,7 +227,7 @@ public final class PythonPublishers {
          * The future of the first subscriber, shared with the later ones.
          */
         private static final class Started {
-            private @Nullable CompletableFuture<Object> future;
+            private @Nullable CompletableFuture<@Nullable Object> future;
 
             private static PythonReactiveContext reactiveContext(ContextView contextView) {
                 PropagatedContext propagatedContext = ReactorPropagation.findPropagatedContext(contextView)
@@ -179,12 +235,58 @@ public final class PythonPublishers {
                 return new PythonReactiveContext(Context.of(contextView), propagatedContext);
             }
 
-            synchronized CompletableFuture<Object> get(ContextView contextView, Function<PythonReactiveContext, CompletableFuture<Object>> starter) {
+            synchronized CompletableFuture<@Nullable Object> get(ContextView contextView, Function<PythonReactiveContext, CompletableFuture<@Nullable Object>> starter) {
                 if (future == null) {
                     future = starter.apply(reactiveContext(contextView));
                 }
                 return future;
             }
+        }
+    }
+
+    /**
+     * Runs an action before passing a terminal signal on, without Reactor.
+     *
+     * @param <T> The item type
+     */
+    private static final class TerminateSubscriber<T> implements Subscriber<T> {
+        private final Subscriber<? super T> actual;
+        private final Runnable action;
+
+        TerminateSubscriber(Subscriber<? super T> actual, Runnable action) {
+            this.actual = actual;
+            this.action = action;
+        }
+
+        @Override
+        public void onSubscribe(Subscription subscription) {
+            actual.onSubscribe(subscription);
+        }
+
+        @Override
+        public void onNext(T item) {
+            actual.onNext(item);
+        }
+
+        @Override
+        public void onError(Throwable throwable) {
+            try {
+                action.run();
+            } catch (RuntimeException e) {
+                throwable.addSuppressed(e);
+            }
+            actual.onError(throwable);
+        }
+
+        @Override
+        public void onComplete() {
+            try {
+                action.run();
+            } catch (RuntimeException e) {
+                actual.onError(e);
+                return;
+            }
+            actual.onComplete();
         }
     }
 }
