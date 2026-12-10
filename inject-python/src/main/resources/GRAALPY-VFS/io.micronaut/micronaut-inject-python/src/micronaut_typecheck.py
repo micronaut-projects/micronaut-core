@@ -195,6 +195,11 @@ class _ModuleRecord:
             self._class_count = len(self.classes)
         return self._class_index
 
+    def top_level_class_names(self):
+        """The names of the module's top-level classes, which decide the Java name of its generated class (ScriptDef.toJavaClassName)."""
+        # a nested class is named Outer$Inner and never takes the Java name of its module
+        return [class_def.name() for class_def, _ in self.classes if "$" not in class_def.name()]
+
 
 class TypeChecker:
     """
@@ -235,7 +240,10 @@ class TypeChecker:
 
     def set_script(self, source_path, script_def):
         """Record the script modelled for the module: the generated class its functions become methods of."""
-        self._module(source_path).script = script_def
+        module = self._module(source_path)
+        # the classes of the module are recorded before its script, and name the script's class as the parser
+        # names it: a widget.py defining the class Widget has the class WidgetModule
+        module.script = script_def.withModuleClassNames(module.top_level_class_names())
 
     # ---------------------------------------------------------------- pass two
 
