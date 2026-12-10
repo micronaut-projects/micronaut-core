@@ -222,12 +222,16 @@ public final class PythonAsyncioRuntime {
             future.completeExceptionally(e);
             return true;
         }
+        // a caller that holds the context alone (a pooled lease kept until the coroutine completes) hands
+        // it to the worker, which goes on running the coroutine for it: host calls of the coroutine get
+        // the context, and the caller, which no longer runs in it, does not
+        Context leased = PythonContextRegistry.handOffLease(context);
         try {
             // the worker runs guest code of its own: host calls of the coroutine resolve this context
             Runnable tracked = () -> {
                 try {
                     if (!future.isDone()) {
-                        PythonContextRegistry.withTrackedExecutionFrame(context, () -> {
+                        PythonContextRegistry.withTrackedExecutionFrame(context, leased != null, () -> {
                             scheduler.run();
                             return null;
                         });
@@ -241,6 +245,9 @@ public final class PythonAsyncioRuntime {
             executor.execute(PropagatedContext.wrapCurrent(tracked));
             return true;
         } catch (RuntimeException e) {
+            if (leased != null) {
+                PythonContextRegistry.resumeLease(leased);
+            }
             PythonContextRegistry.exitExecution(context);
             LOG.debug("The blocking executor refused a Python coroutine; it runs on the calling thread", e);
             return false;

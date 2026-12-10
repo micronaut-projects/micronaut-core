@@ -342,6 +342,89 @@ final class PythonContextRegistry {
     }
 
     /**
+     * {@link #withExecutionFrame(Context, CallableOp)} for a context the calling thread holds alone:
+     * a pooled context it borrowed, which {@link #leasedContext} finds for the duration of the operation.
+     * <p>
+     * The lease is the thread's, not the context's: other threads executing in the context, such as
+     * the workers of {@code asyncio.run_in_executor} its Python code started, run in frames of it
+     * without holding it.
+     *
+     * @param ctx The context the calling thread holds alone
+     * @param operation The operation to run
+     * @param <T> The operation result type
+     * @param <X> The checked exception type the operation may throw
+     * @return The operation result
+     * @throws X When the operation throws
+     */
+    static <T, X extends Throwable> T withLeasedExecutionFrame(Context ctx, CallableOp<T, X> operation) throws X {
+        ExecutionFrame frame = ownFrame();
+        if (frame != null) {
+            return runWithLease(ctx, frame, operation);
+        }
+        return ScopedValue.where(CURRENT_EXECUTION, new ExecutionFrame()).call(() -> runWithLease(ctx, CURRENT_EXECUTION.get(), operation));
+    }
+
+    private static <T, X extends Throwable> T runWithLease(Context ctx, ExecutionFrame frame, CallableOp<T, X> operation) throws X {
+        frame.lease(ctx);
+        try {
+            return runWithExecutionFrame(ctx, frame, operation);
+        } finally {
+            frame.endLease(ctx);
+        }
+    }
+
+    /**
+     * The innermost context the calling thread holds alone (see {@link #withLeasedExecutionFrame})
+     * that a predicate accepts, or {@code null}.
+     *
+     * @param accepted Whether a context qualifies
+     * @return The innermost accepted context the thread holds, or {@code null}
+     */
+    static @Nullable Context leasedContext(Predicate<Context> accepted) {
+        ExecutionFrame frame = ownFrame();
+        if (frame == null) {
+            return null;
+        }
+        List<Context> leases = frame.leases;
+        if (leases == null) {
+            return null;
+        }
+        for (int i = leases.size() - 1; i >= 0; i--) {
+            Context context = leases.get(i);
+            if (accepted.test(context)) {
+                return context;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Hand the lease the calling thread holds on a context to the thread that goes on executing in it
+     * for the caller, which runs in a frame from {@link #withTrackedExecutionFrame(Context, boolean, CallableOp)}:
+     * the calling thread no longer holds the context alone, so the two never both reuse it.
+     *
+     * @param ctx The context, or a view of it
+     * @return The context the calling thread held alone and handed off, or {@code null} when it held none
+     */
+    static @Nullable Context handOffLease(Context ctx) {
+        ExecutionFrame frame = ownFrame();
+        return frame == null ? null : frame.endLease(ctx);
+    }
+
+    /**
+     * Take back a lease that {@link #handOffLease} handed off, when the thread it was handed to will
+     * not run.
+     *
+     * @param held The context {@link #handOffLease} returned
+     */
+    static void resumeLease(Context held) {
+        ExecutionFrame frame = ownFrame();
+        if (frame != null) {
+            frame.lease(held);
+        }
+    }
+
+    /**
      * The execution frame of the calling thread, or {@code null}. A frame is the thread's own: a
      * thread forked in a structured task scope inherits the binding of its parent's frame, but not the
      * contexts the parent holds, so it gets a frame of its own.
@@ -452,13 +535,37 @@ final class PythonContextRegistry {
      * @throws X When the operation throws
      */
     static <T, X extends Throwable> T withTrackedExecutionFrame(Context ctx, CallableOp<T, X> operation) throws X {
+        return withTrackedExecutionFrame(ctx, false, operation);
+    }
+
+    /**
+     * {@link #withTrackedExecutionFrame(Context, CallableOp)} that also holds the context alone for the
+     * operation when {@code leased} is set: for the thread a lease was handed to by {@link #handOffLease}.
+     *
+     * @param ctx The context
+     * @param leased Whether the calling thread holds the context alone for the operation
+     * @param operation The operation
+     * @param <T> The result type
+     * @param <X> The exception type
+     * @return The result
+     * @throws X When the operation throws
+     */
+    static <T, X extends Throwable> T withTrackedExecutionFrame(Context ctx, boolean leased, CallableOp<T, X> operation) throws X {
         CallableOp<T, X> run = () -> {
             ExecutionFrame frame = CURRENT_EXECUTION.get();
             ContextState state = tryEnterExecution(ctx, frame.contexts.contains(ctx), false);
             if (state == null) {
                 throw new IllegalStateException("The Python context is closing or closed");
             }
-            return runEnteredExecutionFrame(ctx, state, frame, operation);
+            if (!leased) {
+                return runEnteredExecutionFrame(ctx, state, frame, operation);
+            }
+            frame.lease(ctx);
+            try {
+                return runEnteredExecutionFrame(ctx, state, frame, operation);
+            } finally {
+                frame.endLease(ctx);
+            }
         };
         if (ownFrame() != null) {
             return run.call();
@@ -1284,6 +1391,36 @@ final class PythonContextRegistry {
         private final Thread owner = Thread.currentThread();
         private final List<Context> contexts = new ArrayList<>();
         private final List<Runnable> exitListeners = new ArrayList<>();
+        /** The contexts the owner holds alone, innermost last; created on the first lease. */
+        private @Nullable List<Context> leases;
+
+        void lease(Context context) {
+            List<Context> held = leases;
+            if (held == null) {
+                held = new ArrayList<>(2);
+                leases = held;
+            }
+            held.add(context);
+        }
+
+        /**
+         * End the innermost lease of a context; a lease handed off already has ended.
+         *
+         * @param context The context, or a view of it
+         * @return The context the frame held, or {@code null}
+         */
+        @Nullable Context endLease(Context context) {
+            List<Context> held = leases;
+            if (held == null) {
+                return null;
+            }
+            for (int i = held.size() - 1; i >= 0; i--) {
+                if (held.get(i).equals(context)) {
+                    return held.remove(i);
+                }
+            }
+            return null;
+        }
     }
 
     /**
