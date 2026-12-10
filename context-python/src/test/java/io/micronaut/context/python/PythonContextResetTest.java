@@ -507,4 +507,26 @@ final class PythonContextResetTest {
             reset_alias_provider.VALUE + ' ' + reset_alias_consumer.VALUE
             """).asString());
     }
+
+    @Test
+    void aTypeCheckingAliasOfAFunctionDoesNotHideAModuleImport() throws IOException {
+        Files.writeString(sources.resolve("reset_scope_provider.py"), "VALUE = 'p1'\n");
+        Files.writeString(sources.resolve("reset_scope_consumer.py"), """
+            enabled = True
+
+            def helper():
+                from typing import TYPE_CHECKING as enabled
+                return enabled
+
+            if enabled:
+                from reset_scope_provider import VALUE
+            """);
+        // the provider first in sys.modules: the reverse order alone reloads the consumer first
+        context.eval(PYTHON, "import reset_scope_provider, reset_scope_consumer");
+
+        Files.writeString(sources.resolve("reset_scope_provider.py"), "VALUE = 'p22'\n");
+        PythonContextRuntime.resetContext();
+
+        assertEquals("p22", context.eval(PYTHON, "import reset_scope_consumer; reset_scope_consumer.VALUE").asString());
+    }
 }
