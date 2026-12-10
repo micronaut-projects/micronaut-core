@@ -88,4 +88,21 @@ public interface PythonEventLoop {
      * @return Event-loop time in seconds.
      */
     double time();
+
+    /**
+     * Register a listener to be invoked when this event loop terminates so
+     * caches keyed by loop identity can release their entries. A loop that
+     * cannot report its termination never invokes the listener.
+     * <p>
+     * The returned handle detaches the listener: an owner that closes before the
+     * loop terminates (an application stopped while a shared loop keeps running)
+     * runs it so the loop no longer references the owner.
+     *
+     * @param listener The termination listener.
+     * @return A handle that detaches the listener, a no-op when nothing was registered
+     * @since 5.3.1
+     */
+    default Runnable onTermination(Runnable listener) {
+        return () -> { };
+    }
 }

@@ -32,6 +32,7 @@ import io.micronaut.http.server.types.files.StreamedFile;
 import io.micronaut.http.server.types.files.SystemFile;
 import io.micronaut.web.router.RouteLocator;
 import io.micronaut.web.router.RouteMatch;
+import io.micronaut.web.router.resource.StaticResourceResolver;
 import io.netty.handler.codec.DecoderResult;
 import io.netty.handler.codec.TooLongFrameException;
 import io.netty.handler.codec.http.TooLongHttpLineException;
@@ -176,7 +177,9 @@ final class NettyRequestLifecycle extends RequestLifecycle implements Function<T
     @Nullable
     @Override
     protected FileCustomizableResponseType findFile(HttpRequest<?> request) {
-        Optional<URL> optionalUrl = rib.staticResourceResolver.resolve(request.getUri().getPath());
+        // the literal part of a mapping, e.g. the context path, as the raw path spells it
+        Optional<URL> optionalUrl = rib.staticResourceResolver.resolveRequest(request.getUri().getRawPath(), request.getUri().getPath())
+            .map(StaticResourceResolver.MappedResource::url);
         if (optionalUrl.isPresent()) {
             try {
                 URL url = optionalUrl.get();

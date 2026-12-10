@@ -38,6 +38,7 @@ import java.util.Set;
 public class AllElementsVisitor implements TypeElementVisitor<Object, Object> {
     public static boolean WRITE_FILE = false;
     public static boolean WRITE_IN_METAINF = false;
+    public static boolean VISIT_TWICE = false;
     public static List<String> VISITED_ELEMENTS = new ArrayList<>();
     public static List<ClassElement> VISITED_CLASS_ELEMENTS = new ArrayList<>();
     public static List<MethodElement> VISITED_METHOD_ELEMENTS = new ArrayList<>();
@@ -53,18 +54,22 @@ public class AllElementsVisitor implements TypeElementVisitor<Object, Object> {
 
     @Override
     public void finish(VisitorContext visitorContext) {
-        Optional<GeneratedFile> generatedFile;
-        if (WRITE_IN_METAINF) {
-            generatedFile = visitorContext.visitMetaInfFile("foo/bar.txt", VISITED_CLASS_ELEMENTS.toArray(ClassElement.ZERO_CLASS_ELEMENTS));
-        } else {
-            generatedFile = visitorContext.visitGeneratedFile("foo/bar.txt", VISITED_CLASS_ELEMENTS.toArray(ClassElement.ZERO_CLASS_ELEMENTS));
-        }
-        var gf = generatedFile.orElseThrow();
+        var gf = visitFile(visitorContext).orElseThrow();
         try (Writer w = gf.openWriter()) {
             w.write("All good");
         } catch (IOException e) {
             visitorContext.fail(e.getMessage(), null);
         }
+        if (VISIT_TWICE) {
+            visitorContext.getClassesOutputPath();
+        }
+    }
+
+    private Optional<GeneratedFile> visitFile(VisitorContext visitorContext) {
+        if (WRITE_IN_METAINF) {
+            return visitorContext.visitMetaInfFile("foo/bar.txt", VISITED_CLASS_ELEMENTS.toArray(ClassElement.ZERO_CLASS_ELEMENTS));
+        }
+        return visitorContext.visitGeneratedFile("foo/bar.txt", VISITED_CLASS_ELEMENTS.toArray(ClassElement.ZERO_CLASS_ELEMENTS));
     }
 
     @Override
@@ -73,6 +78,11 @@ public class AllElementsVisitor implements TypeElementVisitor<Object, Object> {
         // Preload annotations and elements for tests otherwise it fails because the compiler is done
         initializeClassElement(element, 0);
         VISITED_CLASS_ELEMENTS.add(element);
+        if (VISIT_TWICE) {
+            // finish visits the same files again, after the processing rounds
+            visitFile(context);
+            context.getClassesOutputPath();
+        }
     }
 
     @Override

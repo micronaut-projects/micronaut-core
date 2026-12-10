@@ -98,6 +98,10 @@ public final class PythonContextRuntime {
     };
     private static final String RUNTIME_MODULE_NAME = "micronaut_runtime";
     private static final String RUNTIME_MODULE_RESOURCE = "META-INF/GRAALPY-VFS/micronaut-application/src/micronaut_runtime.py";
+    private static final String HOT_PATCH_MODULE_NAME = "micronaut_hot_patch";
+    private static final String HOT_PATCH_MODULE_RESOURCE = "META-INF/GRAALPY-VFS/micronaut-application/src/micronaut_hot_patch.py";
+    private static final String HOT_PATCH_HELPER = "__micronaut_hot_patch";
+    private static final AtomicReference<@Nullable String> HOT_PATCH_MODULE_FALLBACK_SOURCE = new AtomicReference<>();
     private static final Source IMPORT_RUNTIME_MODULE_SOURCE = Source.newBuilder(PYTHON, "__import__('" + RUNTIME_MODULE_NAME + "')", "micronaut-import-runtime.py").cached(true).buildLiteral();
     /**
      * The module serving the Java packages, types and annotations the compiled Python sources import; see
@@ -1782,6 +1786,9 @@ public final class PythonContextRuntime {
         Value helper = state.helpers.get(name);
         if (helper != null) {
             return helper;
+        }
+        if (HOT_PATCH_HELPER.equals(name)) {
+            installRuntimeModuleFinder(context, HOT_PATCH_MODULE_NAME, HOT_PATCH_MODULE_RESOURCE, HOT_PATCH_MODULE_FALLBACK_SOURCE);
         }
         helper = runtimeModule(context, state).getMember(name);
         if (helper == null) {
