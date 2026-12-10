@@ -1281,17 +1281,71 @@ class RuntimeTransformerTest(unittest.TestCase):
             "from pyronaut.build import Dependency as configure\n"
         )
         for inspection in ("callable(rebind)", "id(rebind)", "isinstance(rebind, object)",
-                           "isinstance(rebind, (int, object))", "issubclass(type, object)", "type(rebind)"):
+                           "isinstance(rebind, (int, object))", "issubclass(type, object)", "type(rebind)",
+                           "hash(rebind)", "repr(rebind)", "str(rebind)", "hash((1, 'x'))"):
             with self.subTest(inspection):
                 code = self._runtime_code(prelude + inspection + "\nconfigure(build_only())\n")
                 self.assertNotIn("build_only", code)
                 # build_only() is never evaluated
                 exec(compile(code, "<test>", "exec"), {})
-        # a builtin that may run a method of its argument, or check it against a class of the module, may call it
-        for call in ("hasattr(rebind, '__call__')", "repr(rebind)", "str(rebind)", "hash(rebind)"):
+        # a builtin that may run a method of its argument the module defines may call it: hasattr runs a
+        # __getattr__, hash and repr a class's metaclass's methods
+        classes = ("class Hashing(type):\n"
+                   "    def __hash__(cls):\n"
+                   "        rebind()\n"
+                   "        return 0\n"
+                   "    def __repr__(cls):\n"
+                   "        rebind()\n"
+                   "        return 'Plain'\n"
+                   "class Plain(metaclass=Hashing):\n"
+                   "    pass\n")
+        for call in ("hasattr(rebind, '__call__')", "hash(Plain)", "repr(Plain)", "str(Plain)"):
             with self.subTest(call):
-                code = self._runtime_code(prelude + call + "\nconfigure('after')\n")
+                code = self._runtime_code(classes + prelude + call + "\nconfigure('after')\n")
                 self.assertIn("configure('after')", code)
+                namespace = {}
+                exec(compile(code, "<test>", "exec"), namespace)
+                self.assertEqual([] if call.startswith('hasattr') else ['after'], namespace["events"])
+
+    def test_a_wildcard_import_may_bind_the_name_of_a_builtin(self):
+        saved = sys.modules.get('checks')
+        checks = types.ModuleType('checks')
+        exec(compile("class Calling(type):\n"
+                     "    def __instancecheck__(cls, value):\n"
+                     "        value()\n"
+                     "        return True\n"
+                     "class int(metaclass=Calling):\n"
+                     "    pass\n", "<checks>", "exec"), checks.__dict__)
+        sys.modules['checks'] = checks
+        try:
+            code = self._runtime_code(
+                "events = []\n"
+                "def rebind(*arguments):\n"
+                "    global configure\n"
+                "    configure = events.append\n"
+                "from checks import *\n"
+                "from pyronaut.build import Dependency as configure\n"
+                "isinstance(rebind, (int, object))\n"
+                "configure('after')\n")
+            namespace = {}
+            exec(compile(code, "<test>", "exec"), namespace)
+            self.assertEqual(['after'], namespace["events"])
+            # before the wildcard import the builtin is the builtin's
+            code = self._runtime_code(
+                "events = []\n"
+                "def rebind(*arguments):\n"
+                "    global configure\n"
+                "    configure = events.append\n"
+                "from pyronaut.build import Dependency as configure\n"
+                "isinstance(rebind, (int, object))\n"
+                "configure(build_only())\n"
+                "from checks import *\n")
+            self.assertNotIn("build_only", code)
+        finally:
+            if saved is None:
+                sys.modules.pop('checks', None)
+            else:
+                sys.modules['checks'] = saved
 
     def test_a_class_a_builtin_checks_a_function_against_may_call_it(self):
         code = self._runtime_code(
