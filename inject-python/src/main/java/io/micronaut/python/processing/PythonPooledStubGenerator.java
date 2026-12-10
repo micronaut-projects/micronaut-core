@@ -336,17 +336,23 @@ final class PythonPooledStubGenerator {
     }
 
     /**
-     * Whether another Java interface of the class, extending the given one, gives an abstract method of it a
-     * default body, which Java inherits in its place ({@code interface Child extends Parent { default greet() }}).
+     * Whether another Java interface of the class gives an abstract method of the given one a default body that
+     * overrides it, which Java inherits in its place ({@code interface Child extends Parent { default greet() }}).
+     * As in Java, the default overrides the abstract method when the interface declaring the default extends the
+     * one declaring the abstract method, whichever interfaces of the class they are reached through: a class of
+     * {@code Alias extends Parent} and {@code Child} inherits the default too.
      */
     private static boolean hasInheritedDefault(ClassElement element, ClassElement anInterface, MethodElement method) {
         JavaSignature signature = JavaSignature.of(method);
+        String declaringType = method.getDeclaringType().getName();
         for (ClassElement other : element.getInterfaces()) {
-            if (other.getName().equals(anInterface.getName()) || !other.isAssignable(anInterface.getName())) {
+            if (other.getName().equals(anInterface.getName())) {
                 continue;
             }
             for (MethodElement candidate : other.getRawClassElement().getMethods()) {
+                ClassElement candidateType = candidate.getDeclaringType();
                 if (!candidate.isAbstract() && !candidate.isStatic() && !candidate.isPrivate()
+                    && !candidateType.getName().equals(declaringType) && candidateType.isAssignable(declaringType)
                     && signature.equals(JavaSignature.of(candidate))) {
                     return true;
                 }

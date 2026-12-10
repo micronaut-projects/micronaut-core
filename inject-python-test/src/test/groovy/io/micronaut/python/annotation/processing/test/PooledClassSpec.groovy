@@ -308,6 +308,55 @@ class InheritsGreeting(DefaultGreeting, AbstractGreeting):
         context?.close()
     }
 
+    void "pooled class listing a sibling inheriting the abstract method and the interface giving it a default body inherits the default, in either order"() {
+        given:
+        def context = buildContext("""
+from jakarta.inject import Singleton
+from micronaut.context.python.scope import ContextPooled
+from io.micronaut.python.annotation.processing.test import AliasGreeting, DefaultGreeting
+
+@ContextPooled
+@Singleton
+class AliasFirst(AliasGreeting, DefaultGreeting):
+    def name(self) -> str:
+        return "alias first"
+
+@ContextPooled
+@Singleton
+class DefaultFirst(DefaultGreeting, AliasGreeting):
+    def name(self) -> str:
+        return "default first"
+""", true, ["micronaut.python.pool.size": 2])
+        def aliasFirst = context.getBean(context.classLoader.loadClass("python.AliasFirst"))
+        def defaultFirst = context.getBean(context.classLoader.loadClass("python.DefaultFirst"))
+
+        expect:
+        ((AliasGreeting) aliasFirst).greet() == "default greeting"
+        ((AliasGreeting) defaultFirst).greet() == "default greeting"
+
+        cleanup:
+        context?.close()
+    }
+
+    void "pooled class listing an interface declaring the method again and a sibling giving it a default body is reported, as in Java"() {
+        when:
+        buildContext('''
+from jakarta.inject import Singleton
+from micronaut.context.python.scope import ContextPooled
+from io.micronaut.python.annotation.processing.test import RedeclaredGreeting, DefaultGreeting
+
+@ContextPooled
+@Singleton
+class RedeclaredFirst(RedeclaredGreeting, DefaultGreeting):
+    def name(self) -> str:
+        return "redeclared"
+''', true, ["micronaut.python.pool.size": 2])
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("The pooled class [RedeclaredFirst] implements the Java interface [io.micronaut.python.annotation.processing.test.RedeclaredGreeting] but has no method [greet] for it.")
+    }
+
     void "pooled class with introduction advice compiles without the methods of the introduced interface"() {
         given:
         def context = buildContext('''
