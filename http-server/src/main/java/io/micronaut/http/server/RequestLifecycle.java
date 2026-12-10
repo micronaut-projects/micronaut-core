@@ -1142,7 +1142,7 @@ public class RequestLifecycle {
     protected @Nullable MutableHttpResponse<?> findFileResponse(HttpRequest<?> request) {
         StaticResourceResolver resolver = routeExecutor.staticResourceResolver();
         if (resolver != null && resolver.hasResponseOptions()) {
-            Optional<StaticResourceResolver.MappedResource> resource = resolver.resolveResource(request.getUri().getPath());
+            Optional<StaticResourceResolver.MappedResource> resource = resolver.resolveRequest(request.getUri().getRawPath(), request.getUri().getPath());
             if (resource.isPresent()) {
                 StaticResourceResolver.MappedResource mapped = resource.get();
                 if (mapped.preCompressed() != null || mapped.cache() != null) {

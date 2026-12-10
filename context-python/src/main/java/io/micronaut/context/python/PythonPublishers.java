@@ -154,6 +154,25 @@ public final class PythonPublishers {
     }
 
     /**
+     * Run an action when a publisher completes or fails, before the subscriber receives the signal (for
+     * a {@code Mono} with a value, before the value): an operator reading state the action updates sees
+     * it updated. A cancelled subscription does not run it. The Reactor context of the subscriber is
+     * kept, as {@link #map(Publisher, Function)} keeps it.
+     *
+     * @param publisher The source publisher
+     * @param action The action
+     * @param <T> The item type
+     * @return The publisher
+     * @since 5.3.0
+     */
+    public static <T> Publisher<T> doOnTerminate(Publisher<T> publisher, Runnable action) {
+        if (REACTOR_AVAILABLE) {
+            return Reactor.doOnTerminate(publisher, action);
+        }
+        return subscriber -> publisher.subscribe(new TerminateSubscriber<>(subscriber, action));
+    }
+
+    /**
      * A publisher that starts a deferred computation (a Python coroutine) when it is first
      * subscribed, in the reactive context of that subscriber, and shares the result with every
      * subscriber: a cancelled subscription does not cancel the shared future, so a later subscriber
@@ -251,6 +270,13 @@ public final class PythonPublishers {
                 return Mono.from(publisher).map(mapper);
             }
             return Flux.from(publisher).map(mapper);
+        }
+
+        static <T> Publisher<T> doOnTerminate(Publisher<T> publisher, Runnable action) {
+            if (publisher instanceof Mono<T> mono) {
+                return mono.doOnTerminate(action);
+            }
+            return Flux.from(publisher).doOnTerminate(action);
         }
 
         static Publisher<Object> deferred(Function<PythonReactiveContext, CompletableFuture<@Nullable Object>> starter) {
@@ -386,6 +412,52 @@ public final class PythonPublishers {
                 current.cancel();
             }
             return Optional.empty();
+        }
+    }
+
+    /**
+     * Runs an action before passing a terminal signal on, without Reactor.
+     *
+     * @param <T> The item type
+     */
+    private static final class TerminateSubscriber<T> implements Subscriber<T> {
+        private final Subscriber<? super T> actual;
+        private final Runnable action;
+
+        TerminateSubscriber(Subscriber<? super T> actual, Runnable action) {
+            this.actual = actual;
+            this.action = action;
+        }
+
+        @Override
+        public void onSubscribe(Subscription subscription) {
+            actual.onSubscribe(subscription);
+        }
+
+        @Override
+        public void onNext(T item) {
+            actual.onNext(item);
+        }
+
+        @Override
+        public void onError(Throwable throwable) {
+            try {
+                action.run();
+            } catch (RuntimeException e) {
+                throwable.addSuppressed(e);
+            }
+            actual.onError(throwable);
+        }
+
+        @Override
+        public void onComplete() {
+            try {
+                action.run();
+            } catch (RuntimeException e) {
+                actual.onError(e);
+                return;
+            }
+            actual.onComplete();
         }
     }
 }

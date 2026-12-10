@@ -30,7 +30,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static io.micronaut.context.python.PythonContextRuntime.PYTHON;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -231,5 +233,29 @@ final class PythonContextRegistryConcurrencyTest {
             PythonContextRegistry.unregisterContext(context);
             context.close(true);
         }
+    }
+
+    @Test
+    void runEachRunsEveryActionAndReportsTheFirstFailureWithTheLaterOnesSuppressed() {
+        List<String> ran = new ArrayList<>();
+        IllegalStateException first = new IllegalStateException("first");
+        AssertionError third = new AssertionError("third");
+        List<Runnable> actions = List.of(
+            () -> {
+                ran.add("first");
+                throw first;
+            },
+            () -> ran.add("second"),
+            () -> {
+                ran.add("third");
+                throw third;
+            }
+        );
+
+        IllegalStateException thrown = assertThrows(IllegalStateException.class, () -> PythonContextRegistry.runEach(actions));
+
+        assertEquals(List.of("first", "second", "third"), ran);
+        assertSame(first, thrown, "the first failure is the one seen");
+        assertArrayEquals(new Throwable[] {third}, thrown.getSuppressed(), "the later failure is suppressed by the first");
     }
 }

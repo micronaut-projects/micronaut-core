@@ -67,6 +67,8 @@ class HtmlTestReportTest {
         assertTrue(state.contains("\"example/CalculatorTest.java\":\"" + calculator.toAbsolutePath().normalize().toString().replace("\\", "\\\\") + "\""));
         assertTrue(state.contains("\"status\":\"failed\""));
         assertTrue(state.contains("\"message\":\"wrong sum\""));
+        // a Java failure is headed by its type
+        assertTrue(state.contains("\"type\":\"org.opentest4j.AssertionFailedError\",\"showType\":true"), state);
         assertTrue(state.contains("\"history\":[{"));
         assertTrue(state.contains("\"running\":null"));
         assertTrue(state.contains("\"live\":false"));
@@ -200,6 +202,87 @@ class HtmlTestReportTest {
         try (java.net.URLClassLoader loader = new java.net.URLClassLoader(new java.net.URL[] {directory.toUri().toURL()}, HtmlTestReport.class.getClassLoader())) {
             return HtmlTestReport.logo(loader);
         }
+    }
+
+    @Test
+    void pythonFailuresLinkTheirModulesAndAreHeadedByTheirMessage(@TempDir Path directory) throws Exception {
+        // a Python test root holding a package of tests and a top-level test module
+        Path pythonTests = directory.resolve("tests");
+        Path packaged = pythonTests.resolve("tests/test_app.py");
+        Path topLevel = pythonTests.resolve("test_beans.py");
+        Path unicode = pythonTests.resolve("tests/test_café.py");
+        // package initializers of a package and of its subpackage: a frame of the subpackage's links to its own
+        Path parentInitializer = pythonTests.resolve("app/__init__.py");
+        Path initializer = pythonTests.resolve("app/tools/__init__.py");
+        Files.createDirectories(packaged.getParent());
+        Files.createDirectories(initializer.getParent());
+        Files.writeString(packaged, "def test_index(): pass");
+        Files.writeString(topLevel, "class TestGreeter: pass");
+        Files.writeString(unicode, "def test_menu(): pass");
+        Files.writeString(parentInitializer, "");
+        Files.writeString(initializer, "def load(): pass");
+        // an initializer at the root, imported as the top-level module __init__
+        Path rootInitializer = pythonTests.resolve("__init__.py");
+        // a module with a class of its own name
+        Path widget = pythonTests.resolve("pkg/Widget.py");
+        Files.createDirectories(widget.getParent());
+        Files.writeString(widget, "class Widget: pass");
+        Files.writeString(rootInitializer, "def boot(): pass");
+        Path report = directory.resolve("report");
+        HtmlTestReport html = new HtmlTestReport(report, null, List.of(directory.resolve("src"), pythonTests));
+        TestId test = new TestId("[engine:pytest]/[file:tests/test_app.py]/[test:test_index]", "tests.test_app", "test_index", "test_index");
+
+        html.runStarted(new TestRunStarted("run-1", "pytest", TestSelection.all(), Instant.now()));
+        html.testStarted(test);
+        // the Python failure prints its message alone, with frames of the modules for classes
+        html.testFinished(test, new TestOutcome(TestStatus.FAILED, Duration.ofMillis(5),
+            new TestFailure("io.micronaut.pyronaut.test.PythonAssertionError", "assert 7 == 6",
+                "assert 7 == 6\n\tat tests.test_app.test_index(test_app.py:12)\n\tat test_beans.TestGreeter.test_greeter(test_beans.py:23)"
+                    + "\n\tat tests.test_café.test_crème(test_café.py:4)\n\tat app.tools.load(__init__.py:12)"
+                    + "\n\tat __init__.boot(__init__.py:2)\n\tat ....x(app.py:1)\n\tat pkg.Widget.Widget.run(Widget.py:12)"
+                    + "\n\tat _pytest.python.pytest_pyfunc_call(python.py:166)"),
+            null));
+        html.runFinished(new TestRunSummary("run-1", 1, 1, 0, 0, Duration.ofMillis(20), false, true));
+
+        String state = Files.readString(report.resolve("state.json"));
+        assertTrue(state.contains("\"showType\":false"), state);
+        assertTrue(state.contains("\"tests/test_app.py\":\"" + json(packaged) + "\""), state);
+        assertTrue(state.contains("\"test_beans.py\":\"" + json(topLevel) + "\""), state);
+        assertTrue(state.contains("\"tests/test_café.py\":\"" + json(unicode) + "\""), state);
+        assertTrue(state.contains("\"app/tools/__init__.py\":\"" + json(initializer) + "\""), state);
+        assertFalse(state.contains("\"app/__init__.py\""), state);
+        assertTrue(state.contains("\"__init__.py\":\"" + json(rootInitializer) + "\""), state);
+        assertTrue(state.contains("\"pkg/Widget.py\":\"" + json(widget) + "\""), state);
+        // a malformed frame in the text is skipped, and the failure still renders
+        assertTrue(state.contains("\"showType\":false"), state);
+        // a frame of a library is not linked
+        assertFalse(state.contains("python.py\":"), state);
+    }
+
+    @Test
+    void theSourceOfAFrameIsFoundByThePackageOfItsClassOrModule() {
+        assertEquals(List.of("example/CalculatorTest.java"), HtmlTestReport.relativeSources("example.CalculatorTest", "CalculatorTest.java"));
+        assertEquals(List.of("Calculator.java"), HtmlTestReport.relativeSources("Calculator", "Calculator.java"));
+        assertEquals(List.of("tests/test_app.py"), HtmlTestReport.relativeSources("tests.test_app", "test_app.py"));
+        assertEquals(List.of("test_beans.py"), HtmlTestReport.relativeSources("test_beans", "test_beans.py"));
+        assertEquals(List.of("test_beans.py"), HtmlTestReport.relativeSources("test_beans.TestGreeter", "test_beans.py"));
+        assertEquals(List.of("tests/unit/test_app.py"), HtmlTestReport.relativeSources("tests.unit.test_app.TestApp.Nested", "test_app.py"));
+        // a package initializer is the module of its package, which a class may follow
+        assertEquals(List.of("app/tools/__init__.py", "app/__init__.py"), HtmlTestReport.relativeSources("app.tools", "__init__.py"));
+        assertEquals(List.of("app/tools/Loader/__init__.py", "app/tools/__init__.py", "app/__init__.py"),
+            HtmlTestReport.relativeSources("app.tools.Loader", "__init__.py"));
+        // an initializer at a source root, imported as the top-level module __init__
+        assertEquals(List.of("__init__.py"), HtmlTestReport.relativeSources("__init__", "__init__.py"));
+        assertEquals(List.of("__init__.py"), HtmlTestReport.relativeSources("__init__.Loader", "__init__.py"));
+        // a class named as its module: each segment naming the module, the last first
+        assertEquals(List.of("pkg/Widget/Widget.py", "pkg/Widget.py"), HtmlTestReport.relativeSources("pkg.Widget.Widget", "Widget.py"));
+        // a malformed owner has no source
+        assertEquals(List.of(), HtmlTestReport.relativeSources("...", "app.py"));
+        assertEquals(List.of(), HtmlTestReport.relativeSources("app..tools", "__init__.py"));
+    }
+
+    private static String json(Path path) {
+        return path.toAbsolutePath().normalize().toString().replace("\\", "\\\\");
     }
 
     @Test
