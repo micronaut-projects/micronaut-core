@@ -33,6 +33,7 @@ import org.graalvm.polyglot.Context;
 import org.graalvm.polyglot.Engine;
 import org.graalvm.polyglot.HostAccess;
 import org.graalvm.polyglot.PolyglotException;
+import org.graalvm.polyglot.Source;
 import org.graalvm.polyglot.Value;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
@@ -43,6 +44,7 @@ import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Queue;
@@ -78,6 +80,17 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
      */
     static final String PRESTART_THREAD_NAME = "python-pool-prestart";
 
+    /**
+     * The GraalPy option that lets more than one context of a process load C extension modules.
+     */
+    static final String ISOLATE_NATIVE_MODULES_OPTION = "python.IsolateNativeModules";
+
+    /**
+     * Whether the context it is evaluated in may access native code, after every customizer has run.
+     */
+    private static final Source NATIVE_ACCESS_SOURCE = Source.newBuilder(PYTHON,
+        "__graalpython__.native_access_is_available()", "micronaut-native-access.py").cached(true).buildLiteral();
+
     private static final Logger LOG = LoggerFactory.getLogger(PythonPool.class);
 
     /**
@@ -102,6 +115,7 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
      * The most contexts to default to, however many processors there are.
      */
     private static final int MAX_DEFAULT_SIZE = 8;
+
     private final Engine engine;
     private final HostAccess hostAccess;
     private final ApplicationContext applicationContext;
@@ -294,6 +308,91 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
         }
         runtime.pool(this);
         cache.put(primaryContext, new ConcurrentHashMap<>());
+        // reported before the first request rather than left to fail the requests that happen to reach a
+        // context other than the one that loaded a C extension first
+        warnIfNativeModulesShareOneContext();
+    }
+
+    /**
+     * Log a warning when the pooled contexts may access native code but cannot all load C extension modules.
+     * <p>
+     * Native access is read from the primary context, which pooled contexts are built like, so it reflects
+     * {@code graalpy.context.allow-native-access}, {@code allow-all-access} and every
+     * {@link GraalPyContextCustomizer}. A {@link org.graalvm.polyglot.Context.Builder} cannot be read back and
+     * GraalPy does not expose its options to Python, so {@value #ISOLATE_NATIVE_MODULES_OPTION} is recognised
+     * only where it can be configured outside the builder: the context and engine options and the
+     * {@code polyglot.} system property.
+     */
+    private void warnIfNativeModulesShareOneContext() {
+        if (isolateNativeModulesConfigured()) {
+            return;
+        }
+        boolean nativeAccess;
+        try {
+            nativeAccess = primaryContext.eval(NATIVE_ACCESS_SOURCE).asBoolean();
+        } catch (RuntimeException e) {
+            // the warning is advice only: never fail startup over it
+            LOG.debug("Could not determine whether the Python contexts may access native code", e);
+            return;
+        }
+        String warning = nativeModulesWarning(nativeAccess, false, System.getProperty("os.name", ""));
+        if (warning != null) {
+            LOG.warn(warning);
+        }
+    }
+
+    /**
+     * Whether {@value #ISOLATE_NATIVE_MODULES_OPTION} is configured, to any value, where it can be read.
+     *
+     * @return Whether the option is set in the context or engine options, or as a system property the engine reads
+     */
+    private boolean isolateNativeModulesConfigured() {
+        return contextConfiguration.getOptions().containsKey(ISOLATE_NATIVE_MODULES_OPTION)
+            || applicationContext.findBean(GraalPyEngineFactory.GraalPyEngineConfiguration.class)
+                .map(engineConfiguration -> engineConfiguration.configuredOptions.contains(ISOLATE_NATIVE_MODULES_OPTION))
+                .orElse(false)
+            // the engine reads polyglot.* system properties only while graalpy.engine.use-system-properties is on
+            || applicationContext.getProperty(GraalPyEngineFactory.GraalPyEngineConfiguration.PREFIX + ".use-system-properties", Boolean.class)
+                .orElse(true)
+                && System.getProperty("polyglot." + ISOLATE_NATIVE_MODULES_OPTION) != null;
+    }
+
+    /**
+     * The warning that the contexts of the pool cannot all load C extension modules.
+     * <p>
+     * Unless {@value #ISOLATE_NATIVE_MODULES_OPTION} is enabled, GraalPy lets only one context of a
+     * process load the C API, and it never releases it: once a context has imported a C extension (numpy,
+     * pydantic-core, or {@code sqlite3} of the standard library), importing one in any other context fails
+     * with {@code SystemError}. Which context gets there first depends on the traffic, so without the
+     * warning a pooled application that uses a C extension fails only some of its requests.
+     * <p>
+     * Native module isolation copies the C API and the extension modules once per context. It needs
+     * {@code patchelf} on Linux and {@code delvewheel} on Windows, and GraalPy cannot relocate the
+     * Mach-O libraries of macOS, where the only remedy is to disable the pool.
+     *
+     * @param nativeAccess Whether the contexts are allowed native access, without which no C extension loads
+     * @param isolationConfigured Whether {@value #ISOLATE_NATIVE_MODULES_OPTION} is configured, to any value
+     * @param osName The name of the operating system
+     * @return The warning, or {@code null} when there is nothing to warn about
+     */
+    static @Nullable String nativeModulesWarning(boolean nativeAccess, boolean isolationConfigured, String osName) {
+        if (!nativeAccess || isolationConfigured) {
+            // without native access no context loads a C extension; with the option set, the choice was made
+            return null;
+        }
+        String remedy;
+        if (osName.toLowerCase(Locale.ROOT).startsWith("mac")) {
+            remedy = "GraalPy cannot isolate native modules on macOS: disable the pool with "
+                + PythonPoolConfiguration.PREFIX + ".enabled = false when the application uses C extensions.";
+        } else {
+            remedy = "Enable the GraalPy option " + ISOLATE_NATIVE_MODULES_OPTION + " (graalpy.context.options.\""
+                + ISOLATE_NATIVE_MODULES_OPTION + "\" = \"true\"), which needs patchelf on Linux or delvewheel on Windows"
+                + " (delvewheel 1.13.0 or later) on the PATH or in the virtual environment, or disable the pool with "
+                + PythonPoolConfiguration.PREFIX + ".enabled = false.";
+        }
+        return "Native access is allowed and the Python context pool is enabled, but GraalPy lets only one context"
+            + " in the process load C extension modules such as numpy: importing one in any other context fails with"
+            + " SystemError. " + remedy;
     }
 
     /**
