@@ -109,6 +109,7 @@ final class PyronautJavaCompiler {
     private boolean verboseErrors;
     private File errorDumpDirectory;
     private List<SourceSnapshot> sourceSnapshots = List.of();
+    private java.util.function.Supplier<List<SourceSnapshot>> sourceSnapshotSupplier;
     private boolean compilePythonBytecode;
     private List<PythonSourceVisitor> pythonSourceVisitors = List.of();
     private List<Processor> annotationProcessors = List.of();
@@ -187,6 +188,12 @@ final class PyronautJavaCompiler {
      */
     public void setSourceSnapshots(List<SourceSnapshot> sourceSnapshots) {
         this.sourceSnapshots = sourceSnapshots == null ? List.of() : List.copyOf(sourceSnapshots);
+        this.sourceSnapshotSupplier = null;
+    }
+
+    void setSourceSnapshotSupplier(java.util.function.Supplier<List<SourceSnapshot>> sourceSnapshotSupplier) {
+        this.sourceSnapshots = List.of();
+        this.sourceSnapshotSupplier = sourceSnapshotSupplier;
     }
 
     /**
@@ -800,16 +807,22 @@ final class PyronautJavaCompiler {
     }
 
     private SourceSnapshot findSourceSnapshot(String message) {
+        List<SourceSnapshot> snapshots = this.sourceSnapshots;
+        if (snapshots.isEmpty() && sourceSnapshotSupplier != null) {
+            snapshots = List.copyOf(sourceSnapshotSupplier.get());
+            this.sourceSnapshots = snapshots;
+            this.sourceSnapshotSupplier = null;
+        }
         Matcher matcher = SOURCE_IN_MESSAGE.matcher(message);
         if (matcher.find()) {
             String sourceName = matcher.group(1);
-            for (SourceSnapshot snapshot : sourceSnapshots) {
+            for (SourceSnapshot snapshot : snapshots) {
                 if (snapshot.name().equals(sourceName) || snapshot.path().endsWith(sourceName)) {
                     return snapshot;
                 }
             }
         }
-        return sourceSnapshots.size() == 1 ? sourceSnapshots.get(0) : null;
+        return snapshots.size() == 1 ? snapshots.get(0) : null;
     }
 
     private static int findLine(String message) {

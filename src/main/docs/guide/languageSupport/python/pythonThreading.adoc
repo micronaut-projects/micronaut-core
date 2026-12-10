@@ -34,9 +34,12 @@ micronaut:
       enabled: true
       size: 8
       warn-wait: 2s
+      max-wait: 30s
 ----
 
 `enabled` defaults to `true`. `size` is the target number of additional GraalPy contexts; a value of `0` selects the default, which is half the number of available processors, at least `2` and at most `8`. Contexts are created lazily and each one consumes memory and requires initialization work. Compiled Python code is shared across contexts where possible. `warn-wait`, `2s` by default, is how long a request waits for an available context before a warning is logged, and is the signal to use when tuning `size`; set it to `0s` to turn the warning off.
+
+`max-wait` bounds that wait. It is unset by default, and a borrow then waits as long as it takes; with a positive duration, a borrow fails with an `IllegalStateException` once it has waited that long without a context being released and without room to create one. A context that becomes available as the wait expires is still handed to the waiting caller, and the limit covers only the wait: a caller that gets room to create a context goes on to build it, however long that takes. Set `max-wait` well above `warn-wait`, so that the warning reports a pool that is too small before requests start to fail.
 
 Preparing a pooled context is most of the cost of the first request an application serves: it initializes a GraalPy interpreter and imports the runtime module that every Python call goes through, which in turn imports `asyncio` and other modules that are slow to load. `prestart` moves that work off the request path: once the application has started, a background thread creates and warms up that many pooled contexts, so the first requests find one ready. It defaults to `1`, which removes the wait from the first request without filling a pool that an idle application may never need, and to `0` in the `test` environment, where many short-lived application contexts would each build a context that their tests compete with for processors. Set it to `0` to create every context on demand, or up to `size` to have the whole pool ready before load arrives. A request that arrives while a context is being pre-started waits for that context rather than building a second one, and an application that stops meanwhile closes the context once it is built.
 
@@ -127,11 +130,11 @@ The current GIL and virtual-thread limitations are temporary. A future GraalPy r
 
 === Pool statistics
 
-The `PythonContextExecutor` bean reports a snapshot of the pool through `statistics()`: the target size, the number of pooled, idle and event-loop contexts, how many borrows there were, how many of them had to wait, and the total and longest wait. With `micronaut-management` on the classpath the same snapshot is served by the `pythonpool` endpoint, which is sensitive by default:
+The `PythonContextExecutor` bean reports a snapshot of the pool through `statistics()`: the target size, the number of pooled, idle and event-loop contexts, how many borrows there were, how many of them had to wait, the total and longest wait, how many contexts are borrowed right now, and how many threads are waiting for one. With `micronaut-management` on the classpath the same snapshot is served by the `pythonpool` endpoint, which is sensitive by default:
 
 [source,json]
 ----
-{"enabled":true,"targetSize":8,"pooledContexts":3,"idleContexts":2,"eventLoopContexts":1,"borrows":1204,"waits":3,"totalWaitMillis":41,"maxWaitMillis":22,"closed":false}
+{"enabled":true,"targetSize":8,"pooledContexts":3,"idleContexts":2,"eventLoopContexts":1,"borrows":1204,"waits":3,"totalWaitMillis":41,"maxWaitMillis":22,"closed":false,"activeContexts":1,"waitingThreads":0}
 ----
 
-A growing `waits` count with `maxWaitMillis` near `warn-wait` means the pool is too small for the load; `idleContexts` staying close to `pooledContexts` means it is larger than needed. Applications that use Micrometer can bind the snapshot to gauges with a `MeterBinder`.
+A growing `waits` count with `maxWaitMillis` near `warn-wait` means the pool is too small for the load; `idleContexts` staying close to `pooledContexts` means it is larger than needed. `activeContexts` is the pooled contexts held by callers at the moment of the snapshot, `idleContexts` the ones ready to be borrowed, and `waitingThreads` the callers blocked waiting for one; a `waitingThreads` count that stays above zero is the live view of what `waits` counts after the fact. Applications that use Micrometer can bind the snapshot to gauges with a `MeterBinder`.
