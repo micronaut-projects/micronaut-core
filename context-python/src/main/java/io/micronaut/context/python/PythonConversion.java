@@ -1065,7 +1065,8 @@ public final class PythonConversion {
      *
      * @param arrayCopy The copy of the array argument
      * @param allCopies The copies of every array argument of the call, so that a copy of another argument Python
-     *                  assigned to a slot (as {@code right[0] = left[0]} does) is written as that argument's array
+     *                  assigned to a slot (as {@code right[0] = left[0]} does) is written as that argument's array,
+     *                  and what Python assigned to that copy, or to any other argument's, reaches its array too
      * @return Whether the elements were written
      */
     static boolean writeElements(ArrayCopy arrayCopy, Iterable<ArrayCopy> allCopies) {
@@ -1076,6 +1077,11 @@ public final class PythonConversion {
         List<ArrayWrite> writes = new ArrayList<>();
         if (!collectWrites(arrayCopy, originals, writes)) {
             return false;
+        }
+        for (ArrayCopy copy : allCopies) {
+            if (copy != arrayCopy && !collectWrites(copy, originals, writes)) {
+                return false;
+            }
         }
         try {
             for (ArrayWrite write : writes) {

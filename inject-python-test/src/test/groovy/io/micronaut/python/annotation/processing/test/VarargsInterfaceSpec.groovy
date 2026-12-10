@@ -411,6 +411,7 @@ from io.micronaut.python.annotation.processing.test import GenericArrayPicking
 class Picker(GenericArrayPicking):
     def second(self, left, right):
         right[0] = left[0]
+        right[0][0] = "changed"
         return right
 """, true, ["micronaut.python.pool.size": 2])
         GenericArrayPicking picking = context.getBean(GenericArrayPicking)
@@ -425,6 +426,10 @@ class Picker(GenericArrayPicking):
         picked.is(right)
         right[0].is(left[0])
         right[0].is(inner)
+
+        and: 'holding what Python then assigned to it through the right'
+        inner.getClass() == String[].class
+        inner as List == ["changed"]
 
         cleanup:
         context?.close()
