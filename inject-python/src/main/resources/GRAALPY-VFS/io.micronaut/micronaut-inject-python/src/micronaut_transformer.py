@@ -552,8 +552,9 @@ def pyronaut_build_sentinel(prefix: str, member: str) -> str:
 
 def pyronaut_build_runtime_code(node: ast.ImportFrom, prefix: str) -> str:
     """
-    The definitions binding the names a ``from pyronaut.build import ...`` binds at run time, in their order: a switch
-    and a build call to the runtime module's (PYRONAUT_BUILD_RUNTIME_MODULE).
+    The definitions binding the names a ``from pyronaut.build import ...`` binds at run time, in their order: each to
+    the attribute of the stand-in of pyronaut.build (PYRONAUT_BUILD_RUNTIME_MODULE) it names, read as the import runs,
+    as a from-import reads its module's: a module setting ``pb.Dependency`` before the import gives it what it set.
     """
     definitions = []
     for alias in node.names:
@@ -564,7 +565,7 @@ def pyronaut_build_runtime_code(node: ast.ImportFrom, prefix: str) -> str:
         else:
             bound = []
         for member, name in bound:
-            definitions.append(f'{name} = {pyronaut_build_sentinel(prefix, member)}\n')
+            definitions.append(f'{name} = {pyronaut_build_sentinel(prefix, PYRONAUT_BUILD_STAND_IN)}.{member}\n')
     return ''.join(definitions)
 
 
@@ -591,6 +592,8 @@ def _build_call_imports(module: ast.Module) -> tuple:
                     members.add(alias.name)
                 elif alias.name in PYRONAUT_BUILD_SWITCHES:
                     switches.add(alias.name)
+                # the names are read from the stand-in of the module as the import runs
+                switches.add(PYRONAUT_BUILD_STAND_IN)
         elif isinstance(node, ast.Import):
             for alias in node.names:
                 if alias.name == PYRONAUT_BUILD_MODULE:
@@ -4063,8 +4066,8 @@ class MicronautRuntimeTransformer(MicronautTransformer):
         if ensure_non_empty_bodies(node):
             self.modified = True
         if self.build_call_members or self.build_switch_members:
-            # the build names are bound to them, and the guarded calls read them, wherever they run
-            members = self.build_call_members | self.build_switch_members
+            # the imports of pyronaut.build read the stand-ins, and the guarded calls the helpers, wherever they run
+            members = self.build_switch_members & {PYRONAUT_BUILD_STAND_IN, PYRONAUT_BUILD_PACKAGE_STAND_IN}
             if self.guards_build_calls:
                 members |= set(PYRONAUT_BUILD_GUARD_HELPERS)
             sentinel_nodes = ast.parse(pyronaut_build_runtime_import(self.build_runtime_name, members)).body
@@ -4352,17 +4355,17 @@ class MicronautRuntimeTransformer(MicronautTransformer):
         return super().visit_Assign(node)
 
     def visit_Expr(self, node: ast.Expr):
-        if self._is_build_call(node):
-            self.modified = True
-            return None
+        # a call the analysis proves is a build call is guarded as one it cannot tell is: pyronaut.build is one object
+        # at run time, which a module may set a name of (pb.Dependency = callback), so what a build name holds is known
+        # only as the call runs, as in Python
+        proven = self._is_build_call(node)
         visited = self.generic_visit(node)
         call = visited.value
-        if isinstance(call, ast.Call) and self._may_call_build(call.func):
-            # a callee that may be a build call, which the analysis cannot tell is one: the call runs only where it is
-            # something else, its arguments evaluated only then (they may name what exists only in the build), the
-            # callee evaluated once, as the call evaluates it, before the arguments (a name read, an attribute path
-            # such as pb.Dependency walked), and no name bound (PYRONAUT_BUILD_RUNTIME_MODULE). A guard is only
-            # ever a statement: no comprehension or lambda holds one
+        if isinstance(call, ast.Call) and (proven or self._may_call_build(call.func)):
+            # a callee that may be a build call: the call runs only where it is something else, its arguments evaluated
+            # only then (they may name what exists only in the build), the callee evaluated once, as the call evaluates
+            # it, before the arguments (a name read, an attribute path such as pb.Dependency walked), and no name bound
+            # (PYRONAUT_BUILD_RUNTIME_MODULE). A guard is only ever a statement: no comprehension or lambda holds one
             self.modified = True
             return self._guarded_build_call(visited)
         return visited

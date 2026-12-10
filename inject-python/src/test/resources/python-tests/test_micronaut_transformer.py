@@ -142,20 +142,31 @@ class EnsureNonEmptyBodiesTest(unittest.TestCase):
 
     def test_runtime_transformer_keeps_try_block_of_removed_build_call(self):
         source = "from pyronaut.build import Dependency\ntry:\n    Dependency('org:artifact:1.0')\nexcept Exception:\n    pass\n"
-        transformed = MicronautRuntimeTransformer(no_class_element, no_class_elements).visit(ast.parse(source))
-        ast.fix_missing_locations(transformed)
-        self.assertIn("try:\n    pass\n", unparse(transformed))
-        compile(transformed, "<test>", "exec")
+        # the call is guarded, and the try keeps a body where the call the analysis proves is dropped
+        code = _generated_code(source)
+        self.assertIn("_build_hold(Dependency)", str(code))
+        self.assertIn("try:\n    pass\n", code.without_proven_calls)
 
 
 class _GeneratedCode(str):
     """
-    A module the runtime transformer generated, which runs as it is. A call it keeps but guards (a callee that may
-    still be a build call, a name or an attribute path such as pb.Dependency), ``if _pyronaut_build_build_hold(configure):``
-    then ``_pyronaut_build_build_take()('x')``, is a call it keeps: ``in`` and ``count`` find it as written,
-    ``configure('x')``, as the tests asking whether a call is kept or erased read it.
+    A module the runtime transformer generated, which runs as it is. A call it guards (a callee that may be a build
+    call, a name or an attribute path such as pb.Dependency), ``if _pyronaut_build_build_hold(configure):`` then
+    ``_pyronaut_build_build_take()('x')``, is a call it keeps: ``in`` and ``count`` find it as written,
+    ``configure('x')``.
+
+    Every call that may be a build call is guarded, those the analysis proves are build calls too (pyronaut.build is one
+    object at run time, which a module may set a name of). What the analysis proves is read in
+    ``without_proven_calls``: the module with the guarded statements of the calls it proves dropped, as the transformer
+    erased them before (the tests of the analysis ask whether a call is proven as whether it is in that view).
     """
     _GUARDED_CALL = re.compile(r"if (\w+)_build_hold\(([\w.]+)\):\n(\s*)\1_build_take\(\)\(")
+
+    def __new__(cls, code, without_proven_calls=None):
+        generated = super().__new__(cls, code)
+        generated.without_proven_calls = (generated if without_proven_calls is None
+                                          else _GeneratedCode(without_proven_calls))
+        return generated
 
     def _as_written(self) -> str:
         return self._GUARDED_CALL.sub(lambda match: match.group(3) + match.group(2) + "(", str(self))
@@ -165,6 +176,53 @@ class _GeneratedCode(str):
 
     def count(self, text, *arguments) -> int:
         return self._as_written().count(text, *arguments)
+
+
+class _RecordingRuntimeTransformer(MicronautRuntimeTransformer):
+    """The runtime transformer, recording the statements its analysis proves are build calls."""
+
+    def __init__(self, *arguments, **members):
+        super().__init__(*arguments, **members)
+        self.proven = []
+
+    def _is_build_call(self, node):
+        proven = super()._is_build_call(node)
+        if proven:
+            self.proven.append(node)
+        return proven
+
+
+class _DropProvenCalls(ast.NodeTransformer):
+    """Drops the guards of the statements the analysis proves are build calls."""
+
+    def __init__(self, proven):
+        self.proven = {id(statement) for statement in proven}
+        self.dropped = 0
+
+    def visit_If(self, node):
+        if len(node.body) == 1 and id(node.body[0]) in self.proven and not node.orelse:
+            self.dropped += 1
+            return None
+        return self.generic_visit(node)
+
+
+def _generated_code(source, compile_tree=True, proven_guarded=True):
+    """
+    The module the runtime transformer generates of ``source``, compiled, with the view of what it proves; with
+    ``proven_guarded``, every call the analysis proves is checked to be guarded.
+    """
+    transformer = _RecordingRuntimeTransformer(no_class_element, no_class_elements)
+    transformed = transformer.visit(ast.parse(source))
+    ast.fix_missing_locations(transformed)
+    code = unparse(transformed)
+    # GraalPy refuses to compile a tree with a walrus in an annotation, which its source compiles
+    compile(transformed if compile_tree else code, "<test>", "exec")
+    # every call the analysis proves is guarded, as a call it cannot tell is
+    dropping = _DropProvenCalls(transformer.proven)
+    dropping.visit(transformed)
+    assert not proven_guarded or dropping.dropped == len(transformer.proven), (dropping.dropped, len(transformer.proven), code)
+    ensure_non_empty_bodies(transformed)
+    return _GeneratedCode(code, unparse(transformed))
 
 
 class RuntimeTransformerTest(unittest.TestCase):
@@ -185,18 +243,13 @@ class RuntimeTransformerTest(unittest.TestCase):
         self.assertIn("class Plain", code)
 
     def _runtime_code(self, source, compile_tree=True):
-        transformed = MicronautRuntimeTransformer(no_class_element, no_class_elements).visit(ast.parse(source))
-        ast.fix_missing_locations(transformed)
-        code = unparse(transformed)
-        # GraalPy refuses to compile a tree with a walrus in an annotation, which its source compiles
-        compile(transformed if compile_tree else code, "<test>", "exec")
-        return _GeneratedCode(code)
+        return _generated_code(source, compile_tree)
 
     def test_build_calls_under_an_alias_or_through_the_module_are_removed(self):
         code = self._runtime_code("from pyronaut.build import Dependency as Dep\nDep('org:artifact:1.0')\nx = 1\n")
-        self.assertNotIn("Dep('org:artifact:1.0')", code)
+        self.assertNotIn("Dep('org:artifact:1.0')", code.without_proven_calls)
         code = self._runtime_code("import pyronaut.build as pb\npb.MavenRepository('https://repo.example')\nx = 1\n")
-        self.assertNotIn("https://repo.example", code)
+        self.assertNotIn("https://repo.example", code.without_proven_calls)
 
     def test_a_build_name_imported_in_a_function_is_a_build_call_only_there(self):
         source = (
@@ -207,8 +260,8 @@ class RuntimeTransformerTest(unittest.TestCase):
             "    configure(registry)\n"
         )
         code = self._runtime_code(source)
-        self.assertNotIn("configure('org:artifact:1.0')", code)
-        self.assertIn("configure(registry)", code)
+        self.assertNotIn("configure('org:artifact:1.0')", code.without_proven_calls)
+        self.assertIn("configure(registry)", code.without_proven_calls)
 
     def test_a_build_name_rebound_by_the_module_is_no_longer_a_build_call(self):
         source = (
@@ -222,9 +275,9 @@ class RuntimeTransformerTest(unittest.TestCase):
             "AppConfig('defined')\n"
         )
         code = self._runtime_code(source)
-        self.assertNotIn("org:artifact", code)
-        self.assertIn("configure('assigned')", code)
-        self.assertIn("AppConfig('defined')", code)
+        self.assertNotIn("org:artifact", code.without_proven_calls)
+        self.assertIn("configure('assigned')", code.without_proven_calls)
+        self.assertIn("AppConfig('defined')", code.without_proven_calls)
 
     def test_a_build_name_the_module_rebinds_before_a_function_runs_is_called_in_it(self):
         code = self._runtime_code(
@@ -297,10 +350,10 @@ class RuntimeTransformerTest(unittest.TestCase):
             "    pb.MavenRepository('https://repo.example')\n"
             "setup()\n"
         )
-        self.assertNotIn("org:artifact", code)
-        self.assertNotIn("org:other", code)
-        self.assertNotIn("https://repo.example", code)
-        self.assertIn("def setup():\n    pass", code)
+        self.assertNotIn("org:artifact", code.without_proven_calls)
+        self.assertNotIn("org:other", code.without_proven_calls)
+        self.assertNotIn("https://repo.example", code.without_proven_calls)
+        self.assertIn("def setup():\n    pass", code.without_proven_calls)
         exec(compile(code, "<test>", "exec"), {})
 
     def test_a_function_reads_a_build_name_from_the_nearest_scope_binding_it(self):
@@ -317,7 +370,7 @@ class RuntimeTransformerTest(unittest.TestCase):
             "    return inner\n"
             "outer()()\n"
         )
-        self.assertNotIn("events.append", code)
+        self.assertNotIn("events.append", code.without_proven_calls)
         namespace = {}
         exec(compile(code, "<test>", "exec"), namespace)
         self.assertEqual([], namespace["events"])
@@ -372,7 +425,7 @@ class RuntimeTransformerTest(unittest.TestCase):
             "    setitem(events.append('evaluated'))\n"
             "setup()\n"
         )
-        self.assertNotIn("events.append", code)
+        self.assertNotIn("events.append", code.without_proven_calls)
         namespace = {}
         exec(compile(code, "<test>", "exec"), namespace)
         self.assertEqual([], namespace["events"])
@@ -406,7 +459,7 @@ class RuntimeTransformerTest(unittest.TestCase):
             "    return Dependency\n"
             "outer()()\n"
         )
-        self.assertNotIn("events.append", code)
+        self.assertNotIn("events.append", code.without_proven_calls)
         namespace = {}
         exec(compile(code, "<test>", "exec"), namespace)
         self.assertEqual([], namespace["events"])
@@ -504,7 +557,7 @@ class RuntimeTransformerTest(unittest.TestCase):
             "def emit():\n"
             "    print('org:artifact:1.0')\n"
         )
-        self.assertNotIn("org:artifact", code)
+        self.assertNotIn("org:artifact", code.without_proven_calls)
 
     def test_a_builtin_name_is_a_build_call_in_a_function_defined_on_every_path_after_the_import(self):
         code = self._runtime_code(
@@ -515,7 +568,7 @@ class RuntimeTransformerTest(unittest.TestCase):
             "        print(events.append('evaluated'))\n"
             "    setup()\n"
         )
-        self.assertNotIn("events.append", code)
+        self.assertNotIn("events.append", code.without_proven_calls)
         namespace = {}
         exec(compile(code, "<test>", "exec"), namespace)
         self.assertEqual([], namespace["events"])
@@ -532,7 +585,7 @@ class RuntimeTransformerTest(unittest.TestCase):
         for kind, imports in guaranteed.items():
             with self.subTest(kind):
                 code = self._runtime_code(imports + "def setup():\n    print('org:artifact:1.0')\n")
-                self.assertNotIn("org:artifact", code)
+                self.assertNotIn("org:artifact", code.without_proven_calls)
         # an import another branch, a handler, a loop or a class body may skip, or that binds the class's name
         skipped = {
             "another branch": "if len(__name__) > 0:\n"
@@ -596,7 +649,7 @@ class RuntimeTransformerTest(unittest.TestCase):
             "    def setup():\n"
             "        print('org:artifact:1.0')\n"
         )
-        self.assertNotIn("org:artifact", code)
+        self.assertNotIn("org:artifact", code.without_proven_calls)
 
     def test_del_unbinds_a_build_name(self):
         code = self._runtime_code(
@@ -652,7 +705,7 @@ class RuntimeTransformerTest(unittest.TestCase):
             "    Dependency(build_only())\n"
             "    marker = 'ok'\n"
         )
-        self.assertNotIn("build_only", code)
+        self.assertNotIn("build_only", code.without_proven_calls)
         namespace = {}
         exec(compile(code, "<test>", "exec"), namespace)
         self.assertEqual('ok', namespace["Holder"].marker)
@@ -689,7 +742,7 @@ class RuntimeTransformerTest(unittest.TestCase):
             "    return 'later'\n"
             "later_result = later()\n"
         )
-        self.assertNotIn("build_only", code)
+        self.assertNotIn("build_only", code.without_proven_calls)
         namespace = {}
         exec(compile(code, "<test>", "exec"), namespace)
         self.assertEqual(('called', 'later'), (namespace["result"], namespace["later_result"]))
@@ -725,7 +778,7 @@ class RuntimeTransformerTest(unittest.TestCase):
             "result = outer()\n"
             "configure('module')\n"
         )
-        self.assertNotIn("build_only", code)
+        self.assertNotIn("build_only", code.without_proven_calls)
         namespace = {}
         exec(compile(code, "<test>", "exec"), namespace)
         self.assertEqual(['module'], namespace["result"])
@@ -787,7 +840,7 @@ class RuntimeTransformerTest(unittest.TestCase):
             "    marker = 'ok'\n"
             "configure = len\n"
         )
-        self.assertNotIn("build_only", code)
+        self.assertNotIn("build_only", code.without_proven_calls)
         namespace = {}
         exec(compile(code, "<test>", "exec"), namespace)
         self.assertEqual('ok', namespace["Holder"].marker)
@@ -881,7 +934,7 @@ class RuntimeTransformerTest(unittest.TestCase):
                                           + self._global_write_construct(construct, write, indent)
                                           + f"{indent}configure('after')\n" + footer)
                 removed = write_name == "a build alias" and (entry_name == "a build alias" or every_path)
-                self.assertEqual(not removed, "configure('after')" in code, code)
+                self.assertEqual(not removed, "configure('after')" in code.without_proven_calls, code)
                 if write_name != "a del":
                     exec(compile(code, "<test>", "exec"), {})
 
@@ -902,7 +955,7 @@ class RuntimeTransformerTest(unittest.TestCase):
                       "    return 'ran'\n"
                       "result = run(True, [1])\n"
                 )
-                self.assertNotIn("build_only", code)
+                self.assertNotIn("build_only", code.without_proven_calls)
                 namespace = {}
                 exec(compile(code, "<test>", "exec"), namespace)
                 self.assertEqual('ran', namespace["result"])
@@ -932,7 +985,7 @@ class RuntimeTransformerTest(unittest.TestCase):
                           f"{indent}configure('after')\n"
                         + footer
                     )
-                    self.assertEqual(not removed, "configure('after')" in code, code)
+                    self.assertEqual(not removed, "configure('after')" in code.without_proven_calls, code)
                     if removed or scope != "a function":
                         # (in a function, no case matching leaves the function's own name unbound)
                         exec(compile(code, "<test>", "exec"), {})
@@ -949,7 +1002,7 @@ class RuntimeTransformerTest(unittest.TestCase):
                     "def setup():\n"
                     "    print('after')\n"
                 )
-                self.assertEqual(not removed, "print('after')" in code, code)
+                self.assertEqual(not removed, "print('after')" in code.without_proven_calls, code)
 
     def _run_with_a_pyronaut_package(self, code):
         """Runs code where pyronaut is a package whose Dependency records its argument; returns what it recorded."""
@@ -1003,7 +1056,7 @@ class RuntimeTransformerTest(unittest.TestCase):
         for name, (source, removed, recorded) in rows.items():
             with self.subTest(name):
                 code = self._runtime_code(source)
-                self.assertEqual(not removed, "Dependency(i)" in code or "Dependency('" in code, code)
+                self.assertEqual(not removed, "Dependency(i)" in code.without_proven_calls or "Dependency('" in code.without_proven_calls, code)
                 if recorded is not None:
                     self.assertEqual(recorded, self._run_with_a_pyronaut_package(code))
 
@@ -1043,8 +1096,8 @@ class RuntimeTransformerTest(unittest.TestCase):
                     + "Dependency('after')\n"
                 )
                 if removed is not None:
-                    self.assertEqual(not removed, "Dependency('call')" in code, code)
-                self.assertEqual(not removed_after, "Dependency('after')" in code, code)
+                    self.assertEqual(not removed, "Dependency('call')" in code.without_proven_calls, code)
+                self.assertEqual(not removed_after, "Dependency('after')" in code.without_proven_calls, code)
                 exec(compile(code, "<test>", "exec"), {})
 
     def test_an_except_target_is_unbound_on_every_way_out_of_its_handler(self):
@@ -1131,7 +1184,7 @@ class RuntimeTransformerTest(unittest.TestCase):
                       "    from pyronaut.build import Dependency as dep\n"
                       "dep(build_only())\n"
                 )
-                self.assertEqual(not removed, "build_only" in code, code)
+                self.assertEqual(not removed, "build_only" in code.without_proven_calls, code)
                 if removed:
                     exec(compile(code, "<test>", "exec"), {})
 
@@ -1187,7 +1240,7 @@ class RuntimeTransformerTest(unittest.TestCase):
         for name, (between, removed) in rows.items():
             with self.subTest(name):
                 code = self._runtime_code(prelude + between + "configure('after')\n")
-                self.assertEqual(not removed, "configure('after')" in code, code)
+                self.assertEqual(not removed, "configure('after')" in code.without_proven_calls, code)
                 namespace = {}
                 exec(compile(code, "<test>", "exec"), namespace)
                 if not removed:
@@ -1196,7 +1249,7 @@ class RuntimeTransformerTest(unittest.TestCase):
         code = self._runtime_code("from pyronaut.build import Dependency as configure\n"
                                   "len('x')\n"
                                   "configure(build_only())\n")
-        self.assertNotIn("build_only", code)
+        self.assertNotIn("build_only", code.without_proven_calls)
         # so does one where no call may run such a function: one nothing calls, nor reads otherwise
         code = self._runtime_code("events = []\n"
                                   "def rebind():\n"
@@ -1210,7 +1263,7 @@ class RuntimeTransformerTest(unittest.TestCase):
                                   "for _ in range(2):\n"
                                   "    pass\n"
                                   "configure(build_only())\n")
-        self.assertNotIn("build_only", code)
+        self.assertNotIn("build_only", code.without_proven_calls)
 
     def test_a_call_forgets_a_global_only_where_it_may_run_a_function_binding_it(self):
         # what runs between the build import of configure and configure('after'), and whether the call is removed;
@@ -1288,7 +1341,7 @@ class RuntimeTransformerTest(unittest.TestCase):
         for name, (between, removed) in rows.items():
             with self.subTest(name):
                 code = self._runtime_code(prelude + between + "configure('after')\n")
-                self.assertEqual(not removed, "configure('after')" in code, code)
+                self.assertEqual(not removed, "configure('after')" in code.without_proven_calls, code)
                 namespace = {}
                 exec(compile(code, "<test>", "exec"), namespace)
                 if not removed:
@@ -1297,7 +1350,7 @@ class RuntimeTransformerTest(unittest.TestCase):
         code = self._runtime_code("from __future__ import annotations\n" + prelude
                                   + rows["an annotation of a function a function defines"][0]
                                   + "configure(build_only())\n")
-        self.assertNotIn("build_only", code)
+        self.assertNotIn("build_only", code.without_proven_calls)
 
     def test_a_builtin_inspecting_a_function_binding_a_global_neither_runs_it_nor_lets_it_escape(self):
         prelude = (
@@ -1312,7 +1365,7 @@ class RuntimeTransformerTest(unittest.TestCase):
                            "hash(rebind)", "repr(rebind)", "str(rebind)", "hash((1, 'x'))"):
             with self.subTest(inspection):
                 code = self._runtime_code(prelude + inspection + "\nconfigure(build_only())\n")
-                self.assertNotIn("build_only", code)
+                self.assertNotIn("build_only", code.without_proven_calls)
                 # build_only() is never evaluated
                 exec(compile(code, "<test>", "exec"), {})
         # a builtin that may run a method of its argument the module defines may call it: hasattr runs a
@@ -1329,7 +1382,7 @@ class RuntimeTransformerTest(unittest.TestCase):
         for call in ("hasattr(rebind, '__call__')", "hash(Plain)", "repr(Plain)", "str(Plain)"):
             with self.subTest(call):
                 code = self._runtime_code(classes + prelude + call + "\nconfigure('after')\n")
-                self.assertIn("configure('after')", code)
+                self.assertIn("configure('after')", code.without_proven_calls)
                 namespace = {}
                 exec(compile(code, "<test>", "exec"), namespace)
                 self.assertEqual([] if call.startswith('hasattr') else ['after'], namespace["events"])
@@ -1352,7 +1405,7 @@ class RuntimeTransformerTest(unittest.TestCase):
         for call in ("id(len)", "id(callback)", "callable(len)", "callable(Plain)", "type(callback)", "type(Plain)"):
             with self.subTest(call):
                 code = self._runtime_code(prelude + call + "\nconfigure(build_only())\n")
-                self.assertNotIn("build_only", code)
+                self.assertNotIn("build_only", code.without_proven_calls)
                 # build_only() is never evaluated
                 namespace = {}
                 exec(compile(code, "<test>", "exec"), namespace)
@@ -1396,7 +1449,7 @@ class RuntimeTransformerTest(unittest.TestCase):
                      "repr({f'{1}': 1})", "id({len, (str, 'x')})"):
             with self.subTest(call):
                 code = self._runtime_code(prelude + call + "\nconfigure(build_only())\n")
-                self.assertNotIn("build_only", code)
+                self.assertNotIn("build_only", code.without_proven_calls)
                 namespace = {}
                 exec(compile(code, "<test>", "exec"), namespace)
                 self.assertEqual([], namespace["events"])
@@ -1456,7 +1509,7 @@ class RuntimeTransformerTest(unittest.TestCase):
                      "consume(*bytes(b'abc'))", "consume(*memoryview(b'abc'))", "int('7', 8)"):
             with self.subTest(call):
                 code = self._runtime_code(prelude + call + "\nconfigure(build_only())\n")
-                self.assertNotIn("build_only", code)
+                self.assertNotIn("build_only", code.without_proven_calls)
                 exec(compile(code, "<test>", "exec"), {})
 
     def test_a_call_the_analysis_cannot_erase_runs_only_where_its_name_holds_something_else(self):
@@ -1493,14 +1546,15 @@ class RuntimeTransformerTest(unittest.TestCase):
         namespace = {}
         exec(compile(code, "<test>", "exec"), namespace)
         self.assertEqual(['evaluated', 'ready'], namespace["events"])
-        # a call the analysis proves is the build call's is erased, with no guard
+        # a call the analysis proves is the build call's is guarded as well: its arguments are never evaluated
+        # (build_only names nothing here)
         for source in ("from pyronaut.build import Dependency as configure\nconfigure(build_only())\n",
                        prelude + "configure(build_only())\n"):
             with self.subTest(source):
                 code = self._runtime_code(source)
-                self.assertNotIn("build_only", code)
-                self.assertNotIn("_build_hold(", str(code))
                 exec(compile(code, "<test>", "exec"), {})
+                self.assertNotIn("build_only", code.without_proven_calls)
+                self.assertIn("_build_hold(configure)", str(code))
 
     def test_each_build_call_is_a_distinct_object_at_run_time(self):
         for source in ("from pyronaut.build import Dependency, MavenRepository\n",
@@ -1641,14 +1695,15 @@ class RuntimeTransformerTest(unittest.TestCase):
                 self.assertEqual(['evaluated', 'org:artifact:1.0'], namespace["events"])
                 self.assertEqual(reads, namespace["Application"].reads)
                 self.assertIn("_build_hold(", str(code))
-        # a call the analysis proves is the build's is erased, with no guard
+        # a call the analysis proves is the build's is guarded as well: its arguments are never evaluated (build_only
+        # names nothing here)
         for source in ("import pyronaut.build as pb\npb.Dependency(build_only())\n",
                        "import pyronaut.build\npyronaut.build.MavenRepository(build_only())\n"):
             with self.subTest(source):
                 code = self._runtime_code(source)
-                self.assertNotIn("build_only", code)
-                self.assertNotIn("_build_hold(", str(code))
                 exec(compile(code, "<test>", "exec"), {})
+                self.assertNotIn("build_only", code.without_proven_calls)
+                self.assertIn("_build_hold(", str(code))
 
     def test_a_module_reads_the_build_calls_another_module_set_on_the_package_as_its_own(self):
         # the first module importing pyronaut.build sets the package's build; a later module reading the package's
@@ -1687,7 +1742,7 @@ class RuntimeTransformerTest(unittest.TestCase):
             with self.subTest("the build calls stay distinct"):
                 build = sys.modules['pyronaut'].build
                 self.assertIsNot(build.Dependency, build.MavenRepository)
-                self.assertIs(build.Dependency, namespace["_pyronaut_build_build_Dependency"])
+                self.assertIs(build.Dependency, sys.modules[RUNTIME_MODULE].Dependency)
         finally:
             if saved is None:
                 sys.modules.pop('pyronaut', None)
@@ -1808,6 +1863,63 @@ class RuntimeTransformerTest(unittest.TestCase):
                     delattr(first_namespace[target], name)
             if saved is not None:
                 sys.modules['pyronaut'] = saved
+
+    def test_a_name_one_module_sets_on_pyronaut_build_is_what_every_import_and_call_reads(self):
+        # pyronaut.build is one object, as a module is: what one module sets on it (b.Dependency = callback) is what a
+        # later from-import binds and an attribute read gives, so a call through it runs the callback with its
+        # arguments, as in Python; before, the calls evaluate nothing of their arguments (the guards are asserted
+        # after what runs, so a failure shows what the code does)
+        setter = _generated_code(
+            "import pyronaut.build as b\n"
+            "b.Dependency = events.append\n", proven_guarded=False)
+        reader = _generated_code(
+            "def argument():\n"
+            "    events.append('evaluated')\n"
+            "    return 'x'\n"
+            "def named():\n"
+            "    from pyronaut.build import Dependency\n"
+            "    Dependency(argument())\n"
+            "def starred():\n"
+            "    from pyronaut.build import *\n"
+            "    Dependency(argument())\n"
+            "def attribute():\n"
+            "    import pyronaut.build as b\n"
+            "    b.Dependency(argument())\n"
+            "def assigned():\n"
+            "    import pyronaut.build as b\n"
+            "    cb = b.Dependency\n"
+            "    cb('x')\n", proven_guarded=False)
+        module_level = _generated_code(
+            "from pyronaut.build import Dependency\n"
+            "import pyronaut.build as b\n"
+            "Dependency('x')\n"
+            "b.Dependency('x')\n"
+            "cb = b.Dependency\n"
+            "cb('x')\n", proven_guarded=False)
+        runtime = sys.modules[RUNTIME_MODULE]
+        events = []
+        namespace = {"events": events}
+        exec(compile(reader, "<reader>", "exec"), namespace)
+        try:
+            for call in ("named", "starred", "attribute", "assigned"):
+                with self.subTest("before the setter", call=call):
+                    events.clear()
+                    namespace[call]()
+                    self.assertEqual([], events)
+            exec(compile(setter, "<setter>", "exec"), {"events": events})
+            for call in ("named", "starred", "attribute", "assigned"):
+                with self.subTest("after the setter", call=call):
+                    events.clear()
+                    namespace[call]()
+                    self.assertEqual(['x'] if call == "assigned" else ['evaluated', 'x'], events)
+            with self.subTest("a module importing after the setter"):
+                events.clear()
+                exec(compile(module_level, "<module level>", "exec"), {"events": events})
+                self.assertEqual(['x', 'x', 'x'], events)
+        finally:
+            runtime.build.Dependency = runtime.Dependency
+        self.assertIn("_build_hold(b.Dependency)", str(reader))
+        self.assertIn("_build_hold(Dependency)", str(module_level))
 
     def test_a_switch_pickles_as_itself(self):
         # a switch, imported by name, under an alias or read through an import of the module, pickles by reference and
@@ -1947,7 +2059,7 @@ class RuntimeTransformerTest(unittest.TestCase):
                 "configure(build_only())\n")
         finally:
             graph.node_runs_writer = judge
-        self.assertNotIn("build_only", code)
+        self.assertNotIn("build_only", code.without_proven_calls)
         exec(compile(code, "<test>", "exec"), {})
 
     def test_the_first_iterable_of_a_generator_expression_is_evaluated_where_the_expression_is(self):
@@ -1961,7 +2073,7 @@ class RuntimeTransformerTest(unittest.TestCase):
             "stream = (x for x in range(3))\n"
             "configure(build_only())\n"
             "from math import *\n")
-        self.assertNotIn("build_only", code)
+        self.assertNotIn("build_only", code.without_proven_calls)
         exec(compile(code, "<test>", "exec"), {})
 
     def test_a_wildcard_import_binds_names_from_where_it_runs_until_a_definition_binds_them_again(self):
@@ -2002,10 +2114,10 @@ class RuntimeTransformerTest(unittest.TestCase):
             with self.subTest(name):
                 code = self._runtime_code(prelude + source)
                 if removed:
-                    self.assertNotIn("build_only", code)
+                    self.assertNotIn("build_only", code.without_proven_calls)
                     exec(compile(code, "<test>", "exec"), {})
                 else:
-                    self.assertIn("configure('after')", code)
+                    self.assertIn("configure('after')", code.without_proven_calls)
 
     def test_a_wildcard_import_may_bind_the_name_of_a_builtin(self):
         saved = sys.modules.get('checks')
@@ -2040,7 +2152,7 @@ class RuntimeTransformerTest(unittest.TestCase):
                 "isinstance(rebind, (int, object))\n"
                 "configure(build_only())\n"
                 "from checks import *\n")
-            self.assertNotIn("build_only", code)
+            self.assertNotIn("build_only", code.without_proven_calls)
         finally:
             if saved is None:
                 sys.modules.pop('checks', None)
@@ -2085,7 +2197,7 @@ class RuntimeTransformerTest(unittest.TestCase):
                     "from pyronaut.build import Dependency as configure\n"
                     + definition +
                     "configure(build_only())\n")
-                self.assertNotIn("build_only", code)
+                self.assertNotIn("build_only", code.without_proven_calls)
                 namespace = {}
                 exec(compile(code, "<test>", "exec"), namespace)
                 self.assertEqual([], namespace["events"])
@@ -2104,7 +2216,7 @@ class RuntimeTransformerTest(unittest.TestCase):
             "        pass\n"
             "    from pyronaut.build import Dependency as configure\n"
             "configure(build_only())\n")
-        self.assertNotIn("build_only", code)
+        self.assertNotIn("build_only", code.without_proven_calls)
         namespace = {}
         exec(compile(code, "<test>", "exec"), namespace)
         self.assertEqual([], namespace["events"])
@@ -2139,8 +2251,8 @@ class RuntimeTransformerTest(unittest.TestCase):
                     "    rebind()\n"
                     "    configure(build_only())\n"
                     "configure('after')\n")
-                self.assertNotIn("build_only", code)
-                self.assertIn("configure('after')", code)
+                self.assertNotIn("build_only", code.without_proven_calls)
+                self.assertIn("configure('after')", code.without_proven_calls)
                 namespace = {}
                 exec(compile(code, "<test>", "exec"), namespace)
                 self.assertEqual(['after'], namespace["events"])
@@ -2299,8 +2411,8 @@ class RuntimeTransformerTest(unittest.TestCase):
         for name, (source, recorded) in rows.items():
             with self.subTest(name):
                 code = self._runtime_code(source)
-                self.assertEqual(len(recorded), code.count("configure('"), code)
-                self.assertNotIn("build_only", code)
+                self.assertEqual(len(recorded), code.without_proven_calls.count("configure('"), code)
+                self.assertNotIn("build_only", code.without_proven_calls)
                 namespace = {}
                 exec(compile(code, "<test>", "exec"), namespace)
                 self.assertEqual(recorded, namespace["events"])
@@ -2338,7 +2450,7 @@ class RuntimeTransformerTest(unittest.TestCase):
                     + ("" if "def method" in binder else method)
                     + "result = Holder().method()\n"
                 )
-                self.assertNotIn("build_only", code)
+                self.assertNotIn("build_only", code.without_proven_calls)
                 namespace = {}
                 exec(compile(code, "<test>", "exec"), namespace)
                 self.assertEqual('called', namespace["result"])
@@ -2355,7 +2467,7 @@ class RuntimeTransformerTest(unittest.TestCase):
             "setup()\n",
             compile_tree=False,
         )
-        self.assertNotIn("events.append", code)
+        self.assertNotIn("events.append", code.without_proven_calls)
         namespace = {}
         exec(compile(code, "<test>", "exec"), namespace)
         self.assertEqual([], namespace["events"])
@@ -2426,7 +2538,7 @@ class RuntimeTransformerTest(unittest.TestCase):
 
     def test_an_annotation_without_a_value_leaves_a_build_name_bound(self):
         code = self._runtime_code("from pyronaut.build import Dependency as dep\ndep: object\ndep('org:artifact:1.0')\n")
-        self.assertNotIn("org:artifact", code)
+        self.assertNotIn("org:artifact", code.without_proven_calls)
 
     def test_a_build_name_rebound_in_one_branch_is_still_a_build_name_in_the_other(self):
         source = (
@@ -2438,8 +2550,8 @@ class RuntimeTransformerTest(unittest.TestCase):
             "    configure('org:artifact:1.0')\n"
         )
         code = self._runtime_code(source)
-        self.assertIn("configure('assigned')", code)
-        self.assertNotIn("org:artifact", code)
+        self.assertIn("configure('assigned')", code.without_proven_calls)
+        self.assertNotIn("org:artifact", code.without_proven_calls)
 
     def test_a_loop_target_rebinds_a_build_name_before_the_body_runs(self):
         source = (
@@ -2490,8 +2602,8 @@ class RuntimeTransformerTest(unittest.TestCase):
             "        configure('async')\n"
         )
         code = self._runtime_code(source)
-        self.assertNotIn("org:artifact", code)
-        self.assertIn("configure('async')", code)
+        self.assertNotIn("org:artifact", code.without_proven_calls)
+        self.assertIn("configure('async')", code.without_proven_calls)
 
     def test_a_build_import_in_a_loop_that_may_not_run_leaves_a_callback_bound(self):
         source = (
@@ -2604,7 +2716,7 @@ class RuntimeTransformerTest(unittest.TestCase):
             "    from pyronaut.build import Dependency as configure\n"
             "configure('org:artifact:1.0')\n"
         )
-        self.assertNotIn("org:artifact", self._runtime_code(source))
+        self.assertNotIn("org:artifact", self._runtime_code(source).without_proven_calls)
 
     def test_a_guard_that_fails_after_rebinding_a_build_name_leaves_the_rebinding_to_later_cases(self):
         source = (
@@ -2648,8 +2760,8 @@ class RuntimeTransformerTest(unittest.TestCase):
             "    repository('https://repo.example')\n"
         )
         code = self._runtime_code(source)
-        self.assertNotIn("org:artifact", code)
-        self.assertNotIn("https://repo.example", code)
+        self.assertNotIn("org:artifact", code.without_proven_calls)
+        self.assertNotIn("https://repo.example", code.without_proven_calls)
 
     def test_a_relative_import_of_a_module_named_pyronaut_build_is_the_application_s(self):
         code = self._runtime_code("from .pyronaut.build import Dependency\nDependency('mine')\n")
@@ -2665,8 +2777,8 @@ class RuntimeTransformerTest(unittest.TestCase):
             "    return value * 2\n"
             "result = double(2), os.sep\n"
         )
-        self.assertNotIn("pyronaut.build", code)
-        self.assertNotIn("org:artifact", code)
+        self.assertNotIn("pyronaut.build", code.without_proven_calls)
+        self.assertNotIn("org:artifact", code.without_proven_calls)
         namespace = {}
         exec(compile(code, "<test>", "exec"), namespace)
         self.assertEqual((4, os.sep), namespace["result"])
@@ -2704,28 +2816,25 @@ class RuntimeTransformerTest(unittest.TestCase):
             "        return 'service'\n"
             "result = double(2), Service().name(), os.sep\n"
         )
-        self.assertNotIn("pyronaut.build", code)
-        self.assertNotIn("org:artifact", code)
+        self.assertNotIn("pyronaut.build", code.without_proven_calls)
+        self.assertNotIn("org:artifact", code.without_proven_calls)
         namespace = {}
         exec(compile(code, "<test>", "exec"), namespace)
         self.assertEqual((4, 'service', os.sep), namespace["result"])
 
     def test_another_import_of_the_pyronaut_package_leaves_pyronaut_build_reachable(self):
         # import pyronaut.http binds pyronaut to the same package: pyronaut.build is still read through it
-        transformer = MicronautRuntimeTransformer(no_class_element, no_class_elements)
-        transformed = transformer.visit(ast.parse(
+        code = _generated_code(
             "import pyronaut.build\n"
             "import pyronaut.http\n"
             "pyronaut.build.Dependency('org:artifact:1.0')\n"
             "@pyronaut.build.CompileStatic\n"
             "def double(value):\n"
             "    return value * 2\n"
-        ))
-        ast.fix_missing_locations(transformed)
-        code = unparse(transformed)
-        self.assertNotIn("org:artifact", code)
-        self.assertNotIn("pyronaut.build", code)
-        self.assertIn("import pyronaut.http", code)
+        )
+        self.assertNotIn("org:artifact", code.without_proven_calls)
+        self.assertNotIn("pyronaut.build", code.without_proven_calls)
+        self.assertIn("import pyronaut.http", code.without_proven_calls)
 
     def test_the_last_alias_of_a_module_import_owns_its_name(self):
         code = self._runtime_code("import pyronaut.build as pb, os as pb\nresult = pb.sep\n")
@@ -2734,7 +2843,7 @@ class RuntimeTransformerTest(unittest.TestCase):
         self.assertEqual(os.sep, namespace["result"])
         # pb is os, so pb.Dependency is not a build call
         code = self._runtime_code("import pyronaut.build as pb, os as pb\npb.Dependency('mine')\n")
-        self.assertIn("pb.Dependency('mine')", code)
+        self.assertIn("pb.Dependency('mine')", code.without_proven_calls)
         code = self._runtime_code(
             "import os as pb, pyronaut.build as pb\n"
             "pb.Dependency('org:artifact:1.0')\n"
@@ -2743,7 +2852,7 @@ class RuntimeTransformerTest(unittest.TestCase):
             "    return 3\n"
             "result = three()\n"
         )
-        self.assertNotIn("org:artifact", code)
+        self.assertNotIn("org:artifact", code.without_proven_calls)
         namespace = {}
         exec(compile(code, "<test>", "exec"), namespace)
         self.assertEqual(3, namespace["result"])
