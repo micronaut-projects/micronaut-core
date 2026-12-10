@@ -1,11 +1,15 @@
 package io.micronaut.http.client.netty
 
 import io.micronaut.context.ApplicationContext
+import io.micronaut.context.annotation.Prototype
+import io.micronaut.context.annotation.Replaces
 import io.micronaut.context.annotation.Requires
 import io.micronaut.core.convert.ConversionContext
 import io.micronaut.core.convert.ConversionService
 import io.micronaut.core.convert.DefaultMutableConversionService
+import io.micronaut.core.convert.MutableConversionService
 import io.micronaut.core.convert.TypeConverter
+import io.micronaut.core.convert.TypeConverterRegistrar
 import io.micronaut.core.type.Argument
 import io.micronaut.http.body.MessageBodyHandlerRegistry
 import io.micronaut.http.HttpRequest
@@ -15,8 +19,10 @@ import io.micronaut.http.annotation.Controller
 import io.micronaut.http.annotation.Get
 import io.micronaut.http.client.BlockingHttpClient
 import io.micronaut.http.client.HttpClient
+import io.micronaut.http.client.annotation.Client
 import io.micronaut.http.cookie.Cookie
 import io.micronaut.http.cookie.Cookies
+import io.micronaut.http.server.netty.converters.NettyConverters
 import io.micronaut.runtime.server.EmbeddedServer
 import io.netty.buffer.ByteBuf
 import io.netty.buffer.Unpooled
@@ -211,17 +217,50 @@ class FullNettyClientHttpResponseSpec extends Specification {
     void "a declarative client reads an HTML body through a String type converter"() {
         given:
         EmbeddedServer server = ApplicationContext.run(EmbeddedServer, ['spec.name': FullNettyClientHttpResponseSpec.simpleName])
-        BlockingHttpClient client = server.applicationContext.createBean(HttpClient, server.URL).toBlocking()
+        // The client runs in a context of its own, without the server's ByteBuf -> Object converter,
+        // so only the client's text fallback can produce the body.
+        ApplicationContext clientContext = ApplicationContext.run([
+                'spec.name'       : FullNettyClientHttpResponseSpec.simpleName,
+                'spec.client-only': true,
+                'spec.html-url'   : server.URL.toString(),
+        ])
+        HtmlClient client = clientContext.getBean(HtmlClient)
+
+        ByteBuf probe = Unpooled.wrappedBuffer('<h1>hello</h1>'.bytes)
+
+        expect: 'no converter in the client context turns a buffer into the body type'
+        clientContext.getBean(ConversionService).convert(probe, ByteBuf, Argument.of(CustomHtml)).isEmpty()
 
         when:
-        CustomHtml result = client.retrieve(HttpRequest.GET('/html'), CustomHtml)
+        CustomHtml result = client.html()
 
         then:
         result.text == '<h1>hello</h1>'
 
         cleanup:
-        client?.close()
+        probe?.release()
+        clientContext?.close()
         server?.close()
+    }
+
+    @Requires(property = "spec.name", value = "FullNettyClientHttpResponseSpec")
+    @Client('${spec.html-url}')
+    static interface HtmlClient {
+        @Get(value = '/html', consumes = MediaType.TEXT_HTML)
+        CustomHtml html()
+    }
+
+    /**
+     * Stands in for the server's {@link NettyConverters} in the client-only context: it leaves out the
+     * {@code ByteBuf -> Object} converter, as a classpath without the Netty server would.
+     */
+    @Requires(property = "spec.client-only", value = "true")
+    @Replaces(NettyConverters)
+    @Prototype
+    static class ClientOnlyConverters implements TypeConverterRegistrar {
+        @Override
+        void register(MutableConversionService conversionService) {
+        }
     }
 
     @Requires(property = "spec.name", value = "FullNettyClientHttpResponseSpec")
