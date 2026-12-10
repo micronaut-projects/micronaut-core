@@ -459,9 +459,15 @@ PYRONAUT_BUILD_MODULE = 'pyronaut.build'
 PYRONAUT_BUILD_SWITCHES = frozenset({"CompileStatic", "TypeChecked"})
 # the calls the build tools read; the statements making them are removed, as their module is
 PYRONAUT_BUILD_CALLS = frozenset({"Dependency", "MavenRepository", "AppConfig"})
+# The code generated for pyronaut.build at run time reads no global of the application, which may define any name
+# (getattr, len, isinstance, ...): what it needs of the builtins it reads from the builtins module, which an import
+# statement in its own body binds (an import statement finds its module through the interpreter, never through a
+# global), and the rest it is given, or binds, itself; the names it binds in the module start with the generated prefix.
 PYRONAUT_BUILD_SWITCH_RUNTIME_CODE = '''
 def {name}(*arguments, **members):
-    if len(arguments) == 1 and not members and not isinstance(arguments[0], (bool, int, str)):
+    import builtins
+    if (builtins.len(arguments) == 1 and not members
+            and not builtins.isinstance(arguments[0], (builtins.bool, builtins.int, builtins.str))):
         return arguments[0]
     return lambda target: target
 '''
@@ -491,20 +497,22 @@ def {name}(*arguments, **members):
 # guarded statement runs after take, a thread holds its own stack, and a generator or coroutine suspends at a yield or
 # an await of the arguments only after take, so no suspension leaves an entry held. The names start with the generated
 # prefix (_unused_prefix) and the thread-local storage is made in a function of their own, so no name of the module is
-# bound but hold and take.
+# bound but hold and take. hold and take read no global: the sentinels and the storage, whose class gives each thread
+# its stack as the thread first reads it, are variables of the function making them.
 PYRONAUT_BUILD_GUARD_RUNTIME_CODE = '''
 def {name}(sentinels):
     import threading
-    held = threading.local()
+
+    class Held(threading.local):
+        def __init__(self):
+            self.stack = []
+    held = Held()
 
     def hold(callee):
         for sentinel in sentinels:
             if callee is sentinel:
                 return False
-        stack = getattr(held, 'stack', None)
-        if stack is None:
-            stack = held.stack = []
-        stack.append(callee)
+        held.stack.append(callee)
         return True
 
     def take():
@@ -532,16 +540,17 @@ del {name}
 # build calls where the package has none; with no package, pyronaut is a module of the build alone.
 PYRONAUT_BUILD_PACKAGE_RUNTIME_CODE = '''
 def {name}():
+    import builtins
     import types
 {members}
     build = types.SimpleNamespace({arguments})
     try:
         import pyronaut as package
-    except ModuleNotFoundError as error:
+    except builtins.ModuleNotFoundError as error:
         if error.name != 'pyronaut':
             raise
         package = types.ModuleType('pyronaut')
-    if not hasattr(package, 'build'):
+    if not builtins.hasattr(package, 'build'):
         package.build = build
     return build, package
 {alias}, pyronaut = {name}()

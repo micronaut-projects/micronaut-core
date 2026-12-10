@@ -1556,6 +1556,40 @@ class RuntimeTransformerTest(unittest.TestCase):
         with self.subTest("a function's locals()"):
             self._assert_a_function_s_locals_are_its_parameters()
 
+    def test_the_code_generated_for_pyronaut_build_reads_no_global_of_the_application(self):
+        # each builtin the guard's helpers, the switches or the stand-ins of import pyronaut.build read, shadowed by the
+        # application: the guarded callback, the switches and the stand-ins run as they do without it
+        for shadowed in ('getattr', 'len', 'isinstance', 'bool', 'int', 'str', 'hasattr', 'ModuleNotFoundError'):
+            with self.subTest(shadowed):
+                source = (
+                    f"def {shadowed}(*arguments, **members):\n"
+                    f"    raise AssertionError('the application defines {shadowed}')\n"
+                    "events = []\n"
+                    "def unrelated():\n"
+                    "    from pyronaut.build import Dependency as configure\n"
+                    "configure = events.append\n"
+                    "configure('ready')\n"
+                    "from pyronaut.build import CompileStatic\n"
+                    "@CompileStatic\n"
+                    "def compiled():\n"
+                    "    return 'compiled'\n"
+                    "import pyronaut.build as pb\n"
+                    "@pb.TypeChecked\n"
+                    "def checked():\n"
+                    "    return 'checked'\n"
+                    "import pyronaut.build\n"
+                    "@pyronaut.build.CompileStatic\n"
+                    "def packaged():\n"
+                    "    return 'packaged'\n"
+                    "result = (compiled(), checked(), packaged())\n"
+                )
+                code = self._runtime_code(source)
+                namespace = {}
+                exec(compile(code, "<test>", "exec"), namespace)
+                self.assertEqual(['ready'], namespace["events"])
+                self.assertEqual(('compiled', 'checked', 'packaged'), namespace["result"])
+                self.assertIn("_build_hold(configure)", str(code))
+
     def _assert_an_enum_keeps_its_members(self):
         # the guard binds nothing in the class body: an Enum has its declared members alone
         source = (
