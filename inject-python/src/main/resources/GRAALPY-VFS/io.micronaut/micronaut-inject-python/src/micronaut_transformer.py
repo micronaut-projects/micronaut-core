@@ -834,11 +834,18 @@ _FUNCTION_INSPECTING_BUILTINS = frozenset({'hash', 'repr', 'str'})
 # the value), given a literal, a function of the module or a builtin
 _CHECKING_BUILTINS = frozenset({'isinstance', 'issubclass'})
 
-# the builtins whose result is a builtin container: unpacking it, iterating it (*) or reading it as a mapping (**),
-# runs builtin code only (what they run of their arguments, as they make it, the call's judgement covers)
-_ITERABLE_BUILTINS = frozenset({'range', 'list', 'tuple', 'str', 'bytes', 'set', 'frozenset', 'dict', 'zip',
-                                'enumerate', 'reversed'})
-_MAPPING_BUILTINS = frozenset({'dict'})
+# the builtins whose result is a builtin container, iterated by builtin code only. What a call of one runs as it
+# makes the container (iterating, comparing or hashing its arguments, calling a key) is the call's own judgement,
+# _harmless; iterating the result afterwards calls nothing the module defines:
+# - range, str, bytes, bytearray: a sequence of ints or characters;
+# - list, tuple, sorted: a list or tuple holding the elements already taken from the argument;
+# - set, frozenset, dict: a hash table built when called; iterating yields its elements or keys, no hashing again;
+# - reversed, enumerate, zip: an iterator over the argument, which iterates only where the argument is a builtin
+#   container (a user iterable is no literal, so the call is not _harmless after an escape).
+# map and filter call their function as they are iterated, and iter(callable, sentinel) calls it on each step: none of
+# them is listed, so unpacking one keeps judging the call as code that may run a writer.
+_CONTAINER_BUILTINS = frozenset({'range', 'list', 'tuple', 'set', 'frozenset', 'dict', 'str', 'bytes', 'bytearray',
+                                 'sorted', 'reversed', 'zip', 'enumerate'})
 
 # the names of the builtin types
 _BUILTIN_TYPE_NAMES = frozenset(name for name in dir(builtins) if isinstance(getattr(builtins, name), type))
@@ -1117,19 +1124,26 @@ class _WriterGraph:
     def _unpacks_harmlessly(self, call: ast.Call) -> bool:
         """
         Whether a call's unpacked arguments run no code of the module: *iterable iterates a value, **mapping calls the
-        keys and __getitem__ of one; only a display, or a call of a builtin making a container
-        (_builtin_container_call), harmless itself, is of a builtin type.
+        keys and __getitem__ of one; only a value of a builtin type (_unpacks_iterable), harmless itself, is iterated,
+        and only a dict display or a dict(...) call is read as a mapping.
         """
         return all(self._unpacks_iterable(argument.value)
                    for argument in call.args if isinstance(argument, ast.Starred)) and all(
             (isinstance(keyword.value, ast.Dict) and self._harmless(keyword.value))
-            or self._builtin_container_call(keyword.value, _MAPPING_BUILTINS)
+            or self._builtin_container_call(keyword.value, frozenset({'dict'}))
             for keyword in call.keywords if keyword.arg is None)
 
     def _unpacks_iterable(self, value) -> bool:
-        """Whether iterating an unpacked value runs no code of the module: a display, or a builtin's container."""
-        return ((isinstance(value, (ast.List, ast.Tuple)) and self._harmless(value))
-                or self._builtin_container_call(value, _ITERABLE_BUILTINS))
+        """
+        Whether iterating an unpacked value runs no code of the module, by what the value evaluates to: a constant or a
+        string an f-string of literals makes, a harmless list, tuple, set or dict display, or a builtin's container
+        (_builtin_container_call).
+        """
+        if isinstance(value, (ast.Constant, ast.JoinedStr)):
+            return self._hashable_literal(value)
+        if isinstance(value, (ast.List, ast.Tuple, ast.Set, ast.Dict)):
+            return self._harmless(value)
+        return self._builtin_container_call(value, _CONTAINER_BUILTINS)
 
     def _builtin_container_call(self, value, kinds: frozenset) -> bool:
         """

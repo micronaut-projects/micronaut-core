@@ -1404,7 +1404,7 @@ class RuntimeTransformerTest(unittest.TestCase):
             "from pyronaut.build import Dependency as configure\n"
         )
         for call in ("id(consume(**options))", "id(consume(*items))", "consume(**options)", "consume(*items)",
-                     "consume(*list(items))"):
+                     "consume(*list(items))", "consume(*map(rebind, [1]))", "consume(*filter(rebind, [1]))"):
             with self.subTest(call):
                 code = self._runtime_code(prelude + call + "\nconfigure('ready')\n")
                 namespace = {}
@@ -1412,7 +1412,8 @@ class RuntimeTransformerTest(unittest.TestCase):
                 self.assertEqual(['ready'], namespace["events"])
         # a display, or a container a builtin makes of harmless arguments, unpacks with builtin code
         for call in ("id(consume(*[1, 2], **{'a': 1}))", "consume(*range(3))", "consume(**dict(enabled=True))",
-                     "consume(*zip([1], (2,)))"):
+                     "consume(*zip([1], (2,)))", "consume(*sorted([2, 1]))", "consume(*b'abc')", "consume(*'ab')",
+                     "consume(*reversed((1, 2)))", "consume(*{1, 2})", "consume(*f'{1}')"):
             with self.subTest(call):
                 code = self._runtime_code(prelude + call + "\nconfigure(build_only())\n")
                 self.assertNotIn("build_only", code)
