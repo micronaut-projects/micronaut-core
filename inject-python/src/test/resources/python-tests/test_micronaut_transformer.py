@@ -1307,6 +1307,73 @@ class RuntimeTransformerTest(unittest.TestCase):
                 exec(compile(code, "<test>", "exec"), namespace)
                 self.assertEqual([] if call.startswith('hasattr') else ['after'], namespace["events"])
 
+    def test_a_builtin_reading_the_type_or_identity_of_a_value_runs_none_of_its_methods(self):
+        # rebind escapes: a call of an unknown function may run it, not one of these, whatever their argument
+        prelude = (
+            "events = []\n"
+            "def rebind(*arguments):\n"
+            "    global configure\n"
+            "    configure = events.append\n"
+            "callback = rebind\n"
+            "class Calling(type):\n"
+            "    def __call__(cls, *arguments):\n"
+            "        rebind()\n"
+            "class Plain(metaclass=Calling):\n"
+            "    pass\n"
+            "from pyronaut.build import Dependency as configure\n"
+        )
+        for call in ("id(len)", "id(callback)", "callable(len)", "callable(Plain)", "type(callback)", "type(Plain)"):
+            with self.subTest(call):
+                code = self._runtime_code(prelude + call + "\nconfigure(build_only())\n")
+                self.assertNotIn("build_only", code)
+                # build_only() is never evaluated
+                namespace = {}
+                exec(compile(code, "<test>", "exec"), namespace)
+                self.assertEqual([], namespace["events"])
+
+    def test_a_wildcard_import_binds_names_from_where_it_runs_until_a_definition_binds_them_again(self):
+        prelude = (
+            "events = []\n"
+            "def rebind(*arguments):\n"
+            "    global configure\n"
+            "    configure = events.append\n"
+        )
+        # (what follows the prelude, and whether configure's call after it is removed)
+        rows = {
+            "a wildcard import at the end of the module: the builtins read before it are the builtins": (
+                "from pyronaut.build import Dependency as configure\n"
+                "isinstance(rebind, int)\n"
+                "names = []\n"
+                "names.append(1)\n"
+                "configure(build_only())\n"
+                "from math import *\n", True),
+            "a definition after one binds its name again: the module's function, no stored callback": (
+                "callback = rebind\n"
+                "from math import *\n"
+                "def local():\n"
+                "    pass\n"
+                "from pyronaut.build import Dependency as configure\n"
+                "local()\n"
+                "configure(build_only())\n", True),
+            "one that may not run does not": (
+                "callback = rebind\n"
+                "from math import *\n"
+                "if len('x'):\n"
+                "    def local():\n"
+                "        pass\n"
+                "from pyronaut.build import Dependency as configure\n"
+                "local()\n"
+                "configure('after')\n", False),
+        }
+        for name, (source, removed) in rows.items():
+            with self.subTest(name):
+                code = self._runtime_code(prelude + source)
+                if removed:
+                    self.assertNotIn("build_only", code)
+                    exec(compile(code, "<test>", "exec"), {})
+                else:
+                    self.assertIn("configure('after')", code)
+
     def test_a_wildcard_import_may_bind_the_name_of_a_builtin(self):
         saved = sys.modules.get('checks')
         checks = types.ModuleType('checks')

@@ -821,14 +821,17 @@ _CONSTRUCTION_METHODS = frozenset({'__init__', '__new__', '__init_subclass__'})
 _BUILTIN_VALUE_FUNCTIONS = frozenset({'range', 'open', 'list', 'tuple', 'dict', 'set', 'frozenset', 'str', 'bytes',
                                       'bytearray', 'sorted', 'memoryview'})
 
-# the builtins that neither call nor keep an argument, nor run a method of it the module may define: given a
-# function of the module, a literal or a builtin, they run only builtin code; type only with one argument, isinstance
-# and issubclass only against builtin types (a metaclass's __instancecheck__ may call the value)
-_INSPECTING_BUILTINS = frozenset({'callable', 'type', 'isinstance', 'issubclass'})
+# the builtins that only read the type of their one argument, or its identity: they run no method of it, whatever it is
+# (callable reads the type's __call__ slot, type(value) the type)
+_IDENTITY_BUILTINS = frozenset({'id', 'callable', 'type'})
 
 # the builtins that run a method of their arguments a function defined by def holds as a builtin one (its __hash__,
 # __repr__, __str__), and never another: given only such functions and literals (a class's metaclass may define them)
-_FUNCTION_INSPECTING_BUILTINS = frozenset({'id', 'hash', 'repr', 'str'})
+_FUNCTION_INSPECTING_BUILTINS = frozenset({'hash', 'repr', 'str'})
+
+# the builtins that check a value against a class: only against builtin types (a metaclass's __instancecheck__ may call
+# the value), given a literal, a function of the module or a builtin
+_CHECKING_BUILTINS = frozenset({'isinstance', 'issubclass'})
 
 # the names of the builtin types
 _BUILTIN_TYPE_NAMES = frozenset(name for name in dir(builtins) if isinstance(getattr(builtins, name), type))
@@ -885,18 +888,79 @@ def _is_literal(value) -> bool:
     return False
 
 
+def _unconditional_bindings(statement) -> set:
+    """The names a statement of the module binds to a definition or an import whenever it runs."""
+    if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        return {statement.name}
+    if isinstance(statement, ast.Import):
+        return {(alias.asname or alias.name).split('.')[0] for alias in statement.names}
+    if isinstance(statement, ast.ImportFrom):
+        return {alias.asname or alias.name for alias in statement.names if alias.name != '*'}
+    return set()
+
+
+def _wildcard_states(module: ast.Module) -> tuple:
+    """
+    Which names a wildcard import of a module other than pyronaut.build may have bound, at each statement of the module
+    (the module's own reads) and wherever it may run after one (a function's: it runs when called, after its
+    definition): (whether one may have run, the names a statement after it has bound again unconditionally, by a
+    definition or an import). A wildcard import may bind any name, a builtin's included; a later definition binds its
+    name again.
+    """
+    states = []
+    wild, rebound = False, frozenset()
+    for statement in module.body:
+        if any(_is_wildcard_import(node) for node in _scope_nodes([statement])):
+            wild, rebound = True, frozenset()
+        states.append((wild, rebound))
+        if wild:
+            rebound = rebound | _unconditional_bindings(statement)
+    states.append((wild, rebound))
+    later = [None] * len(states)
+    later_wild, later_rebound = False, None
+    for index in reversed(range(len(states))):
+        wild, rebound = states[index]
+        if wild:
+            later_wild = True
+            later_rebound = rebound if later_rebound is None else later_rebound & rebound
+        later[index] = (later_wild, later_rebound or frozenset())
+    return states, later
+
+
+def _code_contexts(module: ast.Module) -> dict:
+    """
+    The context each node of a module runs in, by id: (the index of the module's statement holding it, whether it runs
+    in a function: in its body, a lambda's, or a generator expression's, which run later).
+    """
+    contexts = {}
+    for index, statement in enumerate(module.body):
+        pending = [(statement, False)]
+        while pending:
+            node, in_function = pending.pop()
+            contexts[id(node)] = (index, in_function)
+            deferring = isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda))
+            for field, value in ast.iter_fields(node):
+                runs_later = in_function or isinstance(node, ast.GeneratorExp) or (deferring and field == 'body')
+                for child in value if isinstance(value, list) else [value]:
+                    if isinstance(child, ast.AST):
+                        pending.append((child, runs_later))
+    return contexts
+
+
 class _WriterGraph:
     """
     The functions and classes of a module that may bind a name they declare global when they run (W): those binding
     one, or a class body in them binding one, and those that may run another, to a fixed point. A function may run one
     it calls by name, a class may run its methods and those of its bases. What a function calls is what its body
     runs: the decorators, defaults and eager annotations of the functions it defines too. Where a member of W escapes
-    (is read other than as the function a call applies: passed, stored, returned, a decorator or a base; a decorated
-    one, which its decorators receive as a value; a lambda, a generator, a coroutine and a method other than a
-    constructor's are values the code holding them runs), a call of an unknown function may run it: one of a
-    parameter, of a name bound to a value, of an attribute, and one of a builtin unless every argument is a literal
-    (a builtin calls the callables it is passed, and the methods of the values); so may iterating a value, or entering
-    it, that is not of a builtin type. Where none escapes, a builtin no name of the module shadows runs none.
+    (is read other than as the function a call applies, or a builtin only inspects: passed, stored, returned, a
+    decorator or a base; a decorated one, which its decorators receive as a value; a lambda, a generator, a coroutine
+    and a method other than a constructor's are values the code holding them runs), a call of an unknown function may
+    run it: one of a parameter, of a name bound to a value, of an attribute, and one of a builtin unless every argument
+    is a literal (a builtin calls the callables it is passed, and the methods of the values) or the builtin only
+    inspects them; so may iterating a value, or entering it, that is not of a builtin type. Where none escapes, a
+    builtin no name of the module shadows runs none. Where a wildcard import of another module may have run, a name it
+    may have bound is no builtin, nor known to be the module's function or class, until a definition binds it again.
     """
 
     def __init__(self, module: ast.Module | None = None, eager_annotations: bool = True):
@@ -907,21 +971,18 @@ class _WriterGraph:
         self.known_classes: set = set()
         self.shadowed: set = set()
         self.known_functions: set = set()
-        # the position of the module's first statement holding a wildcard import of a module other than
-        # pyronaut.build, which may bind any name, a builtin's included; and whether the code a query is about may run
-        # after it (then no name is known to be a builtin, or the module's function or class)
-        self.wildcard_position = None
-        self.after_wildcard = False
+        # where each node runs (_code_contexts), and what a wildcard import may have bound there (_wildcard_states)
+        self.contexts: dict = {}
+        self.module_states: list = [(False, frozenset())]
+        self.function_states: list = [(False, frozenset())]
         # the nodes that run at all (_run_nodes of the module and of each function and lambda): not the annotations
         # a module defers
         self.running: set = set()
         self.eager_annotations = eager_annotations
         if module is None:
             return
-        self.wildcard_position = next((index for index, statement in enumerate(module.body)
-                                       if any(_is_wildcard_import(node) for node in _scope_nodes([statement]))), None)
-        # a function may run after it, wherever it is defined
-        self.after_wildcard = self.wildcard_position is not None
+        self.contexts = _code_contexts(module)
+        self.module_states, self.function_states = _wildcard_states(module)
         defined: dict = {}
         bound: set = set()
         decorated: set = set()
@@ -963,8 +1024,7 @@ class _WriterGraph:
                                 if all(isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
                                        for node in defined[name])}
         # a function a builtin only inspects, given nothing that may run the module's code, does not escape
-        applied.update(id(argument) for call in calls if self._inspects(call)
-                       for argument in call.args + [keyword.value for keyword in call.keywords])
+        applied.update(id(argument) for call in calls if self._inspects(call) for argument in call.args)
         escaping_reads = {node.id for node in reads if id(node) not in applied}
         methods = {id(node) for definitions in defined.values() for definition in definitions
                    if isinstance(definition, ast.ClassDef) for node in _scope_nodes(definition.body)
@@ -1007,50 +1067,62 @@ class _WriterGraph:
                     members.add(id(node))
                     changed = True
 
-    def _builtin(self, name: str) -> bool:
-        return not self.after_wildcard and name in _BUILTIN_NAMES and name not in self.shadowed
+    def _wildcard_may_bind(self, name: ast.Name) -> bool:
+        """Whether a wildcard import of another module may have bound a name where it is read (_wildcard_states)."""
+        context = self.contexts.get(id(name))
+        if context is None:
+            # wherever it runs
+            wild, rebound = self.function_states[0]
+        else:
+            index, in_function = context
+            wild, rebound = (self.function_states if in_function else self.module_states)[index]
+        return wild and name.id not in rebound
 
-    def _known(self, name: str, names: set | None = None) -> bool:
-        """Whether a name is bound only to the module's functions and classes (``names``: of a kind) where it is read."""
-        return not self.after_wildcard and name in (self.known if names is None else names)
+    def _builtin(self, name: ast.Name) -> bool:
+        """Whether a name read is the builtin: no name of the module shadows it, no wildcard import may have."""
+        return name.id in _BUILTIN_NAMES and name.id not in self.shadowed and not self._wildcard_may_bind(name)
+
+    def _known(self, name: ast.Name, names: set | None = None) -> bool:
+        """Whether a name read is bound only to the module's functions and classes (``names``: of a kind)."""
+        return name.id in (self.known if names is None else names) and not self._wildcard_may_bind(name)
 
     def _inspects(self, call: ast.Call) -> bool:
         """
-        Whether a call is one of a builtin that only inspects its arguments (_INSPECTING_BUILTINS), given values whose
-        methods are builtin: a literal, a function of the module, a builtin, and for isinstance and issubclass a
-        builtin type, or a tuple of them, to check against.
+        Whether a call is one of a builtin that only inspects its arguments: one reading the type or the identity of a
+        value (_IDENTITY_BUILTINS), one running a method a function defined by def holds as a builtin one given such
+        functions and literals (_FUNCTION_INSPECTING_BUILTINS), one checking a literal, a function of the module or a
+        builtin against a builtin type, or a tuple of them (_CHECKING_BUILTINS).
         """
         function = call.func
-        if not (isinstance(function, ast.Name) and self._builtin(function.id) and not call.keywords):
+        if not (isinstance(function, ast.Name) and not call.keywords and self._builtin(function)
+                and not any(isinstance(argument, ast.Starred) for argument in call.args)):
             return False
+        if function.id in _IDENTITY_BUILTINS:
+            return len(call.args) == 1
         if function.id in _FUNCTION_INSPECTING_BUILTINS:
             return all(_is_literal(argument)
-                       or (isinstance(argument, ast.Name) and self._known(argument.id, self.known_functions))
+                       or (isinstance(argument, ast.Name) and self._known(argument, self.known_functions))
                        for argument in call.args)
-        if function.id not in _INSPECTING_BUILTINS:
-            return False
-        if function.id in ('isinstance', 'issubclass'):
+        if function.id in _CHECKING_BUILTINS:
             if len(call.args) != 2:
                 return False
             checked = call.args[1].elts if isinstance(call.args[1], ast.Tuple) else [call.args[1]]
             return self._inspected_safely(call.args[0]) and all(
-                isinstance(kind, ast.Name) and kind.id in _BUILTIN_TYPE_NAMES and self._builtin(kind.id)
+                isinstance(kind, ast.Name) and kind.id in _BUILTIN_TYPE_NAMES and self._builtin(kind)
                 for kind in checked)
-        if function.id == 'type' and len(call.args) != 1:
-            return False
-        return all(self._inspected_safely(argument) for argument in call.args)
+        return False
 
     def _inspected_safely(self, argument) -> bool:
-        """Whether a builtin inspecting an argument runs builtin code only: a literal, a function, a builtin."""
+        """Whether a builtin checking an argument runs builtin code only: a literal, a function, a builtin."""
         return _is_literal(argument) or (isinstance(argument, ast.Name) and (
-            self._known(argument.id, self.known_functions) or self._builtin(argument.id)))
+            self._known(argument, self.known_functions) or self._builtin(argument)))
 
     def _runs_applied(self, function) -> bool:
         """Whether applying a value, calling it or deriving a class from it, may run a member of W."""
         if isinstance(function, ast.Name):
             if function.id in self.writers:
                 return True
-            if self._known(function.id) or self._builtin(function.id):
+            if self._known(function) or self._builtin(function):
                 return False
         return self.escapes
 
@@ -1059,9 +1131,9 @@ class _WriterGraph:
         if isinstance(value, _BUILTIN_VALUE_NODES):
             return True
         if isinstance(value, ast.Call) and isinstance(value.func, ast.Name):
-            name = value.func.id
-            return ((self._known(name, self.known_classes) and name not in self.writers)
-                    or (self._builtin(name) and name in _BUILTIN_VALUE_FUNCTIONS))
+            name = value.func
+            return ((self._known(name, self.known_classes) and name.id not in self.writers)
+                    or (self._builtin(name) and name.id in _BUILTIN_VALUE_FUNCTIONS))
         return False
 
     def protocol_runs_writer(self, value) -> bool:
@@ -1077,15 +1149,15 @@ class _WriterGraph:
             return False
         if isinstance(node, ast.Call):
             function = node.func
-            if isinstance(function, ast.Name) and self._builtin(function.id):
+            if isinstance(function, ast.Name) and self._builtin(function):
                 # a builtin calls a callable it is passed, and the methods of a value of a type of the module; one
-                # inspecting its arguments runs builtin code for a function
+                # inspecting its arguments runs builtin code
                 return self.escapes and not self._inspects(node) and not all(
                     _is_literal(argument) for argument in node.args + [keyword.value for keyword in node.keywords])
             return self._runs_applied(function)
         if isinstance(node, (ast.Await, ast.YieldFrom)):
             value = node.value
-            if (isinstance(value, ast.Call) and isinstance(value.func, ast.Name) and self._known(value.func.id)
+            if (isinstance(value, ast.Call) and isinstance(value.func, ast.Name) and self._known(value.func)
                     and value.func.id not in self.writers):
                 return False
             return self.escapes
@@ -1555,9 +1627,9 @@ class MicronautTransformer(ast.NodeTransformer):
             # __init_subclass__ of a class run where the definition is (what a class body runs is forgotten where it
             # runs in it): read before the body is visited, which rewrites its build imports
             if isinstance(node, ast.ClassDef):
-                runs_writer = self._writer_graph().node_runs_writer(node)
+                runs_writer = self.writer_graph.node_runs_writer(node)
             else:
-                runs_writer = not isinstance(node, ast.Lambda) and self._writer_graph().may_run_writer([node])
+                runs_writer = not isinstance(node, ast.Lambda) and self.writer_graph.may_run_writer([node])
             # generic_visit keeps the bindings of the body in it; the definition binds its name
             try:
                 return super().visit(node)
@@ -1603,7 +1675,7 @@ class MicronautTransformer(ast.NodeTransformer):
             return self._visit_loop(node)
         if isinstance(node, (ast.With, ast.AsyncWith)):
             # each item's context manager is evaluated, then bound to its name, before the next item and the body
-            entered = [self._writer_graph().protocol_runs_writer(item.context_expr) for item in node.items]
+            entered = [self.writer_graph.protocol_runs_writer(item.context_expr) for item in node.items]
             for item, enters_writer in zip(node.items, entered):
                 item.context_expr = self.visit(item.context_expr)
                 # the context manager is entered
@@ -1657,7 +1729,7 @@ class MicronautTransformer(ast.NodeTransformer):
                     self._forget_build_names(scope_bindings(statements))
                 return visited
         if (isinstance(node, _CALLING_NODES) and id(node) in self.writer_graph.running
-                and self._writer_graph().node_runs_writer(node)):
+                and self.writer_graph.node_runs_writer(node)):
             # what it calls runs after its arguments are evaluated
             visited = super().visit(node)
             self._forget_called_global_writes()
@@ -1994,7 +2066,7 @@ class MicronautTransformer(ast.NodeTransformer):
         function_scope = self.class_enclosing is None and len(self.enclosing_scopes) > 1
         own = _scope_bindings(statements, function_scope, self.eager_annotations)
         written = _class_global_writes(statements, self.eager_annotations)
-        if self._writer_graph().may_run_writer(statements):
+        if self.writer_graph.may_run_writer(statements):
             # a call in the block may run a function binding a name it declares global
             written = _ScopeBindings(set(), written.calls | self.function_global_writes.calls,
                                      written.modules | self.function_global_writes.modules)
@@ -2035,7 +2107,7 @@ class MicronautTransformer(ast.NodeTransformer):
                 self._track_build_module_import(statement)
             elif isinstance(statement, ast.If):
                 self._forget_build_kinds(*self._block_rebindings([statement.test])[:2])
-                if self._writer_graph().may_run_writer([statement.test]):
+                if self.writer_graph.may_run_writer([statement.test]):
                     self._forget_called_global_writes()
                 before = self.build_call_names, self.build_modules
                 self.build_call_names, self.build_modules = set(before[0]), set(before[1])
@@ -2066,16 +2138,6 @@ class MicronautTransformer(ast.NodeTransformer):
             enclosing_modules.difference_update(global_modules)
             self.class_enclosing[4].difference_update(module_calls)
             self.class_enclosing[5].difference_update(module_modules)
-
-    def _writer_graph(self) -> _WriterGraph:
-        """
-        The module's call graph, for the code visited: after a wildcard import of another module where it may run
-        after one (in a function, or at the module's statement holding it or after it).
-        """
-        graph = self.writer_graph
-        graph.after_wildcard = graph.wildcard_position is not None and (
-            len(self.enclosing_scopes) > 1 or self.module_position >= graph.wildcard_position)
-        return graph
 
     def _forget_called_global_writes(self):
         """
@@ -2127,7 +2189,7 @@ class MicronautTransformer(ast.NodeTransformer):
             node.test = self.visit(node.test)
         else:
             # the iterable is evaluated before the target is bound, and the target before the body runs
-            iterates_writer = self._writer_graph().protocol_runs_writer(node.iter)
+            iterates_writer = self.writer_graph.protocol_runs_writer(node.iter)
             node.iter = self.visit(node.iter)
             # the iterator runs before each iteration
             if iterates_writer:
