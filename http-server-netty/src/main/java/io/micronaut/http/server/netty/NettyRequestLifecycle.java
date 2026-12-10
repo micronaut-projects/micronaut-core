@@ -73,6 +73,12 @@ final class NettyRequestLifecycle extends RequestLifecycle implements Function<T
         this.outboundAccess = outboundAccess;
     }
 
+    @Override
+    protected @Nullable HttpResponse<?> checkLoopbackHost(HttpRequest<?> request) {
+        // checked as it arrived, with the configuration of its server: see NettyLoopbackHostCheck
+        return null;
+    }
+
     void handleNormal(NettyHttpRequest<?> request) {
         this.nettyRequest = request;
 
