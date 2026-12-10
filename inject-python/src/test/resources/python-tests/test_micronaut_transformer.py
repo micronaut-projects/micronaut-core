@@ -2,17 +2,21 @@
 Unit tests for micronaut_transformer.py, run inside GraalPy by PythonSourceUnitTest.
 """
 import ast
+import gc
 import os
+import pickle
 import re
 import sys
 import tempfile
 import types
 import unittest
+import weakref
 from unittest import mock
 
 import java
 
 from micronaut_transformer import MicronautTransformer, MicronautRuntimeTransformer, ast_equal, ensure_non_empty_bodies, unparse
+from micronaut_transformer import PYRONAUT_BUILD_SENTINELS_KEY
 
 _ClassElement = java.type("io.micronaut.inject.ast.ClassElement")
 
@@ -1559,7 +1563,8 @@ class RuntimeTransformerTest(unittest.TestCase):
     def test_the_code_generated_for_pyronaut_build_reads_no_global_of_the_application(self):
         # each builtin the guard's helpers, the switches or the stand-ins of import pyronaut.build read, shadowed by the
         # application: the guarded callback, the switches and the stand-ins run as they do without it
-        for shadowed in ('getattr', 'len', 'isinstance', 'bool', 'int', 'str', 'hasattr', 'ModuleNotFoundError'):
+        for shadowed in ('getattr', 'len', 'isinstance', 'bool', 'int', 'str', 'hasattr', 'ModuleNotFoundError',
+                         'exec', 'compile'):
             with self.subTest(shadowed):
                 source = (
                     f"def {shadowed}(*arguments, **members):\n"
@@ -1686,6 +1691,52 @@ class RuntimeTransformerTest(unittest.TestCase):
             else:
                 sys.modules['pyronaut'] = saved
         self.assertIn("_build_hold(pyronaut.build.Dependency)", str(second))
+
+    def test_a_build_call_pickles_as_itself(self):
+        # a build call kept as a key or a value of the application pickles by reference and reads back as itself
+        code = self._runtime_code(
+            "import pickle\n"
+            "from pyronaut.build import Dependency, MavenRepository, AppConfig\n"
+            "table = pickle.loads(pickle.dumps({Dependency: 'handler'}))\n"
+            "result = (table[Dependency], [pickle.loads(pickle.dumps(call)) is call\n"
+            "                              for call in (Dependency, MavenRepository, AppConfig)])\n")
+        namespace = {}
+        exec(compile(code, "<test>", "exec"), namespace)
+        self.assertEqual(('handler', [True, True, True]), namespace["result"])
+        for member in ('Dependency', 'MavenRepository', 'AppConfig'):
+            with self.subTest(member):
+                call = namespace[member]
+                self.assertEqual((PYRONAUT_BUILD_SENTINELS_KEY, member), (call.__module__, call.__qualname__))
+
+    def test_a_build_call_keeps_no_application_module_alive(self):
+        # the build calls are the functions of the interpreter's module of them: the module first running them, gone
+        # from sys.modules and unreferenced, is collected
+        code = self._runtime_code(
+            "from pyronaut.build import Dependency\n"
+            "class Thing:\n"
+            "    pass\n"
+            "thing = Thing()\n")
+        saved = sys.modules.pop(PYRONAUT_BUILD_SENTINELS_KEY, None)
+        try:
+            module = types.ModuleType('application_module_run_first')
+            sys.modules[module.__name__] = module
+            exec(compile(code, "<application_module_run_first>", "exec"), module.__dict__)
+            dependency = module.Dependency
+            thing = weakref.ref(module.thing)
+            del sys.modules[module.__name__]
+            del module
+            # GraalPy collects on gc.collect(), though a collection may leave what a later one frees
+            for _ in range(10):
+                gc.collect()
+                if thing() is None:
+                    break
+            self.assertIsNone(thing())
+            self.assertIs(sys.modules[PYRONAUT_BUILD_SENTINELS_KEY].__dict__, dependency.__globals__)
+        finally:
+            if saved is None:
+                sys.modules.pop(PYRONAUT_BUILD_SENTINELS_KEY, None)
+            else:
+                sys.modules[PYRONAUT_BUILD_SENTINELS_KEY] = saved
 
     def _assert_an_enum_keeps_its_members(self):
         # the guard binds nothing in the class body: an Enum has its declared members alone

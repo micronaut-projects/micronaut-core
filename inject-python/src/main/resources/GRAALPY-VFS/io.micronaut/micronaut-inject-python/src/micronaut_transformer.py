@@ -485,14 +485,18 @@ def {name}(*arguments, **members):
 # interpreter need not have the compiler's modules), so the set lives in sys.modules, as a module under a key no import
 # names (a colon is in no module name), made by the first module running and kept by sys.modules.setdefault, which no
 # thread can interleave: every later module, on any thread, takes the set the first one stored.
+# The sentinels are the top-level functions of that module, their source run in its own namespace: their globals are
+# the module's (no application module is kept alive by them), and their module and qualified name are the key and their
+# own, so pickle writes and reads one by reference, as any module's function, to the same object (the key is found in
+# sys.modules, where an import looks first, though no import statement can spell it).
 PYRONAUT_BUILD_SENTINELS_KEY = 'pyronaut:build-sentinels'
 PYRONAUT_BUILD_SENTINEL_RUNTIME_CODE = '''
 def {name}():
+    import builtins
     import sys
     import types
-{definitions}
     shared = types.ModuleType({key!r})
-{assignments}
+    builtins.exec(builtins.compile({source!r}, {filename!r}, 'exec'), shared.__dict__)
     shared = sys.modules.setdefault({key!r}, shared)
     return ({members},)
 ({targets},) = {name}()
@@ -507,8 +511,8 @@ def pyronaut_build_sentinels_runtime_code(prefix: str, members) -> str:
     return PYRONAUT_BUILD_SENTINEL_RUNTIME_CODE.format(
         name=f'{prefix}_build_sentinels',
         key=PYRONAUT_BUILD_SENTINELS_KEY,
-        definitions=''.join(f'\n    def {call}(*arguments, **members):\n        return None\n' for call in calls),
-        assignments=''.join(f'    shared.{call} = {call}\n' for call in calls).rstrip('\n'),
+        source=''.join(f'def {call}(*arguments, **members):\n    return None\n' for call in calls),
+        filename=f'<{PYRONAUT_BUILD_SENTINELS_KEY}>',
         members=', '.join(f'shared.{member}' for member in members),
         targets=', '.join(pyronaut_build_sentinel(prefix, member) for member in members),
     )
