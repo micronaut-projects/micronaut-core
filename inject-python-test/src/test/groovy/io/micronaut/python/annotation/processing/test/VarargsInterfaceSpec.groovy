@@ -390,6 +390,15 @@ class Copier(GenericArrayCopying):
         cleared[0] == null
         held as List == ["cleared"]
 
+        when: 'an array holding itself makes the round trip'
+        Object[] selfReferencing = new Object[1]
+        selfReferencing[0] = selfReferencing
+        Object[] selfReturned = copying.copy(selfReferencing)
+
+        then: 'it comes back as itself, still holding itself'
+        selfReturned.is(selfReferencing)
+        selfReferencing[0].is(selfReferencing)
+
         and: 'a nested array Python assigned to another slot is written there as the array itself, not its Object[] copy'
         aliasReturned.is(alias)
         alias[0].is(aliased)

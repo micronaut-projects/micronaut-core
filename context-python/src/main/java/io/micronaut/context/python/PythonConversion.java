@@ -36,6 +36,7 @@ import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
@@ -1032,27 +1033,32 @@ public final class PythonConversion {
      *
      * @param array The array argument
      * @param passedCopy The value the argument reaches Python as
+     * @param visited The copies made so far for the call, by array, so that an array reached twice (an array holding
+     *                itself, or one the arguments share) has one
      * @return The copy, or {@code null} when the argument does not reach Python as a copy of it
      */
-    static @Nullable ArrayCopy arrayCopy(Object array, @Nullable Object passedCopy) {
+    static @Nullable ArrayCopy arrayCopy(Object array, @Nullable Object passedCopy, Map<Object, ArrayCopy> visited) {
+        ArrayCopy seen = visited.get(array);
+        if (seen != null) {
+            return seen;
+        }
         if (!(passedCopy instanceof Object[] copy) || copy == array || !array.getClass().isArray()
             || Array.getLength(array) != copy.length) {
             return null;
         }
-        @Nullable ArrayCopy[] nested = null;
-        if (!array.getClass().getComponentType().isPrimitive()) {
+        boolean holdsArrays = !array.getClass().getComponentType().isPrimitive();
+        @Nullable ArrayCopy[] nested = holdsArrays ? new ArrayCopy[copy.length] : null;
+        ArrayCopy arrayCopy = new ArrayCopy(array, copy, copy.clone(), nested);
+        visited.put(array, arrayCopy);
+        if (nested != null) {
             for (int i = 0; i < copy.length; i++) {
                 Object element = Array.get(array, i);
-                ArrayCopy nestedCopy = element == null || !element.getClass().isArray() ? null : arrayCopy(element, copy[i]);
-                if (nestedCopy != null) {
-                    if (nested == null) {
-                        nested = new ArrayCopy[copy.length];
-                    }
-                    nested[i] = nestedCopy;
+                if (element != null && element.getClass().isArray()) {
+                    nested[i] = arrayCopy(element, copy[i], visited);
                 }
             }
         }
-        return new ArrayCopy(array, copy, copy.clone(), nested);
+        return arrayCopy;
     }
 
     /**
@@ -1075,11 +1081,12 @@ public final class PythonConversion {
             recordOriginals(copy, originals);
         }
         List<ArrayWrite> writes = new ArrayList<>();
-        if (!collectWrites(arrayCopy, originals, writes)) {
+        Set<ArrayCopy> collected = Collections.newSetFromMap(new IdentityHashMap<>());
+        if (!collectWrites(arrayCopy, originals, collected, writes)) {
             return false;
         }
         for (ArrayCopy copy : allCopies) {
-            if (copy != arrayCopy && !collectWrites(copy, originals, writes)) {
+            if (!collectWrites(copy, originals, collected, writes)) {
                 return false;
             }
         }
@@ -1098,7 +1105,9 @@ public final class PythonConversion {
      * assigned to a slot (as {@code items[1] = items[0]} does) is written back as the array itself.
      */
     private static void recordOriginals(ArrayCopy arrayCopy, Map<Object, Object> originals) {
-        originals.put(arrayCopy.copy(), arrayCopy.array());
+        if (originals.put(arrayCopy.copy(), arrayCopy.array()) != null) {
+            return;
+        }
         if (arrayCopy.nested() != null) {
             for (ArrayCopy nested : arrayCopy.nested()) {
                 if (nested != null) {
@@ -1108,7 +1117,11 @@ public final class PythonConversion {
         }
     }
 
-    private static boolean collectWrites(ArrayCopy arrayCopy, Map<Object, Object> originals, List<ArrayWrite> writes) {
+    private static boolean collectWrites(ArrayCopy arrayCopy, Map<Object, Object> originals, Set<ArrayCopy> collected,
+                                         List<ArrayWrite> writes) {
+        if (!collected.add(arrayCopy)) {
+            return true;
+        }
         Object[] copy = arrayCopy.copy();
         @Nullable Object[] made = arrayCopy.made();
         Class<?> componentType = arrayCopy.array().getClass().getComponentType();
@@ -1116,7 +1129,7 @@ public final class PythonConversion {
             // what Python assigned inside a nested array reaches it whatever the slot holds now: Python may have
             // cleared or replaced the slot after writing to it, and the caller may hold the array itself
             ArrayCopy nested = arrayCopy.nested() == null ? null : arrayCopy.nested()[i];
-            if (nested != null && !collectWrites(nested, originals, writes)) {
+            if (nested != null && !collectWrites(nested, originals, collected, writes)) {
                 return false;
             }
             Object element = copy[i];

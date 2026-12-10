@@ -329,9 +329,10 @@ final class PythonObjectArguments {
      */
     private static @Nullable Object @Nullable [] arrayCopies(Object[] passed, Object[] pythonArguments) {
         @Nullable Object[] copies = null;
+        Map<Object, PythonConversion.ArrayCopy> visited = new IdentityHashMap<>();
         for (int i = 0; i < passed.length && i < pythonArguments.length; i++) {
             Object argument = passed[i];
-            PythonConversion.ArrayCopy arrayCopy = argument == null ? null : PythonConversion.arrayCopy(argument, pythonArguments[i]);
+            PythonConversion.ArrayCopy arrayCopy = argument == null ? null : PythonConversion.arrayCopy(argument, pythonArguments[i], visited);
             if (arrayCopy != null) {
                 if (copies == null) {
                     copies = new Object[passed.length];
