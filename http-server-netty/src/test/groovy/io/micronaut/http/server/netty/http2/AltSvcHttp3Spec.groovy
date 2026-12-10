@@ -334,7 +334,7 @@ class AltSvcHttp3Spec extends Specification {
         def ctx = start(tcpPort, quicPort, "h3=\":$quicPort\"; ma=60", [
                 'micronaut.server.netty.http3.initial-max-streams-bidirectional': 2,
                 'micronaut.http.client.pool.max-concurrent-http2-connections'  : 1,
-                'micronaut.http.client.pool.acquire-timeout'                   : '200ms',
+                'micronaut.http.client.pool.acquire-timeout'                   : '1s',
         ])
         def client = ctx.createBean(HttpClient, new URL("https://localhost:$tcpPort"))
 
@@ -344,7 +344,7 @@ class AltSvcHttp3Spec extends Specification {
 
         when: 'more slow requests run at once than the connection has streams for'
         def results = Flux.range(0, 6)
-                .flatMap({ client.retrieve(HttpRequest.GET('/alt-svc/slow'), String) }, 6)
+                .flatMap({ client.retrieve(HttpRequest.GET('/alt-svc/slow').header('X-Slow-Millis', '2000'), String) }, 6)
                 .collectList()
                 .block(Duration.ofSeconds(30))
 
@@ -455,11 +455,15 @@ class AltSvcHttp3Spec extends Specification {
         @Get(value = '/slow', produces = 'text/plain')
         CompletableFuture<HttpResponse<String>> slow(HttpRequest<?> request) {
             String transport = transportOf(request)
+            // the hold time is the client's choice: an acquire timeout must be shorter than it, and the timeout of
+            // the first connection on a slow machine must not be
+            String holdMillis = request.headers.get('X-Slow-Millis')
+            long hold = holdMillis == null ? 500L : Long.parseLong(holdMillis)
             // complete on the event loop of the request, which may allocate buffers in the test
             def response = new CompletableFuture<HttpResponse<String>>()
             ((NettyHttpRequest<?>) request).channelHandlerContext.executor().schedule({
                 response.complete(HttpResponse.ok(transport).header('Alt-Svc', altSvc))
-            } as Runnable, 500, TimeUnit.MILLISECONDS)
+            } as Runnable, hold, TimeUnit.MILLISECONDS)
             return response
         }
 
