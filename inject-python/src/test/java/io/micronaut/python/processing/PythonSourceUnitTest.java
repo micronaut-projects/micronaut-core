@@ -21,7 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 final class PythonSourceUnitTest {
 
     private static final String PYRONAUT_BUILD_RUNTIME_MODULE_RESOURCE = "META-INF/GRAALPY-VFS/micronaut-application/src/micronaut_pyronaut_build.py";
-    private static final List<String> MODULES =List.of("test_micronaut_processor", "test_micronaut_transformer", "test_micronaut_facades", "test_micronaut_typecheck", "test_micronaut_static");
+    private static final List<String> MODULES = List.of("test_micronaut_processor", "test_micronaut_transformer", "test_micronaut_facades", "test_micronaut_typecheck", "test_micronaut_static");
 
     @Test
     void pythonUnitTestsPass() throws IOException {

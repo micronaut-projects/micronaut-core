@@ -274,6 +274,33 @@ final class GraalPyContextFactoryTest {
         }
     }
 
+    @Test
+    void aReloadOfTheRuntimeModuleKeepsTheBuildCallsTheApplicationHolds() {
+        // a reused context's reset reloads every module of the context with importlib.reload, the runtime module of
+        // pyronaut.build included (the reset swallows what a reload raises and reloads the standard library first, so
+        // which modules it reaches varies; the reload is run here as it runs it): what a module imported before holds
+        // stays the build call hold tells apart, and pickles as itself
+        try (ApplicationContext applicationContext = ApplicationContext.run()) {
+            Context context = applicationContext.getBean(Context.class);
+            context.eval(PYTHON, """
+                import importlib, pickle, sys
+                from micronaut_pyronaut_build import Dependency as held_dependency, CompileStatic as held_switch
+                from micronaut_pyronaut_build import hold as held_hold
+                # the reload runs the module's source again, which imports threading again
+                sys.modules['micronaut_pyronaut_build'].threading = None
+                importlib.reload(sys.modules['micronaut_pyronaut_build'])
+                """);
+            assertTrue(context.eval(PYTHON, "sys.modules['micronaut_pyronaut_build'].threading is not None").asBoolean(),
+                "the module's source ran again");
+            assertTrue(context.eval(PYTHON, """
+                runtime = sys.modules['micronaut_pyronaut_build']
+                (held_dependency is runtime.Dependency and held_switch is runtime.CompileStatic
+                    and not held_hold(held_dependency) and not runtime.hold(held_dependency)
+                    and next(iter(pickle.loads(pickle.dumps({held_dependency: 'handler'})))) is held_dependency)
+                """).asBoolean());
+        }
+    }
+
     /**
      * Stands for the Java wrapper of a Python dataclass in the test manifest.
      */

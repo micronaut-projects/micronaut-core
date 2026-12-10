@@ -19,55 +19,51 @@ another guarded call, on this thread or another, finds its own callee on top of 
 """
 import threading
 
+# A reload (importlib.reload, which a reused context's reset runs on every module) runs this source again in the
+# module's own namespace. The modules imported before it hold the objects of the first run, as aliases of a build call
+# or a switch, in the pyronaut package's build or as keys of a dict, so a run after the first keeps every object: it
+# defines nothing, and a build call stays the one hold tells apart and pickle finds under its name.
+if not globals().get('_defined', False):
+    def AppConfig(*arguments, **members):
+        return None
 
-def AppConfig(*arguments, **members):
-    return None
+    def Dependency(*arguments, **members):
+        return None
 
+    def MavenRepository(*arguments, **members):
+        return None
 
-def Dependency(*arguments, **members):
-    return None
+    def CompileStatic(*arguments, **members):
+        # a single argument that is no switch value is the decorated target, which may be a descriptor (a property)
+        # rather than a callable
+        if len(arguments) == 1 and not members and not isinstance(arguments[0], (bool, int, str)):
+            return arguments[0]
+        return _decorated
 
+    def TypeChecked(*arguments, **members):
+        if len(arguments) == 1 and not members and not isinstance(arguments[0], (bool, int, str)):
+            return arguments[0]
+        return _decorated
 
-def MavenRepository(*arguments, **members):
-    return None
+    def _decorated(target):
+        return target
 
+    _BUILD_CALLS = (AppConfig, Dependency, MavenRepository)
 
-def CompileStatic(*arguments, **members):
-    # a single argument that is no switch value is the decorated target, which may be a descriptor (a property)
-    # rather than a callable
-    if len(arguments) == 1 and not members and not isinstance(arguments[0], (bool, int, str)):
-        return arguments[0]
-    return _decorated
+    class _Held(threading.local):
+        def __init__(self):
+            self.stack = []
 
+    _held = _Held()
 
-def TypeChecked(*arguments, **members):
-    if len(arguments) == 1 and not members and not isinstance(arguments[0], (bool, int, str)):
-        return arguments[0]
-    return _decorated
+    def hold(callee):
+        for call in _BUILD_CALLS:
+            if callee is call:
+                return False
+        _held.stack.append(callee)
+        return True
 
+    def take():
+        return _held.stack.pop()
 
-def _decorated(target):
-    return target
-
-
-_BUILD_CALLS = (AppConfig, Dependency, MavenRepository)
-
-
-class _Held(threading.local):
-    def __init__(self):
-        self.stack = []
-
-
-_held = _Held()
-
-
-def hold(callee):
-    for call in _BUILD_CALLS:
-        if callee is call:
-            return False
-    _held.stack.append(callee)
-    return True
-
-
-def take():
-    return _held.stack.pop()
+    _defined = True

@@ -3,6 +3,7 @@ Unit tests for micronaut_transformer.py, run inside GraalPy by PythonSourceUnitT
 """
 import ast
 import gc
+import importlib
 import os
 import pickle
 import re
@@ -1732,6 +1733,39 @@ class RuntimeTransformerTest(unittest.TestCase):
                     sys.modules.pop(name, None)
                 else:
                     sys.modules[name] = value
+
+    def test_a_reload_of_the_runtime_module_keeps_what_a_module_imported_before_it_holds(self):
+        # a reused context's reset reloads every module, the runtime module included: a module imported before it
+        # still guards its call with what it bound, and pickles it as itself
+        code = self._runtime_code(
+            "import pickle\n"
+            "events = []\n"
+            "def build_only():\n"
+            "    events.append('evaluated')\n"
+            "    return 'org:artifact:1.0'\n"
+            "from pyronaut.build import Dependency as configure, CompileStatic\n"
+            "def rebind():\n"
+            "    global configure\n"
+            "    configure = events.append\n"
+            "def run():\n"
+            "    configure(build_only())\n"
+            "def pickled():\n"
+            "    table = pickle.loads(pickle.dumps({configure: 'handler'}))\n"
+            "    return (next(iter(table)) is configure, pickle.loads(pickle.dumps(CompileStatic)) is CompileStatic)\n")
+        namespace = {}
+        exec(compile(code, "<before the reload>", "exec"), namespace)
+        importlib.reload(sys.modules[RUNTIME_MODULE])
+        with self.subTest("the guarded call"):
+            namespace["run"]()
+            self.assertEqual([], namespace["events"])
+        with self.subTest("pickle"):
+            self.assertEqual((True, True), namespace["pickled"]())
+        with self.subTest("the application's path"):
+            namespace["events"].clear()
+            namespace["rebind"]()
+            namespace["run"]()
+            self.assertEqual(['evaluated', 'org:artifact:1.0'], namespace["events"])
+        self.assertIn("_build_hold(configure)", str(code))
 
     def test_a_switch_pickles_as_itself(self):
         # a switch, imported by name, under an alias or read through an import of the module, pickles by reference and
