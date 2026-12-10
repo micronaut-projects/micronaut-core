@@ -821,10 +821,13 @@ _CONSTRUCTION_METHODS = frozenset({'__init__', '__new__', '__init_subclass__'})
 _BUILTIN_VALUE_FUNCTIONS = frozenset({'range', 'open', 'list', 'tuple', 'dict', 'set', 'frozenset', 'str', 'bytes',
                                       'bytearray', 'sorted', 'memoryview'})
 
-# the builtins that neither call nor keep an argument: given a function of the module, or a literal, they run only
-# builtin code (a function's repr, str and hash are builtin); type only with one argument
-_INSPECTING_BUILTINS = frozenset({'callable', 'id', 'isinstance', 'issubclass', 'type', 'hasattr', 'repr', 'str',
-                                  'hash'})
+# the builtins that neither call nor keep an argument, nor run a method of it the module may define: given a
+# function of the module, a literal or a builtin, they run only builtin code; type only with one argument, isinstance
+# and issubclass only against builtin types (a metaclass's __instancecheck__ may call the value)
+_INSPECTING_BUILTINS = frozenset({'callable', 'id', 'type', 'isinstance', 'issubclass'})
+
+# the names of the builtin types
+_BUILTIN_TYPE_NAMES = frozenset(name for name in dir(builtins) if isinstance(getattr(builtins, name), type))
 
 # the expressions whose value is of a builtin type
 _BUILTIN_VALUE_NODES = (ast.Constant, ast.List, ast.Tuple, ast.Set, ast.Dict, ast.JoinedStr, ast.ListComp, ast.SetComp,
@@ -835,12 +838,16 @@ def _run_nodes(nodes: list, eager_annotations: bool = True):
     """
     The nodes that run where nodes run: not the bodies of the functions and lambdas they define, which run when these
     are called, but their decorators, defaults and (``eager_annotations``: unless the module defers them) parameter
-    and return annotations, and the body of a class they define.
+    and return annotations, and the body of a class they define; the annotation of an annotated assignment only where
+    annotations are eager.
     """
     pending = list(nodes)
     while pending:
         node = pending.pop()
         yield node
+        if isinstance(node, ast.AnnAssign) and not eager_annotations:
+            pending.extend(part for part in (node.target, node.value) if part is not None)
+            continue
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
             arguments = node.args
             pending.extend(default for default in arguments.defaults + arguments.kw_defaults if default is not None)
@@ -896,6 +903,9 @@ class _WriterGraph:
         self.known_classes: set = set()
         self.shadowed: set = set()
         self.known_functions: set = set()
+        # the nodes that run at all (_run_nodes of the module and of each function and lambda): not the annotations
+        # a module defers
+        self.running: set = set()
         self.eager_annotations = eager_annotations
         if module is None:
             return
@@ -939,7 +949,7 @@ class _WriterGraph:
         self.known_functions = {name for name in self.known
                                 if all(isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
                                        for node in defined[name])}
-        # a function a builtin only inspects does not escape
+        # a function a builtin only inspects, given nothing that may run the module's code, does not escape
         applied.update(id(argument) for call in calls if self._inspects(call)
                        for argument in call.args + [keyword.value for keyword in call.keywords])
         escaping_reads = {node.id for node in reads if id(node) not in applied}
@@ -960,6 +970,8 @@ class _WriterGraph:
                 units.append((node, None, False, True, list(_run_nodes([node.body], eager_annotations))))
             elif isinstance(node, ast.GeneratorExp):
                 units.append((node, None, False, True, list(_run_nodes([node], eager_annotations))[1:]))
+        self.running = {id(node) for node in _run_nodes(module.body, eager_annotations)} | {
+            id(inner) for _, _, _, _, run in units for inner in run}
         classes = [node for node in ast.walk(module) if isinstance(node, ast.ClassDef)]
         members: set = set()
         changed = True
@@ -986,10 +998,25 @@ class _WriterGraph:
         return name in _BUILTIN_NAMES and name not in self.shadowed
 
     def _inspects(self, call: ast.Call) -> bool:
-        """Whether a call is one of a builtin that neither calls nor keeps its arguments (_INSPECTING_BUILTINS)."""
+        """
+        Whether a call is one of a builtin that only inspects its arguments (_INSPECTING_BUILTINS), given values whose
+        methods are builtin: a literal, a function of the module, a builtin, and for isinstance and issubclass a
+        builtin type, or a tuple of them, to check against.
+        """
         function = call.func
-        return (isinstance(function, ast.Name) and function.id in _INSPECTING_BUILTINS and self._builtin(function.id)
-                and (function.id != 'type' or (len(call.args) == 1 and not call.keywords)))
+        if not (isinstance(function, ast.Name) and function.id in _INSPECTING_BUILTINS and self._builtin(function.id)
+                and not call.keywords):
+            return False
+        if function.id in ('isinstance', 'issubclass'):
+            if len(call.args) != 2:
+                return False
+            checked = call.args[1].elts if isinstance(call.args[1], ast.Tuple) else [call.args[1]]
+            return self._inspected_safely(call.args[0]) and all(
+                isinstance(kind, ast.Name) and kind.id in _BUILTIN_TYPE_NAMES and self._builtin(kind.id)
+                for kind in checked)
+        if function.id == 'type' and len(call.args) != 1:
+            return False
+        return all(self._inspected_safely(argument) for argument in call.args)
 
     def _inspected_safely(self, argument) -> bool:
         """Whether a builtin inspecting an argument runs builtin code only: a literal, a function, a builtin."""
@@ -1031,9 +1058,8 @@ class _WriterGraph:
             if isinstance(function, ast.Name) and self._builtin(function.id):
                 # a builtin calls a callable it is passed, and the methods of a value of a type of the module; one
                 # inspecting its arguments runs builtin code for a function
-                safe = self._inspected_safely if self._inspects(node) else _is_literal
-                return self.escapes and not all(
-                    safe(argument) for argument in node.args + [keyword.value for keyword in node.keywords])
+                return self.escapes and not self._inspects(node) and not all(
+                    _is_literal(argument) for argument in node.args + [keyword.value for keyword in node.keywords])
             return self._runs_applied(function)
         if isinstance(node, (ast.Await, ast.YieldFrom)):
             value = node.value
@@ -1608,7 +1634,8 @@ class MicronautTransformer(ast.NodeTransformer):
                     # the bindings of the Java classes a wildcard import of a package replaces it with
                     self._forget_build_names(scope_bindings(statements))
                 return visited
-        if isinstance(node, _CALLING_NODES) and self.writer_graph.node_runs_writer(node):
+        if (isinstance(node, _CALLING_NODES) and id(node) in self.writer_graph.running
+                and self.writer_graph.node_runs_writer(node)):
             # what it calls runs after its arguments are evaluated
             visited = super().visit(node)
             self._forget_called_global_writes()

@@ -1280,14 +1280,61 @@ class RuntimeTransformerTest(unittest.TestCase):
             "    configure = events.append\n"
             "from pyronaut.build import Dependency as configure\n"
         )
-        for inspection in ("callable(rebind)", "id(rebind)", "isinstance(rebind, object)", "issubclass(type, object)",
-                           "type(rebind)", "hasattr(rebind, '__call__')", "repr(rebind)", "str(rebind)",
-                           "hash(rebind)"):
+        for inspection in ("callable(rebind)", "id(rebind)", "isinstance(rebind, object)",
+                           "isinstance(rebind, (int, object))", "issubclass(type, object)", "type(rebind)"):
             with self.subTest(inspection):
                 code = self._runtime_code(prelude + inspection + "\nconfigure(build_only())\n")
                 self.assertNotIn("build_only", code)
                 # build_only() is never evaluated
                 exec(compile(code, "<test>", "exec"), {})
+        # a builtin that may run a method of its argument, or check it against a class of the module, may call it
+        for call in ("hasattr(rebind, '__call__')", "repr(rebind)", "str(rebind)", "hash(rebind)"):
+            with self.subTest(call):
+                code = self._runtime_code(prelude + call + "\nconfigure('after')\n")
+                self.assertIn("configure('after')", code)
+
+    def test_a_class_a_builtin_checks_a_function_against_may_call_it(self):
+        code = self._runtime_code(
+            "events = []\n"
+            "def rebind(*arguments):\n"
+            "    global configure\n"
+            "    configure = events.append\n"
+            "class Calling(type):\n"
+            "    def __instancecheck__(cls, value):\n"
+            "        value()\n"
+            "        return True\n"
+            "class Check(metaclass=Calling):\n"
+            "    pass\n"
+            "from pyronaut.build import Dependency as configure\n"
+            "isinstance(rebind, Check)\n"
+            "configure('after')\n")
+        namespace = {}
+        exec(compile(code, "<test>", "exec"), namespace)
+        self.assertEqual(['after'], namespace["events"])
+
+    def test_an_annotation_a_module_defers_binds_no_global_where_its_function_is_defined(self):
+        # (the definition of a function whose annotation calls rebind, at module level, in a class body, in a function)
+        rows = {
+            "a module": "def listener(value: rebind()) -> rebind():\n    pass\n",
+            "a class body": "class Holder:\n    def method(self, value: rebind()):\n        pass\n",
+            "a class body, an annotated assignment": "class Holder:\n    value: rebind() = 1\n",
+            "a function": "def install():\n    def listener(value: rebind()):\n        pass\ninstall()\n",
+        }
+        for name, definition in rows.items():
+            with self.subTest(name):
+                code = self._runtime_code(
+                    "from __future__ import annotations\n"
+                    "events = []\n"
+                    "def rebind(*arguments):\n"
+                    "    global configure\n"
+                    "    configure = events.append\n"
+                    "from pyronaut.build import Dependency as configure\n"
+                    + definition +
+                    "configure(build_only())\n")
+                self.assertNotIn("build_only", code)
+                namespace = {}
+                exec(compile(code, "<test>", "exec"), namespace)
+                self.assertEqual([], namespace["events"])
 
     def test_a_class_body_forgets_a_global_where_a_definition_in_it_may_bind_it(self):
         # an annotation of a method runs where the method is defined: the import after it binds the build alias again
