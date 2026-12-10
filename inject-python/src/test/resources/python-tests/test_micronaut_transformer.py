@@ -1365,7 +1365,8 @@ class RuntimeTransformerTest(unittest.TestCase):
             "from pyronaut.build import Dependency as configure\n"
         )
         # a call of a builtin with literals runs none
-        for call in ("type(range(3))", "id([range(3), (1, 'x')])", "id({(1, 'x'): key})"):
+        for call in ("type(range(3))", "id([range(3), (1, 'x')])", "id({(1, 'x'): key})", "id({str: 1})",
+                     "repr({f'{1}': 1})", "id({len, (str, 'x')})"):
             with self.subTest(call):
                 code = self._runtime_code(prelude + call + "\nconfigure(build_only())\n")
                 self.assertNotIn("build_only", code)
@@ -1379,6 +1380,67 @@ class RuntimeTransformerTest(unittest.TestCase):
                 namespace = {}
                 exec(compile(code, "<test>", "exec"), namespace)
                 self.assertEqual(['ready'], namespace["events"])
+
+    def test_an_unpacked_argument_runs_its_value_s_methods_before_the_call(self):
+        prelude = (
+            "events = []\n"
+            "def rebind(*arguments):\n"
+            "    global configure\n"
+            "    configure = events.append\n"
+            "class Options:\n"
+            "    def keys(self):\n"
+            "        rebind()\n"
+            "        return []\n"
+            "    def __getitem__(self, key):\n"
+            "        return None\n"
+            "class Items:\n"
+            "    def __iter__(self):\n"
+            "        rebind()\n"
+            "        return iter(())\n"
+            "def consume(*values, **options):\n"
+            "    return 1\n"
+            "options = Options()\n"
+            "items = Items()\n"
+            "from pyronaut.build import Dependency as configure\n"
+        )
+        for call in ("id(consume(**options))", "id(consume(*items))", "consume(**options)", "consume(*items)"):
+            with self.subTest(call):
+                code = self._runtime_code(prelude + call + "\nconfigure('ready')\n")
+                namespace = {}
+                exec(compile(code, "<test>", "exec"), namespace)
+                self.assertEqual(['ready'], namespace["events"])
+        # a display unpacks with builtin code
+        code = self._runtime_code(prelude + "id(consume(*[1, 2], **{'a': 1}))\nconfigure(build_only())\n")
+        self.assertNotIn("build_only", code)
+        exec(compile(code, "<test>", "exec"), {})
+
+    def test_nested_calls_of_builtins_are_judged_once_each(self):
+        import micronaut_transformer
+        graph = micronaut_transformer._WriterGraph
+        judge = graph.node_runs_writer
+        judged = []
+
+        def counting(self, node):
+            judged.append(node)
+            if len(judged) > 10000:
+                raise AssertionError("the call predicate ran more than 10000 times")
+            return judge(self, node)
+
+        graph.node_runs_writer = counting
+        try:
+            code = self._runtime_code(
+                "events = []\n"
+                "def rebind(*arguments):\n"
+                "    global configure\n"
+                "    configure = events.append\n"
+                "callback = rebind\n"
+                "from pyronaut.build import Dependency as configure\n"
+                + "id(" * 30 + "range(3)" + ")" * 30 + "\n"
+                "configure(build_only())\n")
+        finally:
+            graph.node_runs_writer = judge
+        self.assertNotIn("build_only", code)
+        exec(compile(code, "<test>", "exec"), {})
 
     def test_the_first_iterable_of_a_generator_expression_is_evaluated_where_the_expression_is(self):
         code = self._runtime_code(
