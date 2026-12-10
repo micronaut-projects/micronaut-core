@@ -610,6 +610,57 @@ final class PyronautCompilerIncrementalTest {
     }
 
     @Test
+    void aSourceRootNestedInAnotherOwnsItsModules(@TempDir Path directory) throws Exception {
+        assertNestedRootOwnsItsModules(directory, false);
+    }
+
+    @Test
+    void aSourceRootNestedInAnotherOwnsItsModulesWhenListedFirst(@TempDir Path directory) throws Exception {
+        assertNestedRootOwnsItsModules(directory, true);
+    }
+
+    private static void assertNestedRootOwnsItsModules(Path directory, boolean innerFirst) throws Exception {
+        Path outer = Files.createDirectories(directory.resolve("python"));
+        Path inner = Files.createDirectories(outer.resolve("inner"));
+        Path java = Files.createDirectories(directory.resolve("java"));
+        Path output = directory.resolve("classes");
+        Path cache = directory.resolve("incremental");
+        Files.writeString(outer.resolve("alpha.py"), """
+            from jakarta.inject import Singleton
+            @Singleton
+            class Alpha:
+                value: int = 1
+            """);
+        Path beta = inner.resolve("beta.py");
+        Files.writeString(beta, """
+            from jakarta.inject import Singleton
+            @Singleton
+            class Beta:
+                value: int = 2
+            """);
+        String roots = innerFirst ? inner + "," + outer : outer + "," + inner;
+        Path vfs = output.resolve("META-INF/GRAALPY-VFS/micronaut-application/src");
+
+        for (int value : new int[] {2, 3}) {
+            Files.writeString(beta, Files.readString(beta).replaceAll("value: int = \\d", "value: int = " + value));
+            PyronautCompiler.builder()
+                .pythonSrc(roots)
+                .javaSrc(java.toString())
+                .targetDir(output.toFile())
+                .incremental(true)
+                .incrementalCacheDirectory(cache.toFile())
+                .build()
+                .compile();
+
+            // a module of the inner root is its own, found and copied once
+            assertTrue(Files.readString(vfs.resolve("beta.py")).contains("= " + value), "beta.py of the inner root");
+            assertFalse(Files.exists(vfs.resolve("inner/beta.py")), "beta.py copied again under the outer root");
+            assertTrue(Files.isRegularFile(vfs.resolve("alpha.py")));
+            assertTrue(Files.isRegularFile(findOutput(output, "Beta$Definition.class")));
+        }
+    }
+
+    @Test
     void preservesUnchangedPythonIsolatingVisitorAndBytecodeOutputs(@TempDir Path directory) throws Exception {
         Path python = Files.createDirectories(directory.resolve("python"));
         Path java = Files.createDirectories(directory.resolve("java"));
@@ -1833,6 +1884,38 @@ final class PyronautCompilerIncrementalTest {
         Files.setLastModifiedTime(consumerVfs, UNCHANGED_MARKER);
 
         Files.writeString(dependency, "class Dependency:\n    value: str = \"changed\"\n");
+        compilePython(python, java, output, cache, PythonIncrementalMode.OPTIMISTIC);
+
+        assertNotEquals(UNCHANGED_MARKER, Files.getLastModifiedTime(consumerVfs));
+    }
+
+    @Test
+    void optimisticModeReprocessesImportDependentsWhenAParenthesisedInitializerAttributeIsRenamed(@TempDir Path directory) throws Exception {
+        assertRenamedInitializerAttributeReprocessesDependents(directory.resolve("line"), "(self.alias) = raw", "(self.other) = raw");
+        // the parentheses spread the target over lines
+        assertRenamedInitializerAttributeReprocessesDependents(
+            directory.resolve("lines"), "(\n            self.alias\n        ) = raw", "(\n            self.other\n        ) = raw");
+    }
+
+    private static void assertRenamedInitializerAttributeReprocessesDependents(Path directory, String assignment, String renamed) throws Exception {
+        Path python = Files.createDirectories(directory.resolve("python"));
+        Path java = Files.createDirectories(directory.resolve("java"));
+        Path output = directory.resolve("classes");
+        Path cache = directory.resolve("incremental");
+        Path dependency = python.resolve("dependency.py");
+        // the processor models (self.alias) = raw as the property alias of the class, however its lines are laid out
+        Files.writeString(dependency, "class Dependency:\n    def __init__(self, raw: str):\n        " + assignment + "\n");
+        Files.writeString(
+            python.resolve("consumer.py"),
+            "from dependency import Dependency\nclass Consumer:\n    value: Dependency\n"
+        );
+        compilePython(python, java, output, cache, PythonIncrementalMode.OPTIMISTIC);
+        Path consumerVfs = output.resolve(
+            "META-INF/GRAALPY-VFS/micronaut-application/src/consumer.py"
+        );
+        Files.setLastModifiedTime(consumerVfs, UNCHANGED_MARKER);
+
+        Files.writeString(dependency, "class Dependency:\n    def __init__(self, raw: str):\n        " + renamed + "\n");
         compilePython(python, java, output, cache, PythonIncrementalMode.OPTIMISTIC);
 
         assertNotEquals(UNCHANGED_MARKER, Files.getLastModifiedTime(consumerVfs));

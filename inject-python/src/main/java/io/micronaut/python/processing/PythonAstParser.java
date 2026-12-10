@@ -56,6 +56,7 @@ import java.io.PrintWriter;
 import java.io.StringWriter;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
@@ -829,15 +830,20 @@ public final class PythonAstParser {
             String path = source.getPath();
             currentSource[0] = path != null ? path : source.getName();
             boolean processed = false;
-            for (String srcDir : srcDirs) {
-                moduleClassNames.clear();
-                if (path == null) {
+            if (path == null) {
+                for (String srcDir : srcDirs) {
+                    moduleClassNames.clear();
                     String packageName = getPackageNameOfSource(srcDir, source);
                     String fileName = source.getName();
                     String effectiveName = fileName == null || fileName.isBlank() ? "Unnamed" : fileName;
                     diagnostics.addAll(evaluateProcessor(bindings, source.getCharacters(), parsedSource.tree(), packageName, effectiveName, effectiveName, srcDir, visitorContext));
                     processed = true;
-                } else if (isWithinSourceDir(srcDir, path)) {
+                }
+            } else {
+                // a source belongs to one root, so it is modelled once, in the package that root gives it
+                String srcDir = sourceDirOf(srcDirs, path);
+                if (srcDir != null) {
+                    moduleClassNames.clear();
                     String packageName = getPackageNameOfSource(srcDir, source);
                     diagnostics.addAll(evaluateProcessor(bindings, source.getCharacters(), parsedSource.tree(), packageName, source.getName(), path, srcDir, visitorContext));
                     processed = true;
@@ -929,9 +935,54 @@ public final class PythonAstParser {
         if (srcDir == null || path == null) {
             return false;
         }
+        // a whole directory: /proj/py does not contain /proj/py2/a.py
         String normalizedSrcDir = normalizePath(srcDir);
+        if (!normalizedSrcDir.endsWith("/")) {
+            normalizedSrcDir += "/";
+        }
         String normalizedPath = normalizePath(path);
         return normalizedPath.startsWith(normalizedSrcDir) || normalizedPath.startsWith("/private" + normalizedSrcDir);
+    }
+
+    /**
+     * Whether a directory met while walking a source directory is another of the source directories,
+     * nested in it: that one owns its sources, so they are found once, when it is walked.
+     *
+     * @param srcDirs The source directories
+     * @param walked The source directory being walked
+     * @param directory The directory met
+     * @return Whether the directory is another source directory
+     */
+    static boolean isNestedSourceDir(String[] srcDirs, java.nio.file.Path walked, java.nio.file.Path directory) {
+        java.nio.file.Path normalized = directory.toAbsolutePath().normalize();
+        if (normalized.equals(walked.toAbsolutePath().normalize())) {
+            return false;
+        }
+        for (String srcDir : srcDirs) {
+            if (java.nio.file.Path.of(srcDir).toAbsolutePath().normalize().equals(normalized)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * The source directory a source belongs to: the innermost of those that contain it, so a root
+     * nested in another one gives its sources their package, and a source is never taken for one of
+     * two roots at once.
+     *
+     * @param srcDirs The source directories
+     * @param path The path of the source
+     * @return The directory, or {@code null} when none contains the source
+     */
+    static @Nullable String sourceDirOf(Collection<String> srcDirs, String path) {
+        String innermost = null;
+        for (String srcDir : srcDirs) {
+            if (isWithinSourceDir(srcDir, path) && (innermost == null || normalizePath(srcDir).length() > normalizePath(innermost).length())) {
+                innermost = srcDir;
+            }
+        }
+        return innermost;
     }
 
     private static String normalizePath(String path) {
@@ -947,10 +998,9 @@ public final class PythonAstParser {
     private static String sourceRootOf(List<String> srcDirs, Source source) {
         String path = source.getPath();
         if (path != null) {
-            for (String srcDir : srcDirs) {
-                if (isWithinSourceDir(srcDir, path)) {
-                    return srcDir;
-                }
+            String srcDir = sourceDirOf(srcDirs, path);
+            if (srcDir != null) {
+                return srcDir;
             }
         }
         return "";
