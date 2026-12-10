@@ -322,13 +322,17 @@ footer { color: var(--muted); font-size: 12px; margin-top: 24px; text-align: cen
         // unless it is imported as the module __init__ itself
         for (var i = segments.length; i > 0; i--) { candidates.push(segments.slice(0, i).join('/') + '/' + m[2]); }
       } else {
-        var end = segments.length - 1;
         if (/\.py$/.test(m[2])) {
-          // the package of the module, which a class may follow
-          var at = segments.lastIndexOf(m[2].substring(0, m[2].length - 3));
-          if (at >= 0) { end = at; }
+          // the package of the module, which a class may follow, even one named as the module: each, the last first
+          var module = m[2].substring(0, m[2].length - 3);
+          for (var at = segments.length - 1; at >= 0; at--) {
+            if (segments[at] === module) { candidates.push((at > 0 ? segments.slice(0, at).join('/') + '/' : '') + m[2]); }
+          }
         }
-        candidates.push((end > 0 ? segments.slice(0, end).join('/') + '/' : '') + m[2]);
+        if (candidates.length === 0) {
+          var end = segments.length - 1;
+          candidates.push((end > 0 ? segments.slice(0, end).join('/') + '/' : '') + m[2]);
+        }
       }
       for (var c = 0; c < candidates.length; c++) {
         var path = state.sources && state.sources[candidates[c]];

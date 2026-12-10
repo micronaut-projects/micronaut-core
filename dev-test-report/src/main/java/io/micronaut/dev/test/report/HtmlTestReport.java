@@ -505,7 +505,7 @@ public final class HtmlTestReport implements TestReportListener {
      * for a Python frame the package of the module the file is, which a class may follow
      * ({@code tests.test_app.TestApp}). The module of a package initializer is the package itself, so a frame of
      * {@code app/tools/__init__.py} names {@code app.tools} or a class in it: each package of the frame, the
-     * innermost first, is a candidate, unless the file is imported as the module {@code __init__} itself. A
+     * innermost first, is a candidate, as is each segment naming a module, the last first, unless the file is imported as the module {@code __init__} itself. A
      * malformed owner, such as one of dots alone in the text of a message, has none.
      *
      * @param owner The class or module of the frame, with the class of a Python function
@@ -524,17 +524,24 @@ public final class HtmlTestReport implements TestReportListener {
             }
             return candidates;
         }
-        int end = segments.length - 1;
+        List<String> candidates = new ArrayList<>();
         if (file.endsWith(PYTHON_EXTENSION)) {
+            // a class may be named as its module is (pkg.Widget.Widget): each segment naming the module, the last first
             String module = file.substring(0, file.length() - PYTHON_EXTENSION.length());
             for (int i = segments.length - 1; i >= 0; i--) {
                 if (segments[i].equals(module)) {
-                    end = i;
-                    break;
+                    candidates.add(relativeSource(segments, i, file));
                 }
             }
         }
-        return List.of((end == 0 ? "" : String.join("/", Arrays.copyOf(segments, end)) + "/") + file);
+        if (candidates.isEmpty()) {
+            candidates.add(relativeSource(segments, segments.length - 1, file));
+        }
+        return candidates;
+    }
+
+    private static String relativeSource(String[] segments, int end, String file) {
+        return (end == 0 ? "" : String.join("/", Arrays.copyOf(segments, end)) + "/") + file;
     }
 
     /**
