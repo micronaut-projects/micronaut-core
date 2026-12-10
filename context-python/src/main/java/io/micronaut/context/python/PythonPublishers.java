@@ -27,6 +27,7 @@ import java.util.function.Supplier;
 import org.jspecify.annotations.Nullable;
 import org.reactivestreams.Publisher;
 import org.reactivestreams.Subscriber;
+import org.reactivestreams.Subscription;
 import reactor.core.CoreSubscriber;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
@@ -67,6 +68,25 @@ public final class PythonPublishers {
             return Reactor.map(publisher, mapper);
         }
         return Publishers.map(publisher, mapper);
+    }
+
+    /**
+     * Run an action when a publisher completes or fails, before the subscriber receives the signal (for
+     * a {@code Mono} with a value, before the value): an operator reading state the action updates sees
+     * it updated. A cancelled subscription does not run it. The Reactor context of the subscriber is
+     * kept, as {@link #map(Publisher, Function)} keeps it.
+     *
+     * @param publisher The source publisher
+     * @param action The action
+     * @param <T> The item type
+     * @return The publisher
+     * @since 5.3.0
+     */
+    public static <T> Publisher<T> doOnTerminate(Publisher<T> publisher, Runnable action) {
+        if (REACTOR_AVAILABLE) {
+            return Reactor.doOnTerminate(publisher, action);
+        }
+        return subscriber -> publisher.subscribe(new TerminateSubscriber<>(subscriber, action));
     }
 
     /**
@@ -165,6 +185,13 @@ public final class PythonPublishers {
             return Flux.from(publisher).map(mapper);
         }
 
+        static <T> Publisher<T> doOnTerminate(Publisher<T> publisher, Runnable action) {
+            if (publisher instanceof Mono<T> mono) {
+                return mono.doOnTerminate(action);
+            }
+            return Flux.from(publisher).doOnTerminate(action);
+        }
+
         static Publisher<Object> deferred(Function<PythonReactiveContext, CompletableFuture<@Nullable Object>> starter) {
             Started started = new Started();
             // suppressCancel: the future is shared with every subscriber, one cancelling must not fail the others
@@ -214,6 +241,52 @@ public final class PythonPublishers {
                 }
                 return future;
             }
+        }
+    }
+
+    /**
+     * Runs an action before passing a terminal signal on, without Reactor.
+     *
+     * @param <T> The item type
+     */
+    private static final class TerminateSubscriber<T> implements Subscriber<T> {
+        private final Subscriber<? super T> actual;
+        private final Runnable action;
+
+        TerminateSubscriber(Subscriber<? super T> actual, Runnable action) {
+            this.actual = actual;
+            this.action = action;
+        }
+
+        @Override
+        public void onSubscribe(Subscription subscription) {
+            actual.onSubscribe(subscription);
+        }
+
+        @Override
+        public void onNext(T item) {
+            actual.onNext(item);
+        }
+
+        @Override
+        public void onError(Throwable throwable) {
+            try {
+                action.run();
+            } catch (RuntimeException e) {
+                throwable.addSuppressed(e);
+            }
+            actual.onError(throwable);
+        }
+
+        @Override
+        public void onComplete() {
+            try {
+                action.run();
+            } catch (RuntimeException e) {
+                actual.onError(e);
+                return;
+            }
+            actual.onComplete();
         }
     }
 }

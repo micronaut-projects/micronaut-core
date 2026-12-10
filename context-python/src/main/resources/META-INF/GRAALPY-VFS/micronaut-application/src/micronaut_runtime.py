@@ -1123,6 +1123,11 @@ def __micronaut_await_stage(stage, to_awaitable):
     return _MicronautStageAwaitable(stage, to_awaitable)
 
 
+def __micronaut_list_of(items):
+    """A list of the elements the Java proxy creator took from an iterator as it boxed them, the objects themselves."""
+    return list(items)
+
+
 def __micronaut_bind_self_invocations(target, names, overrides):
     """Make the intercepted methods of a proxied bean dispatch through the interceptor chain when called on ``self``.
 

@@ -90,6 +90,26 @@ public final class PythonJavaInstanceMembers {
     }
 
     /**
+     * Resolves an inherited non-public method or recorded snake_case method alias / getter in one call.
+     *
+     * @param receiver The Java instance
+     * @param name The Python attribute name
+     * @return An inherited method callable, {@code "M:" + target}, {@code "P:" + target}, or {@code null}
+     */
+    @UsedByGeneratedCode
+    public @Nullable Object lookupFallback(Object receiver, String name) {
+        Object inherited = PythonHostMembers.inheritedMember(receiver, name);
+        if (inherited != null) {
+            return inherited;
+        }
+        Member member = members.get(receiver.getClass()).get(name);
+        if (member == null || member.isBlocked()) {
+            return null;
+        }
+        return member.property() ? ("P:" + member.target()) : ("M:" + member.target());
+    }
+
+    /**
      * @param receiver The Java instance
      * @param name The Python name
      * @return The Java method the snake_case name stands for, or {@code null}
