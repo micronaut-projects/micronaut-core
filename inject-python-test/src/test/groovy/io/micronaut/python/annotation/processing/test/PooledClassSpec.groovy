@@ -460,6 +460,38 @@ class NarrowFirst(TextSource, ObjectSource):
         context?.close()
     }
 
+    void "pooled class implementing an interface returning Object and one returning Object[] returns the array in either order"() {
+        given:
+        def context = buildContext('''
+from jakarta.inject import Singleton
+from micronaut.context.python.scope import ContextPooled
+from io.micronaut.python.annotation.processing.test import ObjectSource, ObjectArraySource
+
+@ContextPooled
+@Singleton
+class ObjectFirst(ObjectSource, ObjectArraySource):
+    def get(self):
+        return ["object first"]
+
+@ContextPooled
+@Singleton
+class ArrayFirst(ObjectArraySource, ObjectSource):
+    def get(self):
+        return ["array first"]
+''', true, ["micronaut.python.pool.size": 2])
+        def objectFirst = context.getBean(context.classLoader.loadClass("python.ObjectFirst"))
+        def arrayFirst = context.getBean(context.classLoader.loadClass("python.ArrayFirst"))
+
+        expect:
+        ((ObjectArraySource) objectFirst).get() as List == ["object first"]
+        ((ObjectSource) objectFirst).get() instanceof Object[]
+        ((ObjectArraySource) arrayFirst).get() as List == ["array first"]
+        ((ObjectSource) arrayFirst).get() instanceof Object[]
+
+        cleanup:
+        context?.close()
+    }
+
     void "pooled class implementing a Java interface with unhinted methods takes the interface's signatures"() {
         given:
         def python = '''

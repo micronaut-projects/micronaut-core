@@ -50,6 +50,7 @@ import io.micronaut.sourcegen.model.VariableDef;
 import org.jspecify.annotations.Nullable;
 
 import javax.lang.model.element.Modifier;
+import java.io.Serializable;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -108,6 +109,10 @@ final class PythonPooledStubGenerator {
 
     /** The marker for "report nothing", which {@code false} selects. */
     private static final String ALL = "*";
+
+    /** The supertypes of every array type. */
+    private static final Set<String> ARRAY_SUPERTYPES = Set.of(
+        Object.class.getName(), Cloneable.class.getName(), Serializable.class.getName());
 
     /**
      * Warns about a pooled type whose Python dependency is pinned to a single context.
@@ -335,7 +340,41 @@ final class PythonPooledStubGenerator {
     private static boolean narrowerReturnType(MethodElement candidate, MethodElement existing) {
         ClassElement candidateType = interfaceBridgeReturnType(candidate);
         ClassElement existingType = interfaceBridgeReturnType(existing);
-        return !candidateType.getName().equals(existingType.getName()) && candidateType.isAssignable(existingType);
+        // the name of an array type is that of its component (Object and Object[] are both java.lang.Object),
+        // so the dimensions are compared too
+        boolean same = candidateType.getName().equals(existingType.getName())
+            && candidateType.getArrayDimensions() == existingType.getArrayDimensions();
+        return !same && returnTypeAssignable(candidateType, existingType);
+    }
+
+    /**
+     * Whether a value of one return type is a value of another, arrays included: an {@code Object[]} is an
+     * {@code Object}, a {@code String[]} an {@code Object[]} and an {@code Object[][]} an {@code Object[]}, but
+     * an {@code Object} is not an {@code Object[]}.
+     */
+    private static boolean returnTypeAssignable(ClassElement type, ClassElement to) {
+        int dimensions = type.getArrayDimensions();
+        int toDimensions = to.getArrayDimensions();
+        if (dimensions == 0 && toDimensions == 0) {
+            return type.isAssignable(to);
+        }
+        if (dimensions < toDimensions) {
+            return false;
+        }
+        ClassElement component = type;
+        while (component.isArray()) {
+            component = component.fromArray();
+        }
+        ClassElement toComponent = to;
+        while (toComponent.isArray()) {
+            toComponent = toComponent.fromArray();
+        }
+        if (dimensions > toDimensions) {
+            // what an array is beyond the dimensions of the other: an Object, Cloneable or Serializable
+            return ARRAY_SUPERTYPES.contains(toComponent.getName());
+        }
+        return !component.isPrimitive() && !toComponent.isPrimitive() && component.isAssignable(toComponent)
+            || component.isPrimitive() && component.getName().equals(toComponent.getName());
     }
 
     /**
