@@ -28,6 +28,8 @@ import org.graalvm.polyglot.Source;
 import org.graalvm.polyglot.Value;
 import org.graalvm.polyglot.proxy.ProxyExecutable;
 import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.lang.ScopedValue.CallableOp;
 import java.io.IOException;
@@ -38,6 +40,8 @@ import java.util.Arrays;
 import java.util.Optional;
 import java.util.Objects;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
@@ -65,7 +69,10 @@ public final class PythonContextRuntime {
      */
     public static final String PYTHON = "python";
 
+    private static final Logger LOG = LoggerFactory.getLogger(PythonContextRuntime.class);
+
     private static final String NEW_UNINITIALIZED_INSTANCE = "__micronaut_new_uninitialized_instance";
+    private static final String NEW_INSTANCE_OMITTING_DEFAULTS = "__micronaut_new_instance_omitting_defaults";
     private static final String ALLOCATE_INSTANCE = "__micronaut_allocate_instance";
     private static final String INITIALIZE_INSTANCE = "__micronaut_initialize_instance";
     private static final String SET_INSTANCE_PROPERTY = "__micronaut_set_instance_property";
@@ -74,7 +81,12 @@ public final class PythonContextRuntime {
     private static final String HAS_COROUTINE_METHODS = "__micronaut_has_coroutine_methods";
     private static final String IS_PLAIN_BEAN_INSTANCE = "__micronaut_is_plain_bean_instance";
     private static final String ASYNC_FUNCTION_KIND = "__micronaut_async_function_kind";
+    private static final String ENUM_MEMBER_KEY = "__micronaut_enum_member_key";
+    private static final String ENUM_MEMBER = "__micronaut_enum_member";
+    private static final String NONE = "__micronaut_none";
     private static final String INSTANCE_MEMBER_PREFIX = "instance:";
+    /** Set (to TRUE) on the worker a pooled call was offloaded to, which runs the call itself whatever thread it is. */
+    private static final ThreadLocal<@Nullable Boolean> OFFLOADED = new ThreadLocal<>();
     private static final ClassValue<Optional<PythonClassReference>> PYTHON_CLASS_REFERENCES = new ClassValue<>() {
         @Override
         protected Optional<PythonClassReference> computeValue(Class<?> type) {
@@ -90,6 +102,10 @@ public final class PythonContextRuntime {
     };
     private static final String RUNTIME_MODULE_NAME = "micronaut_runtime";
     private static final String RUNTIME_MODULE_RESOURCE = "META-INF/GRAALPY-VFS/micronaut-application/src/micronaut_runtime.py";
+    private static final String HOT_PATCH_MODULE_NAME = "micronaut_hot_patch";
+    private static final String HOT_PATCH_MODULE_RESOURCE = "META-INF/GRAALPY-VFS/micronaut-application/src/micronaut_hot_patch.py";
+    private static final String HOT_PATCH_HELPER = "__micronaut_hot_patch";
+    private static final AtomicReference<@Nullable String> HOT_PATCH_MODULE_FALLBACK_SOURCE = new AtomicReference<>();
     private static final Source IMPORT_RUNTIME_MODULE_SOURCE = Source.newBuilder(PYTHON, "__import__('" + RUNTIME_MODULE_NAME + "')", "micronaut-import-runtime.py").cached(true).buildLiteral();
     /**
      * The module serving the Java packages, types and annotations the compiled Python sources import; see
@@ -99,6 +115,13 @@ public final class PythonContextRuntime {
     private static final String JAVA_IMPORTS_MODULE_RESOURCE = "META-INF/GRAALPY-VFS/micronaut-application/src/micronaut_java_imports.py";
     private static final Source IMPORT_JAVA_IMPORTS_MODULE_SOURCE = Source.newBuilder(PYTHON, "__import__('" + JAVA_IMPORTS_MODULE_NAME + "')", "micronaut-import-java-imports.py").cached(true).buildLiteral();
     private static final AtomicReference<@Nullable String> JAVA_IMPORTS_MODULE_FALLBACK_SOURCE = new AtomicReference<>();
+    /**
+     * The module the compiled Python sources bind the names of {@code pyronaut.build} to at run time (its build calls
+     * and compiler switches); see {@link #installJavaImportFinder(Context)}.
+     */
+    private static final String PYRONAUT_BUILD_MODULE_NAME = "micronaut_pyronaut_build";
+    private static final String PYRONAUT_BUILD_MODULE_RESOURCE = "META-INF/GRAALPY-VFS/micronaut-application/src/micronaut_pyronaut_build.py";
+    private static final AtomicReference<@Nullable String> PYRONAUT_BUILD_MODULE_FALLBACK_SOURCE = new AtomicReference<>();
     private static final String INSTALL_RUNTIME_MODULE_FINDER = "__micronaut_install_runtime_module_finder";
     /**
      * Installs a meta path finder that serves runtime modules from their classpath source when the
@@ -137,15 +160,7 @@ public final class PythonContextRuntime {
             sys.meta_path.append(MicronautRuntimeModuleFinder())
         """, "micronaut-install-runtime-module-finder.py").cached(true).buildLiteral();
     private static final AtomicReference<@Nullable String> RUNTIME_MODULE_FALLBACK_SOURCE = new AtomicReference<>();
-    private static final Source RELOAD_MODULES_SOURCE = Source.newBuilder(PYTHON, """
-        import importlib
-        import sys
-        for module in sys.modules.values():
-            try:
-                importlib.reload(module)
-            except:
-                pass
-        """, "micronaut-reload-modules.py").cached(true).buildLiteral();
+    private static final String RELOAD_APPLICATION_MODULES = "__micronaut_reload_application_modules";
 
     private PythonContextRuntime() {
     }
@@ -224,10 +239,18 @@ public final class PythonContextRuntime {
 
     /**
      * Uninstall every installed application runtime, so no application is running as far as
-     * generated code is concerned; with context reuse enabled it only reloads the Python modules
-     * of the primary context. An application shutting down uninstalls its own runtime through
+     * generated code is concerned; with context reuse enabled it only reloads the application
+     * modules of the primary context, so that the next run of the application in that context
+     * executes their current source. An application shutting down uninstalls its own runtime through
      * {@link GraalPyContextFactory}; this method serves tests and tooling that reset the JVM-wide
      * state between applications.
+     * <p>
+     * The application modules are those whose source lies under the {@code src} directory of the
+     * virtual file system or under another {@code sys.path} directory outside the Python installation.
+     * Built-in modules, the standard library, installed packages and the Micronaut runtime modules keep
+     * their state. The classes and values of the application the context state caches are dropped, so
+     * generated code resolves the reloaded ones. A module that fails to reload is logged and removed from
+     * {@code sys.modules}, so the next import of it raises its error.
      */
     public static void resetContext() {
         PythonApplicationRuntime runtime = PythonApplicationRuntime.current();
@@ -235,11 +258,28 @@ public final class PythonContextRuntime {
             return;
         }
         if (isReuseContext()) {
-            runtime.context().eval(RELOAD_MODULES_SOURCE);
+            reloadApplicationModules(runtime);
             return;
         }
         for (PythonApplicationRuntime uninstalled : PythonApplicationRuntime.uninstallAll()) {
             PythonContextRegistry.forgetContext(uninstalled.context());
+        }
+    }
+
+    private static void reloadApplicationModules(PythonApplicationRuntime runtime) {
+        Context context = runtime.context();
+        Value failures;
+        try {
+            failures = runtime.withContextClassLoader(() -> PythonContextRegistry.withTrackedExecutionFrame(context,
+                () -> helper(context, RELOAD_APPLICATION_MODULES).execute()));
+        } finally {
+            // the reloaded modules hold new class objects: the cached ones, and what is bound to them, are stale
+            PythonContextRegistry.forgetApplicationObjects(context);
+        }
+        for (long i = 0; i < failures.getArraySize(); i++) {
+            Value failure = failures.getArrayElement(i);
+            LOG.warn("Python module [{}] failed to reload; its next import executes it again:\n{}",
+                failure.getArrayElement(0).asString(), failure.getArrayElement(1).asString());
         }
     }
 
@@ -381,12 +421,10 @@ public final class PythonContextRuntime {
      * @return A function for the calling context, or {@code null} when the member is used as it is
      */
     static @Nullable Object crossContextAsyncMember(Value owner, String name, Value member) {
-        if (!member.canExecute()) {
-            return null;
-        }
         Context caller = currentPolyglotContext();
         Context ownerContext = owner.getContext();
-        if (caller == null || caller.equals(ownerContext)) {
+        // the context checks are host-side: a read in the owner's context makes no interop call here
+        if (caller == null || caller.equals(ownerContext) || !member.canExecute()) {
             return null;
         }
         return switch (asyncFunctionKind(ownerContext, owner, name, member)) {
@@ -404,6 +442,59 @@ public final class PythonContextRuntime {
      * guest once per Python class and member name. Not when the member is an attribute of the object itself, which
      * another object of the class need not share, nor with a reused context, which reloads its modules.
      */
+    /**
+     * The member of the caller's own Enum class that a member of an Enum class of another context
+     * stands for: {@code module.qualname[name]} as the caller's context imports it.
+     * <p>
+     * An entity Java created keeps its Python object in the primary context, so a pooled route that
+     * reads its Enum attribute got the member of that context, a {@code ForeignObject} that compared
+     * equal to no member of the route's own class: {@code task.status == TaskStatus.DONE} was always
+     * {@code False}. The answer is cached per caller context, by the foreign member.
+     *
+     * @param member A value of another context than the caller's
+     * @param caller The context the caller runs in
+     * @return The Enum member of the caller's context, or {@code null} when the value is not an Enum
+     * member or the caller has no such class
+     */
+    static @Nullable Value enumMemberInContext(Value member, Context caller) {
+        Map<Value, Value> members = PythonContextRegistry.state(caller).foreignEnumMembers;
+        Value known = members.get(member);
+        if (known != null) {
+            return known.equals(member) ? null : known;
+        }
+        Value key = helper(member.getContext(), ENUM_MEMBER_KEY).execute(member);
+        if (key.isNull()) {
+            return null;
+        }
+        Value resolved;
+        try {
+            resolved = helper(caller, ENUM_MEMBER).execute(
+                key.getArrayElement(0).asString(), key.getArrayElement(1).asString(), key.getArrayElement(2).asString());
+        } catch (PolyglotException e) {
+            // a class the caller cannot import (one defined in a function body, a __main__ module)
+            resolved = member;
+        }
+        Value raced = members.putIfAbsent(member, resolved);
+        if (raced != null) {
+            resolved = raced;
+        }
+        return resolved == member ? null : resolved;
+    }
+
+    /**
+     * The {@code None} of a context, which a proxy member returns for a Python {@code None} so the
+     * caller reads its own {@code None} rather than a {@code ForeignNone} for a Java {@code null}, and
+     * which a Java {@code null} becomes when it is assigned to an attribute of a Python object: a
+     * {@code ForeignNone} is not {@code None} ({@code type(x)} is not {@code NoneType}), and
+     * {@code copy.deepcopy}, and so {@code dataclasses.asdict}, cannot copy it.
+     *
+     * @param context The context
+     * @return The {@code None} object of the context
+     */
+    static Value none(Context context) {
+        return helper(context, NONE);
+    }
+
     private static String asyncFunctionKind(Context context, Value owner, String name, Value member) {
         Value type = isReuseContext() ? null : owner.getMetaObject();
         Map<String, String> kinds = type == null
@@ -443,7 +534,7 @@ public final class PythonContextRuntime {
      * An instance of a class with coroutine methods is constructed with its dependencies adapted for async code: a
      * Java bean returns awaitables for its async results, a Python bean of the same context is its Python object.
      */
-    private static Object[] constructorArguments(Context context, PythonClassReference classReference, Value pythonClass, Object[] args) {
+    private static Object[] constructorArguments(Context context, PythonClassReference classReference, Value pythonClass, @Nullable Object[] args) {
         if (args.length == 0 || !hasCoroutineMethods(context, classReference, pythonClass)) {
             return args;
         }
@@ -517,7 +608,7 @@ public final class PythonContextRuntime {
     public static Value findPooledClass(PythonClassReference classReference) {
         if (usePrimaryContext()) {
             // the primary context is shared: the load runs inside a frame of it
-            return withPrimaryContext(context -> findClass(classReference, context));
+            return withPrimaryContextValue(context -> pooledClassInstance(classReference, context));
         }
         Context entered = enteredContext();
         if (entered != null) {
@@ -546,7 +637,7 @@ public final class PythonContextRuntime {
         // the caller owns the context (a borrowed pooled context, its loop's context); the load is
         // still counted as an execution so a close waits for it
         return PythonContextRegistry.withExecutionFrame(context, () -> useGivenContext()
-            ? findClass(classReference, context)
+            ? pooledClassInstance(classReference, context)
             : getPythonPool().getClass(context, classReference));
     }
 
@@ -565,7 +656,7 @@ public final class PythonContextRuntime {
             return offloadPooledExecution(() -> withPooled(classReference, fn));
         }
         if (usePrimaryContext()) {
-            return withPrimaryContext(context -> fn.apply(findClass(classReference, context)));
+            return withPrimaryContextValue(context -> fn.apply(pooledClassInstance(classReference, context)));
         }
         Context entered = enteredContext();
         if (entered != null) {
@@ -707,11 +798,11 @@ public final class PythonContextRuntime {
     }
 
     private static Value getOrCreateValue(Context context, String expression) {
-        // no context monitor around the eval: GraalPy holds its GIL across host calls, so a thread
-        // waiting for the monitor while owning the GIL and one owning the monitor while waiting for
-        // the GIL would deadlock; the concurrent map settles a duplicate evaluation instead
+        // no monitor around the eval, which would make every other caller wait for it, and no compute
+        // function of the map, which a re-entrant eval would fail as a recursive update: the
+        // concurrent map settles a duplicate evaluation instead
         PythonContextRegistry.ContextState state = PythonContextRegistry.state(context);
-        String key = "value:" + expression;
+        String key = PythonContextRegistry.ContextState.VALUE_KEY_PREFIX + expression;
         Value value = state.helpers.get(key);
         if (value == null || PythonConversion.isNone(value)) {
             value = context.eval(PYTHON, expression);
@@ -724,7 +815,10 @@ public final class PythonContextRuntime {
     }
 
     static boolean shouldOffloadPooledExecution() {
-        if (!Thread.currentThread().isVirtual()) {
+        if (!Thread.currentThread().isVirtual() || PythonContextRegistry.inExecutionFrame() || OFFLOADED.get() != null) {
+            // a caller already running in a context is re-entrant: the call runs in that context, as
+            // every entry point does next, and another thread would wait for the context it holds. A
+            // worker the call was offloaded to runs it, though it is virtual too (a virtual I/O executor)
             return false;
         }
         BeanProvider<ExecutorService> provider = pooledExecutorServiceProvider();
@@ -739,7 +833,14 @@ public final class PythonContextRuntime {
             return action.get();
         }
         try {
-            return provider.get().submit(action::get).get();
+            return provider.get().submit(() -> {
+                OFFLOADED.set(Boolean.TRUE);
+                try {
+                    return action.get();
+                } finally {
+                    OFFLOADED.remove();
+                }
+            }).get();
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new IllegalStateException("Interrupted while offloading pooled Python execution", e);
@@ -809,11 +910,7 @@ public final class PythonContextRuntime {
      */
     @UsedByGeneratedCode
     public static Value invokePooled(PythonClassReference classReference, String methodName, Object... args) {
-        return withPooled(classReference, v -> PythonInvocation.invokePythonMethod(
-            v,
-            methodName,
-            PythonCoercion.coerceArgumentsToContext(v.getContext(), args)
-        ));
+        return withPooled(classReference, v -> PythonInvocation.invokePooledMethod(v, methodName, args));
     }
 
     /**
@@ -828,11 +925,9 @@ public final class PythonContextRuntime {
      */
     @UsedByGeneratedCode
     public static CompletionStage<?> invokePooledAsync(PythonClassReference classReference, String methodName, Object... args) {
-        return withPooledStage(classReference, v -> PythonAsyncioRuntime.toCompletionStage(PythonInvocation.invokePythonMethod(
-            v,
-            methodName,
-            PythonCoercion.coerceArgumentsToContext(v.getContext(), args)
-        )));
+        return withPooledStage(classReference, v -> PythonAsyncioRuntime.toCompletionStage(
+            PythonInvocation.invokePooledMethod(v, methodName, args)
+        ));
     }
 
     /**
@@ -848,9 +943,9 @@ public final class PythonContextRuntime {
      */
     @UsedByGeneratedCode
     public static CompletionStage<?> invokePooledScriptAsync(String packageName, String scriptName, String methodName, Object... args) {
-        return withPooledScriptStage(packageName, scriptName, v -> PythonAsyncioRuntime.toCompletionStage(v.getMember(methodName).execute(
-            PythonCoercion.coerceArgumentsToContext(v.getContext(), args)
-        )));
+        return withPooledScriptStage(packageName, scriptName, v -> PythonAsyncioRuntime.toCompletionStage(
+            PythonInvocation.executePooledFunction(v, methodName, args)
+        ));
     }
 
     /**
@@ -867,11 +962,9 @@ public final class PythonContextRuntime {
      */
     @UsedByGeneratedCode
     public static Publisher<?> invokePooledPublisher(PythonClassReference classReference, String methodName, Object... args) {
-        return withPooled(classReference, v -> PythonAsyncioRuntime.generatorToPublisher(PythonInvocation.invokePythonMethod(
-            v,
-            methodName,
-            PythonCoercion.coerceArgumentsToContext(v.getContext(), args)
-        )));
+        return withPooled(classReference, v -> PythonAsyncioRuntime.generatorToPublisher(
+            PythonInvocation.invokePooledMethod(v, methodName, args)
+        ));
     }
 
     /**
@@ -887,29 +980,21 @@ public final class PythonContextRuntime {
      */
     @UsedByGeneratedCode
     public static Publisher<?> invokePooledScriptPublisher(String packageName, String scriptName, String methodName, Object... args) {
-        return withPooledScript(packageName, scriptName, v -> PythonAsyncioRuntime.generatorToPublisher(v.getMember(methodName).execute(
-            PythonCoercion.coerceArgumentsToContext(v.getContext(), args)
-        )));
+        return withPooledScript(packageName, scriptName, v -> PythonAsyncioRuntime.generatorToPublisher(
+            PythonInvocation.executePooledFunction(v, methodName, args)
+        ));
     }
 
     private static CompletionStage<?> withPooledStage(PythonClassReference classReference, Function<Value, CompletionStage<?>> fn) {
         if (shouldOffloadPooledExecution()) {
             return offloadPooledExecution(() -> withPooledStage(classReference, fn));
         }
-        if (usePrimaryContext()) {
-            return withPrimaryContext(context -> fn.apply(findClass(classReference, context)));
-        }
-        Context entered = enteredContext();
-        if (entered != null) {
-            // no lease either: the context belongs to the caller's frame, as on the event-loop path
-            return fn.apply(getPythonPool().getClass(entered, classReference));
-        }
-        PythonEventLoop eventLoop = PythonAsyncioRuntime.currentEventLoopForContext();
-        if (eventLoop != null) {
-            // the loop's own context: the coroutine continues on the loop, no lease to keep
-            PythonPool pool = getPythonPool();
-            Context context = pool.getEventLoopContext(eventLoop);
-            return PythonContextRegistry.withTrackedExecutionFrame(context, () -> fn.apply(pool.getEventLoopClass(eventLoop, classReference)));
+        if (usePrimaryContext()
+            || PythonContextRegistry.inExecutionFrame()
+            || PythonAsyncioRuntime.currentEventLoopForContext() != null) {
+            // no lease to keep: the primary context, the context of the caller's frame or the loop's own
+            // context, where the coroutine continues; withPooled runs the call as for any other result
+            return withPooled(classReference, fn);
         }
         return getPythonPool().withClassUntilComplete(classReference, fn);
     }
@@ -963,9 +1048,7 @@ public final class PythonContextRuntime {
 
     @UsedByGeneratedCode
     public static Value invokePooledScript(String packageName, String scriptName, String methodName, Object... args) {
-        return withPooledScript(packageName, scriptName, v -> v.getMember(methodName).execute(
-            PythonCoercion.coerceArgumentsToContext(v.getContext(), args)
-        ));
+        return withPooledScript(packageName, scriptName, v -> PythonInvocation.executePooledFunction(v, methodName, args));
     }
 
     /**
@@ -1166,6 +1249,68 @@ public final class PythonContextRuntime {
     }
 
     /**
+     * Create a new instance through the constructor of the Python class, leaving out every defaulted
+     * argument that is {@code null}, wherever it is, so that Python applies its default. Every argument
+     * is passed by name, so keyword-only parameters work too: a dataclass deserialized from a document
+     * that omits a field gets the default the class declares for it, whatever its kind (an enum member,
+     * a call, a {@code default_factory}), and its {@code __post_init__} runs.
+     *
+     * <p>A {@code null} argument means that there is no value: as a deserializer passes {@code null} both
+     * for a property the document omits and for an explicit {@code null}, a defaulted argument that is
+     * {@code null} gets the default, even where the default is not {@code None}. An empty
+     * {@link Optional}, which a deserializer passes for an {@code Optional[T]} property that is omitted or
+     * {@code null}, is no value either.</p>
+     *
+     * @param classReference The Python class reference
+     * @param parameterNames The names of the constructor parameters, in the order of the arguments
+     * @param defaulted Whether each constructor parameter declares a default, in the order of the arguments
+     * @param args The arguments
+     * @return The new instance
+     * @since 5.2.27
+     */
+    @Internal
+    @UsedByGeneratedCode
+    public static Value newInstanceOmittingDefaultedNulls(PythonClassReference classReference,
+                                                          String[] parameterNames,
+                                                          boolean[] defaulted,
+                                                          @Nullable Object... args) {
+        Context context = getContext();
+        @Nullable Object[] givenArgs = withoutEmptyDefaultedOptionals(defaulted, args);
+        return PythonContextRegistry.withExecutionFrame(context, () -> {
+            Value pythonClass = findClass(classReference, context);
+            Object[] constructorArguments = PythonCoercion.coerceArgumentsToContext(
+                context,
+                constructorArguments(context, classReference, pythonClass, givenArgs)
+            );
+            return withContextClassLoader(() -> {
+                Object[] helperArguments = new Object[constructorArguments.length + 3];
+                helperArguments[0] = pythonClass;
+                helperArguments[1] = parameterNames;
+                helperArguments[2] = defaulted;
+                System.arraycopy(constructorArguments, 0, helperArguments, 3, constructorArguments.length);
+                return helper(context, NEW_INSTANCE_OMITTING_DEFAULTS).execute(helperArguments);
+            });
+        });
+    }
+
+    /**
+     * The arguments with every empty {@link Optional} of a defaulted parameter replaced by {@code null}, so
+     * that it gets the default of the class rather than overriding it.
+     */
+    private static @Nullable Object[] withoutEmptyDefaultedOptionals(boolean[] defaulted, @Nullable Object[] args) {
+        @Nullable Object[] result = args;
+        for (int i = 0; i < args.length && i < defaulted.length; i++) {
+            if (defaulted[i] && args[i] instanceof Optional<?> optional && optional.isEmpty()) {
+                if (result == args) {
+                    result = args.clone();
+                }
+                result[i] = null;
+            }
+        }
+        return result;
+    }
+
+    /**
      * Create a Python instance without invoking {@code __init__}.
      *
      * @param classReference The Python class reference
@@ -1351,11 +1496,7 @@ public final class PythonContextRuntime {
         if (props != null && !props.isEmpty()) {
             Value propertySetter = propertySetter(instance.getContext());
             for (java.util.Map.Entry<String, Object> e : props.entrySet()) {
-                propertySetter.execute(
-                    instance,
-                    e.getKey(),
-                    PythonCoercion.coerceToContext(e.getValue(), instance.getContext())
-                );
+                propertySetter.execute(instance, e.getKey(), attributeValue(e.getValue(), instance.getContext()));
             }
         }
     }
@@ -1370,11 +1511,15 @@ public final class PythonContextRuntime {
      */
     @UsedByGeneratedCode
     public static void setInstanceProperty(Value instance, String name, @Nullable Object value) {
-        propertySetter(instance.getContext()).execute(
-            instance,
-            name,
-            PythonCoercion.coerceToContext(value, instance.getContext())
-        );
+        propertySetter(instance.getContext()).execute(instance, name, attributeValue(value, instance.getContext()));
+    }
+
+    /**
+     * The value an attribute is set to for a Java value: a Java {@code null} is the {@link #none(Context) None}
+     * of the context, as it is when a wrapper writes the attribute.
+     */
+    private static @Nullable Object attributeValue(@Nullable Object value, Context context) {
+        return value == null ? none(context) : PythonCoercion.coerceToContext(value, context);
     }
 
     private static Value uninitializedInstanceFactory(Context context, PythonClassReference classReference) {
@@ -1385,7 +1530,7 @@ public final class PythonContextRuntime {
             // Binding the class once lets subsequent allocations execute without arguments.
             // Passing a Python class to execute on every allocation makes GraalPy probe it for
             // special positional/keyword argument markers, raising internal AttributeErrors.
-            // As in getOrCreateValue, bind outside map monitors to preserve GIL lock ordering.
+            // As in getOrCreateValue, bind outside the map's compute functions, which run no guest code.
             factory = helper(context, NEW_UNINITIALIZED_INSTANCE)
                 .invokeMember("__get__", findClass(classReference, context));
             Value existing = state.uninitializedInstanceFactories.putIfAbsent(key, factory);
@@ -1439,6 +1584,87 @@ public final class PythonContextRuntime {
     public static Value findClass(PythonClassReference classReference) {
         // the primary context is shared: the import runs inside a frame of it
         return withPrimaryContext(context -> findClass(classReference, context));
+    }
+
+    /**
+     * The object pooled calls use in a context the pool does not manage: the primary context when no
+     * pool is registered or the context is reused, or a context the caller hands in. The pool creates
+     * an instance of an instantiable class in each of its contexts and calls its methods on that
+     * instance ({@code PythonPool.getOrCreateClass}); handing the class itself to those calls would
+     * run every method without {@code self}. The instance is created once per context and
+     * application, and cached in the context's state.
+     *
+     * @param classReference The class
+     * @param context The context that owns the instance
+     * @return An instance of the class, or the class itself when it cannot be instantiated
+     */
+    static Value pooledClassInstance(PythonClassReference classReference, Context context) {
+        return pooledClassInstance(classReference, context, () -> {
+            Value pythonClass = findClass(classReference, context);
+            return pythonClass.canInstantiate() ? pythonClass.newInstance() : pythonClass;
+        });
+    }
+
+    /**
+     * {@link #pooledClassInstance(PythonClassReference, Context)} with the construction given.
+     *
+     * @param classReference The class
+     * @param context The context that owns the instance
+     * @param construction Constructs the instance
+     * @return The instance
+     */
+    @SuppressWarnings("java:S1181") // an Error is handed to the waiting callers and rethrown, not handled
+    static Value pooledClassInstance(PythonClassReference classReference, Context context, Supplier<Value> construction) {
+        // the instances of the application now using the context, pending and constructed alike: a reused
+        // context swaps the whole map when the application ends, so a constructor still running then
+        // publishes only into the map of its own application
+        Map<String, SharedInstance> instances = PythonContextRegistry.state(context).pooledInstances;
+        String key = classCacheKey(classReference);
+        SharedInstance existing = instances.get(key);
+        if (existing != null) {
+            return existing.await(classReference);
+        }
+        // the context may be shared (the primary one): one caller constructs, the others wait for it, so
+        // __init__ runs once. Not under a lock or in a compute function: callers would wait on guest code
+        // they cannot see, and a constructor resolving its own class would fail as a recursive update
+        SharedInstance mine = new SharedInstance(Thread.currentThread());
+        existing = instances.putIfAbsent(key, mine);
+        if (existing != null) {
+            return existing.await(classReference);
+        }
+        try {
+            Value created = construction.get();
+            mine.complete(created);
+            return created;
+        } catch (RuntimeException | Error e) {
+            // the failed construction is not cached: removed before the waiters wake, so one that tries
+            // again constructs again. The waiters hold it and get the constructor's own failure, an Error
+            // too, and it is rethrown unchanged
+            instances.remove(key, mine);
+            mine.fail(e);
+            throw e;
+        } finally {
+            if (!mine.instance.isDone()) {
+                // a checked exception thrown undeclared: the waiters must not wait forever
+                instances.remove(key, mine);
+                mine.fail(new IllegalStateException("The construction of the pooled Python class ["
+                    + classReference.displayName() + "] failed"));
+            }
+        }
+    }
+
+    /**
+     * Forgets the instances {@link #pooledClassInstance} created in a context that outlives its
+     * application (a reused context): they are beans of that application, and the next one creates its own.
+     * Constructions still pending complete in the forgotten map, which the next application never reads.
+     *
+     * @param context The context
+     */
+    static void forgetPooledClassInstances(Context context) {
+        PythonContextRegistry.ContextState state = PythonContextRegistry.existingState(context);
+        if (state != null) {
+            state.pooledInstances = new ConcurrentHashMap<>();
+        }
     }
 
     /**
@@ -1637,10 +1863,12 @@ public final class PythonContextRuntime {
      * A function of the {@code micronaut_runtime} module, resolved once per context.
      * <p>
      * Helpers are stored per context because Graal values cannot be shared across contexts. Their
-     * initialization deliberately takes no Java monitor, because GraalPy operations acquire the
-     * Python GIL: a thread that owns the GIL and re-enters the runtime from Python would deadlock with
-     * a thread holding the monitor while waiting for the GIL. Concurrent first calls are safe instead
-     * because the module import is serialised by the Python import lock and the caches are atomic.
+     * initialization takes no Java monitor, which would make every caller wait for the import of the
+     * module. Concurrent first calls are safe without one, because the module import is serialised by
+     * the Python import lock and the caches are atomic. By default a thread waiting for a monitor in
+     * a host call does not hold the GIL, so a monitor would only serialise callers that need not wait;
+     * Python code that keeps the GIL during host calls ({@code polyglot.gil_locked_during_interop})
+     * would deadlock against it, which is one more reason to take none.
      *
      * @param context The context
      * @param name The function name
@@ -1652,6 +1880,9 @@ public final class PythonContextRuntime {
         Value helper = state.helpers.get(name);
         if (helper != null) {
             return helper;
+        }
+        if (HOT_PATCH_HELPER.equals(name)) {
+            installRuntimeModuleFinder(context, HOT_PATCH_MODULE_NAME, HOT_PATCH_MODULE_RESOURCE, HOT_PATCH_MODULE_FALLBACK_SOURCE);
         }
         helper = runtimeModule(context, state).getMember(name);
         if (helper == null) {
@@ -1726,9 +1957,16 @@ public final class PythonContextRuntime {
      * import. The module is small and does not import the runtime module, whose import stays deferred
      * to the first bridge call.
      *
+     * <p>The module the compiled sources bind the names of {@code pyronaut.build} to is served from the
+     * classpath too, where the virtual file system of the context does not carry it: an application module
+     * imports it, as does unpickling a build call in a context that has run no application module yet. The
+     * finder comes after the path finder, so the copy of the virtual file system wins where there is one; the
+     * module itself is imported by its first user.</p>
+     *
      * @param context The context
      */
     static void installJavaImportFinder(Context context) {
+        installRuntimeModuleFinder(context, PYRONAUT_BUILD_MODULE_NAME, PYRONAUT_BUILD_MODULE_RESOURCE, PYRONAUT_BUILD_MODULE_FALLBACK_SOURCE);
         try {
             context.eval(IMPORT_JAVA_IMPORTS_MODULE_SOURCE);
         } catch (PolyglotException e) {
@@ -1773,6 +2011,18 @@ public final class PythonContextRuntime {
             }
         }
         helper(context, INSTALL_RUNTIME_MODULE_FINDER, INSTALL_RUNTIME_MODULE_FINDER_SOURCE).executeVoid(moduleName, source);
+    }
+
+    /**
+     * {@link #withPrimaryContext(Function)} for a callback whose result is never {@code null}.
+     *
+     * @param callback The callback that receives the primary context
+     * @param <T> The callback result type
+     * @return The callback result
+     */
+    private static <T> T withPrimaryContextValue(Function<Context, T> callback) {
+        Context primary = getContext();
+        return PythonContextRegistry.withExecutionFrame(primary, () -> callback.apply(primary));
     }
 
     static <T extends @Nullable Object> T withPrimaryContext(Function<Context, T> callback) {
@@ -1874,6 +2124,96 @@ public final class PythonContextRuntime {
         @UsedByGeneratedCode
         public Value instance() {
             return instance;
+        }
+    }
+
+    /**
+     * An instance for {@link #pooledClassInstance}: constructed, or being constructed while other callers wait for it.
+     */
+    static final class SharedInstance {
+
+        /** The construction each waiting thread waits for, to find constructors that wait for each other. */
+        private static final Map<Thread, SharedInstance> WAITING = new ConcurrentHashMap<>();
+
+        /** Completes with the instance, or with the failure of its construction. */
+        final CompletableFuture<Value> instance = new CompletableFuture<>();
+        /** The thread constructing the instance, until the construction completes. */
+        private final AtomicReference<@Nullable Thread> constructor;
+
+        SharedInstance(Thread constructor) {
+            this.constructor = new AtomicReference<>(constructor);
+        }
+
+        void complete(Value value) {
+            instance.complete(value);
+            constructor.set(null);
+        }
+
+        void fail(Throwable failure) {
+            instance.completeExceptionally(failure);
+            constructor.set(null);
+        }
+
+        Value await(PythonClassReference classReference) {
+            if (instance.isDone()) {
+                return join();
+            }
+            Thread current = Thread.currentThread();
+            if (constructor.get() == current) {
+                throw new IllegalStateException("The constructor of the pooled Python class [" + classReference.displayName()
+                    + "] needs an instance of the class itself");
+            }
+            // recorded before the check: of two constructors that start waiting for each other at once, the
+            // later one to record its wait sees the other's
+            WAITING.put(current, this);
+            try {
+                if (waitsFor(current)) {
+                    throw new IllegalStateException("The constructors of pooled Python classes need instances of each other: "
+                        + "the construction of [" + classReference.displayName() + "] waits for one that waits for this thread");
+                }
+                // a host wait: the thread holds no GIL, so the constructing thread runs __init__ meanwhile
+                return join();
+            } finally {
+                WAITING.remove(current);
+            }
+        }
+
+        /**
+         * Whether this construction waits, through the constructions its constructor and theirs wait
+         * for, for a thread.
+         *
+         * @param thread The thread
+         * @return {@code true} when waiting for this construction would wait for the thread itself
+         */
+        private boolean waitsFor(Thread thread) {
+            @Nullable SharedInstance next = this;
+            // a chain longer than the waiting threads repeats without reaching this thread
+            for (int i = 0; next != null && i <= WAITING.size(); i++) {
+                Thread waitedFor = next.constructor.get();
+                if (waitedFor == null) {
+                    return false;
+                }
+                if (waitedFor == thread) {
+                    return true;
+                }
+                next = WAITING.get(waitedFor);
+            }
+            return false;
+        }
+
+        private Value join() {
+            try {
+                return instance.join();
+            } catch (CompletionException e) {
+                Throwable cause = e.getCause();
+                if (cause instanceof RuntimeException runtimeException) {
+                    throw runtimeException;
+                }
+                if (cause instanceof Error error) {
+                    throw error;
+                }
+                throw e;
+            }
         }
     }
 }

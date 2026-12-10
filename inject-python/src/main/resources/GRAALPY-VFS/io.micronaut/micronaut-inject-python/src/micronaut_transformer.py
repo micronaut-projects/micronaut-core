@@ -1,11 +1,14 @@
 import ast
+import bisect
+import builtins
 import importlib.util
 import keyword
 import os
 import re
 import warnings
 import java
-from micronaut_facades import FacadeRegistry, runtime_facade_annotation_names
+from micronaut_facades import (SCOPE_NODES, FacadeRegistry, _bound_by, matches_every_subject,
+                               runtime_facade_annotation_names, scope_bindings)
 
 PYTHON_KEYWORD_METHOD_ALIASES = {
     f"{name}_": name
@@ -42,20 +45,64 @@ def mark_generated(nodes) -> None:
             node._mn_generated = True
 
 
-def ensure_non_empty_bodies(tree: ast.AST) -> None:
+def ensure_non_empty_bodies(tree: ast.AST) -> bool:
     """
     Insert ``pass`` into every block a transformer emptied, such as an ``if TYPE_CHECKING:`` whose
     only statement was an import that became a generated decorator, or the ``finally:`` of a ``try``
     (which must keep a handler or a final body), so the tree still unparses and compiles.
+    Returns whether any statement was inserted.
     """
+    modified = False
     for node in ast.walk(tree):
         if isinstance(node, ast.Module):
             continue
         body = getattr(node, 'body', None)
         if isinstance(body, list) and not body:
             node.body = [ast.copy_location(ast.Pass(), node)]
+            modified = True
         if isinstance(node, (ast.Try, ast.TryStar)) and not node.handlers and not node.finalbody:
             node.finalbody = [ast.copy_location(ast.Pass(), node)]
+            modified = True
+    return modified
+
+
+_MICRONAUT_ANNOTATION_CODE = '''
+def micronaut_annotation(name, repeated=None, annotationTypeTarget=False):
+    """
+    Decorator to mark functions as Micronaut annotations.
+    """
+    def decorator(target):
+        target.java_class_name = name
+        try:
+            target.java_class = getattr(__import__('java').type(name), 'class')
+        except Exception:
+            target.java_class = None
+        return target
+    return decorator
+'''
+_MICRONAUT_ANNOTATION_NODES = None
+
+
+def _get_micronaut_annotation_nodes():
+    global _MICRONAUT_ANNOTATION_NODES
+    if _MICRONAUT_ANNOTATION_NODES is None:
+        nodes = ast.parse(_MICRONAUT_ANNOTATION_CODE).body
+        for index, generated_node in enumerate(nodes):
+            generated_node._mn_snippet = (_MICRONAUT_ANNOTATION_CODE, index)
+        mark_generated(nodes)
+        _MICRONAUT_ANNOTATION_NODES = nodes
+    return _MICRONAUT_ANNOTATION_NODES
+
+
+def _java_type_assign_node(variable_name: str, class_name: str) -> ast.Assign:
+    return ast.Assign(
+        targets=[ast.Name(id=variable_name, ctx=ast.Store())],
+        value=ast.Call(
+            func=ast.Attribute(value=ast.Name(id='java', ctx=ast.Load()), attr='type', ctx=ast.Load()),
+            args=[ast.Constant(value=class_name)],
+            keywords=[],
+        ),
+    )
 
 from ast import unparse
 
@@ -156,25 +203,93 @@ def takes_target_directly(function: ast.FunctionDef) -> bool:
     return len(positional) - len(arguments.defaults) == 1
 
 
-def source_file_for_import(source_root: str, package_name: str, level: int, module_name: str | None) -> str | None:
+def project_source_roots(source_root: str, python_source_dirs) -> tuple:
     """
-    The source file of the module an import statement names, when it belongs to the source root.
+    The source roots an absolute import of a module may name: the Python source directories of the project, in
+    their order, and the module's own source root when it is not one of them.
     """
+    roots = []
+    for root in [*(python_source_dirs or []), source_root]:
+        root = str(root) if root else ''
+        if root and root not in roots:
+            roots.append(root)
+    return tuple(roots)
+
+
+def _find_module_in(locations, name: str) -> tuple | None:
+    """
+    The module or package ``name`` of the first of the locations, (source root, directory) pairs, that has
+    one, as Python's path based finder looks for it: in one location a regular package (a directory with an
+    ``__init__.py``) comes before a module ``name.py``, which comes before a directory without ``__init__.py``,
+    and such a directory is a portion of a namespace package only when no location has a regular package or a
+    module of the name. The result is (source root, source file, the locations of its submodules): no source
+    root or file and all the portions for a namespace package, no locations for a module.
+    """
+    portions = []
+    for root, directory in locations:
+        path = os.path.join(directory, name)
+        init_file = os.path.join(path, "__init__.py")
+        if os.path.isfile(init_file):
+            return root, init_file, ((root, path),)
+        module_file = f"{path}.py"
+        if os.path.isfile(module_file):
+            return root, module_file, ()
+        if os.path.isdir(path):
+            portions.append((root, path))
+    if portions:
+        return None, None, tuple(portions)
+    return None
+
+
+def resolve_absolute_import(source_roots, module_name: str) -> tuple | None:
+    """
+    The source root and the source file of the module an absolute import names, when the source roots have it,
+    found component by component as Python finds it: the top-level package or module in the source roots, then
+    each next component in the locations of the package found before it (the directory of a regular package,
+    the portions of a namespace package in all the roots). None for a namespace package, which has no file.
+    """
+    locations = tuple((root, root) for root in source_roots)
+    found = None
+    for part in module_name.split('.'):
+        found = _find_module_in(locations, part)
+        if found is None:
+            return None
+        locations = found[2]
+    if found is None or found[1] is None:
+        return None
+    return found[0], found[1]
+
+
+def is_local_python_file_module(resolved: tuple | None, module_name: str) -> bool:
+    """
+    Whether an absolute import, resolved by ``resolve_absolute_import``, names a plain module (a .py file, not
+    a package's ``__init__.py``) of the project's sources outside the namespaces reserved for Java: the module
+    Python imports at run time, so never a Java import, whatever classes the class path has. The resolver
+    already prefers a module to a directory of its name without ``__init__.py``, as Python does.
+    """
+    if resolved is None or module_name.split('.')[0] in JAVA_IMPORT_NAMESPACES:
+        return False
+    return os.path.basename(resolved[1]) != "__init__.py"
+
+
+def source_file_for_import(source_roots, source_root: str, package_name: str, level: int,
+                           module_name: str | None) -> tuple | None:
+    """
+    The source root and the source file of the module an import statement names: a relative import names a
+    module of the importing module's source root, an absolute import one of any of the source roots.
+    """
+    if level == 0:
+        return resolve_absolute_import(source_roots, module_name) if module_name else None
     if not source_root:
         return None
-    if level > 0:
-        parts = package_name.split('.') if package_name else []
-        module_parts = parts[:max(0, len(parts) - (level - 1))]
-        if module_name:
-            module_parts.extend(module_name.split('.'))
-    elif module_name:
-        module_parts = module_name.split('.')
-    else:
-        return None
+    parts = package_name.split('.') if package_name else []
+    module_parts = parts[:max(0, len(parts) - (level - 1))]
+    if module_name:
+        module_parts.extend(module_name.split('.'))
     module_path = os.path.join(source_root, *module_parts)
-    for candidate in (f"{module_path}.py", os.path.join(module_path, "__init__.py")):
+    for candidate in (os.path.join(module_path, "__init__.py"), f"{module_path}.py"):
         if os.path.isfile(candidate):
-            return candidate
+            return source_root, candidate
     return None
 
 
@@ -191,8 +306,9 @@ class AnnotationFunctionScanner:
     annotation function, as the processor recognises them. Each name maps to whether a bare application passes
     the function the decorated target (``takes_target_directly``): such a function, a wrapping decorator
     ``def Traced(func): ...`` or an annotation with a required member, is left bare, the others are rewritten
-    to a call. Imported modules of the same source root are scanned in turn, so a bare ``@Ann`` can be told
-    from a factory call ``@Ann(...)`` wherever ``Ann`` is used.
+    to a call. Imported modules of the project's source roots are scanned in turn (a relative import names one
+    of the importing module's root, an absolute import one of any root), so a bare ``@Ann`` can be told from a
+    factory call ``@Ann(...)`` wherever ``Ann`` is used.
 
     The scan results of imported modules are shared by the modules of one compilation, not kept across
     compilations: a module's answer depends on the modules it imports and on the class path. An answer
@@ -202,10 +318,12 @@ class AnnotationFunctionScanner:
 
     def __init__(self, callback_get_class_element, package_name: str = '', source_root: str = '',
                  cache: dict | None = None, loading: dict | None = None,
-                 import_files: dict | None = None):
+                 import_files: dict | None = None, python_source_dirs=None):
         self.callback_get_class_element = callback_get_class_element
         self.package_name = package_name or ''
         self.source_root = source_root or ''
+        self.python_source_dirs = python_source_dirs
+        self.source_roots = project_source_roots(self.source_root, python_source_dirs)
         # name -> whether a bare application passes the target directly
         self.annotation_functions: dict = {}
         self.annotation_type_targets: set = set()
@@ -214,8 +332,9 @@ class AnnotationFunctionScanner:
         self._loading: dict = {} if loading is None else loading
         # the smallest depth of a module whose circular import this scan cut short, or None
         self.cut_short_at: int | None = None
-        # (source root, package, level, module) -> the source file an import names, or None: the
-        # file system is asked once per compilation, not once per importing module
+        # (source roots, module) of an absolute import or (source root, package, level, module) of a relative
+        # one -> the source root and file it names, or None: the file system is asked once per compilation,
+        # not once per importing module
         self._import_files = {} if import_files is None else import_files
 
     def scan(self, module: ast.Module) -> dict:
@@ -245,25 +364,31 @@ class AnnotationFunctionScanner:
                 continue
             bound_name = alias.asname or alias.name
             if statement.level == 0:
+                # an absolute import names the same module from every module of the compilation
+                import_key = (self.source_roots, statement.module)
+            else:
+                import_key = (self.source_root, self.package_name, statement.level, statement.module)
+            if import_key in self._import_files:
+                resolved = self._import_files[import_key]
+            else:
+                resolved = source_file_for_import(self.source_roots, self.source_root, self.package_name,
+                                                  statement.level, statement.module)
+                self._import_files[import_key] = resolved
+            # a plain module of a source root, outside the Java namespaces, is the module Python imports
+            if statement.level == 0 and not is_local_python_file_module(resolved, statement.module):
                 class_element = self.callback_get_class_element(f'{statement.module}.{alias.name}')
                 if class_element is not None:
                     if (_AnnotationTypes.isAnnotationType(class_element)
                             and _AnnotationTypes.targetsAnnotationType(class_element)):
                         self.annotation_type_targets.add(bound_name)
                     continue
-            import_key = (self.source_root, self.package_name, statement.level, statement.module)
-            if import_key in self._import_files:
-                module_file = self._import_files[import_key]
-            else:
-                module_file = source_file_for_import(self.source_root, self.package_name, statement.level, statement.module)
-                self._import_files[import_key] = module_file
-            if module_file is None:
+            if resolved is None:
                 continue
-            functions = self._module_annotation_functions(module_file)
+            functions = self._module_annotation_functions(*resolved)
             if alias.name in functions:
                 self.annotation_functions[bound_name] = functions[alias.name]
 
-    def _module_annotation_functions(self, module_file: str) -> dict:
+    def _module_annotation_functions(self, module_root: str, module_file: str) -> dict:
         key = os.path.abspath(module_file)
         cached = self._cache.get(key)
         if cached is not None:
@@ -282,11 +407,12 @@ class AnnotationFunctionScanner:
                 module = ast.parse(source.read(), filename=module_file)
             scanner = AnnotationFunctionScanner(
                 self.callback_get_class_element,
-                package_name_of_source_file(self.source_root, module_file),
-                self.source_root,
+                package_name_of_source_file(module_root, module_file),
+                module_root,
                 self._cache,
                 self._loading,
-                self._import_files
+                self._import_files,
+                self.python_source_dirs
             )
             names = scanner.scan(module)
         except (OSError, SyntaxError, ValueError):
@@ -331,12 +457,211 @@ JAVA_IMPORT_NAMESPACES = frozenset({"micronaut", "io", "java", "javax", "jakarta
 # which may be a descriptor (a property) rather than a callable.
 PYRONAUT_BUILD_MODULE = 'pyronaut.build'
 PYRONAUT_BUILD_SWITCHES = frozenset({"CompileStatic", "TypeChecked"})
-PYRONAUT_BUILD_SWITCH_RUNTIME_CODE = '''
-def {name}(*arguments, **members):
-    if len(arguments) == 1 and not members and not isinstance(arguments[0], (bool, int, str)):
-        return arguments[0]
-    return lambda target: target
+# the calls the build tools read; the statements making them are removed, as their module is
+PYRONAUT_BUILD_CALLS = frozenset({"Dependency", "MavenRepository", "AppConfig"})
+# The code generated for pyronaut.build at run time reads no global of the application, which may define any name
+# (getattr, len, isinstance, ...): what it needs of the builtins it reads from the builtins module, which an import
+# statement in its own body binds (an import statement finds its module through the interpreter, never through a
+# global), and the rest it is given, or binds, itself; the names it binds in the module start with the generated prefix.
+# What the names of pyronaut.build are at run time: the functions of a module of the Micronaut runtime, which every
+# application context can import (micronaut-context-python serves it, from its virtual file system or its classpath):
+# the build calls, which do nothing (Dependency and MavenRepository stay distinct objects, as the keys of a dict), the
+# switches, which return what they decorate, and the helpers of a guarded call. A module binds those it uses, at its
+# top, to names of the generated prefix (_unused_prefix), {prefix}_build_{member}, with one import statement; a
+# ``from pyronaut.build import Dependency as configure`` then binds configure to {prefix}_build_Dependency, and the
+# stand-in of ``import pyronaut.build`` (``pb.Dependency``) holds them.
+# Every module of the interpreter binds the same functions: a module reads a build call another module bound (the
+# pyronaut package's build, which the first import of pyronaut.build sets, or a name it exports) as one of its own, a
+# build call or a switch pickles by reference, as the runtime module's function, and reads back as itself in any
+# application context, and their globals are the runtime module's, so whatever holds one (the pyronaut package's build,
+# which outlives the module setting it) keeps no module of the application alive.
+# A statement calling a name that may still hold a build call, which the analysis cannot erase, reads the name once and
+# calls what it read only where that is none of them, ``if {prefix}_build_hold(configure):
+# {prefix}_build_take()(build_only())``, so the arguments, which may name what exists only in the build, are never
+# evaluated for nothing, and no name is bound in its scope (see the runtime module for hold and take).
+PYRONAUT_BUILD_RUNTIME_MODULE = 'micronaut_pyronaut_build'
+# the helpers of a guarded statement, which a module binds where it guards one
+PYRONAUT_BUILD_GUARD_HELPERS = ('hold', 'take')
+# the stand-ins of the module pyronaut.build and of the package pyronaut, which an import of pyronaut.build binds
+PYRONAUT_BUILD_STAND_IN = 'build'
+PYRONAUT_BUILD_PACKAGE_STAND_IN = 'package'
+# the helpers of a from-import of pyronaut.build: load reads a name the import names from the stand-in, once, raising
+# the ImportError a from-import raises where the stand-in holds none; exported reads what a star import binds, as
+# Python's does: the names of __all__, or the public keys of the stand-in's __dict__, each read once with getattr
+PYRONAUT_BUILD_IMPORT_HELPER = 'load'
+PYRONAUT_BUILD_STAR_HELPER = 'exported'
+
+
+def pyronaut_build_runtime_import(prefix: str, members) -> str:
+    """
+    The statement binding the members ``members`` of the runtime module of pyronaut.build, build calls, switches and
+    the helpers of a guarded call, to names of the generated prefix (PYRONAUT_BUILD_RUNTIME_MODULE).
+    """
+    names = ', '.join(f'{member} as {pyronaut_build_sentinel(prefix, member)}' for member in sorted(members))
+    return f'from {PYRONAUT_BUILD_RUNTIME_MODULE} import {names}\n'
+
+
+# the name ``pyronaut.build`` is read through at run time after an unaliased ``import pyronaut.build``, which leaves
+# ``pyronaut`` to the other imports binding it (``import pyronaut.http``); the names generated for pyronaut.build start
+# with it, extended until no name of the module does (_unused_prefix), so none is one the application uses
+PYRONAUT_BUILD_RUNTIME_NAME = '_pyronaut_build'
+# ``import pyronaut.build as pb``: the alias is bound to the runtime module's stand-in of pyronaut.build, one object
+# for the interpreter holding the switches and the build calls, so ``@pb.CompileStatic`` runs and a name one import of
+# it sets is read through every other, as through a module
+PYRONAUT_BUILD_MODULE_RUNTIME_CODE = '''
+{alias} = {build}
 '''
+# ``import pyronaut.build``: besides the name the rewritten reads use, pyronaut is bound, as the import binds it, to the
+# pyronaut package, so a read left as written still runs (one if arm imports pyronaut.build, the other assigns pyronaut)
+# and a write reaches the package. As the import sets its submodule on the package, build is set to the stand-in of
+# pyronaut.build where the package has none; with no package, pyronaut is the runtime module's stand-in of the package,
+# one object for the interpreter as a package is, whose build is the stand-in of pyronaut.build.
+PYRONAUT_BUILD_PACKAGE_RUNTIME_CODE = '''
+def {name}():
+    import builtins
+    try:
+        import pyronaut as package
+    except builtins.ModuleNotFoundError as error:
+        if error.name != 'pyronaut':
+            raise
+        package = {package}
+    if not builtins.hasattr(package, 'build'):
+        package.build = {build}
+    return {build}, package
+{alias}, pyronaut = {name}()
+del {name}
+'''
+
+
+def pyronaut_build_module_runtime_code(alias: str | None, prefix: str = PYRONAUT_BUILD_RUNTIME_NAME) -> str:
+    """
+    The statements binding an alias of ``import pyronaut.build`` at run time, where the module does not exist: with no
+    alias, the name ``prefix`` and ``pyronaut``. ``prefix`` starts no name of the module (_unused_prefix). The alias is
+    the runtime module's stand-in of pyronaut.build (PYRONAUT_BUILD_RUNTIME_MODULE), whose build calls are what a
+    guarded call through it (``pb.Dependency(...)``) tells apart by identity.
+    """
+    template = PYRONAUT_BUILD_PACKAGE_RUNTIME_CODE if alias is None else PYRONAUT_BUILD_MODULE_RUNTIME_CODE
+    return template.format(
+        # never the name of a member, {prefix}_build_{member}
+        name=f'{prefix}_module_{alias or prefix}',
+        alias=alias or prefix,
+        build=pyronaut_build_sentinel(prefix, PYRONAUT_BUILD_STAND_IN),
+        package=pyronaut_build_sentinel(prefix, PYRONAUT_BUILD_PACKAGE_STAND_IN),
+    )
+
+
+def pyronaut_build_sentinel(prefix: str, member: str) -> str:
+    """The name a member of the runtime module of pyronaut.build is bound to (PYRONAUT_BUILD_RUNTIME_MODULE)."""
+    return f'{prefix}_build_{member}'
+
+
+def pyronaut_build_runtime_code(node: ast.ImportFrom, prefix: str) -> str:
+    """
+    The definitions binding the names a ``from pyronaut.build import ...`` binds at run time, in their order: each to
+    the attribute of the stand-in of pyronaut.build (PYRONAUT_BUILD_RUNTIME_MODULE) it names, read as the import runs,
+    as a from-import reads its module's: a module setting ``pb.Dependency`` before the import gives it what it set.
+    A name the stand-in does not hold (a module deleted it) raises the ImportError the import raises; a star import
+    binds a public name of pyronaut.build only where what it exports holds it, leaving the name as it was otherwise,
+    from the one read of each name the star import makes (the runtime module's exported), held under a name of the
+    generated prefix until the names are bound.
+    """
+    definitions = []
+    for alias in node.names:
+        if alias.name == '*':
+            exported = pyronaut_build_sentinel(prefix, PYRONAUT_BUILD_STAR_HELPER)
+            held = f'{exported}_names'
+            definitions.append(f'{held} = {exported}()\n')
+            for member in sorted(PYRONAUT_BUILD_SWITCHES | PYRONAUT_BUILD_CALLS):
+                definitions.append(f'if {member!r} in {held}:\n    {member} = {held}[{member!r}]\n')
+            definitions.append(f'del {held}\n')
+        else:
+            load = pyronaut_build_sentinel(prefix, PYRONAUT_BUILD_IMPORT_HELPER)
+            definitions.append(f'{alias.asname or alias.name} = {load}({alias.name!r})\n')
+    return ''.join(definitions)
+
+
+def _may_reach_build_call(value, names: set, roots: set) -> bool:
+    """
+    Whether an expression may evaluate to a build call: a name that may hold one, or a build call read through a name
+    an import of pyronaut.build binds (pb.Dependency, pyronaut.build.Dependency).
+    """
+    if isinstance(value, ast.Name):
+        return value.id in names
+    if isinstance(value, ast.Attribute) and value.attr in PYRONAUT_BUILD_CALLS:
+        path = _dotted_name(value.value)
+        return path is not None and path.split('.')[0] in roots
+    return False
+
+
+def _build_call_aliases(module: ast.Module, names: set, roots: set) -> tuple:
+    """
+    The names that may hold a build call, and those that may hold pyronaut.build, anywhere in the module, with the
+    names a plain assignment binds to either: ``cb = pb.Dependency`` (or ``cb = Dependency``, ``other = cb``) makes cb
+    a name that may hold a build call, ``m = pb`` a name through which one is read, to a fixed point. Only a name
+    assigned with ``=`` follows: an attribute, a subscript, an unpacked target, a container or a function's return
+    holding a build call does not.
+    """
+    names, roots = set(names), set(roots)
+    assignments = [node for node in ast.walk(module) if isinstance(node, ast.Assign)]
+    changed = bool(names or roots)
+    while changed:
+        changed = False
+        for assignment in assignments:
+            targets = [target.id for target in assignment.targets if isinstance(target, ast.Name)]
+            # a name may hold a build call in one scope and pyronaut.build in another: what it is assigned to may be
+            # either, each followed on its own
+            bindings = []
+            if _may_reach_build_call(assignment.value, names, roots):
+                bindings.append(names)
+            if isinstance(assignment.value, ast.Name) and assignment.value.id in roots:
+                bindings.append(roots)
+            for bound in bindings:
+                for target in targets:
+                    if target not in bound:
+                        bound.add(target)
+                        changed = True
+    return names, roots
+
+
+def _build_call_imports(module: ast.Module) -> tuple:
+    """
+    What the imports of pyronaut.build anywhere in the module bind: the names a ``from pyronaut.build import ...`` binds
+    to a build call, the names an ``import pyronaut.build`` binds (its alias, or pyronaut), through which a build call
+    is read as an attribute, the build calls they bind (every one, for an import of the module), and the other members
+    of the runtime module they bind: the switches, and the stand-ins an import of the module binds.
+    """
+    names = set()
+    roots = set()
+    members = set()
+    switches = set()
+    for node in ast.walk(module):
+        if isinstance(node, ast.ImportFrom) and node.module == PYRONAUT_BUILD_MODULE and node.level == 0:
+            for alias in node.names:
+                if alias.name == '*':
+                    names |= PYRONAUT_BUILD_CALLS
+                    members |= PYRONAUT_BUILD_CALLS
+                    switches |= PYRONAUT_BUILD_SWITCHES
+                elif alias.name in PYRONAUT_BUILD_CALLS:
+                    names.add(alias.asname or alias.name)
+                    members.add(alias.name)
+                elif alias.name in PYRONAUT_BUILD_SWITCHES:
+                    switches.add(alias.name)
+                # the names are read from the stand-in of the module as the import runs
+                if alias.name == '*':
+                    switches |= {PYRONAUT_BUILD_STAND_IN, PYRONAUT_BUILD_STAR_HELPER}
+                else:
+                    switches.add(PYRONAUT_BUILD_IMPORT_HELPER)
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == PYRONAUT_BUILD_MODULE:
+                    roots.add(alias.asname or alias.name.split('.')[0])
+                    members |= PYRONAUT_BUILD_CALLS
+                    switches |= PYRONAUT_BUILD_SWITCHES
+                    switches.add(PYRONAUT_BUILD_STAND_IN)
+                    if alias.asname is None:
+                        switches.add(PYRONAUT_BUILD_PACKAGE_STAND_IN)
+    names, roots = _build_call_aliases(module, names, roots)
+    return names, roots, members, switches
 
 
 def pyronaut_build_switches(node: ast.ImportFrom) -> list:
@@ -344,6 +669,1016 @@ def pyronaut_build_switches(node: ast.ImportFrom) -> list:
     if node.level != 0:
         return []
     return [alias for alias in node.names if alias.name in PYRONAUT_BUILD_SWITCHES]
+
+
+def _unused_prefix(tree: ast.AST, prefix: str) -> str:
+    """``prefix``, extended with underscores until no name the tree binds, reads or imports starts with it."""
+    identifiers = set()
+    for node in ast.walk(tree):
+        for field, value in ast.iter_fields(node):
+            if field in ('id', 'name', 'arg', 'asname', 'attr', 'rest', 'names'):
+                values = value if isinstance(value, list) else [value]
+                identifiers.update(part for item in values if isinstance(item, str) for part in item.split('.'))
+    while any(identifier.startswith(prefix) for identifier in identifiers):
+        prefix += '_'
+    return prefix
+
+
+# the fields of a definition evaluated in the enclosing scope, in the order Python evaluates them (the annotations of the
+# parameters, in args, after the defaults)
+_ENCLOSING_SCOPE_FIELDS = ('decorator_list', 'type_params', 'bases', 'keywords', 'args', 'returns')
+_ARGUMENTS_EVALUATION_ORDER = ('defaults', 'kw_defaults', 'posonlyargs', 'args', 'vararg', 'kwonlyargs', 'kwarg')
+
+
+def _parameter_names(arguments: ast.arguments) -> set:
+    """The names the parameters of a function or lambda bind in its body."""
+    names = {argument.arg for argument in arguments.posonlyargs + arguments.args + arguments.kwonlyargs}
+    names.update(argument.arg for argument in (arguments.vararg, arguments.kwarg) if argument is not None)
+    return names
+
+
+def _stored_names(target) -> set:
+    """The names an assignment target binds: not an attribute or a subscript stored to (pyronaut.build.marker = ...)."""
+    return {n.id for n in ast.walk(target) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
+
+
+_COMPREHENSION_NODES = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
+_BUILTIN_NAMES = frozenset(dir(builtins))
+
+
+class _ScopeBindings:
+    """
+    What the statements of the module or of a function bind anywhere in it, for a function nested in it, whose body
+    reads a name of the nearest scope binding it when it runs, after any of these bindings may have run.
+    """
+    __slots__ = ('bound', 'calls', 'modules', 'declared_global', 'declared_nonlocal', 'wildcards', 'build_imports',
+                 'imports_build_package')
+
+    def __init__(self, bound: set, calls: set, modules: set):
+        # every name the scope binds, or makes its own: a build name bound in it stays one only where nothing else
+        # in the scope binds it
+        self.bound = bound
+        # the names it binds other than to a build call of pyronaut.build, and other than to pyronaut.build itself
+        self.calls = calls
+        # the paths read as pyronaut.build (_track_build_module_import: a name bound to it, or pyronaut.build after an
+        # unaliased import) it may bind to something else: the build module and the pyronaut package are two bindings
+        self.modules = modules
+        # a function's own global and nonlocal declarations: the names it reads from the module, or from a function
+        # enclosing it, as do the functions nested in it
+        self.declared_global: set = set()
+        self.declared_nonlocal: set = set()
+        # the module's: the positions of its statements holding a wildcard import of another module, which may bind
+        # any name, and of its statements that import a build name, unconditionally, by (name, module) as rebinds reads
+        self.wildcards: list = []
+        self.build_imports: dict = {}
+        # a function's: whether it holds an unaliased import pyronaut.build, which binds the name of the build module
+        # the rewritten reads of pyronaut.build use (MicronautRuntimeTransformer.build_runtime_name) beside pyronaut
+        self.imports_build_package = False
+
+    def rebinds(self, name: str, module: bool) -> bool:
+        """Whether the scope may bind a build call's name (``module``: the path pyronaut.build is read through) otherwise."""
+        return name in (self.modules if module else self.calls)
+
+    def wildcard_may_rebind(self, name: str, module: bool, position: int) -> bool:
+        """
+        Whether a wildcard import may have rebound a name a function defined in the module's statement at ``position``
+        reads when it runs: unless the name is imported from pyronaut.build, unconditionally, before the function is
+        defined and after every wildcard import.
+        """
+        if not self.wildcards:
+            return False
+        imported = [index for index in self.build_imports.get((name, module), ()) if index < position]
+        return not imported or max(self.wildcards) > max(imported)
+
+
+def _comprehension_walrus_targets(comprehension) -> set:
+    """
+    The names a walrus in a comprehension binds in the scope enclosing it, nested comprehensions included: not one in
+    the body of a lambda in it, whose scope it is, though a lambda's defaults run in the comprehension.
+    """
+    names: set = set()
+    pending = [comprehension]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, ast.NamedExpr) and isinstance(node.target, ast.Name):
+            names.add(node.target.id)
+        if isinstance(node, ast.Lambda):
+            pending.extend(d for d in node.args.defaults + node.args.kw_defaults if d is not None)
+            continue
+        pending.extend(ast.iter_child_nodes(node))
+    return names
+
+
+def _module_paths(name: str) -> set:
+    """The paths a name may read pyronaut.build through: the name, and pyronaut.build where it is pyronaut."""
+    return {name, PYRONAUT_BUILD_MODULE} if name == PYRONAUT_BUILD_MODULE.split('.')[0] else {name}
+
+
+def _scope_bindings(body: list, function_scope: bool, eager_annotations: bool = True) -> _ScopeBindings:
+    """
+    What one scope's statements bind: a walrus in a comprehension binds its name in the scope; the decorators, bases,
+    keywords, defaults and, unless ``from __future__ import annotations`` defers them, the parameter and return
+    annotations of a definition run in it, its body does not. An annotation without a value binds nothing; in a
+    function it makes the name the function's own, and a function never evaluates the annotation of a local.
+    """
+    bound: set = set()
+    calls: set = set()
+    modules: set = set()
+    pending = list(body)
+    while pending:
+        node = pending.pop()
+        if isinstance(node, ast.ImportFrom) and node.module == PYRONAUT_BUILD_MODULE and node.level == 0:
+            for alias in node.names:
+                if alias.name == '*':
+                    bound.update(PYRONAUT_BUILD_SWITCHES | PYRONAUT_BUILD_CALLS)
+                    calls.update(PYRONAUT_BUILD_SWITCHES)
+                    modules.update(PYRONAUT_BUILD_SWITCHES | PYRONAUT_BUILD_CALLS)
+                else:
+                    name = alias.asname or alias.name
+                    bound.add(name)
+                    modules.update(_module_paths(name))
+                    if alias.name not in PYRONAUT_BUILD_CALLS:
+                        calls.add(name)
+            continue
+        if isinstance(node, ast.ImportFrom) and any(alias.name == '*' for alias in node.names):
+            # only the module may hold one: its scope records where (_module_scope_bindings)
+            continue
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                name = alias.asname or alias.name.split('.')[0]
+                bound.add(name)
+                calls.add(name)
+                if alias.asname is not None and alias.name == PYRONAUT_BUILD_MODULE:
+                    # binds the name to the build module: pyronaut.build read through it is not
+                    modules.update(_module_paths(name) - {name})
+                elif alias.asname is None and name == PYRONAUT_BUILD_MODULE.split('.')[0]:
+                    # import pyronaut.build, or pyronaut.http, binds pyronaut to the package, through which
+                    # pyronaut.build stays the build module, and which the build module bound to pyronaut is not
+                    modules.add(name)
+                else:
+                    modules.update(_module_paths(name))
+            continue
+        if isinstance(node, ast.AnnAssign):
+            if node.value is not None:
+                pending.extend((node.target, node.value))
+            elif not isinstance(node.target, ast.Name):
+                # the target's own parts (an attribute's owner, a subscript's index) are evaluated, in a function too,
+                # and not stored to
+                pending.append(node.target)
+            elif function_scope:
+                bound.add(node.target.id)
+            if eager_annotations and not function_scope:
+                # the module and a class body evaluate the annotation
+                pending.append(node.annotation)
+            continue
+        if isinstance(node, _COMPREHENSION_NODES):
+            names = _comprehension_walrus_targets(node)
+        else:
+            names = set()
+            _bound_by(node, names)
+        bound.update(names)
+        calls.update(names)
+        modules.update(*(_module_paths(name) for name in names))
+        if isinstance(node, _COMPREHENSION_NODES):
+            continue
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+            pending.extend(node.decorator_list if not isinstance(node, ast.Lambda) else [])
+            if isinstance(node, ast.ClassDef):
+                pending.extend(node.bases)
+                pending.extend(class_keyword.value for class_keyword in node.keywords)
+            else:
+                pending.extend(d for d in node.args.defaults + node.args.kw_defaults if d is not None)
+                if eager_annotations and not isinstance(node, ast.Lambda):
+                    arguments = node.args
+                    parameters = arguments.posonlyargs + arguments.args + arguments.kwonlyargs
+                    parameters += [p for p in (arguments.vararg, arguments.kwarg) if p is not None]
+                    pending.extend(p.annotation for p in parameters if p.annotation is not None)
+                    if node.returns is not None:
+                        pending.append(node.returns)
+            continue
+        pending.extend(ast.iter_child_nodes(node))
+    return _ScopeBindings(bound, calls, modules)
+
+
+def _defers_annotations(module: ast.Module) -> bool:
+    """Whether ``from __future__ import annotations`` leaves the module's annotations unevaluated."""
+    return any(isinstance(statement, ast.ImportFrom) and statement.module == '__future__'
+               and any(alias.name == 'annotations' for alias in statement.names) for statement in module.body)
+
+
+def _declared_writes(root, kind, eager_annotations: bool) -> _ScopeBindings:
+    """
+    What the functions and class bodies in ``root``, itself included, bind of the names they declare global (``kind``
+    ast.Global) or nonlocal: a declaration alone binds nothing.
+    """
+    writes = _ScopeBindings(set(), set(), set())
+    for node in ast.walk(root):
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        declared = _declared_in_scope(node, kind)
+        if not declared:
+            continue
+        written = _scope_bindings(node.body, not isinstance(node, ast.ClassDef), eager_annotations)
+        writes.bound.update(declared & written.bound)
+        writes.calls.update(declared & written.calls)
+        writes.modules.update(module for module in written.modules if module.split('.')[0] in declared)
+    return writes
+
+
+def _class_global_writes(statements: list, eager_annotations: bool) -> _ScopeBindings:
+    """
+    What the class bodies in statements, outside the functions in them, bind of the names they declare global, by kind
+    as _scope_bindings has it: they run with the statements, and bind the module's.
+    """
+    writes = _ScopeBindings(set(), set(), set())
+    pending = list(statements)
+    while pending:
+        node = pending.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            continue
+        if isinstance(node, ast.ClassDef):
+            declared = _declared_in_scope(node, ast.Global)
+            if declared:
+                written = _scope_bindings(node.body, False, eager_annotations)
+                writes.bound.update(declared & written.bound)
+                writes.calls.update(declared & written.calls)
+                writes.modules.update(module for module in written.modules if module.split('.')[0] in declared)
+        pending.extend(ast.iter_child_nodes(node))
+    return writes
+
+
+def _scope_nodes(statements: list):
+    """The nodes of statements in their scope: not those in the bodies of the functions and classes in them."""
+    pending = list(statements)
+    while pending:
+        node = pending.pop()
+        yield node
+        if not isinstance(node, SCOPE_NODES):
+            pending.extend(ast.iter_child_nodes(node))
+
+
+def _function_global_writes(module: ast.Module, eager_annotations: bool) -> _ScopeBindings:
+    """
+    What the functions in a module, and the class bodies in them, bind of the names they declare global: unlike the
+    module's statements, and the class bodies they run, these may run at any call.
+    """
+    writes = _ScopeBindings(set(), set(), set())
+    for node in ast.walk(module):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            written = _declared_writes(node, ast.Global, eager_annotations)
+            writes.bound.update(written.bound)
+            writes.calls.update(written.calls)
+            writes.modules.update(written.modules)
+    return writes
+
+
+# the expressions that may run a function of the module: a call, an await, a comprehension (a generator it iterates)
+_CALLING_NODES = (ast.Call, ast.Await, ast.YieldFrom) + _COMPREHENSION_NODES
+
+# the methods only building a class's object, or a subclass, runs: a call of the class, a class statement deriving it
+_CONSTRUCTION_METHODS = frozenset({'__init__', '__new__', '__init_subclass__'})
+
+# the builtins whose result is a value of a builtin type: iterating it, or entering it, runs none of the module's code
+_BUILTIN_VALUE_FUNCTIONS = frozenset({'range', 'open', 'list', 'tuple', 'dict', 'set', 'frozenset', 'str', 'bytes',
+                                      'bytearray', 'sorted', 'memoryview'})
+
+# the builtins that only read the type of their one argument, or its identity: they run no method of it, whatever it is
+# (callable reads the type's __call__ slot, type(value) the type)
+_IDENTITY_BUILTINS = frozenset({'id', 'callable', 'type'})
+
+# the builtins that run a method of their arguments a function defined by def holds as a builtin one (its __hash__,
+# __repr__, __str__), and never another: given only such functions and literals (a class's metaclass may define them)
+_FUNCTION_INSPECTING_BUILTINS = frozenset({'hash', 'repr', 'str'})
+
+# the builtins that check a value against a class: only against builtin types (a metaclass's __instancecheck__ may call
+# the value), given a literal, a function of the module or a builtin
+_CHECKING_BUILTINS = frozenset({'isinstance', 'issubclass'})
+
+# the builtins whose result is a builtin container, iterated by builtin code only. What a call of one runs as it
+# makes the container (iterating, comparing or hashing its arguments, calling a key) is the call's own judgement,
+# _harmless; iterating the result afterwards calls nothing the module defines:
+# - range, str, bytes, bytearray, memoryview: a sequence of ints or characters (a memoryview's buffer is a bytes or
+#   bytearray value, or the call is not _harmless);
+# - list, tuple, sorted: a list or tuple holding the elements already taken from the argument;
+# - set, frozenset, dict: a hash table built when called; iterating yields its elements or keys, no hashing again;
+# - reversed, enumerate, zip: an iterator over the argument, which iterates only where the argument is a builtin
+#   container (a user iterable is no literal, so the call is not _harmless after an escape).
+# map and filter call their function as they are iterated, and iter(callable, sentinel) calls it on each step: none of
+# them is listed, so unpacking one keeps judging the call as code that may run a writer.
+_CONTAINER_BUILTINS = frozenset({'range', 'list', 'tuple', 'set', 'frozenset', 'dict', 'str', 'bytes', 'bytearray',
+                                 'memoryview', 'sorted', 'reversed', 'zip', 'enumerate'})
+
+# the builtins that, given literals only, may still run a function of the module through a hook the interpreter looks
+# up when called: a literal names code (exec, eval, __import__; compile decodes a bytes source through the codec its
+# coding comment names), or the builtin calls a hook of the sys module the application may replace (print, input,
+# help and the site's license, credits and copyright write to sys.stdout; breakpoint calls sys.breakpointhook; exit
+# and quit close sys.stdin)
+_HOOKED_BUILTINS = frozenset({'exec', 'eval', 'compile', '__import__', 'print', 'input', 'help', 'license', 'credits',
+                              'copyright', 'breakpoint', 'exit', 'quit'})
+
+# the builtins converting between str and bytes, by the position of their first argument naming a codec or an error
+# handler (encoding, then errors). Codecs are special among builtins taking literals: their argument is a name, looked
+# up in a registry the application extends, codecs.register a search function finding an encoding by name and
+# codecs.register_error a handler, so a literal name may call either. Other builtins taking a literal choice of
+# behaviour (int(x, base), format(x, spec), round(x, digits)) choose among builtin code only.
+_CODEC_BUILTINS = {'str': 1, 'bytes': 1, 'bytearray': 1, 'open': 3}
+
+# the names of the builtin types
+_BUILTIN_TYPE_NAMES = frozenset(name for name in dir(builtins) if isinstance(getattr(builtins, name), type))
+
+# the expressions whose value is of a builtin type
+_BUILTIN_VALUE_NODES = (ast.Constant, ast.List, ast.Tuple, ast.Set, ast.Dict, ast.JoinedStr, ast.ListComp, ast.SetComp,
+                        ast.DictComp)
+
+
+def _run_nodes(nodes: list, eager_annotations: bool = True):
+    """
+    The nodes that run where nodes run: not the bodies of the functions and lambdas they define, which run when these
+    are called, but their decorators, defaults and (``eager_annotations``: unless the module defers them) parameter
+    and return annotations, and the body of a class they define; the annotation of an annotated assignment only where
+    annotations are eager.
+    """
+    pending = list(nodes)
+    while pending:
+        node = pending.pop()
+        yield node
+        if isinstance(node, ast.AnnAssign) and not eager_annotations:
+            pending.extend(part for part in (node.target, node.value) if part is not None)
+            continue
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            arguments = node.args
+            pending.extend(default for default in arguments.defaults + arguments.kw_defaults if default is not None)
+            if not isinstance(node, ast.Lambda):
+                pending.extend(node.decorator_list)
+                if eager_annotations:
+                    parameters = arguments.posonlyargs + arguments.args + arguments.kwonlyargs + [
+                        parameter for parameter in (arguments.vararg, arguments.kwarg) if parameter is not None]
+                    pending.extend(parameter.annotation for parameter in parameters
+                                   if parameter.annotation is not None)
+                    if node.returns is not None:
+                        pending.append(node.returns)
+            continue
+        pending.extend(ast.iter_child_nodes(node))
+
+
+def _unconditional_bindings(statement) -> set:
+    """The names a statement of the module binds to a definition or an import whenever it runs."""
+    if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        return {statement.name}
+    if isinstance(statement, ast.Import):
+        return {(alias.asname or alias.name).split('.')[0] for alias in statement.names}
+    if isinstance(statement, ast.ImportFrom):
+        return {alias.asname or alias.name for alias in statement.names if alias.name != '*'}
+    return set()
+
+
+def _wildcard_positions(module: ast.Module) -> tuple:
+    """
+    Where a wildcard import of a module other than pyronaut.build may bind names (any name, a builtin's included): the
+    positions of the module's statements holding one, in order, and by name the positions of the statements binding
+    it again unconditionally, by a definition or an import, from the statement after them on.
+    """
+    wildcards = []
+    rebindings: dict = {}
+    for index, statement in enumerate(module.body):
+        if any(_is_wildcard_import(node) for node in _scope_nodes([statement])):
+            wildcards.append(index)
+        for name in _unconditional_bindings(statement):
+            rebindings.setdefault(name, []).append(index)
+    return wildcards, rebindings
+
+
+def _code_contexts(module: ast.Module) -> dict:
+    """
+    The context each node of a module runs in, by id: (the index of the module's statement holding it, whether it runs
+    in a function: in its body, a lambda's, or a generator expression's, which run later but for the iterable of its
+    first for, evaluated where the expression is).
+    """
+    contexts = {}
+    for index, statement in enumerate(module.body):
+        pending = [(statement, False)]
+        # the first iterables of the generator expressions, by id: the context of their expression
+        immediate = {}
+        while pending:
+            node, in_function = pending.pop()
+            in_function = immediate.pop(id(node), in_function)
+            contexts[id(node)] = (index, in_function)
+            if isinstance(node, ast.GeneratorExp):
+                immediate[id(node.generators[0].iter)] = in_function
+            deferring = isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda))
+            for field, value in ast.iter_fields(node):
+                runs_later = in_function or isinstance(node, ast.GeneratorExp) or (deferring and field == 'body')
+                for child in value if isinstance(value, list) else [value]:
+                    if isinstance(child, ast.AST):
+                        pending.append((child, runs_later))
+    return contexts
+
+
+class _WriterGraph:
+    """
+    The functions and classes of a module that may bind a name they declare global when they run (W): those binding
+    one, or a class body in them binding one, and those that may run another, to a fixed point. A function may run one
+    it calls by name, a class may run its methods and those of its bases. What a function calls is what its body
+    runs: the decorators, defaults and eager annotations of the functions it defines too. Where a member of W escapes
+    (is read other than as the function a call applies, or a builtin only inspects: passed, stored, returned, a
+    decorator or a base; a decorated one, which its decorators receive as a value; a lambda, a generator, a coroutine
+    and a method other than a constructor's are values the code holding them runs), a call of an unknown function may
+    run it: one of a parameter, of a name bound to a value, of an attribute, and one of a builtin unless every argument
+    is a literal (a builtin calls the callables it is passed, and the methods of the values) or the builtin only
+    inspects them; so may iterating a value, or entering it, that is not of a builtin type. Where none escapes, a
+    builtin no name of the module shadows runs none. Where a wildcard import of another module may have run, a name it
+    may have bound is no builtin, nor known to be the module's function or class, until a definition binds it again.
+    """
+
+    def __init__(self, module: ast.Module | None = None, eager_annotations: bool = True):
+        self.writers: set = set()
+        self.escapes = False
+        # the names bound only to functions and classes of the module, undecorated: a call of one runs that
+        self.known: set = set()
+        self.known_classes: set = set()
+        self.shadowed: set = set()
+        self.known_functions: set = set()
+        # where each node runs (_code_contexts), and where a wildcard import may bind names (_wildcard_positions)
+        self.contexts: dict = {}
+        self.wildcards: list = []
+        self.rebindings: dict = {}
+        # the nodes that run at all (_run_nodes of the module and of each function and lambda): not the annotations
+        # a module defers
+        self.running: set = set()
+        # what the predicates found of a node, by kind and id (with the node, which keeps its id its own), for the
+        # writers and escapes they read: cleared where these change
+        self.memo: dict = {}
+        self.eager_annotations = eager_annotations
+        if module is None:
+            return
+        self.contexts = _code_contexts(module)
+        self.wildcards, self.rebindings = _wildcard_positions(module)
+        defined: dict = {}
+        bound: set = set()
+        decorated: set = set()
+        applied: set = set()
+        reads: list = []
+        calls: list = []
+        for node in ast.walk(module):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                defined.setdefault(node.name, []).append(node)
+                if node.decorator_list:
+                    decorated.add(node.name)
+            elif isinstance(node, ast.Call):
+                applied.add(id(node.func))
+                calls.append(node)
+            elif isinstance(node, ast.Name):
+                if isinstance(node.ctx, ast.Load):
+                    reads.append(node)
+                else:
+                    bound.add(node.id)
+            elif isinstance(node, ast.arg):
+                bound.add(node.arg)
+            elif isinstance(node, ast.alias):
+                if node.name != '*':
+                    bound.add((node.asname or node.name).split('.')[0])
+            elif isinstance(node, ast.ExceptHandler):
+                if node.name:
+                    bound.add(node.name)
+            elif isinstance(node, (ast.MatchAs, ast.MatchStar)):
+                if node.name:
+                    bound.add(node.name)
+            elif isinstance(node, ast.MatchMapping):
+                if node.rest:
+                    bound.add(node.rest)
+        self.shadowed = bound | set(defined)
+        self.known = set(defined) - bound - decorated
+        self.known_classes = {name for name in self.known
+                              if all(isinstance(node, ast.ClassDef) for node in defined[name])}
+        self.known_functions = {name for name in self.known
+                                if all(isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                                       for node in defined[name])}
+        # a function a builtin only inspects, given nothing that may run the module's code, does not escape
+        applied.update(id(argument) for call in calls if self._inspects(call) for argument in call.args)
+        escaping_reads = {node.id for node in reads if id(node) not in applied}
+        methods = {id(node) for definitions in defined.values() for definition in definitions
+                   if isinstance(definition, ast.ClassDef) for node in _scope_nodes(definition.body)
+                   if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                   and node.name not in _CONSTRUCTION_METHODS}
+        units = []
+        for node in ast.walk(module):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                declared = _declared_in_scope(node, ast.Global)
+                writes = (bool(declared & _scope_bindings(node.body, True, eager_annotations).bound)
+                          or bool(_class_global_writes(node.body, eager_annotations).bound))
+                deferred = (isinstance(node, ast.AsyncFunctionDef) or id(node) in methods or bool(node.decorator_list)
+                            or any(isinstance(inner, (ast.Yield, ast.YieldFrom)) for inner in _scope_nodes(node.body)))
+                units.append((node, node.name, writes, deferred, list(_run_nodes(node.body, eager_annotations))))
+            elif isinstance(node, ast.Lambda):
+                units.append((node, None, False, True, list(_run_nodes([node.body], eager_annotations))))
+            elif isinstance(node, ast.GeneratorExp):
+                units.append((node, None, False, True, list(_run_nodes([node], eager_annotations))[1:]))
+        self.running = {id(node) for node in _run_nodes(module.body, eager_annotations)} | {
+            id(inner) for _, _, _, _, run in units for inner in run}
+        classes = [node for node in ast.walk(module) if isinstance(node, ast.ClassDef)]
+        members: set = set()
+        changed = True
+        while changed:
+            changed = False
+            self.writers = {name for node, name, *_ in units if name and id(node) in members} | {
+                node.name for node in classes if id(node) in members}
+            self.escapes = bool(self.writers & escaping_reads) or any(
+                deferred for node, _, _, deferred, _ in units if id(node) in members) or any(
+                node.decorator_list for node in classes if id(node) in members)
+            self.memo = {}
+            for node, _, writes, _, run in units:
+                if id(node) not in members and (writes or any(self.node_runs_writer(inner) for inner in run)):
+                    members.add(id(node))
+                    changed = True
+            for node in classes:
+                if id(node) not in members and (
+                        any(id(inner) in members for inner in _scope_nodes(node.body)
+                            if isinstance(inner, (ast.FunctionDef, ast.AsyncFunctionDef)))
+                        or any(self._runs_applied(base) for base in node.bases + [k.value for k in node.keywords])):
+                    members.add(id(node))
+                    changed = True
+
+    def _wildcard_may_bind(self, name: ast.Name) -> bool:
+        """
+        Whether a wildcard import of another module may have bound a name where it is read: at the module's statement
+        read, where the last one at it or before it binds it, unless a statement after that one, and before this one,
+        binds it again; in a function, which runs after its definition, there too, or where one at the definition or
+        after it does (a read nothing places runs anywhere).
+        """
+        if not self.wildcards:
+            return False
+        index, in_function = self.contexts.get(id(name), (0, True))
+        if in_function and self.wildcards[-1] >= index:
+            return True
+        last = bisect.bisect_right(self.wildcards, index) - 1
+        if last < 0:
+            return False
+        rebindings = self.rebindings.get(name.id, ())
+        after = bisect.bisect_left(rebindings, self.wildcards[last])
+        return not (after < len(rebindings) and rebindings[after] < index)
+
+    def _memoized(self, kind: str, node, compute) -> bool:
+        """What ``compute`` finds of a node, found once for the writers and escapes the graph holds."""
+        entry = self.memo.get((kind, id(node)))
+        if entry is not None and entry[0] is node:
+            return entry[1]
+        result = compute(node)
+        self.memo[(kind, id(node))] = (node, result)
+        return result
+
+    def _hashable_literal(self, value) -> bool:
+        """
+        Whether hashing and comparing a value runs builtin code only: a constant, a string an f-string of literals
+        makes, a builtin (a builtin type or function), a tuple of such.
+        """
+        if isinstance(value, ast.Tuple):
+            return all(self._hashable_literal(element) for element in value.elts)
+        if isinstance(value, ast.Name):
+            return self._builtin(value)
+        return isinstance(value, (ast.Constant, ast.JoinedStr)) and self._literal(value)
+
+    def _literal(self, value) -> bool:
+        """Whether an expression is a literal of a builtin type, of literals: no method of it runs the module's code."""
+        if isinstance(value, ast.Constant):
+            return True
+        if isinstance(value, (ast.List, ast.Tuple)):
+            return all(self._literal(element) for element in value.elts)
+        if isinstance(value, ast.Set):
+            # a set hashes its elements, and compares them
+            return all(self._hashable_literal(element) for element in value.elts)
+        if isinstance(value, ast.Dict):
+            return all(key is not None and self._hashable_literal(key) for key in value.keys) and all(
+                self._literal(element) for element in value.values)
+        if isinstance(value, ast.JoinedStr):
+            # (a constant of a builtin type formats with builtin code, by a format spec of literals)
+            return all(isinstance(part, ast.Constant)
+                       or (isinstance(part, ast.FormattedValue) and self._literal(part.value)
+                           and (part.format_spec is None or self._literal(part.format_spec)))
+                       for part in value.values)
+        return False
+
+    def _unpacks_harmlessly(self, call: ast.Call) -> bool:
+        """
+        Whether a call's unpacked arguments run no code of the module: *iterable iterates a value, **mapping calls the
+        keys and __getitem__ of one; only a value of a builtin type (_unpacks_iterable), harmless itself, is iterated,
+        and only a dict display or a dict(...) call is read as a mapping.
+        """
+        return all(self._unpacks_iterable(argument.value)
+                   for argument in call.args if isinstance(argument, ast.Starred)) and all(
+            (isinstance(keyword.value, ast.Dict) and self._harmless(keyword.value))
+            or self._builtin_container_call(keyword.value, frozenset({'dict'}))
+            for keyword in call.keywords if keyword.arg is None)
+
+    def _unpacks_iterable(self, value) -> bool:
+        """
+        Whether iterating an unpacked value runs no code of the module, by what the value evaluates to: a constant or a
+        string an f-string of literals makes, a harmless list, tuple, set or dict display, or a builtin's container
+        (_builtin_container_call).
+        """
+        if isinstance(value, (ast.Constant, ast.JoinedStr)):
+            return self._hashable_literal(value)
+        if isinstance(value, (ast.List, ast.Tuple, ast.Set, ast.Dict)):
+            return self._harmless(value)
+        return self._builtin_container_call(value, _CONTAINER_BUILTINS)
+
+    def _builtin_container_call(self, value, kinds: frozenset) -> bool:
+        """
+        Whether an expression is a call of a builtin of ``kinds`` (the unshadowed builtin where it is read), harmless
+        itself (_harmless): its result is a builtin container, whose iteration or mapping runs builtin code only.
+        """
+        return (isinstance(value, ast.Call) and isinstance(value.func, ast.Name) and value.func.id in kinds
+                and self._builtin(value.func) and self._harmless(value))
+
+    def _builtin(self, name: ast.Name) -> bool:
+        """Whether a name read is the builtin: no name of the module shadows it, no wildcard import may have."""
+        return name.id in _BUILTIN_NAMES and name.id not in self.shadowed and not self._wildcard_may_bind(name)
+
+    def _known(self, name: ast.Name, names: set | None = None) -> bool:
+        """Whether a name read is bound only to the module's functions and classes (``names``: of a kind)."""
+        return name.id in (self.known if names is None else names) and not self._wildcard_may_bind(name)
+
+    def _runs_hook(self, call: ast.Call) -> bool:
+        """
+        Whether a call of a builtin may run a hook the interpreter finds when called, whatever its arguments: one of
+        _HOOKED_BUILTINS, or a conversion of _CODEC_BUILTINS naming a codec or an error handler (an argument at or past
+        the codec's position, an encoding or errors keyword, or arguments it cannot count: an unpacked one).
+        """
+        name = call.func.id
+        if name in _HOOKED_BUILTINS:
+            return True
+        codec = _CODEC_BUILTINS.get(name)
+        return codec is not None and (
+            len(call.args) > codec or any(isinstance(argument, ast.Starred) for argument in call.args)
+            or any(keyword.arg in (None, 'encoding', 'errors') for keyword in call.keywords))
+
+    def _inspects(self, call: ast.Call) -> bool:
+        """
+        Whether a call is one of a builtin that only inspects its arguments: one reading the type or the identity of a
+        value (_IDENTITY_BUILTINS), one running a method a function defined by def holds as a builtin one given such
+        functions and literals (_FUNCTION_INSPECTING_BUILTINS), one checking a literal, a function of the module or a
+        builtin against a builtin type, or a tuple of them (_CHECKING_BUILTINS).
+        """
+        function = call.func
+        if not (isinstance(function, ast.Name) and not call.keywords and self._builtin(function)
+                and not any(isinstance(argument, ast.Starred) for argument in call.args)):
+            return False
+        if function.id in _IDENTITY_BUILTINS:
+            # (its argument is evaluated first)
+            return len(call.args) == 1 and self._harmless(call.args[0])
+        if function.id in _FUNCTION_INSPECTING_BUILTINS:
+            return all(self._literal(argument)
+                       or (isinstance(argument, ast.Name) and self._known(argument, self.known_functions))
+                       for argument in call.args)
+        if function.id in _CHECKING_BUILTINS:
+            if len(call.args) != 2:
+                return False
+            checked = call.args[1].elts if isinstance(call.args[1], ast.Tuple) else [call.args[1]]
+            return self._inspected_safely(call.args[0]) and all(
+                isinstance(kind, ast.Name) and kind.id in _BUILTIN_TYPE_NAMES and self._builtin(kind)
+                for kind in checked)
+        return False
+
+    def _harmless(self, value) -> bool:
+        """
+        Whether evaluating an expression may run no member of W: a literal, a name, a list or tuple display of such
+        expressions, a set or dict display hashing only literals (_hashable_literal), a call the predicate finds runs
+        none (node_runs_writer, which judges its unpacked arguments) of such expressions; anything else (an attribute
+        read may run a property, a subscript, an operator or a comprehension a method) only where no member escapes.
+        """
+        return self._memoized('harmless', value, self._evaluates_harmlessly)
+
+    def _evaluates_harmlessly(self, value) -> bool:
+        if isinstance(value, (ast.Constant, ast.Name)):
+            return True
+        if isinstance(value, (ast.List, ast.Tuple)):
+            return all(self._harmless(element) for element in value.elts)
+        if isinstance(value, ast.Starred):
+            # in a display: it iterates its value
+            if self._unpacks_iterable(value.value):
+                return True
+        elif isinstance(value, ast.Set):
+            if all(self._hashable_literal(element) for element in value.elts):
+                return True
+        elif isinstance(value, ast.Dict):
+            if all(key is not None and self._hashable_literal(key) for key in value.keys):
+                return all(self._harmless(element) for element in value.values)
+        elif isinstance(value, ast.Call):
+            if isinstance(value.func, ast.Name) and not self.node_runs_writer(value):
+                return all(self._harmless(argument) for argument in value.args + [
+                    keyword.value for keyword in value.keywords])
+        return not self.escapes
+
+    def _inspected_safely(self, argument) -> bool:
+        """Whether a builtin checking an argument runs builtin code only: a literal, a function, a builtin."""
+        return self._literal(argument) or (isinstance(argument, ast.Name) and (
+            self._known(argument, self.known_functions) or self._builtin(argument)))
+
+    def _runs_applied(self, function) -> bool:
+        """Whether applying a value, calling it or deriving a class from it, may run a member of W."""
+        if isinstance(function, ast.Name):
+            if function.id in self.writers:
+                return True
+            if self._known(function) or self._builtin(function):
+                return False
+        return self.escapes
+
+    def _of_known_type(self, value) -> bool:
+        """Whether a value is of a builtin type, or of a class of the module outside W: its methods run no member."""
+        if isinstance(value, _BUILTIN_VALUE_NODES):
+            return True
+        if isinstance(value, ast.Call) and isinstance(value.func, ast.Name):
+            name = value.func
+            return ((self._known(name, self.known_classes) and name.id not in self.writers)
+                    or (self._builtin(name) and name.id in _BUILTIN_VALUE_FUNCTIONS))
+        return False
+
+    def protocol_runs_writer(self, value) -> bool:
+        """Whether iterating a value, or entering and leaving it as a context manager, may run a member of W."""
+        return self.escapes and not self._of_known_type(value)
+
+    def node_runs_writer(self, node) -> bool:
+        """
+        Whether a node may run a member of W where it runs, its own parts aside: a call, an await, a comprehension's
+        iterations, a definition's decorators, a class statement's bases and metaclass, a with or a for statement.
+        """
+        if not self.writers:
+            return False
+        return self._memoized('runs', node, self._runs_writer)
+
+    def _runs_writer(self, node) -> bool:
+        if isinstance(node, ast.Call):
+            function = node.func
+            if self.escapes and not self._unpacks_harmlessly(node):
+                # its unpacked arguments may run one before it is called
+                return True
+            if isinstance(function, ast.Name) and self._builtin(function):
+                # a builtin calls a callable it is passed, and the methods of a value of a type of the module; one
+                # inspecting its arguments runs builtin code; one finding a hook by name may call it, literals or not
+                if self._runs_hook(node):
+                    return self.escapes
+                return self.escapes and not self._inspects(node) and not all(
+                    self._literal(argument) for argument in node.args + [keyword.value for keyword in node.keywords])
+            return self._runs_applied(function)
+        if isinstance(node, (ast.Await, ast.YieldFrom)):
+            value = node.value
+            if (isinstance(value, ast.Call) and isinstance(value.func, ast.Name) and self._known(value.func)
+                    and value.func.id not in self.writers):
+                return False
+            return self.escapes
+        if isinstance(node, _COMPREHENSION_NODES):
+            return any(self.protocol_runs_writer(generator.iter) for generator in node.generators)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            # a decorator called with arguments returns the function applied
+            if any(self.escapes if isinstance(decorator, ast.Call) else self._runs_applied(decorator)
+                   for decorator in node.decorator_list):
+                return True
+            return isinstance(node, ast.ClassDef) and any(
+                self._runs_applied(base) for base in node.bases + [keyword.value for keyword in node.keywords])
+        if isinstance(node, (ast.With, ast.AsyncWith)):
+            return any(self.protocol_runs_writer(item.context_expr) for item in node.items)
+        if isinstance(node, (ast.For, ast.AsyncFor)):
+            return self.protocol_runs_writer(node.iter)
+        return False
+
+    def may_run_writer(self, nodes: list) -> bool:
+        """Whether nodes may run a member of W where they run (_run_nodes)."""
+        return bool(self.writers) and any(self.node_runs_writer(node)
+                                          for node in _run_nodes(nodes, self.eager_annotations))
+
+
+def _is_wildcard_import(node) -> bool:
+    return (isinstance(node, ast.ImportFrom) and any(alias.name == '*' for alias in node.names)
+            and not (node.module == PYRONAUT_BUILD_MODULE and node.level == 0))
+
+
+def _build_import_names(statement) -> set:
+    """What an import binds to pyronaut.build, as (name, module) pairs: a build call, or the module itself."""
+    names = set()
+    if isinstance(statement, ast.ImportFrom) and statement.module == PYRONAUT_BUILD_MODULE and statement.level == 0:
+        for alias in statement.names:
+            if alias.name == '*':
+                names.update((member, False) for member in PYRONAUT_BUILD_CALLS)
+            elif alias.name in PYRONAUT_BUILD_CALLS:
+                names.add((alias.asname or alias.name, False))
+    elif isinstance(statement, ast.Import):
+        names.update((alias.asname or 'pyronaut', True) for alias in statement.names if alias.name == PYRONAUT_BUILD_MODULE)
+    return names
+
+
+def _deleted_names(nodes) -> set:
+    """The names a ``del`` in the nodes unbinds in their scope: not in a scope nested in them."""
+    names = set()
+    pending = list(nodes)
+    while pending:
+        node = pending.pop()
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Del):
+            names.add(node.id)
+        elif not isinstance(node, SCOPE_NODES):
+            pending.extend(ast.iter_child_nodes(node))
+    return names
+
+
+def _without(guaranteed: frozenset, names: set) -> frozenset:
+    """The (name, module) pairs of ``guaranteed`` but those of the names."""
+    return frozenset(pair for pair in guaranteed if pair[0] not in names)
+
+
+def _lambdas_in(node) -> list:
+    """The lambdas an expression or a simple statement evaluates now: not those in the body of another."""
+    found = []
+    pending = [node]
+    while pending:
+        current = pending.pop()
+        if isinstance(current, ast.Lambda):
+            found.append(current)
+            pending.extend(d for d in current.args.defaults + current.args.kw_defaults if d is not None)
+        elif not isinstance(current, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            pending.extend(ast.iter_child_nodes(current))
+    return found
+
+
+def _imports_run_before_definitions(module: ast.Module) -> dict:
+    """
+    For each function and lambda the module defines as it runs (in its blocks and class bodies, not in a function),
+    by id: the (name, module) pairs of the pyronaut.build imports of the module that have run on every path to the
+    definition, so before any call of it. An import in another branch, in a block an exception or a loop may skip, or
+    in a class body, which binds the class's name, is not one.
+    """
+    found = {}
+
+    def define(nodes, guaranteed):
+        for node in nodes:
+            for function in _lambdas_in(node):
+                found[id(function)] = guaranteed
+
+    def walk(statements, guaranteed: frozenset, module_scope: bool) -> frozenset:
+        for statement in statements:
+            if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                define(statement.decorator_list, guaranteed)
+                if isinstance(statement, ast.ClassDef):
+                    define(statement.bases + [keyword.value for keyword in statement.keywords], guaranteed)
+                    walk(statement.body, guaranteed, False)
+                else:
+                    define([d for d in statement.args.defaults + statement.args.kw_defaults if d is not None],
+                           guaranteed)
+                    found[id(statement)] = guaranteed
+            elif isinstance(statement, (ast.Import, ast.ImportFrom)):
+                if module_scope:
+                    guaranteed = guaranteed | _build_import_names(statement)
+            elif isinstance(statement, ast.Delete):
+                define([statement], guaranteed)
+                if module_scope:
+                    guaranteed = _without(guaranteed, _deleted_names(statement.targets))
+            elif isinstance(statement, ast.If):
+                define([statement.test], guaranteed)
+                guaranteed = (walk(statement.body, guaranteed, module_scope)
+                              & walk(statement.orelse, guaranteed, module_scope))
+            elif isinstance(statement, (ast.Try, ast.TryStar)):
+                # a handler may run after the body stopped at any statement, and finally after the body, the else
+                # block or a handler stopped at any of theirs: what is defined in them has only what ran before the
+                # try, and what they import before it, but what a del before them may have unbound; the statements
+                # after the try run once finally completes after the body and else, or a handler, did
+                ends = [walk(statement.body + statement.orelse, guaranteed, module_scope)]
+                # in a class body, a del and an except target unbind the class's name, not the module's
+                unbound = _deleted_names if module_scope else (lambda nodes: set())
+                raised = _without(guaranteed, unbound(statement.body))
+                # except E as name unbinds the name when the handler completes
+                caught = {handler.name for handler in statement.handlers if handler.name and module_scope}
+                ends.extend(_without(walk(handler.body, _without(raised, caught), module_scope), caught)
+                            for handler in statement.handlers)
+                stopped = _without(guaranteed, unbound(statement.body + statement.orelse + statement.handlers) | caught)
+                finally_imports = walk(statement.finalbody, stopped, module_scope)
+                guaranteed = (_without(frozenset.intersection(*ends), unbound(statement.finalbody))
+                              | finally_imports)
+            elif isinstance(statement, ast.Match) and matches_every_subject(statement):
+                # a case always runs: what every case imports is guaranteed after the match
+                define([statement.subject] + [case.guard for case in statement.cases if case.guard is not None],
+                       guaranteed)
+                guaranteed = frozenset.intersection(*(walk(case.body, guaranteed, module_scope)
+                                                      for case in statement.cases))
+            elif isinstance(statement, (ast.For, ast.AsyncFor, ast.While, ast.With, ast.AsyncWith, ast.Match)):
+                # a loop's blocks may not run, a context manager may suppress an exception that stops its body, and
+                # no case may match: what they import is guaranteed only in them, and what a del in them, in an
+                # iteration before, may unbind is not after them
+                define([getattr(statement, field) for field in ('iter', 'test', 'subject') if hasattr(statement, field)]
+                       + [item.context_expr for item in getattr(statement, 'items', [])], guaranteed)
+                if module_scope:
+                    guaranteed = _without(guaranteed, _deleted_names([statement]))
+                for block in ([statement.body, getattr(statement, 'orelse', [])] if not isinstance(statement, ast.Match)
+                              else [case.body for case in statement.cases]):
+                    walk(block, guaranteed, module_scope)
+            else:
+                define([statement], guaranteed)
+        return guaranteed
+
+    walk(module.body, frozenset(), True)
+    return found
+
+
+def _module_scope_bindings(module: ast.Module) -> _ScopeBindings:
+    """
+    The module's _ScopeBindings: a function or class body anywhere in it that declares a name global and binds it
+    rebinds the module's.
+    """
+    eager_annotations = not _defers_annotations(module)
+    scope = _scope_bindings(module.body, function_scope=False, eager_annotations=eager_annotations)
+    writes = _declared_writes(module, ast.Global, eager_annotations)
+    scope.bound.update(writes.bound)
+    scope.calls.update(writes.calls)
+    scope.modules.update(writes.modules)
+    for index, statement in enumerate(module.body):
+        # a wildcard import may only be the module's, in any of its blocks
+        if any(_is_wildcard_import(n) for n in ast.walk(statement)):
+            scope.wildcards.append(index)
+        if isinstance(statement, ast.ImportFrom) and statement.module == PYRONAUT_BUILD_MODULE and statement.level == 0:
+            for alias in statement.names:
+                members = PYRONAUT_BUILD_CALLS if alias.name == '*' else {alias.name} & PYRONAUT_BUILD_CALLS
+                names = members if alias.name == '*' else {alias.asname or alias.name} if members else set()
+                for name in names:
+                    scope.build_imports.setdefault((name, False), []).append(index)
+        elif isinstance(statement, ast.Import):
+            for alias in statement.names:
+                if alias.name == PYRONAUT_BUILD_MODULE:
+                    scope.build_imports.setdefault((alias.asname or 'pyronaut', True), []).append(index)
+    return scope
+
+
+def _declared_in_scope(node, kinds) -> set:
+    """The names a scope's own statements declare global or nonlocal, outside the scopes nested in it."""
+    names: set = set()
+    pending = list(ast.iter_child_nodes(node))
+    while pending:
+        child = pending.pop()
+        if isinstance(child, kinds):
+            names.update(child.names)
+        elif not isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
+                                + _COMPREHENSION_NODES):
+            pending.extend(ast.iter_child_nodes(child))
+    return names
+
+
+_BLOCK_NODES = (ast.stmt, ast.excepthandler, ast.match_case)
+
+
+_LOOP_HEAD_EXITS = (ast.Break, ast.Return, ast.Raise)
+
+
+def _reaching_loop_head(statements: list, reaches: bool = True) -> tuple:
+    """
+    The parts of a loop body (statements, an if's test) that run on a path that may reach the loop's head again,
+    falling through the end of the body or a continue, given whether the path after the statements may (``reaches``);
+    and whether the path from their start may. A break, a return or a raise does not; a statement with blocks other
+    than an if, which an exception may leave at any statement of, runs on one in all its parts where the path after it
+    does, or a continue in it.
+    """
+    parts = []
+    for statement in reversed(statements):
+        if isinstance(statement, ast.Continue):
+            reaches = True
+        elif isinstance(statement, _LOOP_HEAD_EXITS):
+            reaches = False
+        elif isinstance(statement, ast.If):
+            body_parts, body_reaches = _reaching_loop_head(statement.body, reaches)
+            else_parts, else_reaches = _reaching_loop_head(statement.orelse, reaches)
+            parts += body_parts + else_parts
+            reaches = body_reaches or else_reaches
+            if reaches:
+                parts.append(statement.test)
+        elif not isinstance(statement, SCOPE_NODES) and any(isinstance(child, _BLOCK_NODES)
+                                                             for child in ast.iter_child_nodes(statement)):
+            if reaches or _jumps_out_of([statement], ast.Continue):
+                parts.append(statement)
+                reaches = True
+        elif reaches:
+            parts.append(statement)
+    return parts, reaches
+
+
+def _jumps_out_of(body: list, jump) -> bool:
+    """
+    Whether a block has a jump (a break or a continue) of the loop enclosing it: not one of a loop it holds, unless in
+    that loop's else.
+    """
+    pending = list(body)
+    while pending:
+        node = pending.pop()
+        if isinstance(node, jump):
+            return True
+        if isinstance(node, (ast.For, ast.AsyncFor, ast.While)):
+            pending.extend(node.orelse)
+        elif not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            # a jump is a statement, so only the blocks of a statement, a handler or a case may hold one
+            pending.extend(child for child in ast.iter_child_nodes(node) if isinstance(child, _BLOCK_NODES))
+    return False
+
+
+def _dotted_name(node) -> str | None:
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        owner = _dotted_name(node.value)
+        return None if owner is None else owner + '.' + node.attr
+    return None
 
 
 class MicronautTransformer(ast.NodeTransformer):
@@ -380,6 +1715,8 @@ class MicronautTransformer(ast.NodeTransformer):
         self.package_name = package_name or ''
         self.source_root = source_root or ''
         self.python_source_dirs = [str(source_dir) for source_dir in python_source_dirs if source_dir] if python_source_dirs else []
+        # where an absolute import finds a module of the project, as the annotation function scan looks
+        self.source_roots = project_source_roots(self.source_root, self.python_source_dirs)
         self.transformed_code = []
         self.imports_to_transform = []
         self.generated_decorators = set()
@@ -404,9 +1741,42 @@ class MicronautTransformer(ast.NodeTransformer):
         self.uses_builtin_exception = False
         self.uses_java_interface_defaults = False
         self.uses_java_base = False
+        self.modified = False
         self.facades = facades
         # names bound to a facade at run time (``from pyronaut import http``) -> the facade
         self.facade_bindings: dict = {}
+        # what the module binds to pyronaut.build: the names of its build calls, and the module itself
+        self.build_call_names: set = set()
+        self.build_modules: set = set()
+        # the _ScopeBindings of the module and of each function enclosing the node visited, innermost last
+        self.enclosing_scopes: list = []
+        # the position in the module of each of its statements, and of the one visited
+        self.module_positions: dict = {}
+        self.module_position = 0
+        # unless from __future__ import annotations defers them, a definition evaluates its annotations
+        self.eager_annotations = True
+        # the build imports run before the module defined the outermost function enclosing the node visited
+        self.imports_before_definitions: dict = {}
+        self.imports_before_definition = frozenset()
+        # in a class body, the build names of the scope enclosing the class as the class statement ran, and whether
+        # that scope is the module's
+        self.class_enclosing = None
+        # what the functions of the module, and the class bodies in them, bind of the names they declare global: a
+        # call may run them at any time
+        self.function_global_writes = _ScopeBindings(set(), set(), set())
+        self.writer_graph = _WriterGraph()
+        # the names a class body visited has bound to a build name by an import of its own, on every path: its
+        # reads of them are its own, whatever binds the module's
+        self.class_own_builds: set = set()
+        # the class or function whose body is visited (None for the module's), and the names a generated statement
+        # binds in a scope that the scope must declare global, by the id of its node
+        self.scope_node = None
+        self.scope_globals: dict = {}
+        self.scope_nonlocals: dict = {}
+        # the loops of the scope enclosing the node visited, innermost last: the states at their breaks, and what a
+        # break in them runs on its way out, outermost first: ('finally', the _block_rebindings of a finally block and
+        # its _certain_build_names) and ('unbind', the target of the except handler it leaves)
+        self.loop_contexts: list = []
 
     def _span_of(self, node):
         """
@@ -451,8 +1821,9 @@ class MicronautTransformer(ast.NodeTransformer):
             return node
         self._current_statement = node
 
-        if node.module == PYRONAUT_BUILD_MODULE:
+        if node.module == PYRONAUT_BUILD_MODULE and node.level == 0:
             # the processor resolves the switches through the import; the build names are dropped
+            self._track_build_import_from(node)
             switches = pyronaut_build_switches(node)
             return ast.copy_location(ast.ImportFrom(module=node.module, names=switches, level=0), node) if switches else None
 
@@ -502,12 +1873,774 @@ class MicronautTransformer(ast.NodeTransformer):
 
         return [node] + bindings if bindings else node
 
+    def visit(self, node):
+        if isinstance(node, ast.Module):
+            self.enclosing_scopes = [_module_scope_bindings(node)]
+            self.eager_annotations = not _defers_annotations(node)
+            self.imports_before_definitions = _imports_run_before_definitions(node)
+            self.function_global_writes = _function_global_writes(node, self.eager_annotations)
+            self.writer_graph = _WriterGraph(node, self.eager_annotations)
+            self.module_positions = {id(statement): index for index, statement in enumerate(node.body)}
+            self.module_position = 0
+        else:
+            position = self.module_positions.get(id(node))
+            if position is not None:
+                self.module_position = position
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+            # the decorators, defaults and eager annotations of a function, the decorators, metaclass and bases'
+            # __init_subclass__ of a class run where the definition is (what a class body runs is forgotten where it
+            # runs in it): read before the body is visited, which rewrites its build imports
+            if isinstance(node, ast.ClassDef):
+                runs_writer = self.writer_graph.node_runs_writer(node)
+            else:
+                runs_writer = not isinstance(node, ast.Lambda) and self.writer_graph.may_run_writer([node])
+            # generic_visit keeps the bindings of the body in it; the definition binds its name
+            try:
+                return super().visit(node)
+            finally:
+                if not isinstance(node, ast.Lambda):
+                    if runs_writer:
+                        self._forget_called_global_writes()
+                    self._forget_build_names({node.name})
+        if isinstance(node, ast.If):
+            return self._visit_branches(node)
+        if isinstance(node, ast.Break) and self.loop_contexts:
+            # the statements after the loop run with what is bound here, as the handlers the break leaves unbind their
+            # targets and the finally blocks it runs may bind, innermost first
+            loop = self.loop_contexts[-1]
+            state = self._build_state()
+            for kind, exit_effect in reversed(loop['exits']):
+                if kind == 'unbind':
+                    self._unbind_build_names(exit_effect)
+                else:
+                    # a finally block forgets what it may rebind, and binds what it binds on every path through it
+                    rebindings, (certain_calls, certain_modules) = exit_effect
+                    self._forget_rebindings(rebindings)
+                    self.build_call_names |= certain_calls
+                    self.build_modules |= certain_modules
+            loop['breaks'].append(self._build_state())
+            self._set_build_state(state)
+            return node
+        if isinstance(node, ast.Delete):
+            # del name unbinds it: a read after it is of the enclosing scope's, or a builtin
+            visited = super().visit(node)
+            self._unbind_build_names(_deleted_names(node.targets))
+            return visited
+        if isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign, ast.NamedExpr)):
+            # the value is evaluated before the targets are bound: pyronaut = pyronaut.build.X reads the build
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            visited = super().visit(node)
+            if not (isinstance(node, ast.AnnAssign) and node.value is None):
+                # an annotation alone (dep: object) binds nothing, nor does a target that is an attribute or a
+                # subscript (pyronaut.build.marker = ...): only the names stored to
+                self._forget_build_names(set().union(*(_stored_names(t) for t in targets)))
+            return visited
+        if isinstance(node, (ast.For, ast.AsyncFor, ast.While)):
+            return self._visit_loop(node)
+        if isinstance(node, (ast.With, ast.AsyncWith)):
+            # each item's context manager is evaluated, then bound to its name, before the next item and the body
+            entered = [self.writer_graph.protocol_runs_writer(item.context_expr) for item in node.items]
+            for item, enters_writer in zip(node.items, entered):
+                item.context_expr = self.visit(item.context_expr)
+                # the context manager is entered
+                if enters_writer:
+                    self._forget_called_global_writes()
+                if item.optional_vars is not None:
+                    item.optional_vars = self.visit(item.optional_vars)
+                    self._forget_build_names(_stored_names(item.optional_vars))
+            entry = self._build_state()
+            rebindings = self._block_rebindings(node.body)
+            node.body = self._visit_statements(node.body)
+            # the context manager may suppress an exception the body raises part of the way through it, and is exited
+            self._leave_partial_block(entry, rebindings)
+            if any(entered):
+                self._forget_called_global_writes()
+            return node
+        if isinstance(node, (ast.Try, ast.TryStar)):
+            return self._visit_try(node)
+        if isinstance(node, ast.Match):
+            return self._visit_match(node)
+        if isinstance(node, ast.ExceptHandler) and node.name:
+            # except E as name binds the name for the handler's body, and unbinds it however the body ends: a break
+            # unbinds it on its way out of the loop too (a continue reaches the loop's head, where the target is
+            # forgotten, as a raise or a return reaches a finally block)
+            if node.type is not None:
+                node.type = self.visit(node.type)
+            self._forget_build_names({node.name})
+            loop_exits = self.loop_contexts[-1]['exits'] if self.loop_contexts else None
+            if loop_exits is not None:
+                loop_exits.append(('unbind', {node.name}))
+            try:
+                node.body = self._visit_statements(node.body)
+            finally:
+                if loop_exits is not None:
+                    loop_exits.pop()
+            self._unbind_build_names({node.name})
+            return node
+        if isinstance(node, ast.ImportFrom) and (node.module != PYRONAUT_BUILD_MODULE or node.level != 0):
+            # another import of the same name rebinds it (visit_Import tracks the names of an import alias by alias)
+            self._forget_build_names({alias.asname or alias.name for alias in node.names})
+            if any(alias.name == '*' for alias in node.names):
+                visited = super().visit(node)
+                statements = visited if isinstance(visited, list) else [] if visited is None else [visited]
+                if any(isinstance(statement, ast.ImportFrom) and any(alias.name == '*' for alias in statement.names)
+                       for statement in statements):
+                    # a wildcard import left to run may bind any name
+                    self.build_call_names.clear()
+                    self.build_modules.clear()
+                else:
+                    # the bindings of the Java classes a wildcard import of a package replaces it with
+                    self._forget_build_names(scope_bindings(statements))
+                return visited
+        if (isinstance(node, _CALLING_NODES) and id(node) in self.writer_graph.running
+                and self.writer_graph.node_runs_writer(node)):
+            # what it calls runs after its arguments are evaluated
+            visited = super().visit(node)
+            self._forget_called_global_writes()
+            return visited
+        return super().visit(node)
+
+    def generic_visit(self, node):
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+            return super().generic_visit(node)
+        # what a definition evaluates in the enclosing scope is visited first, in the order Python evaluates it
+        # (decorators, bases and keywords, defaults, annotations), with the build names of that scope, and what it
+        # binds there (a walrus in a default) stays bound after it; the body is visited last, in a scope of its own
+        # where a parameter binds its name, and what the body binds stays in it
+        fields = [field for field in _ENCLOSING_SCOPE_FIELDS if field in node._fields]
+        fields += [field for field in node._fields if field not in _ENCLOSING_SCOPE_FIELDS and field != 'body']
+        for field in fields:
+            if field == 'args':
+                for argument_field in _ARGUMENTS_EVALUATION_ORDER:
+                    self._visit_field(node.args, argument_field)
+            else:
+                self._visit_field(node, field)
+        enclosing = (set(self.build_call_names), set(self.build_modules))
+        enclosing_class = self.class_enclosing
+        enclosing_own = self.class_own_builds
+        self.class_own_builds = set()
+        if isinstance(node, ast.ClassDef):
+            # a class body runs now, with the build names as they stand; what it binds is the class's: the functions
+            # in it, and a name it unbinds, read the scope enclosing the class
+            # (a name the class declares global is the module's: unbinding it unbinds the module's)
+            if enclosing_class is None:
+                # the module's names as the classes of the nest read them: what the scope enclosing the class reads
+                # of the module's, and nothing of a name a function enclosing it binds itself
+                self.class_enclosing = (set(self.build_call_names), set(self.build_modules),
+                                        len(self.enclosing_scopes) == 1, _declared_in_scope(node, ast.Global),
+                                        {name for name in self.build_call_names if self._reads_module_name(name)},
+                                        {module for module in self.build_modules
+                                         if self._reads_module_name(module.split('.')[0])})
+            else:
+                # the enclosing class's bindings of the names it declares global are the module's by now
+                self._sync_class_globals()
+                self.class_enclosing = (enclosing_class[:3] + (_declared_in_scope(node, ast.Global),)
+                                        + enclosing_class[4:])
+            # the scope enclosing the nest and the module's names, as the class body starts
+            nest_before = tuple(set(part) for part in self.class_enclosing[:2] + self.class_enclosing[4:])
+            self._read_class_globals()
+            enclosing_scope_node = self.scope_node
+            self.scope_node = node
+            enclosing_loops = self.loop_contexts
+            self.loop_contexts = []
+            try:
+                self._visit_field(node, 'body')
+                self._declare_scope_globals(node)
+                self._sync_class_globals()
+                # what the class, and the classes nested in it, bind of the names they declare global, and the
+                # bindings of the scope enclosing the class as they leave them
+                class_globals = _class_global_writes([node], self.eager_annotations).bound
+                enclosing_after = (set(self.class_enclosing[0]), set(self.class_enclosing[1]))
+                module_after = (set(self.class_enclosing[4]), set(self.class_enclosing[5]))
+            finally:
+                self.loop_contexts = enclosing_loops
+                self.class_enclosing = enclosing_class
+                self.scope_node = enclosing_scope_node
+        else:
+            if enclosing_class is not None:
+                # a function in a class body reads the names of the scope enclosing the class, never the class's,
+                # but for those the class declares global and has bound by then
+                self._sync_class_globals()
+                self.build_call_names, self.build_modules = set(enclosing_class[0]), set(enclosing_class[1])
+            self.class_enclosing = None
+            own = _scope_bindings(node.body if isinstance(node.body, list) else [node.body], function_scope=True,
+                                  eager_annotations=self.eager_annotations)
+            own.declared_global = _declared_in_scope(node, ast.Global)
+            own.declared_nonlocal = _declared_in_scope(node, ast.Nonlocal)
+            own.bound = (own.bound | _parameter_names(node.args)) - own.declared_global - own.declared_nonlocal
+            own.imports_build_package = isinstance(node.body, list) and any(
+                isinstance(statement, ast.Import)
+                and any(alias.name == PYRONAUT_BUILD_MODULE and alias.asname is None for alias in statement.names)
+                for statement in _scope_nodes(node.body))
+            # a function nested in this one that declares a name nonlocal and binds it may rebind this one's
+            writes = _declared_writes(node, ast.Nonlocal, self.eager_annotations)
+            own.calls |= writes.calls
+            own.modules |= writes.modules
+            # what the function makes its own is unbound when its body starts, its build imports bind it again
+            self._forget_build_names(own.bound)
+            enclosing_imports = self.imports_before_definition
+            if len(self.enclosing_scopes) == 1:
+                # a function the module defines: what it calls, and the functions in it, run after it is defined
+                self.imports_before_definition = self.imports_before_definitions.get(id(node), frozenset())
+            if self.enclosing_scopes:
+                self.enclosing_scopes.append(own)
+                # the body runs when the function is called, and reads any other name from the nearest scope binding
+                # it: a build name there stays one only where nothing else in that scope binds it, as it may have by
+                # then; a call through it otherwise is the application's
+                self.build_call_names = {name for name in self.build_call_names
+                                         if self._binds_only_to_build(name, module=False)}
+                self.build_modules = {module for module in self.build_modules
+                                      if self._binds_only_to_build(module, module=True)}
+            else:
+                self.enclosing_scopes.append(own)
+            enclosing_scope_node = self.scope_node
+            self.scope_node = node
+            enclosing_loops = self.loop_contexts
+            self.loop_contexts = []
+            try:
+                self._visit_field(node, 'body')
+                self._declare_scope_globals(node)
+            finally:
+                self.loop_contexts = enclosing_loops
+                self.enclosing_scopes.pop()
+                self.imports_before_definition = enclosing_imports
+                self.class_enclosing = enclosing_class
+                self.scope_node = enclosing_scope_node
+        self.build_call_names, self.build_modules = enclosing
+        self.class_own_builds = enclosing_own
+        if isinstance(node, ast.ClassDef):
+            # what the class body forgot of the names the statements after it read, where it ran in the body (a call
+            # that may bind one): a later binding in the body leaves it bound
+            if enclosing_class is None:
+                self._forget_build_kinds(nest_before[0] - enclosing_after[0], nest_before[1] - enclosing_after[1])
+            else:
+                # an enclosing class reads a name it declares global from the module, another it has not bound
+                # itself from the scope enclosing the nest
+                declared = enclosing_class[3]
+                self._forget_build_kinds(
+                    {name for name in nest_before[2] - module_after[0] if name in declared}
+                    | {name for name in nest_before[0] - enclosing_after[0]
+                       if name not in declared and name not in self.class_own_builds},
+                    {module for module in nest_before[3] - module_after[1] if module.split('.')[0] in declared}
+                    | {module for module in nest_before[1] - enclosing_after[1]
+                       if module.split('.')[0] not in declared and module.split('.')[0] not in self.class_own_builds})
+        if isinstance(node, ast.ClassDef) and class_globals:
+            if enclosing_class is None:
+                # the statements after the class read what it, and the classes nested in it, bound of the names they
+                # declare global as the class body left them, where they read the module's: a function binding one
+                # itself reads its own
+                module_names = {name for name in class_globals if self._reads_module_name(name)}
+                self._forget_build_names(module_names)
+                self.build_call_names |= enclosing_after[0] & module_names
+                self.build_modules |= {module for module in enclosing_after[1]
+                                       if module.split('.')[0] in module_names}
+            else:
+                # a class body reads a name it declares global from the module, as the nested class left it
+                declared = class_globals & enclosing_class[3]
+                self._forget_build_names(declared)
+                self.build_call_names |= module_after[0] & declared
+                self.build_modules |= {module for module in module_after[1] if module.split('.')[0] in declared}
+                # and another where it binds none itself from the scope enclosing the nest: a path stays a build name
+                # where it is one before and after the nested class
+                others = class_globals - declared
+                self._forget_build_kinds(others - enclosing_after[0],
+                                         {module for module in self.build_modules
+                                          if module.split('.')[0] in others
+                                          and module not in enclosing_after[1]})
+        return node
+
+    def _declare_global_in_scope(self, name: str):
+        """Has the scope of the statement visited declare a name global, once, at the top of its body."""
+        self.scope_globals.setdefault(id(self.scope_node), set()).add(name)
+
+    def _declare_nonlocal_in_scope(self, name: str):
+        """Has the scope of the statement visited declare a name nonlocal, once, at the top of its body."""
+        self.scope_nonlocals.setdefault(id(self.scope_node), set()).add(name)
+
+    def _declare_scope_globals(self, node):
+        """
+        Declares the names generated statements of a class or function body bind in the module global, before any
+        statement of the body (after its docstring), as Python requires of a name a scope binds before declaring it.
+        """
+        declarations = [kind(names=sorted(names)) for kind, names in (
+            (ast.Global, self.scope_globals.pop(id(node), None)),
+            (ast.Nonlocal, self.scope_nonlocals.pop(id(node), None))) if names]
+        if not declarations or not isinstance(node.body, list):
+            return
+        first = node.body[0] if node.body else None
+        docstring = (isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant)
+                     and isinstance(first.value.value, str))
+        for declaration in reversed(declarations):
+            if first is not None:
+                ast.copy_location(declaration, first)
+            node.body.insert(1 if docstring else 0, declaration)
+
+    def _declares_nonlocal(self, name: str) -> bool:
+        """Whether the scope of the statement visited, a class body or a function, declares a name nonlocal."""
+        if self.scope_node is None or not isinstance(self.scope_node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                                                       ast.ClassDef)):
+            return False
+        return name in _declared_in_scope(self.scope_node, ast.Nonlocal)
+
+    def _binds_build_package_nonlocally(self) -> bool:
+        """
+        Whether the function a scope declaring pyronaut nonlocal reads it from binds it by an unaliased import
+        pyronaut.build, which binds the name of the build module beside it (functions declaring it nonlocal in between
+        bind that function's).
+        """
+        scopes = self.enclosing_scopes[1:]
+        if isinstance(self.scope_node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            # its own
+            scopes = scopes[:-1]
+        name = PYRONAUT_BUILD_MODULE.split('.')[0]
+        for scope in reversed(scopes):
+            if name in scope.declared_global:
+                return False
+            if name in scope.bound:
+                return scope.imports_build_package
+        return False
+
+    def _declares_global(self, name: str) -> bool:
+        """Whether the scope of the statement visited, a class body or a function, declares a name global."""
+        if self.class_enclosing is not None:
+            return name in self.class_enclosing[3]
+        return len(self.enclosing_scopes) > 1 and name in self.enclosing_scopes[-1].declared_global
+
+    def _reads_module_name(self, name: str) -> bool:
+        """
+        Whether the scope enclosing the class body visited reads a name from the module: unless a function enclosing
+        the class binds it itself, or declares it nonlocal, before one declares it global.
+        """
+        for scope in reversed(self.enclosing_scopes[1:]):
+            if name in scope.declared_global:
+                return True
+            if name in scope.declared_nonlocal or name in scope.bound:
+                return False
+        return True
+
+    def _binds_only_to_build(self, name: str, module: bool) -> bool:
+        """
+        Whether the nearest enclosing scope that binds a name binds it only to a build call (``module``: a path, to
+        pyronaut.build). A name a function declares global is the module's, for the functions nested in it too; one
+        it declares nonlocal is that of a function enclosing it. A class body is no scope of the functions in it; a
+        name no scope binds is a builtin, or unbound.
+        """
+        path = name
+        name = path.split('.')[0]
+        declared_nonlocal = False
+        for scope in reversed(self.enclosing_scopes[1:]):
+            if name in scope.declared_global:
+                break
+            if name in scope.declared_nonlocal:
+                declared_nonlocal = True
+            elif name in scope.bound:
+                return not scope.rebinds(path, module)
+        else:
+            if declared_nonlocal:
+                return False
+        scope = self.enclosing_scopes[0]
+        if scope.wildcard_may_rebind(name, module, self.module_position):
+            return False
+        if name in _BUILTIN_NAMES and (name, module) not in self.imports_before_definition:
+            # the function may run before the module's build import, when the name is still the builtin
+            return False
+        return name in scope.bound and not scope.rebinds(path, module)
+
+    def _visit_field(self, node, field: str):
+        """Visits a field of a node as ast.NodeTransformer.generic_visit does."""
+        value = getattr(node, field, None)
+        if isinstance(value, list):
+            setattr(node, field, self._visit_statements(value))
+        elif isinstance(value, ast.AST):
+            visited = self.visit(value)
+            if visited is None:
+                delattr(node, field)
+            else:
+                setattr(node, field, visited)
+
+    def _visit_branches(self, node: ast.If):
+        """
+        Visits the arms of an ``if`` each with the build names bound before it: a name one arm rebinds is still a
+        build name in the other. After it, a name is a build name only where neither arm rebound it.
+        """
+        node.test = self.visit(node.test)
+        before = self._build_state()
+        node.body = self._visit_statements(node.body)
+        after_body = self._build_state()
+        self._set_build_state(before)
+        node.orelse = self._visit_statements(node.orelse)
+        self._meet_build_states([after_body, self._build_state()])
+        return node
+
+    def _visit_statements(self, statements: list) -> list:
+        """The statements of a block as visiting each leaves them, as ast.NodeTransformer.generic_visit does."""
+        visited = []
+        for statement in statements:
+            if not isinstance(statement, ast.AST):
+                # the None of a keyword-only parameter without a default
+                visited.append(statement)
+                continue
+            value = self.visit(statement)
+            if value is None:
+                continue
+            if isinstance(value, ast.AST):
+                visited.append(value)
+            else:
+                visited.extend(value)
+        return visited
+
+    # A block that may not run, may run more than once or may stop part of the way through leaves a name a build
+    # name after it only where it is one on every path through it: a build import in it does not erase a callback
+    # bound before it, and a name it binds anywhere is no longer known to be a build name after it.
+
+    # In a class body, the state also holds the build names of the scope enclosing the class, which a class nested in
+    # it that declares a name global rebinds: a path that may not run, or may stop part of the way through, leaves them
+    # as it leaves the class body's own.
+
+    def _build_state(self) -> tuple:
+        state = (set(self.build_call_names), set(self.build_modules))
+        if self.class_enclosing is not None:
+            state += tuple(set(part) for part in self.class_enclosing[:2] + self.class_enclosing[4:])
+            state += (set(self.class_own_builds),)
+        return state
+
+    def _set_build_state(self, state: tuple):
+        self.build_call_names, self.build_modules = set(state[0]), set(state[1])
+        if self.class_enclosing is not None:
+            # in place: the classes nested in the class body share them
+            for current, value in zip(self.class_enclosing[:2] + self.class_enclosing[4:], state[2:6]):
+                current.clear()
+                current.update(value)
+            self.class_own_builds = set(state[6])
+
+    def _meet_build_states(self, states: list):
+        """The build names bound on every one of the paths the states end."""
+        self._set_build_state(tuple(set.intersection(*parts) for parts in zip(*states)))
+
+    def _block_rebindings(self, statements: list) -> tuple:
+        """
+        What a block may bind anywhere in it to something else than a build name of its kind (a value, a del, an
+        except target), read before the block is visited, which rewrites its build imports: the names it rebinds from
+        a build call, those it rebinds from pyronaut.build, the same of the module's names, and whether it holds a
+        wildcard import of another module, which may bind any name. A name it binds only to build names of the kind
+        stays one all through it, as it is one before it. The block binds what its scope's statements bind, and, where
+        the scope reads the module's name, what a class body in it, not in a function, declares global and binds; so
+        do the module's bindings a class body reads.
+        """
+        function_scope = self.class_enclosing is None and len(self.enclosing_scopes) > 1
+        own = _scope_bindings(statements, function_scope, self.eager_annotations)
+        written = _class_global_writes(statements, self.eager_annotations)
+        if self.writer_graph.may_run_writer(statements):
+            # a call in the block may run a function binding a name it declares global
+            written = _ScopeBindings(set(), written.calls | self.function_global_writes.calls,
+                                     written.modules | self.function_global_writes.modules)
+        global_calls = {name for name in written.calls if self._reads_module_name(name)}
+        global_modules = {module for module in written.modules if self._reads_module_name(module.split('.')[0])}
+        wildcard = any(_is_wildcard_import(node) for node in _scope_nodes(statements))
+        return (own.calls | global_calls, own.modules | global_modules, global_calls, global_modules, wildcard,
+                written.calls, written.modules)
+
+    def _certain_build_names(self, statements: list) -> tuple:
+        """
+        The build calls and the paths read as pyronaut.build that statements bind on every path through them, whatever
+        is bound before them, read before they are visited: their build imports, in order, but where a statement after
+        one may bind the name otherwise; an if binds what both its blocks do, another statement with blocks nothing.
+        """
+        saved = self.build_call_names, self.build_modules
+        saved_class = self.class_enclosing
+        saved_own = self.class_own_builds
+        self.build_call_names, self.build_modules = set(), set()
+        self.class_own_builds = set()
+        # (the bindings a class body reads of the scope enclosing it are not those of the statements)
+        self.class_enclosing = None if saved_class is None else (
+            (set(saved_class[0]), set(saved_class[1])) + saved_class[2:4] + (set(saved_class[4]), set(saved_class[5])))
+        try:
+            self._bind_certainly(statements)
+            return self.build_call_names, self.build_modules
+        finally:
+            self.build_call_names, self.build_modules = saved
+            self.class_enclosing = saved_class
+            self.class_own_builds = saved_own
+
+    def _bind_certainly(self, statements: list):
+        for statement in statements:
+            if isinstance(statement, ast.ImportFrom) and statement.module == PYRONAUT_BUILD_MODULE \
+                    and statement.level == 0:
+                self._track_build_import_from(statement)
+            elif isinstance(statement, ast.Import):
+                self._track_build_module_import(statement)
+            elif isinstance(statement, ast.If):
+                self._forget_build_kinds(*self._block_rebindings([statement.test])[:2])
+                if self.writer_graph.may_run_writer([statement.test]):
+                    self._forget_called_global_writes()
+                before = self.build_call_names, self.build_modules
+                self.build_call_names, self.build_modules = set(before[0]), set(before[1])
+                self._bind_certainly(statement.body)
+                after_body = self.build_call_names, self.build_modules
+                self.build_call_names, self.build_modules = set(before[0]), set(before[1])
+                self._bind_certainly(statement.orelse)
+                self.build_call_names &= after_body[0]
+                self.build_modules &= after_body[1]
+            else:
+                # (what the statement may call binds is in its rebindings)
+                rebindings = self._block_rebindings([statement])
+                if rebindings[4]:
+                    self.build_call_names.clear()
+                    self.build_modules.clear()
+                self._forget_build_kinds(*rebindings[:2])
+
+    def _forget_rebindings(self, rebindings: tuple):
+        """Forgets the build names a block may rebind (_block_rebindings)."""
+        calls, modules, global_calls, global_modules, wildcard, module_calls, module_modules = rebindings
+        if wildcard:
+            self.build_call_names.clear()
+            self.build_modules.clear()
+        self._forget_build_kinds(calls, modules)
+        if self.class_enclosing is not None:
+            enclosing_calls, enclosing_modules = self.class_enclosing[:2]
+            enclosing_calls.difference_update(global_calls)
+            enclosing_modules.difference_update(global_modules)
+            self.class_enclosing[4].difference_update(module_calls)
+            self.class_enclosing[5].difference_update(module_modules)
+
+    def _forget_called_global_writes(self):
+        """
+        A call may run a function of the module that binds a name it declares global (or a class body in one): where
+        the scope reads the module's name, and in the module's names a class body reads, it is not a build name after.
+        """
+        writes = self.function_global_writes
+        if not (writes.calls or writes.modules):
+            return
+        calls = {name for name in writes.calls if self._reads_module_name(name)}
+        modules = {module for module in writes.modules if self._reads_module_name(module.split('.')[0])}
+        if self.class_enclosing is None:
+            self._forget_build_kinds(calls, modules)
+        else:
+            # a class body reads the module's binding of a name it declares global, and its own of one it has bound
+            # by an import of its own: the call binds the module's
+            declared = self.class_enclosing[3]
+            self._forget_build_kinds(
+                {name for name in writes.calls
+                 if name in declared or (name in calls and name not in self.class_own_builds)},
+                {module for module in writes.modules if module.split('.')[0] in declared
+                 or (module in modules and module.split('.')[0] not in self.class_own_builds)})
+            self.class_enclosing[0].difference_update(calls)
+            self.class_enclosing[1].difference_update(modules)
+            self.class_enclosing[4].difference_update(writes.calls)
+            self.class_enclosing[5].difference_update(writes.modules)
+
+    def _forget_build_kinds(self, calls: set, modules: set):
+        """Forgets the build calls bound by the names ``calls``, and pyronaut.build read through the paths ``modules``."""
+        self.build_call_names.difference_update(calls)
+        self.build_modules.difference_update(modules)
+
+    def _leave_partial_block(self, entry: tuple, rebindings: tuple):
+        """
+        After a block that may stop at any of its statements: what is a build name before it, all through it (the
+        block's _block_rebindings).
+        """
+        self._meet_build_states([entry, self._build_state()])
+        self._forget_rebindings(rebindings)
+
+    def _visit_loop(self, node):
+        """
+        A loop's body may run any number of times, none included, and an iteration runs after the one before it: a name
+        the body may rebind on a path back to the loop's head (falling through its end, or a continue) is not a build
+        name at its start, nor where the loop ends without a break, unless it is one before it. A break leaves it
+        with what is bound where it runs.
+        """
+        if isinstance(node, ast.While):
+            node.test = self.visit(node.test)
+        else:
+            # the iterable is evaluated before the target is bound, and the target before the body runs
+            iterates_writer = self.writer_graph.protocol_runs_writer(node.iter)
+            node.iter = self.visit(node.iter)
+            # the iterator runs before each iteration
+            if iterates_writer:
+                self._forget_called_global_writes()
+            node.target = self.visit(node.target)
+            self._forget_build_names(_stored_names(node.target))
+        self._forget_rebindings(self._block_rebindings(_reaching_loop_head(node.body)[0]))
+        entry = self._build_state()
+        loop = {'breaks': [], 'exits': []}
+        self.loop_contexts.append(loop)
+        try:
+            node.body = self._visit_statements(node.body)
+        finally:
+            self.loop_contexts.pop()
+        self._meet_build_states([entry, self._build_state()])
+        # else runs where the loop ends without a break, which skips it
+        node.orelse = self._visit_statements(node.orelse)
+        self._meet_build_states([self._build_state()] + loop['breaks'])
+        return node
+
+    def _visit_try(self, node):
+        """
+        The body may stop at any statement, a handler may run after any of them, and ``else`` runs after the whole
+        body; after the try, a name is a build name where it is one after ``else`` and after every handler, and where
+        ``finally``, which may run after any of them, leaves it one.
+        """
+        entry = self._build_state()
+        body_rebindings = self._block_rebindings(node.body)
+        stopped_rebindings = self._block_rebindings(node.body + node.orelse + node.handlers)
+        finally_rebindings = self._block_rebindings(node.finalbody)
+        # a break in the body, else or a handler runs finally before it leaves the loop
+        loop_exits = self.loop_contexts[-1]['exits'] if node.finalbody and self.loop_contexts else None
+        if loop_exits is not None:
+            loop_exits.append(('finally', (finally_rebindings, self._certain_build_names(node.finalbody))))
+        try:
+            node.body = self._visit_statements(node.body)
+            after_body = self._build_state()
+            self._leave_partial_block(entry, body_rebindings)
+            handler_entry = self._build_state()
+            self._set_build_state(after_body)
+            node.orelse = self._visit_statements(node.orelse)
+            ends = [self._build_state()]
+            handlers = []
+            for handler in node.handlers:
+                self._set_build_state(handler_entry)
+                handlers.append(self.visit(handler))
+                ends.append(self._build_state())
+            node.handlers = handlers
+            self._meet_build_states(ends)
+        finally:
+            if loop_exits is not None:
+                loop_exits.pop()
+        if not node.finalbody:
+            return node
+        completed = self._build_state()
+        # finally also runs after an exception any of the other blocks raises part of the way through it
+        self._leave_partial_block(entry, stopped_rebindings)
+        self._meet_build_states([completed, self._build_state()])
+        node.finalbody = self._visit_statements(node.finalbody)
+        after_finally = self._build_state()
+        # the statements after the try run only once finally completes after the other blocks completed
+        self._set_build_state(completed)
+        self._forget_rebindings(finally_rebindings)
+        self._set_build_state(tuple(kept | bound for kept, bound in zip(self._build_state(), after_finally)))
+        return node
+
+    def _visit_match(self, node: ast.Match):
+        """
+        No case may match, unless one with an irrefutable pattern and no guard always runs, and a pattern that fails
+        may bind some of its names: a case runs with none of them. A guard that fails keeps what it binds (a walrus),
+        so the cases after it, and the statements after the match when no case matches, run with what it may have
+        bound.
+        """
+        node.subject = self.visit(node.subject)
+        self._forget_build_names(scope_bindings([case.pattern for case in node.cases]))
+        entry = self._build_state()
+        ends = []
+        for case in node.cases:
+            self._set_build_state(entry)
+            if case.guard is not None:
+                case.guard = self.visit(case.guard)
+                self._meet_build_states([entry, self._build_state()])
+                entry = self._build_state()
+            case.body = self._visit_statements(case.body)
+            ends.append(self._build_state())
+        if not matches_every_subject(node):
+            ends.append(entry)
+        self._meet_build_states(ends)
+        return node
+
+    def _unbind_build_names(self, names: set):
+        """
+        A del, or the end of a handler, unbinds the names. In a class body at module level a read of one then finds
+        the module's: a build name there, as the class statement ran, is one again.
+        """
+        self._forget_build_names(names)
+        if self.class_enclosing is not None and self.class_enclosing[2]:
+            calls, modules, _, declared_global = self.class_enclosing[:4]
+            # the class body keeps the module's binding up to date with what runs in it (_sync_class_globals), and
+            # what the module runs after the class statement runs after the read: only a function the class body may
+            # call, which declares the name global and binds it, may have changed it since
+            writes = self.function_global_writes
+            restored = names - declared_global
+            self.build_call_names |= {name for name in calls & restored if not writes.rebinds(name, False)}
+            self.build_modules |= {module for module in modules if module.split('.')[0] in restored
+                                   and not writes.rebinds(module, True)}
+
+    def _read_class_globals(self):
+        """
+        A class body reads the names it declares global from the module, not from the scope enclosing it (a class
+        nested in a class binding the name itself, or a function enclosing the nest): as the module's names the classes
+        of the nest read hold them.
+        """
+        declared_global, calls, modules = self.class_enclosing[3:]
+        self._forget_build_names(declared_global)
+        self.build_call_names |= calls & declared_global
+        self.build_modules |= {module for module in modules if module.split('.')[0] in declared_global}
+
+    def _sync_class_globals(self):
+        """
+        What a class body binds of the names it declares global is the module's: the module's names the classes of
+        the nest read follow it, and so do the build names of the scope enclosing the class, which its functions
+        read, where that scope reads the module's (a function enclosing the class binding the name itself does not).
+        """
+        calls, modules, _, declared_global, module_calls, module_modules = self.class_enclosing
+        for name in declared_global:
+            views = [(module_calls, module_modules)]
+            if self._reads_module_name(name):
+                views.append((calls, modules))
+            for view_calls, view_modules in views:
+                view_calls.discard(name)
+                view_modules.difference_update({module for module in view_modules if module.split('.')[0] == name})
+                if name in self.build_call_names:
+                    view_calls.add(name)
+                view_modules.update(module for module in self.build_modules if module.split('.')[0] == name)
+
+    def _forget_build_names(self, names: set):
+        self.build_call_names.difference_update(names)
+        self.class_own_builds.difference_update(names)
+        self.build_modules = {module for module in self.build_modules if module.split('.')[0] not in names}
+
+    def _is_build_call(self, node: ast.Expr) -> bool:
+        """Whether a statement is a call the build tools read: one of a name imported from pyronaut.build."""
+        if not isinstance(node.value, ast.Call):
+            return False
+        function = node.value.func
+        if isinstance(function, ast.Name):
+            return function.id in self.build_call_names
+        return (isinstance(function, ast.Attribute) and function.attr in PYRONAUT_BUILD_CALLS
+                and _dotted_name(function.value) in self.build_modules)
+
+    def _track_build_module_import(self, node: ast.Import):
+        """Tracks what an import binds to pyronaut.build, alias by alias: the last alias of a name owns it."""
+        for alias in node.names:
+            if alias.asname:
+                self._forget_build_names({alias.asname})
+            else:
+                # import a.b binds a to the package a, through which pyronaut.build stays reachable
+                top = alias.name.split('.')[0]
+                self.build_call_names.discard(top)
+                self.build_modules.discard(top)
+            if alias.name == PYRONAUT_BUILD_MODULE:
+                # import pyronaut.build -> pyronaut.build.Dependency(...); as pb -> pb.Dependency(...)
+                self.build_modules.add(alias.asname or alias.name)
+                self._own_class_build((alias.asname or alias.name).split('.')[0])
+
+    def _track_build_import_from(self, node: ast.ImportFrom):
+        """Tracks the names a ``from pyronaut.build import ...`` binds, in their order."""
+        for alias in node.names:
+            if alias.name == '*':
+                bound = {member: member for member in PYRONAUT_BUILD_SWITCHES | PYRONAUT_BUILD_CALLS}
+            else:
+                bound = {alias.name: alias.asname or alias.name}
+            for member, name in bound.items():
+                self._forget_build_names({name})
+                if member in PYRONAUT_BUILD_CALLS:
+                    self.build_call_names.add(name)
+                    self._own_class_build(name)
+
+    def _own_class_build(self, name: str):
+        """A class body binds a name to a build name by an import of its own, unless it declares the name global."""
+        if self.class_enclosing is not None and name not in self.class_enclosing[3]:
+            self.class_own_builds.add(name)
+
     def visit_Expr(self, node: ast.Expr):
-        if isinstance(node.value, ast.Call):
-            function = node.value.func
-            name = function.id if isinstance(function, ast.Name) else function.attr if isinstance(function, ast.Attribute) else ''
-            if name in {'Dependency', 'MavenRepository', 'AppConfig'}:
-                return None
+        if self._is_build_call(node):
+            return None
         return self.generic_visit(node)
 
     def visit_Import(self, node: ast.Import):
@@ -521,6 +2654,7 @@ class MicronautTransformer(ast.NodeTransformer):
         or @a.Executable can be recognized at runtime without requiring the module to exist.
         If any decorators are generated, remove the import from the AST.
         """
+        self._track_build_module_import(node)
         self._current_statement = node
         for alias in node.names:
             java_module_name = self._to_java_import_module(alias.name)
@@ -614,64 +2748,45 @@ class MicronautTransformer(ast.NodeTransformer):
                 or self.uses_builtin_exception or self.uses_java_interface_defaults or self.uses_java_base):
             # Create AST nodes for the generated code
             generated_nodes = []
-            generated_nodes.extend(self._java_interface_defaults_nodes())
+            helper_nodes = []
+            helper_nodes.extend(self._java_interface_defaults_nodes())
             if self.uses_java_base:
-                generated_nodes.extend(self._java_base_helper_nodes())
+                helper_nodes.extend(self._java_base_helper_nodes())
 
             # Add import java statement if we have java.type() calls
             if self.has_java_import:
-                java_import_code = "import java"
-                try:
-                    java_import_ast = ast.parse(java_import_code)
-                    generated_nodes.extend(java_import_ast.body)
-                except SyntaxError as e:
-                    raise RuntimeError(f"Error parsing java import (generated code is not valid Python): {e}") from e
+                helper_nodes.append(ast.Import(names=[ast.alias(name='java', asname=None)]))
+
+            if helper_nodes:
+                mark_generated(helper_nodes)
+                generated_nodes.extend(helper_nodes)
 
             # Add the micronaut_annotation function first
             if self.transformed_code:
-                micronaut_annotation_code = '''
-def micronaut_annotation(name, repeated=None, annotationTypeTarget=False):
-    """
-    Decorator to mark functions as Micronaut annotations.
-    """
-    def decorator(target):
-        target.java_class_name = name
-        try:
-            target.java_class = getattr(__import__('java').type(name), 'class')
-        except Exception:
-            target.java_class = None
-        return target
-    return decorator
-'''
-                try:
-                    micronaut_annotation_ast = ast.parse(micronaut_annotation_code)
-                    for index, generated_node in enumerate(micronaut_annotation_ast.body):
-                        generated_node._mn_snippet = (micronaut_annotation_code, index)
-                    generated_nodes.extend(micronaut_annotation_ast.body)
-                except SyntaxError as e:
-                    raise RuntimeError(f"Error parsing micronaut_annotation (generated code is not valid Python): {e}") from e
+                generated_nodes.extend(_get_micronaut_annotation_nodes())
 
             # Add generated decorators. Their standalone snippets each carry
             # the helper prelude, but a combined source needs only one copy.
-            micronaut_annotation_emitted = bool(self.transformed_code)
+            decorator_ast_cache = self._caches.setdefault("decorator_asts", {})
             for decorator_code in self.transformed_code:
-                try:
-                    # Parse the generated decorator code
-                    decorator_ast = ast.parse(decorator_code)
+                cached_nodes = decorator_ast_cache.get(decorator_code)
+                if cached_nodes is None:
+                    try:
+                        decorator_ast = ast.parse(decorator_code)
+                    except SyntaxError as e:
+                        raise RuntimeError(f"Error parsing generated decorator (generated code is not valid Python): {e}") from e
+                    cached_nodes = []
                     for index, generated_node in enumerate(decorator_ast.body):
                         if (isinstance(generated_node, ast.FunctionDef)
                                 and generated_node.name == 'micronaut_annotation'):
-                            if micronaut_annotation_emitted:
-                                continue
-                            micronaut_annotation_emitted = True
+                            continue
                         # the same statement of the same snippet in every module: what scans it once goes by this
                         generated_node._mn_snippet = (decorator_code, index)
-                        generated_nodes.append(generated_node)
-                except SyntaxError as e:
-                    raise RuntimeError(f"Error parsing generated decorator (generated code is not valid Python): {e}") from e
-                    continue
+                        cached_nodes.append(generated_node)
+                    mark_generated(cached_nodes)
+                    decorator_ast_cache[decorator_code] = cached_nodes
+                generated_nodes.extend(cached_nodes)
 
-            mark_generated(generated_nodes)
             insert_at = self._generated_code_insert_index(node)
             node.body = node.body[:insert_at] + generated_nodes + node.body[insert_at:]
 
@@ -683,7 +2798,8 @@ def micronaut_annotation(name, repeated=None, annotationTypeTarget=False):
         """
         scanner = AnnotationFunctionScanner(
             self.callback_get_class_element, self.package_name, self.source_root,
-            self._caches.setdefault("scan", {}), self._caches.setdefault("loading", {}), self._caches.setdefault("imports", {})
+            self._caches.setdefault("scan", {}), self._caches.setdefault("loading", {}), self._caches.setdefault("imports", {}),
+            self.python_source_dirs
         )
         self.annotation_functions.update(scanner.scan(node))
 
@@ -705,6 +2821,7 @@ def micronaut_annotation(name, repeated=None, annotationTypeTarget=False):
         if self._has_future_annotations(node):
             return
 
+        self.modified = True
         future_import = ast.ImportFrom(
             module='__future__',
             names=[ast.alias(name='annotations', asname=None)],
@@ -766,7 +2883,11 @@ def micronaut_annotation(name, repeated=None, annotationTypeTarget=False):
                         # instances are Java objects of the interface (see _is_java_interface_adapter).
                         # A type argument (Subscriber[str]) has no run time meaning: the raw interface
                         # is the base, as the host adapter cannot be built from a parameterized one
-                        runtime_bases.append(base.value if isinstance(base, ast.Subscript) else base)
+                        if isinstance(base, ast.Subscript):
+                            runtime_bases.append(base.value)
+                            self.modified = True
+                        else:
+                            runtime_bases.append(base)
                     else:
                         java_interface_names.append(java_interface_name)
                     continue
@@ -782,6 +2903,7 @@ def micronaut_annotation(name, repeated=None, annotationTypeTarget=False):
                         ))
                         replaced_throwable = True
                         self.uses_builtin_exception = True
+                    self.modified = True
                     continue
                 java_class_name = self._java_class_name(base) if self.function_depth == 0 else None
                 if java_class_name:
@@ -793,10 +2915,12 @@ def micronaut_annotation(name, repeated=None, annotationTypeTarget=False):
                     runtime_bases.append(ast.copy_location(self._java_base_call(java_class_name), base))
                     self.uses_java_base = True
                     replaced_java_base = True
+                    self.modified = True
                     continue
                 runtime_bases.append(base)
             node.bases = runtime_bases
             if len(node.bases) != original_base_count or replaced_java_base:
+                self.modified = True
                 node.keywords = [
                     keyword
                     for keyword in node.keywords
@@ -806,6 +2930,7 @@ def micronaut_annotation(name, repeated=None, annotationTypeTarget=False):
                 # The stripped interfaces leave the instances without the default methods of the Java
                 # interfaces; the outermost decorator adds them to the class after every other decorator ran
                 self.uses_java_interface_defaults = True
+                self.modified = True
                 node.decorator_list.insert(0, ast.copy_location(ast.Call(
                     func=ast.Name(id=JAVA_INTERFACE_DEFAULTS_DECORATOR, ctx=ast.Load()),
                     args=[ast.Constant(name) for name in java_interface_names],
@@ -876,6 +3001,7 @@ def micronaut_annotation(name, repeated=None, annotationTypeTarget=False):
         from runtime Python classes before GraalPy creates host adapters.
         """
         if self._track_java_type_assignment(node):
+            self.modified = True
             return None
         return self.generic_visit(node)
 
@@ -885,6 +3011,7 @@ def micronaut_annotation(name, repeated=None, annotationTypeTarget=False):
         if java_method_name is None:
             return node
 
+        self.modified = True
         return ast.copy_location(
             ast.Call(
                 func=ast.Name(id='getattr', ctx=ast.Load()),
@@ -935,6 +3062,7 @@ def micronaut_annotation(name, repeated=None, annotationTypeTarget=False):
         if isinstance(decorator, ast.Call):
             return decorator
         if self._is_annotation_decorator(decorator):
+            self.modified = True
             call = ast.Call(func=decorator, args=[], keywords=[])
             return ast.copy_location(call, decorator)
         return decorator
@@ -1004,7 +3132,7 @@ def micronaut_annotation(name, repeated=None, annotationTypeTarget=False):
         self._collect_java_class_import(transformed_module_name, import_name, class_element)
         # Generate java.type() assignment for regular Java types
         self.has_java_import = True
-        return ast.parse(f"{variable_name} = java.type('{class_element.getName()}')").body[0]
+        return _java_type_assign_node(variable_name, class_element.getName())
 
     def _resolve_imported_java_type(self, module_name: str, import_name: str):
         """
@@ -1013,6 +3141,8 @@ def micronaut_annotation(name, repeated=None, annotationTypeTarget=False):
         simple name, the type itself; naming anything else there is an error, because no Python module can
         provide it at run time.
         """
+        if self._is_project_python_file_module(module_name):
+            return None
         class_element = self._lookup_imported_class_element(module_name, import_name)
         if class_element is not None:
             return class_element
@@ -1060,6 +3190,9 @@ def micronaut_annotation(name, repeated=None, annotationTypeTarget=False):
         module is a Java package with classes on the classpath, or lies in a namespace reserved for Java; a module
         of the project's Python sources or an importable Python module (the standard library) is never one.
         """
+        if self._is_project_python_file_module(python_module_name):
+            # a module of the project's sources: never a Java import, so no class or package lookups
+            return
         if self._resolves_to_java_class(java_module_name, import_name):
             # a known class: the import was handled before (a decorator generated by an earlier import, say)
             return
@@ -1107,12 +3240,28 @@ def micronaut_annotation(name, repeated=None, annotationTypeTarget=False):
             java_module_name = f"io.{java_module_name}"
         return f"{java_module_name}.{import_name}"
 
+    def _is_project_python_file_module(self, module_name: str) -> bool:
+        """
+        Whether the module is a plain Python source file (.py, not a package directory) of the project's
+        source roots outside reserved Java namespaces, decided as the annotation function scan decides it.
+        """
+        if not self.source_roots or module_name.split('.')[0] in JAVA_IMPORT_NAMESPACES:
+            return False
+        cache = self._caches.setdefault("project_py_modules", {})
+        key = (self.source_roots, module_name)
+        cached = cache.get(key)
+        if cached is not None:
+            return cached
+        result = is_local_python_file_module(resolve_absolute_import(self.source_roots, module_name), module_name)
+        cache[key] = result
+        return result
+
     def _is_project_python_module(self, module_name: str) -> bool:
         """
-        Whether the module is a Python module or package of the project's source directories.
+        Whether the module is a Python module or package of the project's source roots.
         """
         module_path = os.path.join(*module_name.split('.'))
-        for source_dir in self.python_source_dirs:
+        for source_dir in self.source_roots:
             if os.path.isdir(os.path.join(source_dir, module_path)) or os.path.isfile(os.path.join(source_dir, f"{module_path}.py")):
                 return True
         return False
@@ -1427,7 +3576,7 @@ def {self.JAVA_BASE_HELPER}(name):
                     self._track_java_class(import_name, class_element)
                     self._collect_java_class_import(transformed_module_name, import_name, class_element)
                     self.has_java_import = True
-                    transformed_any.append(ast.parse(f"{import_name} = java.type('{class_element.getName()}')").body[0])
+                    transformed_any.append(_java_type_assign_node(import_name, class_element.getName()))
             return transformed_any
 
         return []
@@ -1477,6 +3626,26 @@ def {self.JAVA_BASE_HELPER}(name):
             return None
         self.generated_decorators.add(decorator_name)
 
+        decorator_cache = self._caches.setdefault("decorators", {})
+        cache_key = (annotation_name, decorator_name, with_meta_annotations)
+        cached = decorator_cache.get(cache_key)
+        if cached is not None:
+            decorator_code, nested_decorator_names, meta_annotations, nested_return_annotations = cached
+            self.generated_decorators.update(nested_decorator_names)
+            for meta_class_element, meta_decorator_name in meta_annotations:
+                if meta_decorator_name not in self.generated_decorators:
+                    meta_decorator_code = self._generate_decorator_from_class_element(meta_class_element, meta_decorator_name)
+                    if meta_decorator_code:
+                        self.transformed_code.append(meta_decorator_code)
+            self.generated_decorator_code[annotation_name] = decorator_code
+            for nested_annotation_element, annotation_simple_name, nested_name in nested_return_annotations:
+                if annotation_simple_name not in self.generated_decorators:
+                    nested_code = self._generate_decorator_from_class_element_with_name(
+                        nested_annotation_element, annotation_simple_name, nested_name)
+                    if nested_code:
+                        self.transformed_code.append(nested_code)
+            return decorator_code
+
         annotation_metadata = class_element.getAnnotationMetadata()
         repeatable_name = self._get_repeatable_name(annotation_metadata, class_element)
         repeatable_info = f', repeated="{repeatable_name}"' if repeatable_name else ''
@@ -1484,11 +3653,13 @@ def {self.JAVA_BASE_HELPER}(name):
         param_signature = self._get_annotation_parameters(class_element)['signature']
 
         decorator_lines = [f'@micronaut_annotation("{annotation_name}"{repeatable_info}{annotation_target_info})']
-        nested_members_prelude, nested_members_code, nested_member_names = self._generate_nested_members_sections(class_element, decorator_name)
+        nested_members_prelude, nested_members_code, nested_member_names, nested_decorator_names = self._generate_nested_members_sections(class_element, decorator_name)
         import_lines = []
+        cached_meta = []
         if with_meta_annotations:
             meta_annotations = self._meta_annotations(class_element, annotation_name, repeatable_name, decorator_name, nested_member_names)
             for meta_annotation_name, meta_class_element, meta_decorator_name in meta_annotations:
+                cached_meta.append((meta_class_element, meta_decorator_name))
                 if meta_decorator_name not in self.generated_decorators:
                     meta_decorator_code = self._generate_decorator_from_class_element(meta_class_element, meta_decorator_name)
                     if meta_decorator_code:
@@ -1507,7 +3678,13 @@ def {self.JAVA_BASE_HELPER}(name):
             self._bare_target_guard(class_element, decorator_name)
         )
         self.generated_decorator_code[annotation_name] = decorator_code
-        self._generate_nested_decorators(class_element, decorator_name)
+        nested_return_annotations = self._generate_nested_decorators(class_element, decorator_name)
+        decorator_cache[cache_key] = (
+            decorator_code,
+            tuple(nested_decorator_names),
+            tuple(cached_meta),
+            tuple(nested_return_annotations),
+        )
         return decorator_code
 
     def _meta_annotations(self, class_element, annotation_name: str, repeatable_name, decorator_name: str, nested_member_names):
@@ -1639,6 +3816,7 @@ def {decorator_name}({param_signature}):
         Generate decorators for the annotation types returned by the annotation's members.
         """
         own_nested_prefix = str(class_element.getName()) + '$'
+        nested_return_annotations = []
         for return_type_name in _AnnotationTypes.memberReturnTypeNames(class_element):
             nested_annotation_element = self.callback_get_class_element(return_type_name)
             if not nested_annotation_element or not self._is_annotation_class(nested_annotation_element):
@@ -1651,12 +3829,14 @@ def {decorator_name}({param_signature}):
                 annotation_simple_name = nested_name.split('$')[-1]
             else:
                 annotation_simple_name = nested_annotation_element.getSimpleName()
+            nested_return_annotations.append((nested_annotation_element, annotation_simple_name, nested_name))
             if annotation_simple_name in self.generated_decorators:
                 continue
             decorator_code = self._generate_decorator_from_class_element_with_name(
                 nested_annotation_element, annotation_simple_name, nested_name)
             if decorator_code:
                 self.transformed_code.append(decorator_code)
+        return nested_return_annotations
 
     def _generate_nested_members_sections(self, class_element, parent_name: str):
         """
@@ -1666,6 +3846,7 @@ def {decorator_name}({param_signature}):
         prelude_lines = []
         lines = []
         nested_member_names = set()
+        nested_decorator_names = []
         needs_java = False
         for nested in self._get_nested_types(class_element):
             nested_name = nested.name()
@@ -1676,6 +3857,7 @@ def {decorator_name}({param_signature}):
                 repeatable_info = f', repeated="{repeatable_name}"' if repeatable_name else ''
                 nested_decorator_name = f"_{parent_name}_{simple_name}"
                 nested_member_names.add(nested_decorator_name)
+                nested_decorator_names.append(nested_decorator_name)
                 self.generated_decorators.add(nested_decorator_name)
                 prelude_lines.append(f'''
 
@@ -1707,7 +3889,7 @@ except Exception:
 
         if needs_java:
             lines.insert(0, "\nimport java\n")
-        return ''.join(prelude_lines), ''.join(lines), nested_member_names
+        return ''.join(prelude_lines), ''.join(lines), nested_member_names, nested_decorator_names
 
     def _meta_decorator_name(self, meta_annotation_name: str, annotation_name: str, decorator_name: str, meta_class_element) -> str:
         if meta_annotation_name.startswith(annotation_name + '$'):
@@ -1883,9 +4065,14 @@ class MicronautRuntimeTransformer(MicronautTransformer):
     """
 
     def __init__(self, callback_get_class_element, callback_get_class_elements, missing_decorator_code=None,
-                 package_name='', source_root='', facades: FacadeRegistry | None = None):
+                 package_name='', source_root='', facades: FacadeRegistry | None = None, caches=None,
+                 annotation_functions: dict | None = None, python_source_dirs=None):
+        # the source roots decide, as they do at compile time, that a module of the project is never a Java import
         super().__init__(callback_get_class_element, callback_get_class_elements, True, package_name, source_root,
-                         facades=facades)
+                         python_source_dirs=python_source_dirs, facades=facades, caches=caches)
+        self._precomputed_annotation_functions = annotation_functions
+        if annotation_functions is not None:
+            self.annotation_functions.update(annotation_functions)
         if missing_decorator_code:
             self.transformed_code.extend(missing_decorator_code)
             # The stubs define generated decorators the module applies without importing them
@@ -1907,9 +4094,25 @@ class MicronautRuntimeTransformer(MicronautTransformer):
         # The names bound by the statements following each star import (by the id of the import statement): as
         # in Python, a star import rebinds the names defined before it and is shadowed by those defined after it
         self.names_bound_after_star_import: dict = {}
+        # what the names generated for pyronaut.build start with: no name of the module does
+        self.build_runtime_name = PYRONAUT_BUILD_RUNTIME_NAME
+        # the names a from-import of pyronaut.build binds to a build call somewhere in the module, and the build calls
+        # it binds: a statement calling one of the names the analysis cannot erase is guarded by the build calls of
+        # the runtime module (visit_Expr)
+        self.possible_build_calls: set = set()
+        self.possible_build_roots: set = set()
+        self.build_call_members: set = set()
+        # the switches and stand-ins the module binds, to the runtime module's (PYRONAUT_BUILD_RUNTIME_MODULE)
+        self.build_switch_members: set = set()
+        # whether a statement is guarded: the module then binds the guard's helpers (PYRONAUT_BUILD_GUARD_HELPERS)
+        self.guards_build_calls = False
 
     def visit_Module(self, node: ast.Module) -> ast.Module:
-        self.scan_annotation_functions(node)
+        if self._precomputed_annotation_functions is None:
+            self.scan_annotation_functions(node)
+        self.build_runtime_name = _unused_prefix(node, PYRONAUT_BUILD_RUNTIME_NAME)
+        (self.possible_build_calls, self.possible_build_roots, self.build_call_members,
+         self.build_switch_members) = _build_call_imports(node)
         bound_after: set = set()
         for statement in reversed(node.body):
             if isinstance(statement, ast.ImportFrom) and any(alias.name == '*' for alias in statement.names):
@@ -1918,9 +4121,21 @@ class MicronautRuntimeTransformer(MicronautTransformer):
                 bound_after.update(self._statement_bound_names(statement))
         self.locally_bound_names.update(bound_after)
         self.generic_visit(node)
-        ensure_non_empty_bodies(node)
+        if ensure_non_empty_bodies(node):
+            self.modified = True
+        if self.build_call_members or self.build_switch_members:
+            # the imports of pyronaut.build read the stand-ins, and the guarded calls the helpers, wherever they run
+            members = self.build_switch_members & {PYRONAUT_BUILD_STAND_IN, PYRONAUT_BUILD_PACKAGE_STAND_IN,
+                                                   PYRONAUT_BUILD_IMPORT_HELPER, PYRONAUT_BUILD_STAR_HELPER}
+            if self.guards_build_calls:
+                members |= set(PYRONAUT_BUILD_GUARD_HELPERS)
+            sentinel_nodes = ast.parse(pyronaut_build_runtime_import(self.build_runtime_name, members)).body
+            mark_generated(sentinel_nodes)
+            self.modified = True
+            insert_at = self._generated_code_insert_index(node)
+            node.body[insert_at:insert_at] = sentinel_nodes
 
-        if self._has_java_annotations(node):
+        if (self.java_runtime_names or self.facade_bindings) and not self._has_future_annotations(node) and self._has_java_annotations(node):
             self._ensure_future_annotations(node)
 
         if self.uses_builtin_exception and not any(
@@ -1928,6 +4143,7 @@ class MicronautRuntimeTransformer(MicronautTransformer):
             and any(alias.name == 'builtins' and alias.asname is None for alias in statement.names)
             for statement in node.body
         ):
+            self.modified = True
             node.body.insert(
                 self._generated_code_insert_index(node),
                 ast.Import(names=[ast.alias(name='builtins', asname=None)])
@@ -1937,30 +4153,18 @@ class MicronautRuntimeTransformer(MicronautTransformer):
                 or self.uses_java_interface_defaults or self.uses_java_base):
             return node
 
+        self.modified = True
         generated_nodes = list(self._java_interface_defaults_nodes())
         if self.uses_java_base:
             generated_nodes.extend(self._java_base_helper_nodes())
         if self.transformed_code:
-            generated_nodes.extend(ast.parse('''
-def micronaut_annotation(name, repeated=None, annotationTypeTarget=False):
-    def decorator(target):
-        target.java_class_name = name
-        try:
-            target.java_class = getattr(__import__('java').type(name), 'class')
-        except Exception:
-            target.java_class = None
-        return target
-    return decorator
-''').body)
+            generated_nodes.extend(_get_micronaut_annotation_nodes())
 
-        micronaut_annotation_emitted = bool(self.transformed_code)
         for decorator_code in self.transformed_code:
             for generated_node in ast.parse(decorator_code).body:
                 if (isinstance(generated_node, ast.FunctionDef)
                         and generated_node.name == 'micronaut_annotation'):
-                    if micronaut_annotation_emitted:
-                        continue
-                    micronaut_annotation_emitted = True
+                    continue
                 generated_nodes.append(generated_node)
 
         insert_at = self._generated_code_insert_index(node)
@@ -1970,13 +4174,13 @@ def micronaut_annotation(name, repeated=None, annotationTypeTarget=False):
     def visit_ImportFrom(self, node: ast.ImportFrom):
         if not node.module:
             return node
-        if node.module == PYRONAUT_BUILD_MODULE:
-            # the switches are bound to decorators returning their target; the build names are dropped
-            definitions = [
-                ast.copy_location(statement, node)
-                for alias in pyronaut_build_switches(node)
-                for statement in ast.parse(PYRONAUT_BUILD_SWITCH_RUNTIME_CODE.format(name=alias.asname or alias.name)).body
-            ]
+        if node.module == PYRONAUT_BUILD_MODULE and node.level == 0:
+            self.modified = True
+            self._track_build_import_from(node)
+            # the switches are bound to decorators returning their target, the build names to calls doing nothing
+            # (their statements are removed, but a name another path rebinds keeps its calls)
+            code = pyronaut_build_runtime_code(node, self.build_runtime_name)
+            definitions = [ast.copy_location(statement, node) for statement in ast.parse(code).body]
             return definitions or None
         if self._track_facade_import_from(node):
             # served by the Java import finder at run time, as the facade it is
@@ -2005,6 +4209,7 @@ def micronaut_annotation(name, repeated=None, annotationTypeTarget=False):
                     self.imported_java_interface_names.add(variable_name)
 
         if node.level == 0 and is_java_io_package(java_module):
+            self.modified = True
             # (a relative ``from .io.util import helper`` names an application sub-package, never Java)
             transformed_module = strip_java_io_prefix(self._to_python_import_module(java_module))
             return ast.copy_location(
@@ -2019,6 +4224,57 @@ def micronaut_annotation(name, repeated=None, annotationTypeTarget=False):
         ``import io.micronaut.context.annotation as a`` (any Java ``io.*`` package) to the generated
         runtime package, which lives without the ``io.`` prefix.
         """
+        self._track_build_module_import(node)
+        if not any(alias.name == PYRONAUT_BUILD_MODULE for alias in node.names):
+            return self._visit_runtime_import(node)
+        # pyronaut.build does not exist at run time: its calls are removed, and its alias (or the name pyronaut.build is
+        # read through) is bound to its switches; the bindings keep the order of the aliases, so the last one owns a name
+        self.modified = True
+        statements = []
+        others = []
+        for alias in node.names:
+            if alias.name != PYRONAUT_BUILD_MODULE:
+                others.append(alias)
+                continue
+            if others:
+                statements.append(self._visit_runtime_import(ast.copy_location(ast.Import(names=others), node)))
+                others = []
+            if alias.asname is None and self._declares_global('pyronaut'):
+                # the name the rewritten reads use is bound where pyronaut is: a class body or a function declaring
+                # pyronaut global binds the module's, which the module's reads of pyronaut.build after it read; the
+                # scope declares it once, at the top of its body (an import in each arm of an if binds it twice)
+                self._declare_global_in_scope(self.build_runtime_name)
+            elif (alias.asname is None and self._declares_nonlocal('pyronaut')
+                  and self._binds_build_package_nonlocally()):
+                # one declaring it nonlocal binds that of the function it reads pyronaut from, where that function
+                # binds it too
+                self._declare_nonlocal_in_scope(self.build_runtime_name)
+            statements.extend(
+                ast.copy_location(statement, node)
+                for statement in ast.parse(pyronaut_build_module_runtime_code(alias.asname, self.build_runtime_name)).body
+            )
+        if others:
+            statements.append(self._visit_runtime_import(ast.copy_location(ast.Import(names=others), node)))
+        return statements
+
+    def visit_Attribute(self, node: ast.Attribute):
+        package = PYRONAUT_BUILD_MODULE.split('.')[0]
+        if (isinstance(node.ctx, ast.Load) and PYRONAUT_BUILD_MODULE in self.build_modules
+                and _dotted_name(node) == PYRONAUT_BUILD_MODULE
+                and (not self._declares_nonlocal(package) or self._binds_build_package_nonlocally())):
+            # @pyronaut.build.CompileStatic after an unaliased import: read through the name the import is bound to,
+            # which is bound where pyronaut is: a scope reading pyronaut as a global it declares reads it as one too,
+            # not as a function enclosing the scope binds it; one reading pyronaut as nonlocal reads it as the
+            # function binding pyronaut binds it, where that function's import binds it (otherwise it keeps the read)
+            if self._declares_global(package):
+                self._declare_global_in_scope(self.build_runtime_name)
+            elif self._declares_nonlocal(package):
+                self._declare_nonlocal_in_scope(self.build_runtime_name)
+            self.modified = True
+            return ast.copy_location(ast.Name(id=self.build_runtime_name, ctx=ast.Load()), node)
+        return super().visit_Attribute(node)
+
+    def _visit_runtime_import(self, node: ast.Import):
         for alias in node.names:
             if self.facades is not None and self.facades.facade(alias.name) is not None:
                 # import pyronaut.http as http -> @http.Get; import pyronaut.http -> @pyronaut.http.Get
@@ -2030,6 +4286,7 @@ def micronaut_annotation(name, repeated=None, annotationTypeTarget=False):
             self._track_package_decorators(alias.asname or alias.name, self._to_java_import_module(alias.name))
         if not any(is_java_io_package(alias.name) for alias in node.names):
             return node
+        self.modified = True
         names = [
             ast.alias(name=strip_java_io_prefix(alias.name), asname=alias.asname)
             if is_java_io_package(alias.name) else alias
@@ -2105,6 +4362,7 @@ def micronaut_annotation(name, repeated=None, annotationTypeTarget=False):
         if (self.class_depth == 0 and self.function_depth == 0 and node.value is not None
                 and isinstance(node.target, ast.Name) and self._is_annotation_marker(node.value)):
             node.value = None
+            self.modified = True
         return self.generic_visit(node)
 
     def _is_annotation_marker(self, node) -> bool:
@@ -2133,11 +4391,14 @@ def micronaut_annotation(name, repeated=None, annotationTypeTarget=False):
         )
         transformed = super().visit_ClassDef(node)
         if has_imported_interface_base:
-            transformed.keywords = [
+            filtered = [
                 class_keyword
                 for class_keyword in transformed.keywords
                 if class_keyword.arg != 'new_style'
             ]
+            if len(filtered) != len(transformed.keywords):
+                self.modified = True
+            transformed.keywords = filtered
         return transformed
 
     def visit_Assign(self, node: ast.Assign):
@@ -2153,12 +4414,50 @@ def micronaut_annotation(name, repeated=None, annotationTypeTarget=False):
         return super().visit_Assign(node)
 
     def visit_Expr(self, node: ast.Expr):
-        if isinstance(node.value, ast.Call):
-            function = node.value.func
-            name = function.id if isinstance(function, ast.Name) else function.attr if isinstance(function, ast.Attribute) else ''
-            if name in {'Dependency', 'MavenRepository', 'AppConfig'}:
-                return None
-        return self.generic_visit(node)
+        # a call the analysis proves is a build call is guarded as one it cannot tell is: pyronaut.build is one object
+        # at run time, which a module may set a name of (pb.Dependency = callback), so what a build name holds is known
+        # only as the call runs, as in Python
+        proven = self._is_build_call(node)
+        visited = self.generic_visit(node)
+        call = visited.value
+        if isinstance(call, ast.Call) and (proven or self._may_call_build(call.func)):
+            # a callee that may be a build call: the call runs only where it is something else, its arguments evaluated
+            # only then (they may name what exists only in the build), the callee evaluated once, as the call evaluates
+            # it, before the arguments (a name read, an attribute path such as pb.Dependency walked), and no name bound
+            # (PYRONAUT_BUILD_RUNTIME_MODULE). A guard is only ever a statement: no comprehension or lambda holds one
+            self.modified = True
+            return self._guarded_build_call(visited)
+        return visited
+
+    def _may_call_build(self, function) -> bool:
+        """
+        Whether a callee may be a build call at run time: a name a from-import of pyronaut.build binds to one, or a
+        plain assignment binds to one (cb = pb.Dependency), or a build call read through a name an import of
+        pyronaut.build binds (pb.Dependency, pyronaut.build.Dependency) or a plain assignment binds to one (m = pb).
+        """
+        return _may_reach_build_call(function, self.possible_build_calls, self.possible_build_roots)
+
+    def _build_guard_helpers(self) -> tuple:
+        """The names of the guard's helpers, hold and take (PYRONAUT_BUILD_GUARD_HELPERS)."""
+        return f'{self.build_runtime_name}_build_hold', f'{self.build_runtime_name}_build_take'
+
+    def _guarded_build_call(self, statement: ast.Expr) -> ast.If:
+        """
+        A statement calling a name that may hold a build call, run only where it holds none, on the call's line:
+        ``if {hold}(configure): {take}()(arguments)``.
+        """
+        self.guards_build_calls = True
+        hold, take = self._build_guard_helpers()
+        call = statement.value
+        held = ast.Call(func=ast.Name(id=hold, ctx=ast.Load()), args=[call.func], keywords=[])
+        guard = ast.If(test=held, body=[statement], orelse=[])
+        for part in (guard, held, held.func):
+            ast.copy_location(part, statement)
+        taken = ast.Call(func=ast.Name(id=take, ctx=ast.Load()), args=[], keywords=[])
+        for part in (taken, taken.func):
+            ast.copy_location(part, call.func)
+        call.func = taken
+        return guard
 
     def _java_type_assignment_name(self, node: ast.Assign) -> str | None:
         if len(node.targets) != 1 or not isinstance(node.targets[0], ast.Name):

@@ -172,7 +172,13 @@ public final class PyronautCompiler {
         try (var _ = CompilationProfiler.span(profiler, "compiler.build-class-loader")) {
             JavaFileObject[] sources = createJavaSources();
             Iterable<JavaFileObject> compiledClasses = compiler.compileInMemory(sources, classpath, bootclasspath, annotationProcessorPath, compilerOptions);
-            return new JavaFileObjectClassLoader(compiledClasses, createRuntimeClassLoader());
+            // a runtime class loader created here is closed with the class loader returned
+            URLClassLoader runtimeClassLoader = createRuntimeClassLoader();
+            return new JavaFileObjectClassLoader(
+                compiledClasses,
+                runtimeClassLoader != null ? runtimeClassLoader : parentClassLoader,
+                runtimeClassLoader
+            );
         } catch (RuntimeException | Error e) {
             compilationFailure = e;
             throw e;
@@ -181,10 +187,14 @@ public final class PyronautCompiler {
         }
     }
 
-    private ClassLoader createRuntimeClassLoader() {
+    /**
+     * The class loader of the runtime classpath, or {@code null} when there is none and the parent class loader
+     * serves the compiled classes.
+     */
+    private @Nullable URLClassLoader createRuntimeClassLoader() {
         List<File> effectiveRuntimeClasspath = runtimeClasspath != null ? runtimeClasspath : classpath;
         if (effectiveRuntimeClasspath == null || effectiveRuntimeClasspath.isEmpty()) {
-            return parentClassLoader;
+            return null;
         }
         URL[] urls = effectiveRuntimeClasspath.stream()
             .map(PyronautCompiler::toUrl)
@@ -499,9 +509,11 @@ public final class PyronautCompiler {
             compiler.setErrorDumpDirectory(errorDumpDirectory);
         }
         compiler.setProfiler(profiler);
-        try (var _ = CompilationProfiler.span(profiler, "compiler.source-snapshots")) {
-            compiler.setSourceSnapshots(createSourceSnapshots());
-        }
+        compiler.setSourceSnapshotSupplier(() -> {
+            try (var _ = CompilationProfiler.span(profiler, "compiler.source-snapshots")) {
+                return createSourceSnapshots();
+            }
+        });
         compiler.setCompilePythonBytecode(compilePythonBytecode);
         compiler.setAnnotationProcessors(annotationProcessors);
         compiler.setPythonSourceVisitors(pythonSourceVisitors);
@@ -522,6 +534,11 @@ public final class PyronautCompiler {
         // Validate package name
         if (packageName != null && !JAVA_PACKAGE_PATTERN.matcher(packageName).matches()) {
             throw new IllegalArgumentException("Invalid package name: " + packageName);
+        }
+        if (packageName != null && !DEFAULT_PACKAGE_NAME.equals(packageName)) {
+            // the runtime and dev mode look the generated main class up in the fixed package
+            throw new IllegalArgumentException("Unsupported package name: " + packageName
+                + ". The generated application class is always in the package " + DEFAULT_PACKAGE_NAME);
         }
 
         // Validate that at least one source language is specified
@@ -763,11 +780,15 @@ public final class PyronautCompiler {
 
         /**
          * Set the package name for the generated application class.
-         * Must be a valid Java package name. Defaults to "pyronaut_application".
+         * <p>
+         * The class is always generated in {@code pyronaut_application}, where the runtime and dev mode
+         * look it up, so any other package name is refused when the compiler is built.
          *
-         * @param packageName The package name
+         * @param packageName The package name, {@code pyronaut_application}
          * @return This builder
+         * @deprecated The package of the generated application class is fixed
          */
+        @Deprecated(since = "5.3.0", forRemoval = true)
         public Builder packageName(String packageName) {
             this.packageName = packageName;
             return this;

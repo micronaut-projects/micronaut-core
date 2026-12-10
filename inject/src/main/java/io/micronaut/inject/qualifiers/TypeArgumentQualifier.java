@@ -51,11 +51,18 @@ public final class TypeArgumentQualifier<T> extends FilteringQualifier<T> {
 
     @Override
     public boolean doesQualify(Class<T> beanType, BeanType<T> candidate) {
-        List<Class<?>> typeArguments = getTypeArguments(beanType, candidate);
-
-        boolean result = areTypesCompatible(typeArguments);
+        if (candidate instanceof BeanDefinition<?> definition) {
+            List<Argument<?>> arguments = definition.getTypeArguments(beanType);
+            boolean result = areArgumentsCompatible(this.typeArguments, arguments);
+            if (LOG.isTraceEnabled() && !result) {
+                LOG.trace("Bean type {} is not compatible with candidate generic types [{}] of candidate {}", beanType, CollectionUtils.toString(arguments), candidate);
+            }
+            return result;
+        }
+        Class<?>[] classes = GenericTypeUtils.resolveTypeArguments(candidate.getBeanType(), beanType);
+        boolean result = areTypesCompatible(this.typeArguments, classes);
         if (LOG.isTraceEnabled() && !result) {
-            LOG.trace("Bean type {} is not compatible with candidate generic types [{}] of candidate {}", beanType, CollectionUtils.toString(typeArguments), candidate);
+            LOG.trace("Bean type {} is not compatible with candidate generic types [{}] of candidate {}", beanType, Arrays.toString(classes), candidate);
         }
         return result;
     }
@@ -67,28 +74,46 @@ public final class TypeArgumentQualifier<T> extends FilteringQualifier<T> {
         return typeArguments;
     }
 
-    /**
-     * @param classes An array of classes
-     * @return Whether the types are compatible
-     */
-    private boolean areTypesCompatible(List<Class<?>> classes) {
-        final Class<?>[] typeArguments = this.typeArguments;
-        return areTypesCompatible(typeArguments, classes);
+    private static boolean areArgumentsCompatible(Class<?>[] typeArguments, List<Argument<?>> arguments) {
+        int size = arguments.size();
+        if (size == 0) {
+            return true;
+        }
+        if (size != typeArguments.length) {
+            return false;
+        }
+        for (int i = 0; i < size; i++) {
+            Class<?> left = arguments.get(i).getType();
+            Class<?> right = typeArguments[i];
+            if (right == Object.class) {
+                continue;
+            }
+            if (left != right && !left.isAssignableFrom(right)) {
+                return false;
+            }
+        }
+        return true;
     }
 
-    /**
-     * @param beanType   The bean type
-     * @param candidate  The candidate
-     * @param <BT>       The bean type subclass
-     * @return The list of type arguments
-     */
-    private <BT extends BeanType<T>> List<Class<?>> getTypeArguments(Class<T> beanType, BT candidate) {
-        if (candidate instanceof BeanDefinition) {
-            BeanDefinition<BT> definition = (BeanDefinition<BT>) candidate;
-            return definition.getTypeArguments(beanType).stream().map(Argument::getType).collect(Collectors.toList());
-        } else {
-            return Arrays.asList(GenericTypeUtils.resolveTypeArguments(candidate.getBeanType(), beanType));
+    private static boolean areTypesCompatible(Class<?>[] typeArguments, Class<?>[] classes) {
+        int size = classes.length;
+        if (size == 0) {
+            return true;
         }
+        if (size != typeArguments.length) {
+            return false;
+        }
+        for (int i = 0; i < size; i++) {
+            Class<?> left = classes[i];
+            Class<?> right = typeArguments[i];
+            if (right == Object.class) {
+                continue;
+            }
+            if (left != right && !left.isAssignableFrom(right)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**

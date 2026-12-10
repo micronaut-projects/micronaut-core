@@ -105,6 +105,19 @@ class StaticLineMapTest {
     }
 
     @Test
+    void theSharedEntryOfABodyTakingCollectionsHasThePythonLinesToo() {
+        // the stub generator notes after the location that the shared entry works on the caller's collections
+        StaticLineMap map = StaticLineMap.of(STUB.replace(
+            "Compiled from /work/example/sample.py:3:5",
+            "Compiled from /work/example/sample.py:3:5, working on the caller's collections"));
+        assertNotNull(map);
+        assertEquals("sample.py", map.sourceFile());
+        assertEquals(3, map.pythonLine(11));
+        assertEquals(5, map.pythonLine(16));
+        assertEquals(8, map.pythonLine(22));
+    }
+
+    @Test
     void aSourceWithoutCompiledMethodsOrWithMoreThanOnePythonFileHasNoMap() {
         assertNull(StaticLineMap.of("package example;\n\npublic class Plain {\n}\n"));
         String twoFiles = STUB.replace("  public int bridged(int n) {\n", """

@@ -129,7 +129,6 @@ public class GraalPyContextFactory implements BeanDestroyedEventListener<org.gra
             import keyword
             import java
             from polyglot import register_interop_type
-            host_members = java.type('io.micronaut.context.python.PythonHostMembers')
 
             class MicronautJavaObject:
                 __slots__ = ()
@@ -141,15 +140,12 @@ public class GraalPyContextFactory implements BeanDestroyedEventListener<org.gra
                         except AttributeError:
                             pass  # report the spelling the caller used, not the stripped one
                     if not name.startswith('__'):
-                        member = host_members.inheritedMember(self, name)
-                        if member is not None:
-                            return member
-                        alias = instance_members.methodAlias(self, name)
-                        if alias is not None:
-                            return getattr(self, alias)
-                        getter = instance_members.propertyGetter(self, name)
-                        if getter is not None:
-                            return getattr(self, getter)()
+                        resolved = instance_members.lookupFallback(self, name)
+                        if resolved is not None:
+                            if isinstance(resolved, str):
+                                target = resolved[2:]
+                                return getattr(self, target)() if resolved[0] == 'P' else getattr(self, target)
+                            return resolved
                     raise AttributeError(f"foreign object has no attribute '{name}'")
 
             register_interop_type(java.type('java.lang.Object'), MicronautJavaObject)
@@ -248,6 +244,124 @@ public class GraalPyContextFactory implements BeanDestroyedEventListener<org.gra
                 polyglot.register_interop_type(wrapper_class, JavaWrapperView)
             except KeyError:
                 pass  # already registered in this context
+
+            # A wrapper Python reaches by iterating or indexing a Java collection (a repository result), as the
+            # content of a Java Optional (findById(...).orElse(None)), or as the result of a method of an AOP
+            # bean (a repository's findByTitle(...)), is handed over as the Python object
+            # it wraps, so that reading its attributes is plain Python attribute access rather than a call
+            # through the proxy for every read
+            import java
+            host_members = java.type('io.micronaut.context.python.PythonHostMembers')
+            collection_type = java.type('java.util.Collection')
+            list_type = java.type('java.util.List')
+
+            def handed_over(value):
+                return host_members.pythonObject(value) if isinstance(value, JavaWrapperView) else value
+
+            def handed_over_by_index(elements):
+                # a list is iterated as Python iterates its own: by index, up to the size it has at each step,
+                # so a loop sees the elements its body appends or stores ahead of it, and stops at a removal,
+                # where a batch read up front would not
+                index = 0
+                while index < elements.size():
+                    yield handed_over(elements.get(index))
+                    index += 1
+
+            def lazily_handed_over(iterable):
+                iterator = iterable.iterator()
+                while iterator.hasNext():
+                    yield handed_over(iterator.next())
+
+            def handed_over_in_batches(collection):
+                # one Java call hands over a batch of elements as a Python list; the batches grow, so a small
+                # collection takes one call, and a loop that stops early on a large one converts few elements
+                iterator = collection.iterator()
+                size = 64
+                while True:
+                    batch = host_members.pythonElements(iterator, size)
+                    yield from batch
+                    if len(batch) < size:
+                        return
+                    size = min(size * 4, 4096)
+
+            class UnwrappingJavaIterable:
+                __slots__ = ()
+
+                def __iter__(self):
+                    # a list is read by index, as Python reads its own; any other collection holds its elements
+                    # already and is handed over in batches, where a lazy iterable (a cursor, a generator) is
+                    # handed over element by element
+                    if isinstance(self, list_type):
+                        return handed_over_by_index(self)
+                    if isinstance(self, collection_type):
+                        return handed_over_in_batches(self)
+                    return lazily_handed_over(self)
+
+            class UnwrappingJavaList:
+                __slots__ = ()
+
+                def __getitem__(self, index):
+                    item = super().__getitem__(index)
+                    if isinstance(index, slice):
+                        return [handed_over(element) for element in item]
+                    return handed_over(item)
+
+            class HandingOverJavaOptional:
+                __slots__ = ()
+
+                def get(self):
+                    return host_members.optionalElement(self)
+
+                def orElse(self, other):
+                    return host_members.optionalElementOrElse(self, other)
+
+                def orElseGet(self, supplier):
+                    return host_members.optionalElement(self) if self.isPresent() else supplier()
+
+                def orElseThrow(self, *exception_supplier):
+                    if exception_supplier and not self.isPresent():
+                        raise exception_supplier[0]()
+                    return host_members.optionalElement(self)
+
+                def ifPresent(self, action):
+                    if self.isPresent():
+                        action(host_members.optionalElement(self))
+
+                def ifPresentOrElse(self, action, empty_action):
+                    if self.isPresent():
+                        action(host_members.optionalElement(self))
+                    else:
+                        empty_action()
+
+            # A wrapper a method of an introduction bean returns (a repository's save(...) or findByTitle(...), a
+            # declarative client's call) is handed over too: the view wraps the bound Java methods of the bean.
+            # It is not registered for other AOP beans (@Transactional services), whose attribute reads it would
+            # all go through
+            foreign_executable = type(host_members.pythonObject)
+
+            def handing_over(method):
+                def call(*arguments):
+                    return handed_over(method(*arguments))
+                return call
+
+            class HandingOverIntroduced:
+                __slots__ = ()
+
+                def __getattribute__(self, name):
+                    member = super().__getattribute__(name)
+                    if type(member) is foreign_executable and not name.startswith('__'):
+                        return handing_over(member)
+                    return member
+
+            for java_type, view in (('java.lang.Iterable', UnwrappingJavaIterable), ('java.util.List', UnwrappingJavaList),
+                                    ('java.util.Optional', HandingOverJavaOptional),
+                                    ('io.micronaut.aop.Introduced', HandingOverIntroduced)):
+                try:
+                    polyglot.register_interop_type(java.type(java_type), view)
+                except KeyError:
+                    pass  # already registered in this context
+                except (ImportError, TypeError):
+                    pass  # excluded by graalpy.context.host-class-lookup
         """, "micronaut-java-wrapper-view.py").cached(true).buildLiteral();
 
     private final ApplicationContext applicationContext;
@@ -478,11 +592,12 @@ public class GraalPyContextFactory implements BeanDestroyedEventListener<org.gra
                 .exceptionHandler(GraalPyExceptionHandler.RETHROW_HOST_RUNTIME_EXCEPTION)
                 // Python reaches Java through java.type(...) and "from a.b import C". By default the
                 // filter accepts every class the application class loader can load, the application's
-                // own packages included, which is what generated and user Python code needs. That also
-                // exposes java.lang.Runtime, ProcessBuilder and the like, so an application that runs
-                // Python it trusts less than its Java can narrow the surface with
-                // graalpy.context.host-class-lookup; the filter then keeps the JDK, Jakarta and framework
-                // packages the generated code depends on and adds only the configured packages.
+                // own packages included, which is what generated and user Python code needs.
+                // graalpy.context.host-class-lookup narrows the libraries Python can look up: the filter
+                // then keeps the JDK, Jakarta and framework packages the generated code depends on and
+                // adds only the configured packages. The JDK stays visible, java.lang.Runtime and
+                // ProcessBuilder included, and the context lets Python start processes and read the
+                // environment: the setting is not a sandbox.
                 .allowHostClassLookup(contextConfiguration.hostClassFilter());
             resolveVirtualEnvExecutable(System.getenv())
                 .ifPresent(executable -> builder.option("python.Executable", executable.toString()));
@@ -613,6 +728,7 @@ public class GraalPyContextFactory implements BeanDestroyedEventListener<org.gra
             var ctx = event.getBean();
             if (ctx != null) {
                 PythonContextRegistry.forgetScopedProxies(ctx);
+                PythonContextRuntime.forgetPooledClassInstances(ctx);
             }
             return;
         }

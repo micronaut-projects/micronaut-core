@@ -107,6 +107,7 @@ import java.util.Objects;
 import java.util.OptionalLong;
 import java.util.Set;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -206,6 +207,8 @@ public final class PipeliningServerHandler extends ChannelInboundHandlerAdapter 
      */
     @Nullable
     private ConnectionContext connection;
+    @Nullable
+    private NettyByteBodyFactory byteBodyFactory;
     /**
      * {@code true} iff we are in a read operation, before {@link #channelReadComplete}.
      */
@@ -835,8 +838,13 @@ public final class PipeliningServerHandler extends ChannelInboundHandlerAdapter 
     }
 
     private NettyByteBodyFactory byteBodyFactory() {
-        assert connection != null;
-        return new NettyByteBodyFactory(requiredCtx().channel());
+        NettyByteBodyFactory factory = this.byteBodyFactory;
+        if (factory == null) {
+            assert connection != null;
+            factory = new NettyByteBodyFactory(requiredCtx().channel());
+            this.byteBodyFactory = factory;
+        }
+        return factory;
     }
 
     /**
@@ -1924,8 +1932,32 @@ public final class PipeliningServerHandler extends ChannelInboundHandlerAdapter 
             } catch (Throwable t) {
                 // the event loop shut down: the command never runs, release what it holds
                 discard(command);
+                if (endsOnTerminatedLoop(eventLoop, t)) {
+                    return;
+                }
                 throw t;
             }
+        }
+
+        /**
+         * A response handed over to an event loop that has terminated is never written, and the
+         * connection it belongs to is gone without removing this handler, which would report the
+         * request done otherwise. Report it done here instead.
+         *
+         * @param eventLoop The event loop that refused the response
+         * @param t         The failure of the hand-over
+         * @return Whether the event loop terminated, and the request was reported done
+         */
+        private boolean endsOnTerminatedLoop(EventLoop eventLoop, Throwable t) {
+            if (!(t instanceof RejectedExecutionException) || !eventLoop.isTerminated()) {
+                return false;
+            }
+            try {
+                requestHandler.responseWritten(attachment);
+            } catch (RuntimeException e) {
+                LOG.warn("Failed to clean up a request whose event loop terminated before its response was written", e);
+            }
+            return true;
         }
 
         /**
@@ -1936,11 +1968,15 @@ public final class PipeliningServerHandler extends ChannelInboundHandlerAdapter 
          * @param claimed  The body, claimed on the calling thread
          */
         private void submitClaimed(HttpResponse response, CloseableByteBody claimed) {
+            EventLoop eventLoop = connection.eventLoop();
             try {
-                connection.eventLoop().execute(() -> runMoved(new ResponseCommand.Streamed(response, claimed)));
+                eventLoop.execute(() -> runMoved(new ResponseCommand.Streamed(response, claimed)));
             } catch (Throwable t) {
                 // the event loop shut down: the caller no longer closes the body
                 claimed.close();
+                if (endsOnTerminatedLoop(eventLoop, t)) {
+                    return;
+                }
                 throw t;
             }
         }
@@ -2072,6 +2108,11 @@ public final class PipeliningServerHandler extends ChannelInboundHandlerAdapter 
         }
 
         @Override
+        public NettyByteBodyFactory byteBodyFactory() {
+            return PipeliningServerHandler.this.byteBodyFactory();
+        }
+
+        @Override
         public void abort() {
             EventLoop eventLoop = connection.eventLoop();
             if (!eventLoop.inEventLoop()) {
@@ -2161,6 +2202,15 @@ public final class PipeliningServerHandler extends ChannelInboundHandlerAdapter 
             if (handler != null && handler.compressionSession != null) {
                 handler.compressionSession.discard();
                 handler.compressionSession = null;
+            }
+        }
+
+        @Override
+        public void write(HttpVersion version, HttpResponseStatus status, HttpHeaders headers, ByteBody body) {
+            if (body instanceof AvailableByteBody available) {
+                submit(prepareFull(new DefaultFullHttpResponse(version, status, NettyByteBodyFactory.toByteBuf(available), headers, EmptyHttpHeaders.INSTANCE), false));
+            } else {
+                write(new DefaultHttpResponse(version, status, headers), body);
             }
         }
 

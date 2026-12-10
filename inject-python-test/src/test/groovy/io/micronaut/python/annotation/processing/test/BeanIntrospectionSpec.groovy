@@ -171,6 +171,34 @@ class MyPerson:
         context?.close()
     }
 
+    void "test an Annotated attribute whose type argument is nullable is not nullable itself"() {
+        given:
+        def pythonCode = '''
+from dataclasses import dataclass
+from typing import Annotated
+from micronaut.core.annotation import Introspected
+from jakarta.validation.constraints import NotEmpty
+
+@Introspected
+@dataclass
+class Tags:
+    items: Annotated[list[str | None], NotEmpty]
+    label: Annotated[str | None, NotEmpty]
+'''
+
+        when:
+        def context = buildContext(pythonCode)
+        def introspection = getBeanIntrospection(context, "python.Tags")
+
+        then:
+        // the list may hold None, the attribute may not
+        !introspection.getRequiredProperty("items", List).isNullable()
+        introspection.getRequiredProperty("label", String).isNullable()
+
+        cleanup:
+        context?.close()
+    }
+
     void "test @Introspected on Python @dataclass"() {
         given:
         def pythonCode = '''

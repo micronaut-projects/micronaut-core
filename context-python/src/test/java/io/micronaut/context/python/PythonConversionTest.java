@@ -16,13 +16,16 @@
 package io.micronaut.context.python;
 
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.time.DayOfWeek;
 import java.time.Duration;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -31,14 +34,23 @@ import java.time.ZoneOffset;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import io.micronaut.http.HttpResponse;
+import io.micronaut.http.HttpResponseWrapper;
+import io.micronaut.http.HttpStatus;
+import io.micronaut.core.io.buffer.ReadBufferFactory;
+import io.micronaut.http.MutableByteBodyHttpResponse;
+import io.micronaut.http.MutableHttpResponse;
+import io.micronaut.http.body.stream.AvailableByteArrayBody;
 import io.micronaut.core.async.publisher.Publishers;
 import io.micronaut.context.ApplicationContext;
 import org.graalvm.polyglot.Context;
 import org.graalvm.polyglot.HostAccess;
 import org.graalvm.polyglot.Value;
 import org.graalvm.polyglot.proxy.ProxyObject;
+import org.reactivestreams.Publisher;
 import org.reactivestreams.Subscriber;
 import org.reactivestreams.Subscription;
+import reactor.core.publisher.Flux;
+import reactor.core.publisher.Mono;
 import org.junit.jupiter.api.AfterEach;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -75,6 +87,21 @@ class PythonConversionTest {
         if (context != null) {
             context.close();
         }
+    }
+
+    @Test
+    void aJavaNullAssignedToAnAttributeIsStoredAsTheNoneOfTheContext() {
+        Value target = context.eval("python", "class Target: pass\nTarget()");
+        PythonCoercion.putMember(target, "member", null);
+        PythonCoercion.putMembers(target, new String[] {"element"}, new Object[] {null});
+        PythonContextRuntime.setInstanceProperty(target, "property", null);
+        // a plain assignment keeps the ForeignNone a Java null arrives as (which `is None` holds for)
+        context.eval("python", "lambda target, values: setattr(target, 'plain', values[0])").execute(target, (Object) new Object[] {null});
+
+        Value types = context.eval("python", "lambda target: ','.join(f'{n}:{type(getattr(target, n)).__name__}:{getattr(target, n) is None}' "
+            + "for n in ('member', 'element', 'property', 'plain'))");
+        assertEquals("member:NoneType:True,element:NoneType:True,property:NoneType:True,plain:ForeignNone:True",
+            types.execute(target).asString());
     }
 
     @Test
@@ -148,6 +175,22 @@ class PythonConversionTest {
             """);
 
         assertEquals(TestLanguage.JAVA, PythonConversion.convertValue(language, TestLanguage.class));
+    }
+
+    @Test
+    void testConvertPythonEnumMemberToFinalJdkEnum() {
+        Value day = context.eval("python", """
+            from enum import Enum
+
+            class Day(Enum):
+                MONDAY = 1
+                TUESDAY = 2
+
+            Day.MONDAY
+            """);
+
+        assertEquals(DayOfWeek.MONDAY, PythonConversion.convertValue(day, DayOfWeek.class));
+        assertEquals(DayOfWeek.TUESDAY, PythonConversion.convertValue(context.eval("python", "'TUESDAY'"), DayOfWeek.class));
     }
 
     @Test
@@ -593,6 +636,80 @@ class PythonConversionTest {
     }
 
     @Test
+    void aDictConvertsToAMapInTheOrderOfItsKeys() {
+        Value dict = context.eval("python", "{'b': 1, 'a': 2, 'c': 3}");
+
+        assertEquals(List.of("b", "a", "c"), new ArrayList<>(PythonConversion.convertMap(dict, String.class, Integer.class).keySet()));
+        assertEquals(List.of("b", "a", "c"), new ArrayList<>(((Map<?, ?>) PythonConversion.convertValue(dict, Map.class)).keySet()));
+    }
+
+    @Test
+    void aJavaMapCoercedToAContextKeepsTheOrderOfItsKeys() {
+        Map<String, Integer> map = new LinkedHashMap<>();
+        map.put("b", 1);
+        map.put("a", 2);
+        map.put("c", 3);
+
+        Object result = PythonCoercion.coerceToContext(map, context);
+
+        assertEquals(List.of("b", "a", "c"), new ArrayList<>(((Map<?, ?>) result).keySet()));
+    }
+
+    @Test
+    void aCollectionOrIterableParameterIsCoercedAsAListParameterIs() {
+        Value object = context.eval("python", "object()");
+        Value isSame = context.eval("python", "lambda a, b: a is b");
+        ValueCoercible wrapper = () -> object;
+        List<Object> list = new ArrayList<>(List.of(wrapper));
+
+        for (Class<?> declaredType : List.of(List.class, Collection.class, Iterable.class)) {
+            Object result = PythonCoercion.coerceToContext(list, context, declaredType);
+            // a list holding a Python object reaches Python as a native list of that object
+            assertTrue(result instanceof Value coerced && coerced.hasArrayElements() && coerced.getArraySize() == 1
+                    && isSame.execute(coerced.getArrayElement(0), object).asBoolean(),
+                declaredType.getSimpleName() + ": " + result);
+        }
+        assertSame(list, PythonCoercion.coerceToContext(list, context, Object.class));
+    }
+
+    @Test
+    void aPlainJdkCollectionForACollectionParameterIsCoercedAsAListIs() {
+        Value object = context.eval("python", "object()");
+        Value isSame = context.eval("python", "lambda a, b: a is b");
+        ValueCoercible wrapper = () -> object;
+        ArrayDeque<Object> deque = new ArrayDeque<>(List.of(wrapper));
+
+        for (Class<?> declaredType : List.of(Collection.class, Iterable.class)) {
+            Object result = PythonCoercion.coerceToContext(deque, context, declaredType);
+            // a list holding a Python object reaches Python as a native list of that object
+            assertTrue(result instanceof Value coerced && coerced.hasArrayElements() && coerced.getArraySize() == 1
+                    && isSame.execute(coerced.getArrayElement(0), object).asBoolean(),
+                declaredType.getSimpleName() + ": " + result);
+        }
+    }
+
+    @Test
+    void anAdvisedCollectionKeepsTheWrapperOfABeanOfAnotherContext() {
+        try (Context other = Context.newBuilder("python").allowAllAccess(true).build()) {
+            Value foreign = other.eval("python", "object()");
+            ValueCoercible wrapper = () -> foreign;
+            Value local = context.eval("python", "object()");
+            ValueCoercible own = () -> local;
+
+            Object list = PythonCoercion.coerceAdvisedValue(new ArrayList<>(List.of(wrapper, own)), context, null);
+            assertTrue(list instanceof List<?> coerced && coerced.size() == 2 && coerced.get(0) == wrapper && coerced.get(1) == local,
+                String.valueOf(list));
+            Object nested = PythonCoercion.coerceAdvisedValue(List.of(List.of(wrapper)), context, List.class);
+            assertTrue(nested instanceof List<?> outer && outer.get(0) instanceof List<?> inner && inner.get(0) == wrapper,
+                String.valueOf(nested));
+            Object map = PythonCoercion.coerceAdvisedValue(Map.of("key", wrapper), context, null);
+            assertTrue(map instanceof Map<?, ?> coerced && coerced.get("key") == wrapper, String.valueOf(map));
+            Object array = PythonCoercion.coerceAdvisedValue(new Object[] {wrapper}, context, null);
+            assertTrue(array instanceof Object[] coerced && coerced[0] == wrapper, String.valueOf(array));
+        }
+    }
+
+    @Test
     void testDeclaredTypeCoercionCopiesDeclaredMap() {
         HostModel model = new HostModel();
         model.put("existing", "value");
@@ -831,6 +948,665 @@ class PythonConversionTest {
     }
 
     @Test
+    void testConvertHttpResponseCopiesPythonContainerBody() {
+        Value responseValue = context.eval("python", """
+            import java
+            HttpResponse = java.type("io.micronaut.http.HttpResponse")
+            HttpResponse.ok({"a": [1, {"b": 2}], "t": ("x", 3), "s": {4}})
+            """);
+        HttpResponse<?> rawResponse = responseValue.as(HttpResponse.class);
+
+        HttpResponse<Object> response = PythonHttpConversion.convertHttpResponse(rawResponse, Object.class);
+
+        // copies made while the Python call holds the context, not views the serializer reads later
+        Object body = response.body();
+        assertEquals(LinkedHashMap.class, body.getClass());
+        Map<?, ?> map = (Map<?, ?>) body;
+        assertEquals(ArrayList.class, map.get("a").getClass());
+        List<?> list = (List<?>) map.get("a");
+        assertEquals(1, list.get(0));
+        assertEquals(LinkedHashMap.class, list.get(1).getClass());
+        assertEquals(Map.of("b", 2), list.get(1));
+        // GraalPy maps the int of a tuple to a Long and that of a list to an Integer, copied or not
+        assertEquals(ArrayList.class, map.get("t").getClass());
+        List<?> tuple = (List<?>) map.get("t");
+        assertEquals("x", tuple.get(0));
+        assertEquals(3, ((Number) tuple.get(1)).intValue());
+        assertEquals(java.util.LinkedHashSet.class, map.get("s").getClass());
+        assertEquals(Set.of(4), map.get("s"));
+    }
+
+    @Test
+    void testConvertHttpResponseAdaptsAConvertedStreamedBodyToEachDeclaredPublisherType() {
+        AtomicInteger subscriptions = new AtomicInteger();
+        Publisher<Object> source = Flux.<Object>just("a", "b")
+            .doOnSubscribe(ignored -> subscriptions.incrementAndGet());
+        HttpResponse<?> shared = HttpResponse.ok(source);
+
+        HttpResponse<Publisher> asPublisher = PythonHttpConversion.convertHttpResponse(shared, Publisher.class);
+        Publisher<?> streamed = asPublisher.body();
+        HttpResponse<Mono> asMono = PythonHttpConversion.convertHttpResponse(shared, Mono.class);
+
+        // the second caller declares a Mono: the converted body is adapted to it, its items not converted again
+        Mono<?> mono = asMono.body();
+        assertNotNull(mono);
+        assertEquals("a", mono.block());
+        HttpResponse<Publisher> again = PythonHttpConversion.convertHttpResponse(shared, Publisher.class);
+        // the narrower Mono is not kept: a later caller gets the converted source back, with every item
+        assertSame(streamed, again.body());
+        assertEquals(List.of("a", "b"), Flux.from(again.body()).collectList().block());
+        assertEquals(2, subscriptions.get());
+    }
+
+    @Test
+    void testConvertHttpResponseGivesEachStreamedAdaptationItsOwnResponse() {
+        Publisher<Object> raw = Flux.<Object>just("a", "b");
+        MutableHttpResponse<Publisher<Object>> shared = HttpResponse.ok(raw).header("X-Shared", "1");
+
+        HttpResponse<Mono> asMono = PythonHttpConversion.convertHttpResponse(shared, Mono.class);
+        HttpResponse<Publisher> asPublisher = PythonHttpConversion.convertHttpResponse(shared, Publisher.class);
+
+        // a later conversion does not change the body of a response already returned to another caller
+        Mono<?> mono = asMono.body();
+        assertNotNull(mono);
+        assertEquals("a", mono.block());
+        assertEquals(List.of("a", "b"), Flux.from(asPublisher.body()).collectList().block());
+        assertSame(raw, shared.body());
+        assertEquals("1", asMono.getHeaders().get("X-Shared"));
+        assertEquals("1", asPublisher.getHeaders().get("X-Shared"));
+        assertEquals(shared.code(), asMono.code());
+        // the same type again is a fresh response over the same converted body, and an adapted response already carries its type
+        HttpResponse<Mono> again = PythonHttpConversion.convertHttpResponse(shared, Mono.class);
+        assertFalse((Object) again == asMono, "the server changes the response it serves: each caller gets its own");
+        assertSame(asMono.body(), again.body());
+        HttpResponse<Publisher> reconverted = PythonHttpConversion.convertHttpResponse(asPublisher, Publisher.class);
+        assertFalse((Object) reconverted == asPublisher, "an adapted response handed back is copied again");
+        assertSame(asPublisher.body(), reconverted.body());
+        assertThrows(IllegalArgumentException.class, () -> PythonHttpConversion.convertHttpResponse(asPublisher, Integer.class));
+    }
+
+    /**
+     * A response type of its own, which a publisher may declare as its item type.
+     */
+    interface CustomResponse extends MutableHttpResponse<Object> {
+    }
+
+    @Test
+    void testConvertPublisherEmitsADeclaredResponseSubtypeWithAScalarBody() {
+        MutableHttpResponse<Object> delegate = HttpResponse.ok("scalar");
+        CustomResponse custom = (CustomResponse) java.lang.reflect.Proxy.newProxyInstance(
+            CustomResponse.class.getClassLoader(), new Class<?>[] {CustomResponse.class},
+            (proxy, method, args) -> {
+                Object result = method.invoke(delegate, args);
+                return result == delegate ? proxy : result;
+            });
+
+        Publisher<CustomResponse> responses = PythonHttpConversion.convertPublisher(Mono.just(custom), CustomResponse.class);
+
+        // a scalar body is not written over by the server: the response is emitted as it is, of its own type
+        assertSame(custom, Mono.from(responses).block());
+        assertSame(custom, Mono.from(responses).block());
+
+        // a streamed body is converted on the response itself, which no copy can stand in for
+        MutableHttpResponse<Object> streamedDelegate = HttpResponse.ok(Mono.just("a"));
+        CustomResponse streamed = (CustomResponse) java.lang.reflect.Proxy.newProxyInstance(
+            CustomResponse.class.getClassLoader(), new Class<?>[] {CustomResponse.class},
+            (proxy, method, args) -> {
+                Object result = method.invoke(streamedDelegate, args);
+                return result == streamedDelegate ? proxy : result;
+            });
+        CustomResponse emitted = Mono.from(PythonHttpConversion.convertPublisher(Mono.just(streamed), CustomResponse.class)).block();
+        assertSame(streamed, emitted);
+        assertEquals(List.of("a"), Flux.from((Publisher<?>) emitted.body()).collectList().block());
+
+        // served twice: the server writes the value of the body onto the response it serves, and the deferred body
+        // runs again for the next subscription
+        AtomicInteger runs = new AtomicInteger();
+        MutableHttpResponse<Object> deferredDelegate = HttpResponse.ok(Mono.fromSupplier(() -> "run " + runs.incrementAndGet()));
+        CustomResponse deferred = (CustomResponse) java.lang.reflect.Proxy.newProxyInstance(
+            CustomResponse.class.getClassLoader(), new Class<?>[] {CustomResponse.class},
+            (proxy, method, args) -> {
+                Object result = method.invoke(deferredDelegate, args);
+                return result == deferredDelegate ? proxy : result;
+            });
+        Publisher<CustomResponse> served = PythonHttpConversion.convertPublisher(Mono.just(deferred), CustomResponse.class);
+        for (int request = 1; request <= 2; request++) {
+            CustomResponse response = Mono.from(served).block();
+            assertSame(deferred, response, "the declared response type is kept");
+            Object value = Mono.from((Publisher<?>) response.body()).block();
+            assertEquals("run " + request, value);
+            response.body(value);
+        }
+        assertEquals(2, runs.get());
+
+        // a route returning the same response in a fresh publisher on each request: the value the server wrote on
+        // the last request is not the route's, and the deferred body runs again
+        for (int request = 3; request <= 4; request++) {
+            CustomResponse response = Mono.from(PythonHttpConversion.convertPublisher(Mono.just(deferred), CustomResponse.class)).block();
+            assertSame(deferred, response, "the declared response type is kept");
+            Object value = Mono.from((Publisher<?>) response.body()).block();
+            assertEquals("run " + request, value);
+            response.body(value);
+        }
+        assertEquals(4, runs.get());
+    }
+
+    @Test
+    void testConvertPublisherServesTheBodyTheRouteClearedOnAResponseOfItsOwnType() {
+        AtomicInteger runs = new AtomicInteger();
+        CustomResponse response = deferredCustomResponse(runs);
+        servedOnce(response);
+
+        // the route clears the body the server wrote and returns the response afresh: it stays empty, and the
+        // streamed body does not run again
+        response.body(null);
+        CustomResponse cleared = Mono.from(PythonHttpConversion.convertPublisher(Mono.just(response), CustomResponse.class)).block();
+        assertSame(response, cleared);
+        assertTrue(cleared.getBody().isEmpty(), "the cleared body stays cleared");
+        assertEquals(1, runs.get());
+    }
+
+    @Test
+    void testConvertPublisherServesTheBodyTheRouteSetOnAResponseOfItsOwnType() {
+        AtomicInteger runs = new AtomicInteger();
+        CustomResponse response = deferredCustomResponse(runs);
+        Publisher<CustomResponse> served = servedOnce(response);
+
+        // the route replaces the body the server wrote and returns the response afresh: that body is served, not
+        // the streamed body
+        response.body("updated");
+        CustomResponse updated = Mono.from(PythonHttpConversion.convertPublisher(Mono.just(response), CustomResponse.class)).block();
+        assertSame(response, updated);
+        assertEquals("updated", updated.body());
+        assertEquals(1, runs.get(), "the streamed body does not run again");
+        // replaying the earlier publisher no longer gives the response that body back either
+        assertEquals("updated", Mono.from(served).block().body());
+    }
+
+    /**
+     * A response of a type of its own whose body is a deferred publisher counting its runs.
+     */
+    private static CustomResponse deferredCustomResponse(AtomicInteger runs) {
+        MutableHttpResponse<Object> delegate = HttpResponse.ok(Mono.fromSupplier(() -> "run " + runs.incrementAndGet()));
+        return (CustomResponse) java.lang.reflect.Proxy.newProxyInstance(
+            CustomResponse.class.getClassLoader(), new Class<?>[] {CustomResponse.class},
+            (proxy, method, args) -> {
+                Object result = method.invoke(delegate, args);
+                return result == delegate ? proxy : result;
+            });
+    }
+
+    /**
+     * Serves a response once, as the server serves a single publisher: the value its body emits is written onto it.
+     */
+    private static Publisher<CustomResponse> servedOnce(CustomResponse response) {
+        Publisher<CustomResponse> served = PythonHttpConversion.convertPublisher(Mono.just(response), CustomResponse.class);
+        CustomResponse emitted = Mono.from(served).block();
+        assertSame(response, emitted);
+        Object value = Mono.from((Publisher<?>) emitted.body()).block();
+        assertEquals("run 1", value);
+        emitted.body(value);
+        return served;
+    }
+
+    @Test
+    void testConvertPublisherEmitsAResponseOwningAByteBodyAsItIs() {
+        MutableByteBodyHttpResponse<?> bytes = MutableByteBodyHttpResponse.of(HttpResponse.ok(),
+            AvailableByteArrayBody.create(ReadBufferFactory.getJdkFactory().copyOf("abc", StandardCharsets.UTF_8)));
+        try {
+            Publisher<HttpResponse> responses = PythonHttpConversion.convertPublisher(Mono.just(bytes), HttpResponse.class);
+
+            // the bytes belong to the response: a copy would send no body and leave them unclosed
+            assertSame(bytes, Mono.from(responses).block());
+            assertSame(bytes, Mono.from(responses).block());
+        } finally {
+            bytes.close();
+        }
+
+        // an object body beside the encoded bytes: the bytes are what is sent, the body is not written back
+        MutableByteBodyHttpResponse<?> encoded = MutableByteBodyHttpResponse.of(HttpResponse.ok("decoded"),
+            AvailableByteArrayBody.create(ReadBufferFactory.getJdkFactory().copyOf("encoded", StandardCharsets.UTF_8)));
+        try {
+            assertSame(encoded, PythonHttpConversion.convertHttpResponse(encoded, Object.class));
+            assertSame(encoded, Mono.from(PythonHttpConversion.convertPublisher(Mono.just(encoded), HttpResponse.class)).block());
+            assertSame(encoded, PythonHttpConversion.convertHttpResponse(encoded, String.class));
+            // a body of another type than the declared one is refused, not handed out as the declared type
+            assertThrows(IllegalArgumentException.class, () -> PythonHttpConversion.convertHttpResponse(encoded, Integer.class));
+            assertTrue(encoded.hasByteBody(), "the encoded bytes are still the response's");
+        } finally {
+            encoded.close();
+        }
+    }
+
+    @Test
+    void testConvertHttpResponseChecksTheBodyOfAReadOnlyResponse() {
+        HttpResponseWrapper<String> text = new HttpResponseWrapper<>(HttpResponse.ok("text"));
+
+        // a body of the declared type is served as it is
+        assertSame(text, PythonHttpConversion.convertHttpResponse(text, String.class));
+        assertSame(text, PythonHttpConversion.convertHttpResponse(text, Object.class));
+        // one that does not convert is refused, not handed out as the declared type
+        assertThrows(IllegalArgumentException.class, () -> PythonHttpConversion.convertHttpResponse(text, Integer.class));
+
+        // one that converts is carried by a copy keeping the status and headers
+        HttpResponseWrapper<Long> number = new HttpResponseWrapper<>(HttpResponse.<Long>status(HttpStatus.ACCEPTED).body(42L).header("X-Test", "kept"));
+        HttpResponse<Integer> converted = PythonHttpConversion.convertHttpResponse(number, Integer.class);
+        Integer body = converted.body();
+        assertEquals(42, body);
+        assertEquals(HttpStatus.ACCEPTED, converted.getStatus());
+        assertEquals("kept", converted.getHeaders().get("X-Test"));
+    }
+
+    @Test
+    void testConvertPublisherEmitsAResponseOfItsOwnToEverySubscription() {
+        Publisher<HttpResponse> responses = PythonHttpConversion.convertPublisher(
+            Flux.just(HttpResponse.ok(Mono.just("a")).header("X-Held", "1")), HttpResponse.class);
+
+        MutableHttpResponse<Object> first = (MutableHttpResponse<Object>) Flux.from(responses).blockFirst();
+        assertNotNull(first);
+        Object body = first.body();
+        // as RouteResult.singleBodyResponse does: the server writes the emitted value onto the response it serves
+        first.body(((Mono<?>) body).block());
+
+        HttpResponse<?> second = Flux.from(responses).blockFirst();
+        assertNotNull(second);
+        assertFalse((Object) second == first, "each subscription is emitted a response of its own");
+        assertSame(body, second.body(), "the converted body is carried, not converted again");
+        assertEquals("1", second.getHeaders().get("X-Held"));
+        assertEquals("a", ((Mono<?>) second.body()).block());
+    }
+
+    @Test
+    void testConvertHttpResponseServesAnAlreadyConvertedResponseOnEveryRequest() {
+        // a route holding a response converted earlier hands it back on every request
+        HttpResponse<Mono> converted = PythonHttpConversion.convertHttpResponse(HttpResponse.ok(Mono.just("a")), Mono.class);
+        Mono<?> body = converted.body();
+
+        for (int request = 1; request <= 2; request++) {
+            HttpResponse<Mono> served = PythonHttpConversion.convertHttpResponse(converted, Mono.class);
+            assertFalse((Object) served == converted, "request " + request + " is served a response of its own");
+            Mono<?> servedBody = served.body();
+            assertNotNull(servedBody);
+            // as RouteResult.singleBodyResponse does: the server writes the emitted value onto the response it serves
+            ((MutableHttpResponse<Object>) (MutableHttpResponse<?>) served).body(servedBody.block());
+            assertEquals("a", served.body());
+            assertSame(body, converted.body(), "request " + request + " leaves the held response its publisher");
+        }
+    }
+
+    @Test
+    void testConvertHttpResponseGivesAnObjectCallerEveryItemAfterAMonoCaller() {
+        HttpResponse<?> shared = HttpResponse.ok(Flux.<Object>just("a", "b"));
+
+        PythonHttpConversion.convertHttpResponse(shared, Mono.class);
+        HttpResponse<Object> asObject = PythonHttpConversion.convertHttpResponse(shared, Object.class);
+
+        assertEquals(List.of("a", "b"), Flux.from((Publisher<?>) asObject.body()).collectList().block());
+    }
+
+    @Test
+    void testConvertHttpResponseFailsForAScalarTypeAfterAStreamedConversion() {
+        HttpResponse<?> shared = HttpResponse.ok(Flux.<Object>just(1, 2));
+
+        PythonHttpConversion.convertHttpResponse(shared, Publisher.class);
+
+        // a streamed body is not an Integer: the mismatch fails as it does for the first caller
+        assertThrows(IllegalArgumentException.class, () -> PythonHttpConversion.convertHttpResponse(shared, Integer.class));
+        assertThrows(IllegalArgumentException.class,
+            () -> PythonHttpConversion.convertHttpResponse(HttpResponse.ok(Flux.<Object>just(1, 2)), Integer.class));
+    }
+
+    @Test
+    void testConvertPublisherCopiesTheItemsOfAnEagerPublisherWhileTheCallHoldsTheContext() {
+        context.eval("python", """
+            import java
+            Flux = java.type("reactor.core.publisher.Flux")
+            Mono = java.type("reactor.core.publisher.Mono")
+            Publishers = java.type("io.micronaut.core.async.publisher.Publishers")
+            body = {"n": [1]}
+            other = {"m": [2]}
+            just = Flux.just(body)
+            mono = Mono.just(body)
+            array = Flux.just(body, other)
+            micronaut = Publishers.just(body)
+            """);
+        Value bindings = context.getBindings("python");
+        Publisher<Object> just = PythonHttpConversion.convertPublisher(bindings.getMember("just"), Object.class);
+        Publisher<Object> mono = PythonHttpConversion.convertPublisher(bindings.getMember("mono"), Object.class);
+        Publisher<Object> array = PythonHttpConversion.convertPublisher(bindings.getMember("array"), Object.class);
+        Publisher<Object> micronaut = PythonHttpConversion.convertPublisher(bindings.getMember("micronaut"), Object.class);
+
+        // the items are read after the call: Python changes them, then its context is closed
+        context.eval("python", "body['n'].append(9)\nother['m'].append(9)");
+        context.close();
+
+        assertCopies(List.of(Map.of("n", List.of(1))), just);
+        assertCopies(List.of(Map.of("n", List.of(1))), mono);
+        assertCopies(List.of(Map.of("n", List.of(1)), Map.of("m", List.of(2))), array);
+        assertCopies(List.of(Map.of("n", List.of(1))), micronaut);
+        assertTrue(mono instanceof Mono<?>, "a Mono stays a Mono");
+        assertTrue(Publishers.isSingle(micronaut.getClass()), "a single publisher stays single");
+    }
+
+    @Test
+    void testConvertHttpResponseCopiesTheItemsOfAnEagerStreamedBodyWhileTheCallHoldsTheContext() {
+        context.eval("python", """
+            import java
+            HttpResponse = java.type("io.micronaut.http.HttpResponse")
+            Flux = java.type("reactor.core.publisher.Flux")
+            Publishers = java.type("io.micronaut.core.async.publisher.Publishers")
+            body = {"n": [1]}
+            flux = HttpResponse.ok(Flux.just(body))
+            micronaut = HttpResponse.ok(Publishers.just(body))
+            """);
+        Value bindings = context.getBindings("python");
+        HttpResponse<Object> flux = PythonHttpConversion.convertHttpResponse(bindings.getMember("flux"), Object.class);
+        HttpResponse<Object> micronaut = PythonHttpConversion.convertHttpResponse(bindings.getMember("micronaut"), Object.class);
+
+        context.eval("python", "body['n'].append(9)");
+        context.close();
+
+        assertNotNull(flux);
+        assertNotNull(micronaut);
+        assertCopies(List.of(Map.of("n", List.of(1))), (Publisher<?>) flux.body());
+        assertCopies(List.of(Map.of("n", List.of(1))), (Publisher<?>) micronaut.body());
+    }
+
+    @Test
+    void testConvertPublisherKeepsALazyPublisherLazy() {
+        AtomicInteger assembled = new AtomicInteger();
+        Publisher<Object> lazy = Flux.defer(() -> {
+            assembled.incrementAndGet();
+            return Flux.<Object>just("a");
+        });
+
+        Publisher<Object> converted = PythonHttpConversion.convertPublisher(lazy, Object.class);
+
+        assertEquals(0, assembled.get(), "converting a lazy publisher does not subscribe to it");
+        assertEquals(List.of("a"), Flux.from(converted).collectList().block());
+        assertEquals(1, assembled.get());
+    }
+
+    @Test
+    void testConvertHttpResponseCreatesOneStreamedBodyUnderConcurrentConversions() throws Exception {
+        int threads = 16;
+        java.util.concurrent.ExecutorService executor = java.util.concurrent.Executors.newFixedThreadPool(threads);
+        try {
+            for (int round = 0; round < 50; round++) {
+                HttpResponse<?> shared = HttpResponse.ok(Flux.defer(() -> Flux.<Object>just("a", "b")));
+                java.util.concurrent.CyclicBarrier barrier = new java.util.concurrent.CyclicBarrier(threads);
+                List<java.util.concurrent.Future<HttpResponse<?>>> futures = new ArrayList<>();
+                for (int i = 0; i < threads; i++) {
+                    Class<?> type = i % 2 == 0 ? Publisher.class : Mono.class;
+                    futures.add(executor.submit(() -> {
+                        barrier.await();
+                        return PythonHttpConversion.convertHttpResponse(shared, type);
+                    }));
+                }
+                Set<Object> asPublisher = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+                Set<Object> asMono = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+                Set<HttpResponse<?>> responses = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+                for (int i = 0; i < threads; i++) {
+                    HttpResponse<?> converted = futures.get(i).get(30, java.util.concurrent.TimeUnit.SECONDS);
+                    responses.add(converted);
+                    (i % 2 == 0 ? asPublisher : asMono).add(converted.body());
+                }
+
+                // one conversion of the body, and one adapted body for each declared type, whichever thread came
+                // first; each caller has a response of its own
+                assertEquals(1, asPublisher.size(), "round " + round);
+                assertEquals(1, asMono.size(), "round " + round);
+                assertEquals(threads, responses.size(), "round " + round);
+                Object publisherBody = asPublisher.iterator().next();
+                assertSame(publisherBody, PythonHttpConversion.convertHttpResponse(shared, Publisher.class).body());
+                assertSame(publisherBody, PythonHttpConversion.convertHttpResponse(shared, Object.class).body(),
+                    "every declared type adapts the same converted source");
+                assertEquals(List.of("a", "b"), Flux.from((Publisher<?>) publisherBody).collectList().block());
+                assertEquals("a", ((Mono<?>) asMono.iterator().next()).block());
+            }
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
+    void testConvertHttpResponseCopyKeepsCookiesHeadersAndTheBodyWriter() {
+        io.micronaut.http.body.MessageBodyWriter<Object> writer = (type, mediaType, object, headers, out) -> { };
+        MutableHttpResponse<Publisher<Object>> shared = HttpResponse.<Publisher<Object>>status(io.micronaut.http.HttpStatus.ACCEPTED, "Taken")
+            .body((Publisher<Object>) Flux.<Object>just("a"))
+            .cookie(io.micronaut.http.cookie.Cookie.of("session", "s1").httpOnly(true))
+            .contentType(io.micronaut.http.MediaType.APPLICATION_JSON_TYPE)
+            .characterEncoding(StandardCharsets.UTF_16)
+            .locale(java.util.Locale.CANADA_FRENCH)
+            .header("X-Shared", "1");
+        shared.bodyWriter((io.micronaut.http.body.MessageBodyWriter) writer);
+
+        HttpResponse<Publisher> copy = PythonHttpConversion.convertHttpResponse(shared, Publisher.class);
+
+        assertFalse((Object) copy == shared, "the adapted body is carried by a copy");
+        assertEquals(202, copy.code());
+        assertEquals("Taken", copy.reason());
+        io.micronaut.http.cookie.Cookie cookie = copy.getCookies().get("session");
+        assertNotNull(cookie, "the cookie of the response is kept");
+        assertEquals("s1", cookie.getValue());
+        assertTrue(cookie.isHttpOnly());
+        assertEquals(1, copy.getHeaders().getAll(io.micronaut.http.HttpHeaders.SET_COOKIE).size());
+        assertEquals(shared.getContentType(), copy.getContentType());
+        assertEquals(StandardCharsets.UTF_16, copy.getCharacterEncoding());
+        assertEquals(shared.getLocale(), copy.getLocale());
+        assertEquals(shared.getHeaders().get(io.micronaut.http.HttpHeaders.CONTENT_LANGUAGE), copy.getHeaders().get(io.micronaut.http.HttpHeaders.CONTENT_LANGUAGE));
+        assertEquals("1", copy.getHeaders().get("X-Shared"));
+        assertSame(writer, copy.getBodyWriter().orElse(null));
+    }
+
+    @Test
+    void testConvertHttpResponseGivesEachConversionAResponseTheServerMayChange() {
+        HttpResponse<?> shared = HttpResponse.ok(Mono.just("a"));
+
+        MutableHttpResponse<?> first = (MutableHttpResponse<?>) PythonHttpConversion.convertHttpResponse(shared, Mono.class);
+        // the server writes the emitted value of a single publisher onto the response it serves
+        first.body("a");
+        HttpResponse<Mono> second = PythonHttpConversion.convertHttpResponse(shared, Mono.class);
+
+        Object body = second.body();
+        assertTrue(body instanceof Mono<?>, "the second request is served the converted publisher, not the value of the first: " + body);
+        assertEquals("a", ((Mono<?>) body).block());
+    }
+
+    @Test
+    void testConvertPublisherEmitsTheConvertedItemsBeforeAFailedConversion() {
+        Value publisherValue = context.eval("python", """
+            import java
+            Flux = java.type("reactor.core.publisher.Flux")
+            loop = {"name": "loop"}
+            loop["self"] = [loop]
+            Flux.just({"n": [1]}, loop)
+            """);
+
+        Publisher<Object> converted = PythonHttpConversion.convertPublisher(publisherValue, Object.class);
+        context.close();
+
+        List<reactor.core.publisher.Signal<Object>> signals = Flux.from(converted).materialize().collectList().block();
+        assertNotNull(signals);
+        assertEquals(2, signals.size(), signals.toString());
+        assertTrue(signals.get(0).isOnNext());
+        assertEquals(Map.of("n", List.of(1)), signals.get(0).get());
+        assertTrue(signals.get(1).isOnError());
+        assertTrue(signals.get(1).getThrowable() instanceof IllegalArgumentException, signals.toString());
+    }
+
+    @Test
+    void testConvertPublisherReadsOnlyConstantPublishersEagerly() {
+        AtomicInteger runs = new AtomicInteger();
+        List<Publisher<Object>> lazy = List.of(
+            Mono.error(() -> {
+                runs.incrementAndGet();
+                return new IllegalStateException("mono");
+            }),
+            Flux.error(() -> {
+                runs.incrementAndGet();
+                return new IllegalStateException("flux");
+            }),
+            Mono.fromCallable(() -> {
+                runs.incrementAndGet();
+                return "callable";
+            }),
+            Mono.fromSupplier(() -> {
+                runs.incrementAndGet();
+                return "supplier";
+            }));
+
+        List<Publisher<Object>> converted = new ArrayList<>();
+        for (Publisher<Object> publisher : lazy) {
+            converted.add(PythonHttpConversion.convertPublisher(publisher, Object.class));
+        }
+        assertEquals(0, runs.get(), "converting a publisher whose items are computed does not compute them");
+
+        for (Publisher<Object> publisher : converted) {
+            Flux.from(publisher).onErrorResume(e -> Flux.empty()).collectList().block();
+        }
+        assertEquals(lazy.size(), runs.get(), "each runs once, on subscription");
+        assertEquals(List.of("a"), Flux.from(PythonHttpConversion.convertPublisher(Mono.justOrEmpty("a"), Object.class)).collectList().block());
+        assertEquals(List.of(), Flux.from(PythonHttpConversion.convertPublisher(Flux.empty(), Object.class)).collectList().block());
+    }
+
+    @Test
+    void testConvertHttpResponseCopyKeepsEverySetCookieHeaderOnce() {
+        MutableHttpResponse<Publisher<Object>> shared = HttpResponse.<Publisher<Object>>ok((Publisher<Object>) Flux.<Object>just("a"))
+            .cookie(io.micronaut.http.cookie.Cookie.of("session", "s1"))
+            .header(io.micronaut.http.HttpHeaders.SET_COOKIE, "raw=r1; Path=/");
+
+        HttpResponse<Publisher> copy = PythonHttpConversion.convertHttpResponse(shared, Publisher.class);
+
+        assertEquals(shared.getHeaders().getAll(io.micronaut.http.HttpHeaders.SET_COOKIE),
+            copy.getHeaders().getAll(io.micronaut.http.HttpHeaders.SET_COOKIE));
+        assertEquals(2, copy.getHeaders().getAll(io.micronaut.http.HttpHeaders.SET_COOKIE).size());
+        assertNotNull(copy.getCookies().get("session"));
+    }
+
+    private static void assertCopies(List<?> expected, Publisher<?> publisher) {
+        List<?> items = Flux.from(publisher).collectList().block();
+        assertEquals(expected, items);
+        assertNotNull(items);
+        for (Object item : items) {
+            assertEquals(LinkedHashMap.class, item.getClass(), "a Java copy, not a view of the Python dict");
+        }
+    }
+
+    @Test
+    void testConvertHttpResponseCopyIsDetachedFromThePythonContainer() {
+        context.eval("python", """
+            import java
+            HttpResponse = java.type("io.micronaut.http.HttpResponse")
+            body = {"items": [1]}
+            response = HttpResponse.ok(body)
+            """);
+        HttpResponse<?> rawResponse = context.getBindings("python").getMember("response").as(HttpResponse.class);
+
+        HttpResponse<Object> response = PythonHttpConversion.convertHttpResponse(rawResponse, Object.class);
+        context.eval("python", "body['items'].append(2)\nbody['late'] = True");
+
+        assertEquals(Map.of("items", List.of(1)), response.body());
+    }
+
+    @Test
+    void testConvertHttpResponseRefusesBodyThatContainsItself() {
+        Value responseValue = context.eval("python", """
+            import java
+            HttpResponse = java.type("io.micronaut.http.HttpResponse")
+            body = {"name": "loop"}
+            body["self"] = [body]
+            HttpResponse.ok(body)
+            """);
+        HttpResponse<?> rawResponse = responseValue.as(HttpResponse.class);
+
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+            () -> PythonHttpConversion.convertHttpResponse(rawResponse, Object.class));
+        assertTrue(error.getMessage().contains("contains itself"), error.getMessage());
+    }
+
+    @Test
+    void testConvertHttpResponseKeepsSharedContainersThatAreNotCycles() {
+        Value responseValue = context.eval("python", """
+            import java
+            HttpResponse = java.type("io.micronaut.http.HttpResponse")
+            shared = {"n": 1}
+            HttpResponse.ok({"first": shared, "second": shared})
+            """);
+        HttpResponse<?> rawResponse = responseValue.as(HttpResponse.class);
+
+        HttpResponse<Object> response = PythonHttpConversion.convertHttpResponse(rawResponse, Object.class);
+
+        assertEquals(Map.of("first", Map.of("n", 1), "second", Map.of("n", 1)), response.body());
+    }
+
+    @Test
+    void testConvertHttpResponseCopiesTypedContainerBody() {
+        Value responseValue = context.eval("python", """
+            import java
+            HttpResponse = java.type("io.micronaut.http.HttpResponse")
+            HttpResponse.ok({"a": [1, {"b": 2}]})
+            """);
+        HttpResponse<?> rawResponse = responseValue.as(HttpResponse.class);
+
+        HttpResponse<Map> response = PythonHttpConversion.convertHttpResponse(rawResponse, Map.class);
+
+        assertEquals(LinkedHashMap.class, response.body().getClass());
+        assertEquals(ArrayList.class, ((Map<?, ?>) response.body()).get("a").getClass());
+    }
+
+    @Test
+    void testConvertHttpResponseFailsWhenTheBodyDoesNotConvertToTheDeclaredType() {
+        Value responseValue = context.eval("python", """
+            import java
+            HttpResponse = java.type("io.micronaut.http.HttpResponse")
+            HttpResponse.ok({"unknown": 1})
+            """);
+        HttpResponse<?> rawResponse = responseValue.as(HttpResponse.class);
+
+        // the raw dict must not be served in place of the declared body type
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+            () -> PythonHttpConversion.convertHttpResponse(rawResponse, TestBody.class));
+        assertTrue(error.getMessage().contains(TestBody.class.getName()), error.getMessage());
+    }
+
+    @Test
+    void testConvertPublisherCopiesServerSentEventData() {
+        Value publisherValue = context.eval("python", """
+            import java
+            Event = java.type("io.micronaut.http.sse.Event")
+            Flux = java.type("reactor.core.publisher.Flux")
+            Flux.just(Event.of({"n": [1, 2]}).id("7").name("tick").comment("c").retry(java.type("java.time.Duration").ofSeconds(3)))
+            """);
+
+        Object item = reactor.core.publisher.Flux.from(PythonHttpConversion.convertPublisher(publisherValue, io.micronaut.http.sse.Event.class))
+            .blockFirst();
+
+        io.micronaut.http.sse.Event<?> event = (io.micronaut.http.sse.Event<?>) item;
+        assertNotNull(event);
+        assertEquals(LinkedHashMap.class, event.getData().getClass());
+        assertEquals(Map.of("n", List.of(1, 2)), event.getData());
+        assertEquals("7", event.getId());
+        assertEquals("tick", event.getName());
+        assertEquals("c", event.getComment());
+        assertEquals(Duration.ofSeconds(3), event.getRetry());
+    }
+
+    @Test
+    void testConvertPublisherCopiesPythonContainerItems() {
+        Value publisherValue = context.eval("python", """
+            import java
+            Flux = java.type("reactor.core.publisher.Flux")
+            Flux.just({"n": [1]})
+            """);
+
+        Object item = reactor.core.publisher.Flux.from(PythonHttpConversion.convertPublisher(publisherValue, Object.class)).blockFirst();
+
+        assertEquals(LinkedHashMap.class, item.getClass());
+        assertEquals(ArrayList.class, ((Map<?, ?>) item).get("n").getClass());
+    }
+
+    @Test
     void testConvertSetWithIntegers() {
         // Create a Python set with integers
         Value pythonSet = context.eval("python", "{1, 2, 3, 4, 5}");
@@ -1058,5 +1834,22 @@ class PythonConversionTest {
         public Optional<String> findById(ID id) {
             return Optional.ofNullable(rows.get(id));
         }
+    }
+
+    @Test
+    void convertValueFastPathsAndNestedTemporalCoercionPreserveValues() {
+        assertEquals("hello", PythonConversion.convertValue(context.eval("python", "'hello'"), String.class));
+        assertEquals(42, PythonConversion.convertValue(context.eval("python", "42"), int.class));
+        assertEquals(42L, PythonConversion.convertValue(context.eval("python", "42"), Long.class));
+        assertEquals(List.of(1, 2), PythonConversion.convertValue(context.eval("python", "[1, 2]"), List.class));
+
+        LocalDate today = LocalDate.of(2026, 12, 7);
+        Duration span = Duration.ofSeconds(30);
+        Object coerced = PythonCoercion.coerceToContext(List.of(today, span, List.of("a", 1)), context, List.class);
+        assertNotNull(coerced);
+        // the values are Python objects, so the lists are native Python lists
+        assertEquals("[datetime.date(2026, 12, 7), datetime.timedelta(seconds=30), ['a', 1]]", coerced.toString());
+        Value pyCheck = context.eval("python", "lambda x: [type(x[0]).__name__, x[0].year, int(x[1].total_seconds()), list(x[2])]");
+        assertEquals(List.of("date", 2026, 30, List.of("a", 1)), PythonConversion.convertValue(pyCheck.execute(coerced), List.class));
     }
 }

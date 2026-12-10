@@ -108,8 +108,34 @@ public final class PythonTypeElementVisitorProcessor {
     @Internal
     public PythonTypeElementVisitorProcessor(ClassLoader classLoader,
                                              TypeElementVisitor.VisitorKind visitorKind) {
+        this(classLoader, visitorKind, null);
+    }
+
+    @Internal
+    public PythonTypeElementVisitorProcessor(ClassLoader classLoader,
+                                             TypeElementVisitor.VisitorKind visitorKind,
+                                             @Nullable Collection<? extends TypeElementVisitor<?, ?>> preloadedVisitors) {
         this.classLoader = classLoader;
         this.visitorKind = visitorKind;
+        this.typeElementVisitors = preloadedVisitors;
+    }
+
+    /**
+     * Load enabled core {@link TypeElementVisitor} instances once so aggregating and isolating
+     * passes can reuse the same service-loader lookup.
+     *
+     * @param classLoader The visitor class loader
+     * @return The loaded visitors
+     * @since 5.3.1
+     */
+    @Internal
+    public static Collection<? extends TypeElementVisitor<?, ?>> loadVisitors(ClassLoader classLoader) {
+        HashSet<String> warnings = new HashSet<>();
+        Collection<? extends TypeElementVisitor<?, ?>> visitors = findCoreTypeElementVisitors(classLoader, warnings);
+        for (String visitorWarning : warnings) {
+            System.err.println("WARNING: " + visitorWarning);
+        }
+        return visitors;
     }
 
     /**
@@ -168,13 +194,6 @@ public final class PythonTypeElementVisitorProcessor {
                         boolean applyMixins,
                         boolean writeAssociatedBeans) {
         PythonVisitorContext pythonVisitorContext = environment.visitorContext();
-        for (LoadedVisitor loadedVisitor : loadedVisitors) {
-            try {
-                loadedVisitor.getVisitor().start(pythonVisitorContext);
-            } catch (Throwable e) {
-                failVisitor(pythonVisitorContext, loadedVisitor, "start", e);
-            }
-        }
 
         if (applyMixins) {
             applyMixins(environment, pythonVisitorContext, sourceFilter);
@@ -629,22 +648,15 @@ public final class PythonTypeElementVisitorProcessor {
     @NonNull
     synchronized Collection<? extends TypeElementVisitor<?, ?>> findTypeElementVisitors() {
         if (typeElementVisitors == null) {
-            HashSet<String> warnings = new HashSet<>();
-            typeElementVisitors = findCoreTypeElementVisitors(warnings);
-            for (String visitorWarning : warnings) {
-                warning(visitorWarning);
-            }
+            typeElementVisitors = loadVisitors(classLoader);
         }
         return typeElementVisitors;
     }
 
-    private void warning(String visitorWarning) {
-        System.err.println("WARNING: " + visitorWarning);
-    }
-
     @SuppressWarnings("rawtypes")
     @NonNull
-    private Collection<? extends TypeElementVisitor<?, ?>> findCoreTypeElementVisitors(@Nullable Set<String> warnings) {
+    private static Collection<? extends TypeElementVisitor<?, ?>> findCoreTypeElementVisitors(ClassLoader classLoader,
+                                                                                                @Nullable Set<String> warnings) {
         List visitors = SoftServiceLoader.load(TypeElementVisitor.class, classLoader)
             .disableFork()
             .collectAll(visitor -> {

@@ -81,6 +81,9 @@ public abstract class FilteringQualifier<T> implements Qualifier<T> {
     @Override
     public <BT extends BeanType<T>> Collection<BT> filter(Class<T> beanType, Collection<BT> candidates) {
         int size = candidates.size();
+        if (size == 0) {
+            return Collections.emptyList();
+        }
         if (size == 1) {
             return doesQualify(beanType, candidates.iterator().next()) ? candidates : Collections.emptyList();
         }
@@ -96,6 +99,9 @@ public abstract class FilteringQualifier<T> implements Qualifier<T> {
     @Override
     public <BT extends QualifiedBeanType<T>> Collection<BT> filterQualified(Class<T> beanType, Collection<BT> candidates) {
         int size = candidates.size();
+        if (size == 0) {
+            return Collections.emptyList();
+        }
         if (size == 1) {
             return doesQualify(beanType, candidates.iterator().next()) ? candidates : Collections.emptyList();
         }

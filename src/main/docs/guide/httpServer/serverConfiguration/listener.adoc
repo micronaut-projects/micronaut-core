@@ -42,13 +42,11 @@ micronaut:
 
 When the listener closes, the socket file is removed. If a previous process could not close its listener, for example after `kill -9` or an out-of-memory kill, the file stays behind. Before binding, the server removes such a leftover file, but only if it is a socket that refuses connections. A file that is not a socket, or a socket another server still accepts connections on, is left alone and the bind fails.
 
-If the server is configured to <<serverConfiguration, use native transport>> (epoll or kqueue), the listener uses the native domain socket support instead. This requires the following dependency:
+If the server is configured to <<serverConfiguration, use native transport>> (epoll or io_uring on Linux, kqueue on macOS), the listener uses the native domain socket support instead. This requires the following dependency:
 
 dependency:netty-transport-native-unix-common[groupId="io.netty",artifactId="netty-transport-native-unix-common"]
 
-NOTE: To use an abstract domain socket instead of a normal one, prefix the path with a NUL character, like `"\0/run/micronaut.socket"`. Abstract domain sockets are a Linux feature that the JDK does not support, so they need the epoll transport. On the nio transport, an abstract path fails at startup.
-
-NOTE: The io_uring transport does not support UNIX listeners. If you configure a transport list such as `io_uring,epoll,kqueue,nio` and io_uring is available, UNIX listeners fail at startup rather than falling back. Give UNIX listeners event loop groups (`event-loop-group` and `parent-event-loop-group`) that use epoll or nio.
+NOTE: To use an abstract domain socket instead of a normal one, prefix the path with a NUL character, like `"\0/run/micronaut.socket"`. Abstract domain sockets are a Linux feature that the JDK does not support; use the epoll transport. On the nio transport, an abstract path fails at startup.
 
 == systemd socket activation support
 

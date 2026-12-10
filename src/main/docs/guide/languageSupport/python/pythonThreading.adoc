@@ -1,6 +1,4 @@
-== Python Threading
-
-=== The Python GIL
+== The Python GIL
 
 GraalPy currently uses a Global Interpreter Lock (GIL). The GIL allows only one thread to execute Python code at a time in a given GraalPy context. GraalPy can release the GIL while calling native code or performing I/O, but you should not assume that Python code in the same context executes in parallel. See the https://github.com/oracle/graalpython/blob/master/docs/user/Interoperability.md[GraalPy multithreading documentation] for more information.
 
@@ -22,7 +20,15 @@ micronaut:
       virtual: false
 ----
 
-Micronaut routes synchronous generated Python methods and `asyncio.run_in_executor(None, ...)` to the `io` executor. A route annotated with `@ExecuteOn` runs on the executor it names, as a Java route does: the `blocking` executor is used when an operation is explicitly annotated with `@ExecuteOn(TaskExecutors.BLOCKING)`. Configure both when Python code can use either path. A statically compiled route that never enters Python is the exception: it runs on the event loop as a Java route does (see <<staticCompilationEventLoop>>). The `io` executor is a caching, platform-thread executor by default; specifying it explicitly makes the configuration safe if executor defaults change.
+Micronaut routes synchronous generated Python methods and `asyncio.run_in_executor(None, ...)` to the `io` executor. A route annotated with `@ExecuteOn` runs on the executor it names, as a Java route does: the `blocking` executor is used when an operation is explicitly annotated with `@ExecuteOn(TaskExecutors.BLOCKING)`. Configure both when Python code can use either path. A statically compiled route that never enters Python is the exception: it runs on the event loop as a Java route does (see <<staticCompilationEventLoop>>). A synchronous method that returns a reactive type, a `Publisher[T]` or an `HttpResponse[Publisher[T]]`, also runs on the event loop as a Java one does, so its body must not block: annotate it with `@ExecuteOn(TaskExecutors.IO)` if it does. The `io` executor is a caching, platform-thread executor by default; specifying it explicitly makes the configuration safe if executor defaults change.
+
+=== Response bodies and publishers
+
+The server writes a response after the Python call that made it has returned and released its context, so Micronaut copies a Python body into Java values (a `dict` into a `Map`, a `list` into a `List`) while the call still holds the context. This applies to the body of an `HttpResponse` and to the items of a publisher that already holds them when the call returns: `Flux.just`, `Mono.just`, `Flux.fromArray` and `Publishers.just`.
+
+The items of any other publisher, such as `Flux.fromIterable`, `Flux.defer` or one built with `Flux.create`, are not known until the server subscribes, and Micronaut does not subscribe early, because that would run work the publisher means to defer. Their items are copied as they are emitted, after the call has released its context, so a Python object such a publisher emits is read without the context it belongs to. Have a lazy publisher emit Java values (a `java.util.HashMap`, a Java record or bean) rather than Python objects, or, when the call can build every item up front, return `Flux.just(*items)` so the items are copied as it returns.
+
+When a route returns an `HttpResponse` with a publisher body, the response that is served carries a copy of its status, headers, cookies, attributes and body writer, made when the route returns the response or a publisher emits it. A change the route makes to the `MutableHttpResponse` after it has returned it, from a callback for example, does not reach the response that is served. Two responses are not copied and are served as the instance the route returned: a response whose declared type is a subtype of `HttpResponse` of the route's own, which a copy would not be an instance of, and a response that owns a byte body. A change the route makes to such a response before the server writes it, to its headers or its body, does reach the client, so have the route finish such a response before it returns it.
 
 === Configuring the Python context pool
 
@@ -36,9 +42,12 @@ micronaut:
       enabled: true
       size: 8
       warn-wait: 2s
+      max-wait: 30s
 ----
 
 `enabled` defaults to `true`. `size` is the target number of additional GraalPy contexts; a value of `0` selects the default, which is half the number of available processors, at least `2` and at most `8`. Contexts are created lazily and each one consumes memory and requires initialization work. Compiled Python code is shared across contexts where possible. `warn-wait`, `2s` by default, is how long a request waits for an available context before a warning is logged, and is the signal to use when tuning `size`; set it to `0s` to turn the warning off.
+
+`max-wait` bounds that wait. It is unset by default, and a borrow then waits as long as it takes; with a positive duration, a borrow fails with an `IllegalStateException` once it has waited that long without a context being released and without room to create one. A context that becomes available as the wait expires is still handed to the waiting caller, and the limit covers only the wait: a caller that gets room to create a context goes on to build it, however long that takes. Set `max-wait` well above `warn-wait`, so that the warning reports a pool that is too small before requests start to fail.
 
 Preparing a pooled context is most of the cost of the first request an application serves: it initializes a GraalPy interpreter and imports the runtime module that every Python call goes through, which in turn imports `asyncio` and other modules that are slow to load. `prestart` moves that work off the request path: once the application has started, a background thread creates and warms up that many pooled contexts, so the first requests find one ready. It defaults to `1`, which removes the wait from the first request without filling a pool that an idle application may never need, and to `0` in the `test` environment, where many short-lived application contexts would each build a context that their tests compete with for processors. Set it to `0` to create every context on demand, or up to `size` to have the whole pool ready before load arrives. A request that arrives while a context is being pre-started waits for that context rather than building a second one, and an application that stops meanwhile closes the context once it is built.
 
@@ -56,16 +65,16 @@ More contexts are not straightforwardly better, and the size that suits an appli
 
 Python routes (modules annotated with HTTP annotations like `@Get`) are by default pooled, however if you inject a `@Singleton` component written in Python into a module containing routes the GIL contention moves to the `Singleton` instance. In general, avoid using `@Singleton` for Python types and prefer non-singleton scopes like `@Prototype` or `@ContextPooled`.
 
-If a `@Singleton` is must consider writing that component in Java or using static compilation to maximize throughput.
+If a `@Singleton` is necessary, consider writing that component in Java or using static compilation to maximize throughput.
 
-When you do inject a Python `@Singleton` into a pooled type, the compiler will detect this and print a warning. This warning can be disabled with the following configration which is passed to the compiler in the case of Pyronaut:
+When you do inject a Python `@Singleton` into a pooled type, the compiler will detect this and print a warning. This warning can be disabled with the following configuration (passed to the compiler as `-Amicronaut.python.pool.ignoreDependencies=...`, or automatically by Pyronaut):
 
 [configuration]
 ----
 micronaut:
   python:
     pool:
-      ignoreDependencies:
+      ignore-dependencies:
         - MailService
         - PasswordResetTokens
 ----
@@ -85,6 +94,10 @@ Reduce `micronaut.netty.event-loops.default.num-threads` or disable `micronaut.p
 
 Such a coroutine, like one started from a thread with no event loop at all, is driven to completion on the calling thread by a private loop that needs no sockets: its timers, `call_soon_threadsafe` and executors work, while networking must go through a Netty event loop. A warning names each event loop that is refused a context.
 
+A Python object passed to a pooled method, such as a dataclass or `@Serdeable` request body, belongs to the context that created it. When the method runs in that context it receives the object itself. An attribute it assigns (`order.count += 1`) reaches the Java getters as it is assigned; one written in a way that bypasses `__setattr__`, such as `object.__setattr__`, is written back when the call returns or, for an `async def` method, when its coroutine completes.
+
+When the method runs in another pooled context it receives a copy made in that context. For an introspected dataclass (`@Serdeable` or `@Introspected`), an attribute assigned on the copy with ordinary assignment reaches the Java object as it is assigned, so the caller's Java getters see it by the time the method returns, or, for an `async def`, by the time its coroutine reaches the assignment. Python code of the context that created the object may hold a reference to its original Python object, which is not guaranteed to show the new value at once: read it through the Java object, or the object the method returns. Only such assignments are passed on: a write to the copy that bypasses `__setattr__`, and every change to an object that is not introspected, stays in that context, and a change made in place to a value the copy holds (appending to one of its lists) is not guaranteed to reach the caller. Return the changed object, or a new one, rather than relying on mutating an argument that may be a copy.
+
 During graceful shutdown the pool keeps serving requests that are still in flight and reports completion once every context is idle. The contexts are closed when the application context is destroyed, after any Python execution still running in them has finished.
 
 Disabling the pool is useful for applications that use one context deliberately or do not need concurrent Python execution:
@@ -103,16 +116,33 @@ include::{includedir}configurationProperties/io.micronaut.context.python.PythonP
 
 WARNING: Python context pooling, including the `@ContextPooled` scope, is experimental. Test pooled applications carefully, especially when Python code relies on mutable module or global state, because each pooled context has its own Python state.
 
+==== C extensions in pooled contexts
+
+A C extension module, such as NumPy, `pydantic-core` or the `sqlite3` and `ctypes` modules of the standard library, loads only in a context allowed native access (`graalpy.context.allow-native-access`). GraalPy additionally lets only one context of a process load C extensions, and it keeps that hold until the process exits: once a context has imported one, importing one in any other context fails with `SystemError: Option python.IsolateNativeModules is set to 'false' and a second GraalPy context attempted to load a native module`. Which context imports one first depends on the traffic, so a pooled application fails only the requests that happen to reach another context. The pool therefore logs a warning at startup when its contexts are allowed native access, whether by configuration or by a `GraalPyContextCustomizer`, and `python.IsolateNativeModules` is not configured. The option is recognised under `graalpy.context.options`, under `graalpy.engine.options` and as the `polyglot.python.IsolateNativeModules` system property (the last two need `graalpy.engine.allow-experimental-options: true`, since the option is experimental), but not when a customizer sets it, because a `Context.Builder` cannot be read back: configure it in one of the recognised places to avoid the warning.
+
+On Linux and Windows the experimental GraalPy option `python.IsolateNativeModules` lets every context load C extensions: GraalPy copies the C API library and each extension module it loads once per context, into the virtual environment or the temporary directory, which needs `patchelf` (Linux) or `delvewheel` 1.13.0 or later (Windows) on the `PATH` or in the virtual environment. Every context of the process must set it, which configuring it under `graalpy.context.options` does for the primary, pooled and event-loop contexts alike:
+
+[configuration]
+----
+graalpy:
+  context:
+    allow-native-access: true
+    options:
+      python.IsolateNativeModules: "true"
+----
+
+GraalPy cannot copy the Mach-O libraries of macOS, where the option makes every C extension import fail. Disable the pool on macOS when the application uses C extensions. Whether an extension works in several isolated contexts also depends on the extension: one that bundles shared libraries of its own or keeps process-wide native state may not, so test the exact packages under load.
+
 The current GIL and virtual-thread limitations are temporary. A future GraalPy release will provide GIL-free Python execution and virtual-thread support; revisit the executor and pool recommendations when using that runtime.
 
 
-== Pool statistics
+=== Pool statistics
 
-The `PythonContextExecutor` bean reports a snapshot of the pool through `statistics()`: the target size, the number of pooled, idle and event-loop contexts, how many borrows there were, how many of them had to wait, and the total and longest wait. With `micronaut-management` on the classpath the same snapshot is served by the `pythonpool` endpoint, which is sensitive by default:
+The `PythonContextExecutor` bean reports a snapshot of the pool through `statistics()`: the target size, the number of pooled, idle and event-loop contexts, how many borrows there were, how many of them had to wait, the total and longest wait, how many contexts are borrowed right now, and how many threads are waiting for one. With `micronaut-management` on the classpath the same snapshot is served by the `pythonpool` endpoint, which is sensitive by default:
 
 [source,json]
 ----
-{"enabled":true,"targetSize":8,"pooledContexts":3,"idleContexts":2,"eventLoopContexts":1,"borrows":1204,"waits":3,"totalWaitMillis":41,"maxWaitMillis":22,"closed":false}
+{"enabled":true,"targetSize":8,"pooledContexts":3,"idleContexts":2,"eventLoopContexts":1,"borrows":1204,"waits":3,"totalWaitMillis":41,"maxWaitMillis":22,"closed":false,"activeContexts":1,"waitingThreads":0}
 ----
 
-A growing `waits` count with `maxWaitMillis` near `warn-wait` means the pool is too small for the load; `idleContexts` staying close to `pooledContexts` means it is larger than needed. Applications that use Micrometer can bind the snapshot to gauges with a `MeterBinder`.
+A growing `waits` count with `maxWaitMillis` near `warn-wait` means the pool is too small for the load; `idleContexts` staying close to `pooledContexts` means it is larger than needed. `activeContexts` is the pooled contexts held by callers at the moment of the snapshot, `idleContexts` the ones ready to be borrowed, and `waitingThreads` the callers blocked waiting for one; a `waitingThreads` count that stays above zero is the live view of what `waits` counts after the fact. Applications that use Micrometer can bind the snapshot to gauges with a `MeterBinder`.

@@ -19,6 +19,7 @@ import io.micronaut.context.python.annotation.PythonClass;
 import io.micronaut.core.annotation.AnnotationMetadata;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.annotation.UsedByGeneratedCode;
+import java.lang.reflect.Array;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
@@ -35,8 +36,11 @@ import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -614,7 +618,7 @@ public final class PythonConversion {
      * @return The converted object
      */
     public static @Nullable Object convertObject(@Nullable Value value) {
-        return convertObjectResponseBody(value);
+        return convertObjectValue(value, null);
     }
 
     /**
@@ -666,6 +670,90 @@ public final class PythonConversion {
     }
 
     /**
+     * The converter of an element that is itself a list, each of its elements converted to the element type.
+     *
+     * @param elementType the element type of the inner list
+     * @param <T> the element type of the inner list
+     * @return the converter
+     */
+    @SuppressWarnings({"NullAway", "DataFlowIssue"}) // a None element converts to null, which the nullable type argument admits
+    public static <T> PolyglotValueConverter<@Nullable List<T>> listConverter(Class<T> elementType) {
+        return value -> convertList(value, elementType);
+    }
+
+    /**
+     * The converter of an element that is itself a list, each of its elements converted by a converter of
+     * their own ({@code List<DayOfWeek>} in a {@code List<List<List<DayOfWeek>>>}); a Java list is kept.
+     *
+     * @param elementConverter the converter of the elements of the inner list
+     * @param <T> the element type of the inner list
+     * @return the converter
+     */
+    @SuppressWarnings({"NullAway", "DataFlowIssue"}) // a None element converts to null, which the nullable type argument admits
+    public static <T> PolyglotValueConverter<@Nullable List<T>> listConverter(PolyglotValueConverter<T> elementConverter) {
+        return value -> convertNestedList(value, elementConverter);
+    }
+
+    /**
+     * The converter of an element that is itself a set, each of its elements converted to the element type.
+     *
+     * @param elementType the element type of the inner set
+     * @param <T> the element type of the inner set
+     * @return the converter
+     */
+    @SuppressWarnings({"NullAway", "DataFlowIssue"}) // a None element converts to null, which the nullable type argument admits
+    public static <T> PolyglotValueConverter<@Nullable Set<T>> setConverter(Class<T> elementType) {
+        return value -> convertSet(value, elementType);
+    }
+
+    /**
+     * The converter of an element that is itself a map, its keys and values converted to their types.
+     *
+     * @param keyType the key type of the inner map
+     * @param valueType the value type of the inner map
+     * @param <K> the key type of the inner map
+     * @param <V> the value type of the inner map
+     * @return the converter
+     */
+    @SuppressWarnings({"NullAway", "DataFlowIssue"}) // a None element converts to null, which the nullable type argument admits
+    public static <K, V> PolyglotValueConverter<@Nullable Map<K, V>> mapConverter(Class<K> keyType, Class<V> valueType) {
+        return value -> convertMap(value, keyType, valueType);
+    }
+
+    /**
+     * The converter of an element that is itself an optional, its value converted to the element type.
+     *
+     * @param elementType the element type of the inner optional
+     * @param <T> the element type of the inner optional
+     * @return the converter
+     */
+    public static <T> PolyglotValueConverter<Optional<T>> optionalConverter(Class<T> elementType) {
+        return value -> convertOptional(value, elementType);
+    }
+
+    /**
+     * Convert a GraalPy Value representing a list whose elements have type arguments of their own
+     * ({@code List<List<DayOfWeek>>}), each element by a generated converter of the element type. A Java list
+     * that went through Python comes back as the same list, as {@link #convertList(Value, Class)} returns it:
+     * its elements are Java objects already.
+     *
+     * @param graalValue the GraalPy Value (should be a list-like object)
+     * @param converter the converter to apply to each element of a Python list
+     * @param <T> the expected list element type
+     * @return the Java list itself, or a Java List with converted elements
+     */
+    public static <T> @Nullable List<T> convertNestedList(Value graalValue, PolyglotValueConverter<T> converter) {
+        if (isNone(graalValue)) {
+            return null;
+        }
+        if (graalValue.isHostObject() && graalValue.asHostObject() instanceof List<?> list) {
+            @SuppressWarnings("unchecked") List<T> host = (List<T>) list;
+            return host;
+        }
+        return convertElements(graalValue, converter::convert);
+    }
+
+    /**
      * Convert the elements of a Python container in one pass: sequences through the array protocol,
      * iterables (sets, dict views, generators) through the interop iterator, and objects that only
      * implement the sequence protocol through {@code __len__} and {@code __getitem__}.
@@ -699,7 +787,7 @@ public final class PythonConversion {
             }
             return result;
         }
-        return List.of();
+        throw new IllegalArgumentException("Cannot convert Python value to a List: " + container);
     }
 
     /**
@@ -752,7 +840,8 @@ public final class PythonConversion {
     }
 
     private static <K, V> Map<K, V> convertEntries(Value graalValue, Class<K> keyType, Class<V> valueType) {
-        Map<K, V> result = new HashMap<>();
+        // a dict keeps the order its keys were inserted in
+        Map<K, V> result = new LinkedHashMap<>();
         if (graalValue.hasHashEntries()) {
             Value entries = graalValue.getHashEntriesIterator();
             while (entries.hasIteratorNextElement()) {
@@ -850,6 +939,242 @@ public final class PythonConversion {
     }
 
     /**
+     * Convert the Python result of a bridge of {@code <T> T[] m(T[] a, T[] b)} to a Java array. The type the caller
+     * chose for {@code T} is erased, so the array must be one assignable to every {@code T[]} the caller may have
+     * chosen: the runtime class of an array it passed is, as each of them is of its {@code T[]}. The arrays are
+     * tried in order, and the first whose class holds every element wins: a {@code right} of class {@code Double[]}
+     * Python returned as it is comes back a {@code Double[]}, which a caller choosing {@code Number} or
+     * {@code Comparable<?>} assigns alike. Only when no argument's class holds the elements is the array of the
+     * most specific class they share used.
+     * <p>
+     * A method returning an array it was given, as {@code return right} does, returns that very array (the pooled
+     * call gives back the argument Python's copy was made of): it is returned as it is, its component type kept, so
+     * a {@code Double[]} holding only {@code null} is not taken for the {@code Integer[]} beside it.
+     *
+     * @param value The Python result
+     * @param erased The class of the erased array the bridge declares
+     * @param arrays The arrays of the type variable the caller passed
+     * @return The Java array, or {@code null} for {@code None}
+     * @since 5.3.0
+     */
+    @UsedByGeneratedCode
+    public static @Nullable Object convertGenericArray(Value value, Class<?> erased, @Nullable Object... arrays) {
+        if (isNone(value)) {
+            return null;
+        }
+        if (value.isHostObject()) {
+            Object returned = value.asHostObject();
+            for (Object array : arrays) {
+                if (array != null && array == returned) {
+                    return array;
+                }
+            }
+        }
+        for (Object array : arrays) {
+            if (array == null) {
+                continue;
+            }
+            try {
+                return convertValue(value, array.getClass());
+            } catch (ClassCastException e) {
+                // an element the components of this array cannot hold: the next argument's class is tried
+            }
+        }
+        return convertValue(value, commonArrayClass(erased, arrays));
+    }
+
+    /**
+     * The array class of the most specific class the components of the arrays a caller passed share, for a result
+     * none of their own classes holds: an {@code Integer[]} and a {@code Double[]} share {@code Number[]}.
+     *
+     * @param fallback The class of the erased array the bridge declares
+     * @param arrays The arrays of the type variable the caller passed
+     * @return The array class
+     */
+    static Class<?> commonArrayClass(Class<?> fallback, @Nullable Object... arrays) {
+        Class<?> common = null;
+        for (Object array : arrays) {
+            if (array == null) {
+                continue;
+            }
+            Class<?> arrayClass = array.getClass();
+            if (common == null) {
+                common = arrayClass;
+                continue;
+            }
+            common = commonSuperclass(common, arrayClass);
+            if (common == null) {
+                return fallback;
+            }
+        }
+        return common == null || !fallback.isAssignableFrom(common) ? fallback : common;
+    }
+
+    private static @Nullable Class<?> commonSuperclass(Class<?> first, Class<?> second) {
+        if (first.isAssignableFrom(second)) {
+            return first;
+        }
+        if (second.isAssignableFrom(first)) {
+            return second;
+        }
+        if (first.isArray() && second.isArray()) {
+            Class<?> component = commonSuperclass(first.getComponentType(), second.getComponentType());
+            return component == null ? null : component.arrayType();
+        }
+        for (Class<?> candidate = first.getSuperclass(); candidate != null; candidate = candidate.getSuperclass()) {
+            if (candidate.isAssignableFrom(second)) {
+                return candidate;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * The copy an array argument reaches Python as, as it was made, with the copies of the arrays nested in it, so
+     * that what Python assigned to it, at any depth, can be written back to the array.
+     *
+     * @param array The array argument
+     * @param passedCopy The value the argument reaches Python as
+     * @param visited The copies made so far for the call, by array, so that an array reached twice (an array holding
+     *                itself, or one the arguments share) has one
+     * @return The copy, or {@code null} when the argument does not reach Python as a copy of it
+     */
+    static @Nullable ArrayCopy arrayCopy(Object array, @Nullable Object passedCopy, Map<Object, ArrayCopy> visited) {
+        ArrayCopy seen = visited.get(array);
+        if (seen != null) {
+            return seen;
+        }
+        if (!(passedCopy instanceof @Nullable Object[] copy) || copy == array || !array.getClass().isArray()
+            || Array.getLength(array) != copy.length) {
+            return null;
+        }
+        // the nested bookkeeping only for an array holding arrays (not for a flat String[]); the copy is registered
+        // before its nested arrays are visited, so one holding itself finds it
+        @Nullable ArrayCopy[] nested = holdsArrays(array) ? new ArrayCopy[copy.length] : null;
+        ArrayCopy arrayCopy = new ArrayCopy(array, copy, copy.clone(), nested);
+        visited.put(array, arrayCopy);
+        if (nested != null) {
+            for (int i = 0; i < copy.length; i++) {
+                Object element = Array.get(array, i);
+                if (element != null && element.getClass().isArray()) {
+                    nested[i] = arrayCopy(element, copy[i], visited);
+                }
+            }
+        }
+        return arrayCopy;
+    }
+
+    private static boolean holdsArrays(Object array) {
+        if (array.getClass().getComponentType().isPrimitive()) {
+            return false;
+        }
+        for (Object element : (Object[]) array) {
+            if (element != null && element.getClass().isArray()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Writes what Python assigned to the copy an array argument reached Python as to the array, and what it
+     * assigned to the copies of the arrays nested in it to those arrays, also when Python cleared or replaced the
+     * slot holding one afterwards: the slots Python assigned, all of them
+     * or, when one cannot be held by the component type of its array, none. A slot Python left as it was keeps the
+     * element of the array, which the copy holds a conversion of (a nested {@code String[]} as an
+     * {@code Object[]}).
+     *
+     * @param arrayCopy The copy of the array argument
+     * @param allCopies The copies of every array argument of the call, so that a copy of another argument Python
+     *                  assigned to a slot (as {@code right[0] = left[0]} does) is written as that argument's array,
+     *                  and what Python assigned to that copy, or to any other argument's, reaches its array too
+     * @return Whether the elements were written
+     */
+    static boolean writeElements(ArrayCopy arrayCopy, Iterable<ArrayCopy> allCopies) {
+        Map<Object, Object> originals = new IdentityHashMap<>();
+        for (ArrayCopy copy : allCopies) {
+            recordOriginals(copy, originals);
+        }
+        List<ArrayWrite> writes = new ArrayList<>();
+        Set<ArrayCopy> collected = Collections.newSetFromMap(new IdentityHashMap<>());
+        if (!collectWrites(arrayCopy, originals, collected, writes)) {
+            return false;
+        }
+        for (ArrayCopy copy : allCopies) {
+            if (!collectWrites(copy, originals, collected, writes)) {
+                return false;
+            }
+        }
+        try {
+            for (ArrayWrite write : writes) {
+                Array.set(write.array(), write.index(), write.value());
+            }
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * Maps each copy an array reached Python as, nested ones included, to that array, so that a copy Python
+     * assigned to a slot (as {@code items[1] = items[0]} does) is written back as the array itself.
+     */
+    private static void recordOriginals(ArrayCopy arrayCopy, Map<Object, Object> originals) {
+        if (originals.put(arrayCopy.copy(), arrayCopy.array()) != null) {
+            return;
+        }
+        if (arrayCopy.nested() != null) {
+            for (ArrayCopy nested : arrayCopy.nested()) {
+                if (nested != null) {
+                    recordOriginals(nested, originals);
+                }
+            }
+        }
+    }
+
+    private static boolean collectWrites(ArrayCopy arrayCopy, Map<Object, Object> originals, Set<ArrayCopy> collected,
+                                         List<ArrayWrite> writes) {
+        if (!collected.add(arrayCopy)) {
+            return true;
+        }
+        @Nullable Object[] copy = arrayCopy.copy();
+        @Nullable Object[] made = arrayCopy.made();
+        Class<?> componentType = arrayCopy.array().getClass().getComponentType();
+        for (int i = 0; i < copy.length; i++) {
+            // what Python assigned inside a nested array reaches it whatever the slot holds now: Python may have
+            // cleared or replaced the slot after writing to it, and the caller may hold the array itself
+            ArrayCopy nested = arrayCopy.nested() == null ? null : arrayCopy.nested()[i];
+            if (nested != null && !collectWrites(nested, originals, collected, writes)) {
+                return false;
+            }
+            @Nullable Object element = copy[i];
+            if (element == made[i]) {
+                continue;
+            }
+            Object original = element == null ? null : originals.get(element);
+            if (original != null) {
+                element = original;
+            }
+            if (element == null) {
+                if (componentType.isPrimitive()) {
+                    return false;
+                }
+            } else if (!componentType.isInstance(element)) {
+                try {
+                    element = convertValue(Value.asValue(element), componentType);
+                } catch (ClassCastException | IllegalArgumentException e) {
+                    return false;
+                }
+                if (element == null ? componentType.isPrimitive() : !componentType.isPrimitive() && !componentType.isInstance(element)) {
+                    return false;
+                }
+            }
+            writes.add(new ArrayWrite(arrayCopy.array(), i, element));
+        }
+        return true;
+    }
+
+    /**
      * Generic value conversion method that handles primitives and recursively converts collections.
      * <p>
      * The attempts run in this order, and the order matters: a host object that is a
@@ -883,19 +1208,43 @@ public final class PythonConversion {
                 return targetType.cast(hostObject);
             }
         }
-        T enumValue = convertEnumValue(value, targetType);
-        if (enumValue != null) {
-            return enumValue;
+        if (targetType == String.class) {
+            return (T) (value.isString() ? value.asString() : value.as(String.class));
         }
-        T mappedWrapper = convertMappedWrapper(value, targetType);
-        if (mappedWrapper != null) {
-            return mappedWrapper;
+        // before the final java.* fast path: a JDK enum such as DayOfWeek is final too
+        if (targetType.isEnum()) {
+            T enumValue = convertEnumValue(value, targetType);
+            if (enumValue != null) {
+                return enumValue;
+            }
+        }
+        if (targetType.isPrimitive() || isStandardNonWrapperTarget(targetType)) {
+            return value.as(targetType);
+        }
+        if (!isPlainContainerInterface(targetType)) {
+            T mappedWrapper = convertMappedWrapper(value, targetType);
+            if (mappedWrapper != null) {
+                return mappedWrapper;
+            }
         }
         Object container = convertNestedContainer(value, targetType);
         if (container != null) {
             return (T) container;
         }
         return value.as(targetType);
+    }
+
+    private static boolean isPlainContainerInterface(Class<?> targetType) {
+        return targetType == List.class || targetType == Set.class || targetType == Map.class
+            || targetType == Collection.class || targetType == Iterable.class;
+    }
+
+    private static boolean isStandardNonWrapperTarget(Class<?> targetType) {
+        return targetType != Object.class
+            && Modifier.isFinal(targetType.getModifiers())
+            && targetType.getPackageName().startsWith("java.")
+            && !ValueCoercible.class.isAssignableFrom(targetType)
+            && !ProxyObject.class.isAssignableFrom(targetType);
     }
 
     /**
@@ -925,7 +1274,7 @@ public final class PythonConversion {
             return result;
         }
         if (targetType == Map.class && value.hasHashEntries()) {
-            Map<@Nullable Object, @Nullable Object> result = new HashMap<>();
+            Map<@Nullable Object, @Nullable Object> result = new LinkedHashMap<>();
             Value entries = value.getHashEntriesIterator();
             while (entries.hasIteratorNextElement()) {
                 Value entry = entries.getIteratorNextElement();
@@ -981,35 +1330,118 @@ public final class PythonConversion {
     }
 
     /**
-     * Convert a value returned to the HTTP layer (a response body, a publisher element) to a Java
-     * object while keeping generated wrappers intact: a wrapper's host object is returned rather than
-     * a Python view of it, so the response is serialised by its Java type. A plain Python value is
-     * converted with {@link Value#as(Class) Value.as(Object.class)}, whatever GraalPy maps it to.
+     * Convert a value returned to the HTTP layer (a response body, a publisher element, the data of a
+     * server-sent event) to a Java object while keeping generated wrappers intact: a wrapper's host
+     * object is returned rather than a Python view of it, so the response is serialised by its Java type.
+     * A Python {@code dict}, {@code list}, {@code tuple} or {@code set} is copied into a
+     * {@link LinkedHashMap}, {@link ArrayList} or {@link LinkedHashSet}, its elements converted the same
+     * way, because the serializer reads the body after the Python call has returned, on another thread
+     * and outside the context the call ran in: a live view would enter that context again, contend for
+     * it with the request it serves next, fail once the context is closed, and show the changes Python
+     * makes to the container afterwards. Every other value is converted with
+     * {@link Value#as(Class) Value.as(Object.class)}, whatever GraalPy and the registered mappings map
+     * it to (a standard library value to its Java counterpart, a bytes value to {@code byte[]}).
      *
-     * @param rawBody The raw body: a polyglot value, a proxy, or already a Java object
+     * @param rawBody The raw body: a polyglot value, a proxy, a polyglot view, or already a Java object
      * @return The Java object, or {@code null} for a null body
+     * @throws IllegalArgumentException When a container contains itself
      */
     static @Nullable Object convertObjectResponseBody(@Nullable Object rawBody) {
-        if (rawBody == null) {
+        return convertObjectValue(rawBody, new HashSet<>());
+    }
+
+    /**
+     * Whether an object is a view of a Python container (the {@code Map} or {@code List} GraalPy hands
+     * Java for a {@code dict} or a {@code list} passed where Java takes an {@code Object}) rather than a
+     * Java object.
+     *
+     * @param object The object
+     * @return {@code true} for a polyglot view of a guest value
+     */
+    static boolean isGuestView(@Nullable Object object) {
+        if (!(object instanceof Map<?, ?>) && !(object instanceof Iterable<?>)) {
+            return false;
+        }
+        Value value = Value.asValue(object);
+        return !value.isHostObject() && !value.isProxyObject();
+    }
+
+    /**
+     * Converts a value as {@link #convertObject(Value)} does, copying the Python containers when asked to.
+     *
+     * @param raw The value to convert
+     * @param copying The containers being copied, outermost first, or {@code null} to return views as
+     *                {@link #convertObject(Value)} does
+     */
+    private static @Nullable Object convertObjectValue(@Nullable Object raw, @Nullable Set<Value> copying) {
+        if (raw == null) {
             return null;
         }
-        if (rawBody instanceof ProxyObject proxyObject && proxyObject.hasMember(ValueCoercible.HOST_OBJECT_MEMBER)) {
+        if (raw instanceof ProxyObject proxyObject && proxyObject.hasMember(ValueCoercible.HOST_OBJECT_MEMBER)) {
             ValueCoercible host = ValueCoercibles.hostObject(proxyObject);
             if (host != null) {
                 return host;
             }
         }
-        if (rawBody instanceof Value value) {
+        if (raw instanceof Value value) {
             if (value.isHostObject()) {
-                return convertObjectResponseBody(value.asHostObject());
+                return convertObjectValue(value.asHostObject(), copying);
             }
             Object host = ValueCoercibles.hostObject(value, Object.class);
             if (host != null) {
                 return host;
             }
-            return value.as(Object.class);
+            // the registered mappings first: a bytes value, a standard library value or a mapped
+            // class becomes a Java object, and only what stays a view is copied
+            Object mapped = value.as(Object.class);
+            return copying != null && isGuestView(mapped) ? copyContainer(value, mapped, copying) : mapped;
         }
-        return rawBody;
+        if (copying != null && isGuestView(raw)) {
+            return convertObjectValue(Value.asValue(raw), copying);
+        }
+        return raw;
+    }
+
+    private static Object copyContainer(Value value, Object view, Set<Value> copying) {
+        boolean dict = value.hasHashEntries();
+        boolean sequence = !dict && value.hasArrayElements();
+        boolean set = !dict && !sequence && isPythonSet(value);
+        if (!dict && !sequence && !set) {
+            // a Python object that is no container: the view of its attributes, as before
+            return view;
+        }
+        if (!copying.add(value)) {
+            // serializing a container that contains itself would never end
+            throw new IllegalArgumentException("Cannot convert a Python " + value.getMetaObject().getMetaSimpleName()
+                + " that contains itself to a response body");
+        }
+        try {
+            if (dict) {
+                Map<@Nullable Object, @Nullable Object> result = new LinkedHashMap<>();
+                Value entries = value.getHashEntriesIterator();
+                while (entries.hasIteratorNextElement()) {
+                    Value entry = entries.getIteratorNextElement();
+                    result.put(convertObjectValue(entry.getArrayElement(0), copying), convertObjectValue(entry.getArrayElement(1), copying));
+                }
+                return result;
+            }
+            if (sequence) {
+                long size = value.getArraySize();
+                List<@Nullable Object> result = new ArrayList<>(Math.toIntExact(size));
+                for (long i = 0; i < size; i++) {
+                    result.add(convertObjectValue(value.getArrayElement(i), copying));
+                }
+                return result;
+            }
+            Set<@Nullable Object> result = new LinkedHashSet<>();
+            Value iterator = value.getIterator();
+            while (iterator.hasIteratorNextElement()) {
+                result.add(convertObjectValue(iterator.getIteratorNextElement(), copying));
+            }
+            return result;
+        } finally {
+            copying.remove(value);
+        }
     }
 
     /**
@@ -1216,5 +1648,35 @@ public final class PythonConversion {
                 wrappers.putIfAbsent(value, wrapper);
             }
         }
+    }
+
+    /**
+     * The copy an array argument reached Python as. Two copies are the same only when they are one object, as
+     * there is one copy for each array: the arrays are compared and hashed by identity, not by content.
+     *
+     * @param array The array argument
+     * @param copy The copy Python received
+     * @param made The elements of the copy as it was made
+     * @param nested The copies of the arrays nested in the array, by slot, or {@code null} for none
+     */
+    record ArrayCopy(Object array, @Nullable Object[] copy, @Nullable Object[] made, @Nullable ArrayCopy @Nullable [] nested) {
+
+        @Override
+        public boolean equals(@Nullable Object other) {
+            return this == other;
+        }
+
+        @Override
+        public int hashCode() {
+            return System.identityHashCode(this);
+        }
+
+        @Override
+        public String toString() {
+            return "ArrayCopy[array=" + array.getClass().getTypeName() + ", length=" + copy.length + "]";
+        }
+    }
+
+    private record ArrayWrite(Object array, int index, @Nullable Object value) {
     }
 }

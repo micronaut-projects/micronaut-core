@@ -95,7 +95,7 @@ final class PythonClassExclusions {
         // the nested classes of a class left out go with it
         Set<String> enclosing = Set.copyOf(excluded);
         for (String name : classes.keySet()) {
-            if (enclosing.stream().anyMatch(outer -> name.startsWith(outer + '.'))) {
+            if (enclosing.stream().anyMatch(outer -> name.startsWith(outer + '.') || name.startsWith(outer + '$'))) {
                 excluded.add(name);
             }
         }
@@ -127,6 +127,7 @@ final class PythonClassExclusions {
         String name = classDef.name();
         return name.startsWith("_")
             && name.indexOf('.') == -1
+            && name.indexOf('$') == -1
             && classDef.decorators().isEmpty()
             && !classDef.isEnum()
             && classDef.bases().stream().noneMatch(TypeRef::nativeException);
