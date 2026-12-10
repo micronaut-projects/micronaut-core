@@ -485,11 +485,11 @@ PYRONAUT_BUILD_GUARD_HELPERS = ('hold', 'take')
 # the stand-ins of the module pyronaut.build and of the package pyronaut, which an import of pyronaut.build binds
 PYRONAUT_BUILD_STAND_IN = 'build'
 PYRONAUT_BUILD_PACKAGE_STAND_IN = 'package'
-# the helpers of a from-import of pyronaut.build: load reads a name the import names from the stand-in, raising the
-# ImportError a from-import raises where the stand-in holds none; has tells whether it holds one, which a star import
-# binds only then, as a star import of a module without __all__ binds the public names it holds
+# the helpers of a from-import of pyronaut.build: load reads a name the import names from the stand-in, once, raising
+# the ImportError a from-import raises where the stand-in holds none; exported reads what a star import binds, as
+# Python's does: the names of __all__, or the public keys of the stand-in's __dict__, each read once with getattr
 PYRONAUT_BUILD_IMPORT_HELPER = 'load'
-PYRONAUT_BUILD_STAR_HELPER = 'has'
+PYRONAUT_BUILD_STAR_HELPER = 'exported'
 
 
 def pyronaut_build_runtime_import(prefix: str, members) -> str:
@@ -561,15 +561,19 @@ def pyronaut_build_runtime_code(node: ast.ImportFrom, prefix: str) -> str:
     the attribute of the stand-in of pyronaut.build (PYRONAUT_BUILD_RUNTIME_MODULE) it names, read as the import runs,
     as a from-import reads its module's: a module setting ``pb.Dependency`` before the import gives it what it set.
     A name the stand-in does not hold (a module deleted it) raises the ImportError the import raises; a star import
-    binds a public name only where the stand-in holds it, leaving the name as it was otherwise.
+    binds a public name of pyronaut.build only where what it exports holds it, leaving the name as it was otherwise,
+    from the one read of each name the star import makes (the runtime module's exported), held under a name of the
+    generated prefix until the names are bound.
     """
     definitions = []
     for alias in node.names:
         if alias.name == '*':
-            build = pyronaut_build_sentinel(prefix, PYRONAUT_BUILD_STAND_IN)
-            has = pyronaut_build_sentinel(prefix, PYRONAUT_BUILD_STAR_HELPER)
+            exported = pyronaut_build_sentinel(prefix, PYRONAUT_BUILD_STAR_HELPER)
+            held = f'{exported}_names'
+            definitions.append(f'{held} = {exported}()\n')
             for member in sorted(PYRONAUT_BUILD_SWITCHES | PYRONAUT_BUILD_CALLS):
-                definitions.append(f'if {has}({member!r}):\n    {member} = {build}.{member}\n')
+                definitions.append(f'if {member!r} in {held}:\n    {member} = {held}[{member!r}]\n')
+            definitions.append(f'del {held}\n')
         else:
             load = pyronaut_build_sentinel(prefix, PYRONAUT_BUILD_IMPORT_HELPER)
             definitions.append(f'{alias.asname or alias.name} = {load}({alias.name!r})\n')
@@ -604,16 +608,18 @@ def _build_call_aliases(module: ast.Module, names: set, roots: set) -> tuple:
         changed = False
         for assignment in assignments:
             targets = [target.id for target in assignment.targets if isinstance(target, ast.Name)]
+            # a name may hold a build call in one scope and pyronaut.build in another: what it is assigned to may be
+            # either, each followed on its own
+            bindings = []
             if _may_reach_build_call(assignment.value, names, roots):
-                bound = names
-            elif isinstance(assignment.value, ast.Name) and assignment.value.id in roots:
-                bound = roots
-            else:
-                continue
-            for target in targets:
-                if target not in bound:
-                    bound.add(target)
-                    changed = True
+                bindings.append(names)
+            if isinstance(assignment.value, ast.Name) and assignment.value.id in roots:
+                bindings.append(roots)
+            for bound in bindings:
+                for target in targets:
+                    if target not in bound:
+                        bound.add(target)
+                        changed = True
     return names, roots
 
 

@@ -17,6 +17,7 @@ it back. The statement binds no name in its scope (a class body's namespace, an 
 locals(), stay as the application wrote them), and nothing runs between the two but the if: an argument running
 another guarded call, on this thread or another, finds its own callee on top of the stack.
 """
+import sys
 import threading
 import types
 
@@ -68,18 +69,38 @@ if not globals().get('_defined', False):
         return _held.stack.pop()
 
     def load(name):
-        # ``from pyronaut.build import name``: the name the stand-in holds as the import runs, or the ImportError the
-        # import of a name a module does not hold raises, so an application's ``except ImportError`` runs
+        # ``from pyronaut.build import name``, as Python's from-import runs it: the name read once from the stand-in,
+        # then a submodule of that name, or the ImportError the import of a name a module does not hold raises, so an
+        # application's ``except ImportError`` runs
         try:
             return getattr(build, name)
         except AttributeError:
             pass
+        submodule = sys.modules.get(f'pyronaut.build.{name}')
+        if submodule is not None:
+            return submodule
         raise ImportError(f"cannot import name {name!r} from 'pyronaut.build' (unknown location)",
                           name='pyronaut.build', path=None)
 
-    def has(name):
-        # ``from pyronaut.build import *`` binds a public name only where the stand-in holds it (it has no __all__)
-        return hasattr(build, name)
+    def exported():
+        # ``from pyronaut.build import *``, as Python's star import runs it: the names of __all__ where the stand-in
+        # has one, otherwise the keys of its __dict__ not starting with an underscore, each read once with getattr
+        try:
+            names = build.__all__
+            public = False
+        except AttributeError:
+            try:
+                namespace = build.__dict__
+            except AttributeError:
+                raise ImportError('from-import-* object has no __dict__ and no __all__') from None
+            names = list(namespace.keys())
+            public = True
+        values = {}
+        for name in names:
+            if public and name.startswith('_'):
+                continue
+            values[name] = getattr(build, name)
+        return values
 
     # what ``import pyronaut.build`` binds: one module object for the interpreter, as every import of a module gives
     # the same object (a name one module sets on it is read by another), holding the build calls and the switches alone

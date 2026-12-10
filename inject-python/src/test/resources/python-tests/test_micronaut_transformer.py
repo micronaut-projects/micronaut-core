@@ -2000,6 +2000,64 @@ class RuntimeTransformerTest(unittest.TestCase):
             exec(compile(named, "<named>", "exec"), namespace)
             self.assertIs(runtime.Dependency, namespace["Dependency"])
 
+    def test_an_import_of_pyronaut_build_reads_each_name_once_as_python_s_does(self):
+        # a from-import reads its name with one getattr, and a star import of a module without __all__ the public keys
+        # of its __dict__, listed first, with one getattr each: a module whose read of a name removes it still gives
+        # the name to the import. The expected bindings are CPython's (checked on CPython 3.9, whose star import lists
+        # the keys with PyMapping_Keys first); GraalPy's own star import iterates the __dict__ as it reads, and raises
+        # here that it changed size
+        class Removing(types.ModuleType):
+            def __getattribute__(self, name):
+                value = super().__getattribute__(name)
+                if name == 'Dependency':
+                    reads.append(name)
+                    object.__delattr__(self, name)
+                return value
+
+        members = ("AppConfig", "CompileStatic", "Dependency", "MavenRepository", "TypeChecked")
+        runtime = sys.modules[RUNTIME_MODULE]
+        original = runtime.build
+        reads = []
+        cases = (
+            ("from pyronaut.build import *\n", {member: member for member in members}),
+            ("from pyronaut.build import Dependency\n", {"Dependency": "Dependency"}),
+            ("from pyronaut.build import Dependency as configure, MavenRepository\n",
+             {"configure": "Dependency", "MavenRepository": "MavenRepository"}),
+        )
+        for source, cpython in cases:
+            with self.subTest(source):
+                code = _generated_code(source)
+                stand_in = Removing('pyronaut.build')
+                for member in members:
+                    setattr(stand_in, member, getattr(runtime, member))
+                runtime.build = stand_in
+                try:
+                    reads.clear()
+                    namespace = {}
+                    exec(compile(code, "<generated>", "exec"), namespace)
+                finally:
+                    runtime.build = original
+                self.assertEqual(['Dependency'], reads)
+                self.assertFalse(hasattr(stand_in, 'Dependency'))
+                bound = {name: value for name, value in namespace.items() if not name.startswith('_')}
+                self.assertEqual({name: getattr(runtime, member) for name, member in cpython.items()}, bound)
+
+    def test_a_name_assigned_a_name_that_is_a_build_call_in_one_scope_and_pyronaut_build_in_another_is_both(self):
+        # build is a build call in the module and pyronaut.build in configure: alias = build may hold either, so a
+        # call of it and a build call read through it are both guarded, their arguments never evaluated
+        code = self._runtime_code(
+            "from pyronaut.build import Dependency as build\n"
+            "def configure():\n"
+            "    import pyronaut.build as build\n"
+            "    alias = build\n"
+            "    alias.Dependency(build_only())\n"
+            "configure()\n"
+            "alias = build\n"
+            "alias(build_only())\n")
+        exec(compile(code, "<test>", "exec"), {})
+        self.assertIn("_build_hold(alias.Dependency)", str(code))
+        self.assertIn("_build_hold(alias)", str(code))
+
     def test_a_switch_pickles_as_itself(self):
         # a switch, imported by name, under an alias or read through an import of the module, pickles by reference and
         # reads back as itself, still a decorator
