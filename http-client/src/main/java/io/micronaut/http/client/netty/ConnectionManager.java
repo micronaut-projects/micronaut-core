@@ -652,8 +652,9 @@ public class ConnectionManager {
                 wsContextLoaded = false;
             }
             sslContextWrapperProxy.clear();
-            if (resolverGroupMode != null) {
-                // Only close resolvers created by this client, not externally supplied shared beans
+            if (resolverGroupMode == HttpClientConfiguration.DnsResolutionMode.ROUND_ROBIN) {
+                // Only the round-robin group is allocated by this client. The DEFAULT and NOOP groups are
+                // Netty singletons shared with other clients, and a group given to the builder belongs to its owner
                 resolverGroup.close();
             }
             CompletableFuture<@Nullable Void> draining = drain.get();

@@ -43,7 +43,8 @@ import jakarta.inject.Singleton;
 @Internal
 @Named(IoUringEventLoopGroupFactory.NAME)
 @BootstrapContextCompatible
-// avoid collision with epoll. we prefer epoll because it supports more features (domain socket).
+// avoid collision with epoll. we prefer epoll because it supports more features (channels from an existing file
+// descriptor, i.e. the fd and accepted-fd listener options for socket activation).
 @Order(200)
 public class IoUringEventLoopGroupFactory implements EventLoopGroupFactory {
     public static final String NAME = "io_uring";

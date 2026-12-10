@@ -6,6 +6,7 @@ import io.netty.channel.ChannelOption
 import io.netty.channel.EventLoop
 import io.netty.resolver.AddressResolver
 import io.netty.resolver.AddressResolverGroup
+import io.netty.resolver.DefaultAddressResolverGroup
 import io.netty.resolver.DefaultNameResolver
 import io.netty.resolver.InetSocketAddressResolver
 import io.netty.util.concurrent.EventExecutor
@@ -122,6 +123,34 @@ class ConnectionManagerShutdownSpec extends Specification {
 
         cleanup:
         externalResolver.close()
+    }
+
+    def 'closing a client leaves the shared DEFAULT resolver group usable by other clients'() {
+        given: 'two clients on the DEFAULT resolver group, a Netty singleton'
+        def server = new ServerSocket(0, 50, InetAddress.loopbackAddress)
+        def closing = DefaultHttpClient.builder().uri(URI.create("http://localhost:${server.localPort}")).build()
+        def remaining = DefaultHttpClient.builder().uri(URI.create("http://localhost:${server.localPort}")).build()
+        def manager = remaining.connectionManager()
+        def executor = manager.eventLoopGroup().next()
+        def resolver = manager.resolverGroup.getResolver(executor)
+
+        expect:
+        closing.connectionManager().resolverGroup.is(DefaultAddressResolverGroup.INSTANCE)
+        manager.resolverGroup.is(DefaultAddressResolverGroup.INSTANCE)
+
+        when: 'one of them closes'
+        closing.close()
+        def resolved = resolver.resolve(InetSocketAddress.createUnresolved('localhost', server.localPort))
+            .get(10, TimeUnit.SECONDS)
+
+        then: 'the resolver of the other is not closed, and it still resolves'
+        manager.resolverGroup.getResolver(executor).is(resolver)
+        !resolved.unresolved
+        resolved.port == server.localPort
+
+        cleanup:
+        remaining.close()
+        server.close()
     }
 
     def 'bootstrap enables TCP_NODELAY by default and allows channel options to override it'() {
