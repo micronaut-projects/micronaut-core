@@ -473,38 +473,35 @@ final class PythonContextResetTest {
     }
 
     @Test
-    void anAliasedTypeCheckingGuardDoesNotOrderTheReload() throws IOException {
-        Files.writeString(sources.resolve("reset_alias_provider.py"), """
-            from typing import TYPE_CHECKING as TC
-            if TC:
-                import reset_alias_consumer
+    void aTypingAttributeGuardDoesNotOrderTheReload() throws IOException {
+        Files.writeString(sources.resolve("reset_attr_provider.py"), """
+            import typing
+            if typing.TYPE_CHECKING:
+                import reset_attr_consumer
             VALUE = 'p1'
             """);
-        Files.writeString(sources.resolve("reset_alias_helper.py"), """
+        Files.writeString(sources.resolve("reset_attr_helper.py"), """
             def load():
-                from reset_alias_provider import VALUE
+                from reset_attr_provider import VALUE
                 return VALUE
             """);
-        Files.writeString(sources.resolve("reset_alias_consumer.py"), """
-            import typing as t
-            from reset_alias_helper import load
-            if t.TYPE_CHECKING:
-                import reset_alias_provider
+        Files.writeString(sources.resolve("reset_attr_consumer.py"), """
+            from reset_attr_helper import load
             VALUE = load()
             """);
-        context.eval(PYTHON, "import reset_alias_consumer, reset_alias_provider");
+        context.eval(PYTHON, "import reset_attr_consumer, reset_attr_provider");
 
-        Files.writeString(sources.resolve("reset_alias_provider.py"), """
-            from typing import TYPE_CHECKING as TC
-            if TC:
-                import reset_alias_consumer
+        Files.writeString(sources.resolve("reset_attr_provider.py"), """
+            import typing
+            if typing.TYPE_CHECKING:
+                import reset_attr_consumer
             VALUE = 'p22'
             """);
         PythonContextRuntime.resetContext();
 
         assertEquals("p22 p22", context.eval(PYTHON, """
-            import reset_alias_consumer, reset_alias_provider
-            reset_alias_provider.VALUE + ' ' + reset_alias_consumer.VALUE
+            import reset_attr_consumer, reset_attr_provider
+            reset_attr_provider.VALUE + ' ' + reset_attr_consumer.VALUE
             """).asString());
     }
 
@@ -575,5 +572,33 @@ final class PythonContextResetTest {
         PythonContextRuntime.resetContext();
 
         assertEquals("p22", context.eval(PYTHON, "import reset_method_consumer; reset_method_consumer.VALUE").asString());
+    }
+
+    @Test
+    void aGuardAStarImportMayRebindOrdersTheReload() throws IOException {
+        Files.writeString(sources.resolve("reset_star_flags.py"), "enabled = True\nTYPE_CHECKING = True\n");
+        Files.writeString(sources.resolve("reset_star_provider.py"), "VALUE = 1\n");
+        Files.writeString(sources.resolve("reset_star_consumer.py"), """
+            enabled = False
+            from reset_star_flags import *
+            if enabled:
+                from reset_star_provider import VALUE
+            """);
+        Files.writeString(sources.resolve("reset_star_checked.py"), """
+            from typing import TYPE_CHECKING
+            from reset_star_flags import *
+            if TYPE_CHECKING:
+                from reset_star_provider import VALUE
+            """);
+        // the provider first in sys.modules: the reverse order alone reloads the consumers first
+        context.eval(PYTHON, "import reset_star_provider, reset_star_consumer, reset_star_checked");
+
+        Files.writeString(sources.resolve("reset_star_provider.py"), "VALUE = 22\n");
+        PythonContextRuntime.resetContext();
+
+        assertEquals("22 22", context.eval(PYTHON, """
+            import reset_star_consumer, reset_star_checked
+            f'{reset_star_consumer.VALUE} {reset_star_checked.VALUE}'
+            """).asString());
     }
 }

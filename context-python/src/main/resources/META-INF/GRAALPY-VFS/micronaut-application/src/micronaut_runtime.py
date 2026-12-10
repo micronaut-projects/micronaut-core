@@ -1563,26 +1563,22 @@ def _micronaut_module_imports(module, name):
         package = name if hasattr(module, "__path__") else name.rpartition(".")[0]
     executed = []
     deferred = []
-    module_scope = (_micronaut_scope_bindings(tree), False)
+    type_checking_guards = _micronaut_type_checking_guards(tree)
 
     def add(imported, qualified):
         # importing a.b.c imports a and a.b first
         parts = qualified.split(".")
         imported.extend(".".join(parts[:i]) for i in range(1, len(parts) + 1))
 
-    def visit(node, imported, scopes):
+    def visit(node, imported):
         for child in ast.iter_child_nodes(node):
             if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
-                visit(child, deferred, _micronaut_nested_scopes(child, False, scopes))
+                visit(child, deferred)
                 continue
-            if isinstance(child, ast.ClassDef):
-                # the class body executes with the module, in a scope of its own
-                visit(child, imported, _micronaut_nested_scopes(child, True, scopes))
-                continue
-            if isinstance(child, ast.If) and _micronaut_is_type_checking(child.test, scopes):
+            if any(child is guard for guard in type_checking_guards):
                 # imports for type checkers only, which never run
                 for statement in child.orelse:
-                    visit(ast.Module(body=[statement], type_ignores=[]), imported, scopes)
+                    visit(ast.Module(body=[statement], type_ignores=[]), imported)
                 continue
             if isinstance(child, ast.Import):
                 for alias in child.names:
@@ -1597,118 +1593,74 @@ def _micronaut_module_imports(module, name):
                     add(imported, source_module)
                     # from a package import a submodule
                     imported.extend(source_module + "." + alias.name for alias in child.names if alias.name != "*")
-            visit(child, imported, scopes)
-    visit(tree, executed, [module_scope])
+            visit(child, imported)
+    visit(tree, executed)
     return executed, deferred
 
 
-# what a name a scope binds stands for, as far as a guard on typing.TYPE_CHECKING is concerned
-_MICRONAUT_BINDS_TYPE_CHECKING = "TYPE_CHECKING"
-_MICRONAUT_BINDS_TYPING = "typing"
-_MICRONAUT_BINDS_FALSE = "False"
-_MICRONAUT_BINDS_OTHER = "other"
-# the key of a star import, which binds names the scope does not spell
-_MICRONAUT_STAR = "*"
+def _micronaut_type_checking_guards(tree):
+    """The if statements of a module whose imports never run: those at the module level that test
+    ``TYPE_CHECKING`` imported by ``from typing import TYPE_CHECKING``, or ``typing.TYPE_CHECKING`` with ``typing``
+    imported by ``import typing``, at the module level, and bound by nothing else in the module.
 
-
-def _micronaut_scope_bindings(scope):
-    """What each name a module, class or function binds in its own scope stands for: ``typing.TYPE_CHECKING``,
-    the ``typing`` module, the constant ``False``, or anything else. Nested functions and classes bind only their
-    name here."""
+    Deliberately narrow: any other condition, a guard in a function or a class, an alias, a name the module binds
+    another way anywhere or a star import of another module counts the imports under it as dependencies, which
+    at worst orders a reload more strictly than needed."""
     import ast
-    bindings = {}
-
-    def bind(name, kind):
-        bindings.setdefault(name, set()).add(kind)
-
-    pending = list(ast.iter_child_nodes(scope))
-    while pending:
-        node = pending.pop()
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            bind(node.name, _MICRONAUT_BINDS_OTHER)
-            pending.extend(node.decorator_list)
-            continue
-        if isinstance(node, ast.Lambda):
-            continue
-        if isinstance(node, ast.arg):
-            # a parameter of the scope, a function or a lambda
-            bind(node.arg, _MICRONAUT_BINDS_OTHER)
-            continue
-        if isinstance(node, ast.ExceptHandler) and node.name:
-            bind(node.name, _MICRONAUT_BINDS_OTHER)
-        elif type(node).__name__ in ("MatchAs", "MatchStar") and getattr(node, "name", None):
-            bind(node.name, _MICRONAUT_BINDS_OTHER)
-        elif type(node).__name__ == "MatchMapping" and getattr(node, "rest", None):
-            bind(node.rest, _MICRONAUT_BINDS_OTHER)
+    typing_modules = ("typing", "typing_extensions")
+    imported = {}
+    other = set()
+    for statement in tree.body:
+        if isinstance(statement, ast.ImportFrom) and statement.level == 0 and statement.module in typing_modules:
+            for alias in statement.names:
+                if alias.name == "TYPE_CHECKING" and alias.asname is None:
+                    imported.setdefault("TYPE_CHECKING", []).append(statement)
+        elif isinstance(statement, ast.Import):
+            for alias in statement.names:
+                if alias.name in typing_modules and alias.asname is None:
+                    imported.setdefault(alias.name, []).append(statement)
+    for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom):
-            from_typing = node.level == 0 and node.module in ("typing", "typing_extensions")
             for alias in node.names:
                 if alias.name == "*":
-                    if not from_typing:
-                        # any name, a guard's included, may come from the other module
-                        bind(_MICRONAUT_STAR, _MICRONAUT_BINDS_OTHER)
-                    continue
-                bind(alias.asname or alias.name, _MICRONAUT_BINDS_TYPE_CHECKING
-                     if from_typing and alias.name == "TYPE_CHECKING" else _MICRONAUT_BINDS_OTHER)
-            continue
-        if isinstance(node, ast.Import):
+                    if node.module not in typing_modules or node.level:
+                        return []
+                elif not (node in imported.get(alias.asname or alias.name, ())):
+                    other.add(alias.asname or alias.name)
+        elif isinstance(node, ast.Import):
             for alias in node.names:
-                if alias.asname is None:
-                    bind(alias.name.split(".")[0], _MICRONAUT_BINDS_TYPING
-                         if alias.name in ("typing", "typing_extensions") else _MICRONAUT_BINDS_OTHER)
-                else:
-                    bind(alias.asname, _MICRONAUT_BINDS_TYPING
-                         if alias.name in ("typing", "typing_extensions") else _MICRONAUT_BINDS_OTHER)
-            continue
-        if isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant) and node.value.value is False \
-                and all(isinstance(target, ast.Name) for target in node.targets):
-            # TYPE_CHECKING = False, the guard of a module that does not import typing
-            for target in node.targets:
-                bind(target.id, _MICRONAUT_BINDS_FALSE)
-            continue
-        if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
-            bind(node.id, _MICRONAUT_BINDS_OTHER)
+                bound = alias.asname or alias.name.split(".")[0]
+                if node not in imported.get(bound, ()):
+                    other.add(bound)
+        elif isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load):
+            other.add(node.id)
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            other.add(node.name)
+        elif isinstance(node, ast.arg):
+            other.add(node.arg)
         elif isinstance(node, (ast.Global, ast.Nonlocal)):
-            for name in node.names:
-                bind(name, _MICRONAUT_BINDS_OTHER)
-        pending.extend(ast.iter_child_nodes(node))
-    return bindings
-
-
-def _micronaut_nested_scopes(node, is_class, scopes):
-    """The scopes a name read in the body of a function, lambda or class resolves in, innermost first: its own, then
-    the enclosing ones but for the namespaces of enclosing classes, which a nested scope never reads."""
-    return [(_micronaut_scope_bindings(node), is_class)] + [scope for scope in scopes if not scope[1]]
-
-
-def _micronaut_resolve_binding(name, scopes):
-    """What a name read in the innermost of the scopes stands for: the binding of the first scope that binds it,
-    or for a name no scope binds, the builtin or star-imported ``TYPE_CHECKING`` and ``typing``. A star import of
-    another module in a scope on the way may bind it to anything."""
-    star = set()
-    for bindings, _ in scopes:
-        kinds = bindings.get(name)
-        if kinds is not None:
-            return kinds | star
-        star |= bindings.get(_MICRONAUT_STAR, set())
-    if star:
-        return star
-    if name == "TYPE_CHECKING":
-        return {_MICRONAUT_BINDS_TYPE_CHECKING}
-    if name in ("typing", "typing_extensions"):
-        return {_MICRONAUT_BINDS_TYPING}
-    return {_MICRONAUT_BINDS_OTHER}
-
-
-def _micronaut_is_type_checking(test, scopes):
-    """Whether the condition of an if statement is ``typing.TYPE_CHECKING`` or a ``False`` standing for it, false at
-    run time, as the names it reads resolve in the scopes it is in, innermost first. A name the scope binds to
-    anything else as well is not."""
-    import ast
-    if isinstance(test, ast.Name):
-        return _micronaut_resolve_binding(test.id, scopes) <= {_MICRONAUT_BINDS_TYPE_CHECKING, _MICRONAUT_BINDS_FALSE}
-    return isinstance(test, ast.Attribute) and test.attr == "TYPE_CHECKING" and isinstance(test.value, ast.Name) \
-        and _micronaut_resolve_binding(test.value.id, scopes) == {_MICRONAUT_BINDS_TYPING}
+            other.update(node.names)
+        elif isinstance(node, ast.ExceptHandler) and node.name:
+            other.add(node.name)
+        elif type(node).__name__ in ("MatchAs", "MatchStar") and getattr(node, "name", None):
+            other.add(node.name)
+        elif type(node).__name__ == "MatchMapping" and getattr(node, "rest", None):
+            other.add(node.rest)
+    guards = []
+    for statement in tree.body:
+        if not isinstance(statement, ast.If):
+            continue
+        test = statement.test
+        if isinstance(test, ast.Name) and test.id == "TYPE_CHECKING":
+            bound = "TYPE_CHECKING"
+        elif isinstance(test, ast.Attribute) and test.attr == "TYPE_CHECKING" and isinstance(test.value, ast.Name) \
+                and test.value.id in typing_modules:
+            bound = test.value.id
+        else:
+            continue
+        if bound in imported and bound not in other:
+            guards.append(statement)
+    return guards
 
 
 def _micronaut_reload_order(modules, names):
