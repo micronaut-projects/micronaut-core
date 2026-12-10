@@ -1331,6 +1331,40 @@ class RuntimeTransformerTest(unittest.TestCase):
                 exec(compile(code, "<test>", "exec"), namespace)
                 self.assertEqual([], namespace["events"])
 
+    def test_the_arguments_of_a_builtin_that_only_inspects_them_run_where_it_is_called(self):
+        # a property's getter runs as the argument is evaluated
+        code = self._runtime_code(
+            "events = []\n"
+            "def rebind(*arguments):\n"
+            "    global configure\n"
+            "    configure = events.append\n"
+            "class Settings:\n"
+            "    @property\n"
+            "    def value(self):\n"
+            "        rebind()\n"
+            "        return 1\n"
+            "settings = Settings()\n"
+            "from pyronaut.build import Dependency as configure\n"
+            "type(settings.value)\n"
+            "configure('ready')\n")
+        namespace = {}
+        exec(compile(code, "<test>", "exec"), namespace)
+        self.assertEqual(['ready'], namespace["events"])
+
+    def test_the_first_iterable_of_a_generator_expression_is_evaluated_where_the_expression_is(self):
+        code = self._runtime_code(
+            "events = []\n"
+            "def rebind(*arguments):\n"
+            "    global configure\n"
+            "    configure = events.append\n"
+            "callback = rebind\n"
+            "from pyronaut.build import Dependency as configure\n"
+            "stream = (x for x in range(3))\n"
+            "configure(build_only())\n"
+            "from math import *\n")
+        self.assertNotIn("build_only", code)
+        exec(compile(code, "<test>", "exec"), {})
+
     def test_a_wildcard_import_binds_names_from_where_it_runs_until_a_definition_binds_them_again(self):
         prelude = (
             "events = []\n"

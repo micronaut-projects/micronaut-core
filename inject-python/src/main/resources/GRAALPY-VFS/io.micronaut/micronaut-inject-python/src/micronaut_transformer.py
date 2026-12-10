@@ -1,4 +1,5 @@
 import ast
+import bisect
 import builtins
 import importlib.util
 import keyword
@@ -888,6 +889,21 @@ def _is_literal(value) -> bool:
     return False
 
 
+def _harmless(value) -> bool:
+    """
+    Whether evaluating an expression runs no code of the module: a literal, a name, a display of such expressions (an
+    attribute read may run a property, a subscript, an operator or a call a method).
+    """
+    if isinstance(value, (ast.Constant, ast.Name)):
+        return True
+    if isinstance(value, (ast.List, ast.Tuple, ast.Set)):
+        return all(_harmless(element) for element in value.elts)
+    if isinstance(value, ast.Dict):
+        return all(key is not None and _harmless(key) for key in value.keys) and all(
+            _harmless(element) for element in value.values)
+    return False
+
+
 def _unconditional_bindings(statement) -> set:
     """The names a statement of the module binds to a definition or an import whenever it runs."""
     if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
@@ -899,45 +915,39 @@ def _unconditional_bindings(statement) -> set:
     return set()
 
 
-def _wildcard_states(module: ast.Module) -> tuple:
+def _wildcard_positions(module: ast.Module) -> tuple:
     """
-    Which names a wildcard import of a module other than pyronaut.build may have bound, at each statement of the module
-    (the module's own reads) and wherever it may run after one (a function's: it runs when called, after its
-    definition): (whether one may have run, the names a statement after it has bound again unconditionally, by a
-    definition or an import). A wildcard import may bind any name, a builtin's included; a later definition binds its
-    name again.
+    Where a wildcard import of a module other than pyronaut.build may bind names (any name, a builtin's included): the
+    positions of the module's statements holding one, in order, and by name the positions of the statements binding
+    it again unconditionally, by a definition or an import, from the statement after them on.
     """
-    states = []
-    wild, rebound = False, frozenset()
-    for statement in module.body:
+    wildcards = []
+    rebindings: dict = {}
+    for index, statement in enumerate(module.body):
         if any(_is_wildcard_import(node) for node in _scope_nodes([statement])):
-            wild, rebound = True, frozenset()
-        states.append((wild, rebound))
-        if wild:
-            rebound = rebound | _unconditional_bindings(statement)
-    states.append((wild, rebound))
-    later = [None] * len(states)
-    later_wild, later_rebound = False, None
-    for index in reversed(range(len(states))):
-        wild, rebound = states[index]
-        if wild:
-            later_wild = True
-            later_rebound = rebound if later_rebound is None else later_rebound & rebound
-        later[index] = (later_wild, later_rebound or frozenset())
-    return states, later
+            wildcards.append(index)
+        for name in _unconditional_bindings(statement):
+            rebindings.setdefault(name, []).append(index)
+    return wildcards, rebindings
 
 
 def _code_contexts(module: ast.Module) -> dict:
     """
     The context each node of a module runs in, by id: (the index of the module's statement holding it, whether it runs
-    in a function: in its body, a lambda's, or a generator expression's, which run later).
+    in a function: in its body, a lambda's, or a generator expression's, which run later but for the iterable of its
+    first for, evaluated where the expression is).
     """
     contexts = {}
     for index, statement in enumerate(module.body):
         pending = [(statement, False)]
+        # the first iterables of the generator expressions, by id: the context of their expression
+        immediate = {}
         while pending:
             node, in_function = pending.pop()
+            in_function = immediate.pop(id(node), in_function)
             contexts[id(node)] = (index, in_function)
+            if isinstance(node, ast.GeneratorExp):
+                immediate[id(node.generators[0].iter)] = in_function
             deferring = isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda))
             for field, value in ast.iter_fields(node):
                 runs_later = in_function or isinstance(node, ast.GeneratorExp) or (deferring and field == 'body')
@@ -971,10 +981,10 @@ class _WriterGraph:
         self.known_classes: set = set()
         self.shadowed: set = set()
         self.known_functions: set = set()
-        # where each node runs (_code_contexts), and what a wildcard import may have bound there (_wildcard_states)
+        # where each node runs (_code_contexts), and where a wildcard import may bind names (_wildcard_positions)
         self.contexts: dict = {}
-        self.module_states: list = [(False, frozenset())]
-        self.function_states: list = [(False, frozenset())]
+        self.wildcards: list = []
+        self.rebindings: dict = {}
         # the nodes that run at all (_run_nodes of the module and of each function and lambda): not the annotations
         # a module defers
         self.running: set = set()
@@ -982,7 +992,7 @@ class _WriterGraph:
         if module is None:
             return
         self.contexts = _code_contexts(module)
-        self.module_states, self.function_states = _wildcard_states(module)
+        self.wildcards, self.rebindings = _wildcard_positions(module)
         defined: dict = {}
         bound: set = set()
         decorated: set = set()
@@ -1068,15 +1078,23 @@ class _WriterGraph:
                     changed = True
 
     def _wildcard_may_bind(self, name: ast.Name) -> bool:
-        """Whether a wildcard import of another module may have bound a name where it is read (_wildcard_states)."""
-        context = self.contexts.get(id(name))
-        if context is None:
-            # wherever it runs
-            wild, rebound = self.function_states[0]
-        else:
-            index, in_function = context
-            wild, rebound = (self.function_states if in_function else self.module_states)[index]
-        return wild and name.id not in rebound
+        """
+        Whether a wildcard import of another module may have bound a name where it is read: at the module's statement
+        read, where the last one at it or before it binds it, unless a statement after that one, and before this one,
+        binds it again; in a function, which runs after its definition, there too, or where one at the definition or
+        after it does (a read nothing places runs anywhere).
+        """
+        if not self.wildcards:
+            return False
+        index, in_function = self.contexts.get(id(name), (0, True))
+        if in_function and self.wildcards[-1] >= index:
+            return True
+        last = bisect.bisect_right(self.wildcards, index) - 1
+        if last < 0:
+            return False
+        rebindings = self.rebindings.get(name.id, ())
+        after = bisect.bisect_left(rebindings, self.wildcards[last])
+        return not (after < len(rebindings) and rebindings[after] < index)
 
     def _builtin(self, name: ast.Name) -> bool:
         """Whether a name read is the builtin: no name of the module shadows it, no wildcard import may have."""
@@ -1098,7 +1116,8 @@ class _WriterGraph:
                 and not any(isinstance(argument, ast.Starred) for argument in call.args)):
             return False
         if function.id in _IDENTITY_BUILTINS:
-            return len(call.args) == 1
+            # (its argument is evaluated first)
+            return len(call.args) == 1 and _harmless(call.args[0])
         if function.id in _FUNCTION_INSPECTING_BUILTINS:
             return all(_is_literal(argument)
                        or (isinstance(argument, ast.Name) and self._known(argument, self.known_functions))
