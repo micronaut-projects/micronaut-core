@@ -4,24 +4,28 @@ See the https://www.graalvm.org/latest/reference-manual/tools/[GraalVM tools doc
 
 == CPU sampler
 
-Enable the CPU sampler by adding the following to `application.toml`:
+Enable the CPU sampler in your application configuration:
 
-[source,toml]
+[configuration]
 ----
-[graalpy.engine.options]
-cpusampler = true
-"cpusampler.DumpInterval" = 1000
+graalpy:
+  engine:
+    options:
+      cpusampler: true
+      "cpusampler.DumpInterval": 1000
 ----
 
 To include parsers and other internal elements, enable `SampleInternal` and use a shorter sampling period:
 
-[source,toml]
+[configuration]
 ----
-[graalpy.engine.options]
-cpusampler = true
-"cpusampler.SampleInternal" = true
-"cpusampler.Period" = 1
-"cpusampler.DumpInterval" = 1000
+graalpy:
+  engine:
+    options:
+      cpusampler: true
+      "cpusampler.SampleInternal": true
+      "cpusampler.Period": 1
+      "cpusampler.DumpInterval": 1000
 ----
 
 Run the application with experimental options enabled:
@@ -37,10 +41,12 @@ For additional CPU sampler, CPU tracer, and memory tracer options, see the https
 
 Enable the Chrome Inspector debugger with:
 
-[source,toml]
+[configuration]
 ----
-[graalpy.engine.options]
-inspect = true
+graalpy:
+  engine:
+    options:
+      inspect: true
 ----
 
 Start the application and open the DevTools link printed by GraalVM in Chrome. The inspector lets you set breakpoints, inspect variables, step through Python code, and evaluate expressions. See the https://www.graalvm.org/latest/tools/chrome-debugger/[GraalVM Chrome Debugger documentation] for details.
@@ -49,10 +55,12 @@ Start the application and open the DevTools link printed by GraalVM in Chrome. T
 
 GraalPy can also expose a Debug Adapter Protocol endpoint for IDE integrations:
 
-[source,toml]
+[configuration]
 ----
-[graalpy.engine.options]
-dap = true
+graalpy:
+  engine:
+    options:
+      dap: true
 ----
 
 For example, use the following VS Code `launch.json` configuration to attach to the debug server:
