@@ -149,6 +149,55 @@ class GraalPyExceptionHandlerTest {
         }
     }
 
+    /**
+     * The thread context class loader may not see the generated classes of the application, for
+     * example on a thread of a library pool: the wrapper is then resolved through the class loader of
+     * the installed application runtime.
+     */
+    @Test
+    void generatedWrappersResolveThroughTheApplicationLoaderTheThreadLoaderCannotSee() {
+        try (Engine engine = Engine.newBuilder()
+                 .exceptionHandler(GraalPyExceptionHandler.RETHROW_HOST_RUNTIME_EXCEPTION)
+                 .build();
+             Context context = Context.newBuilder(PYTHON)
+                 .allowAllAccess(true)
+                 .engine(engine)
+                 .exceptionHandler(GraalPyExceptionHandler.RETHROW_HOST_RUNTIME_EXCEPTION)
+                 .build()) {
+            context.getBindings(PYTHON).putMember("pythonBoomClass", PythonBoom.class.getName());
+            context.eval(PYTHON, """
+                import java
+                RuntimeException = java.type("java.lang.RuntimeException")
+
+                class PythonBoom(RuntimeException):
+                    pass
+
+                PythonBoom.__module__ = pythonBoomClass
+
+                def raise_boom():
+                    raise PythonBoom()
+                """);
+            Value callback = context.getBindings(PYTHON).getMember("raise_boom");
+            ClassLoader blind = new ClassLoader(null) { };
+            assertThrows(ClassNotFoundException.class, () -> Class.forName(PythonBoom.class.getName(), false, blind));
+            PythonApplicationRuntime runtime = new PythonApplicationRuntime(context, PythonBoom.class.getClassLoader());
+            Thread thread = Thread.currentThread();
+            ClassLoader previous = thread.getContextClassLoader();
+            PythonApplicationRuntime.install(runtime);
+            thread.setContextClassLoader(blind);
+            try {
+                RuntimeException thrown = assertThrows(RuntimeException.class, callback::execute);
+
+                // compared by class: a failure message must not render a host adapter of the closed context
+                assertEquals(PythonBoom.class, thrown.getClass());
+                assertEquals("PythonBoom", ((PythonBoom) thrown).asPolyglotValue().getMetaObject().getMetaSimpleName());
+            } finally {
+                thread.setContextClassLoader(previous);
+                PythonApplicationRuntime.uninstall(runtime);
+            }
+        }
+    }
+
     @Test
     void javaExceptionsCanBeCaughtAsPythonBaseException() {
         try (Context context = Context.newBuilder(PYTHON)

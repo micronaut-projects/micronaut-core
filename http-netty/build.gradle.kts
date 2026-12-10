@@ -35,6 +35,15 @@ dependencies {
     testImplementation(projects.micronautInject)
     testImplementation(projects.micronautInjectJavaTest)
     testImplementation(libs.junit.jupiter.params)
+    testImplementation(libs.managed.netty.transport.native.iouring) {
+        artifact {
+            classifier = if (org.apache.tools.ant.taskdefs.condition.Os.isArch("aarch64")) {
+                "linux-aarch_64"
+            } else {
+                "linux-x86_64"
+            }
+        }
+    }
     testCompileOnly(projects.micronautInjectGroovy)
 }
 

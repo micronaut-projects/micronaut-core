@@ -2,7 +2,7 @@ The `micronaut-context-python-netty` module integrates Python `asyncio` executio
 
 dependency:io.micronaut:micronaut-context-python-netty[scope="runtimeOnly"]
 
-Without the module, a coroutine has no Micronaut event loop: a standard Python loop drives it to completion on the calling thread, and `run_in_executor(None, ...)` still uses Micronaut's blocking executor. A coroutine started on a Netty event-loop thread in this situation runs on the blocking executor instead, with a warning, since driving it on that thread would block the event loop and every client call that needs it.
+Without the module, a coroutine has no Micronaut event loop: a standard Python loop drives it to completion on the calling thread, and `run_in_executor(None, ...)` still uses Micronaut's `io` executor (`TaskExecutors.IO`). A coroutine started on a Netty event-loop thread in this situation runs on the `io` executor instead, with a warning, since driving it on that thread would block the event loop and every client call that needs it.
 
 The module provides the Python-visible event-loop behavior. Its Java runtime classes are framework internals and should not be used directly by applications.
 
@@ -14,5 +14,5 @@ Supported event-loop APIs include:
 * `loop.create_future()` and `loop.create_task(...)`
 * `loop.call_soon(...)`, `loop.call_soon_threadsafe(...)`, `loop.call_later(...)`, and `loop.call_at(...)`
 * `asyncio.sleep(...)`, `asyncio.gather(...)`, `asyncio.TaskGroup`, and normal task cancellation
-* `loop.run_in_executor(None, ...)` using Micronaut's blocking executor
-* `loop.getaddrinfo(...)` and `loop.getnameinfo(...)` using Micronaut's blocking executor when socket fallback code needs name resolution
+* `loop.run_in_executor(None, ...)` using Micronaut's `io` executor
+* `loop.getaddrinfo(...)` and `loop.getnameinfo(...)` using Micronaut's `io` executor when socket fallback code needs name resolution
