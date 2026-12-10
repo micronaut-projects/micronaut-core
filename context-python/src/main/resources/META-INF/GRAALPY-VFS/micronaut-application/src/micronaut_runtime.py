@@ -8,6 +8,7 @@ datetime construction, async member adaptation).
 import datetime
 import enum
 import importlib
+import importlib.machinery
 import inspect
 import keyword
 import pkgutil
@@ -1837,26 +1838,39 @@ def __micronaut_reload_application_modules():
     generates (``__micronaut_*``) and ``__main__``, which runs once when the context starts, are left as
     they are.
 
-    A module is reloaded after the application modules it imports, so that ``from greeting import MESSAGE``
-    binds the edited value. A module that fails to reload is removed from ``sys.modules``: the next import
-    executes it again and raises its error where the application imports it, as a new interpreter would.
-    Returns the ``(name, traceback)`` of each module that failed.
+    A module is reloaded once, by the name its spec gives, however many names of sys.modules refer to it, and
+    after the application modules its current source imports, at the top level or in a function it may call
+    while it executes, so that ``from greeting import MESSAGE`` binds the edited value. It is compiled from its
+    current source: a bytecode cache written for an earlier version of the same size and modification time is
+    not read. A module that fails to reload is removed from ``sys.modules`` under every name that refers to it:
+    the next import executes it again and raises its error where the application imports it, as a new
+    interpreter would. Returns the ``(name, traceback)`` of each module that failed.
     """
     import traceback
     importlib.invalidate_caches()
-    modules = _micronaut_application_modules()
+    modules, names = _micronaut_application_modules()
     failures = []
-    for name in _micronaut_reload_order(modules):
-        module = modules[name]
-        if sys.modules.get(name) is not module:
-            # a module reloaded before it replaced or removed this one
-            continue
+    finder = _MicronautSourceFinder(modules)
+    sys.meta_path.insert(0, finder)
+    try:
+        for name in _micronaut_reload_order(modules, names):
+            module = modules[name]
+            if sys.modules.get(name) is not module:
+                # a module reloaded before it replaced or removed this one
+                continue
+            try:
+                importlib.reload(module)
+            except BaseException:
+                # SystemExit or KeyboardInterrupt raised by a module body ends its execution, not the reset
+                failures.append((name, traceback.format_exc()))
+                _micronaut_forget_module(module)
+            else:
+                _micronaut_restore_source_loader(module)
+    finally:
         try:
-            importlib.reload(module)
-        except BaseException:
-            # SystemExit or KeyboardInterrupt raised by a module body ends its execution, not the reset
-            failures.append((name, traceback.format_exc()))
-            _micronaut_forget_module(name, module)
+            sys.meta_path.remove(finder)
+        except ValueError:
+            pass
     return failures
 
 
@@ -1915,13 +1929,15 @@ def _micronaut_application_source_roots(installation):
 
 
 def _micronaut_application_modules():
-    """The application modules this context has imported, by name, in the order of sys.modules."""
+    """The application modules this context has imported, by the name importlib.reload reloads them under, in
+    the order of sys.modules, and that name for every name of sys.modules that refers to one of them."""
     installation = _micronaut_installation_directories()
     roots = _micronaut_application_source_roots(installation)
-    modules = {}
-    for name, module in list(sys.modules.items()):
+    entries = list(sys.modules.items())
+    candidates = {}
+    for name, module in entries:
         if not isinstance(name, str) or name == "__main__" or name.startswith("__micronaut") \
-                or name in _MICRONAUT_RUNTIME_MODULES:
+                or name in _MICRONAUT_RUNTIME_MODULES or id(module) in candidates:
             continue
         file = getattr(module, "__file__", None)
         if not isinstance(file, str) or not file.endswith((".py", ".pyc")):
@@ -1932,13 +1948,27 @@ def _micronaut_application_modules():
             if path.startswith(root):
                 # an installation inside a source root, such as a virtual environment in the project directory
                 if not any(path.startswith(directory) and directory.startswith(root) for directory in installation):
-                    modules[name] = module
+                    candidates[id(module)] = module
                 break
-    return modules
+    modules = {}
+    names = {}
+    for name, module in entries:
+        if id(module) not in candidates:
+            continue
+        spec = getattr(module, "__spec__", None)
+        # importlib.reload reloads a module under the name of its spec, which must refer to it
+        canonical = getattr(spec, "name", None) if spec is not None else getattr(module, "__name__", None)
+        if not isinstance(canonical, str) or sys.modules.get(canonical) is not module or canonical == "__main__" \
+                or canonical.startswith("__micronaut") or canonical in _MICRONAUT_RUNTIME_MODULES:
+            continue
+        modules[canonical] = module
+        names[name] = canonical
+    return modules, names
 
 
 def _micronaut_module_imports(module, name):
-    """The names of the modules the current source of a module imports when it executes, read from its source."""
+    """The names of the modules the current source of a module imports, at the top level or in its functions,
+    which it may call while it executes."""
     import ast
     import importlib.util
     try:
@@ -1960,36 +1990,31 @@ def _micronaut_module_imports(module, name):
         parts = qualified.split(".")
         imported.extend(".".join(parts[:i]) for i in range(1, len(parts) + 1))
 
-    def visit(node):
-        for child in ast.iter_child_nodes(node):
-            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
-                # a function imports when it is called, from the modules in place by then
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                add(alias.name)
+        elif isinstance(node, ast.ImportFrom):
+            try:
+                source_module = importlib.util.resolve_name("." * node.level + (node.module or ""), package) \
+                    if node.level else node.module
+            except (ImportError, ValueError):
                 continue
-            if isinstance(child, ast.Import):
-                for alias in child.names:
-                    add(alias.name)
-            elif isinstance(child, ast.ImportFrom):
-                try:
-                    source_module = importlib.util.resolve_name("." * child.level + (child.module or ""), package) \
-                        if child.level else child.module
-                except (ImportError, ValueError):
-                    continue
-                if source_module:
-                    add(source_module)
-                    # from a package import a submodule
-                    imported.extend(source_module + "." + alias.name for alias in child.names if alias.name != "*")
-            visit(child)
-    visit(tree)
+            if source_module:
+                add(source_module)
+                # from a package import a submodule
+                imported.extend(source_module + "." + alias.name for alias in node.names if alias.name != "*")
     return imported
 
 
-def _micronaut_reload_order(modules):
+def _micronaut_reload_order(modules, names):
     """The application modules, each after the application modules it imports; an import cycle is broken in the
     reverse order of sys.modules, which holds a module before the modules its first execution imported."""
     dependencies = {}
     for name, module in modules.items():
-        dependencies[name] = [imported for imported in dict.fromkeys(_micronaut_module_imports(module, name))
-                              if imported != name and imported in modules]
+        found = (names.get(imported) for imported in _micronaut_module_imports(module, name))
+        dependencies[name] = [dependency for dependency in dict.fromkeys(found)
+                              if dependency is not None and dependency != name]
     order = []
     state = {}
     for start in reversed(list(modules)):
@@ -2010,14 +2035,60 @@ def _micronaut_reload_order(modules):
     return order
 
 
-def _micronaut_forget_module(name, module):
-    """Removes a module from sys.modules and from its package, so that the next import executes it again."""
-    if sys.modules.get(name) is module:
+class _MicronautSourceFinder:
+    """Finds the modules a reset reloads as the other finders of sys.meta_path do, and has a module found with
+    a source file loader compiled from its source.
+
+    A bytecode cache is checked against the modification time and size of the source, both of which an edit
+    made within the same second may leave as they were."""
+
+    def __init__(self, modules):
+        self.modules = modules
+
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname not in self.modules:
+            return None
+        for finder in list(sys.meta_path):
+            if finder is self or not hasattr(finder, "find_spec"):
+                continue
+            spec = finder.find_spec(fullname, path, target)
+            if spec is None:
+                continue
+            if type(spec.loader) is importlib.machinery.SourceFileLoader:
+                spec.loader = _MicronautSourceLoader(spec.loader.name, spec.loader.path)
+            return spec
+        return None
+
+
+class _MicronautSourceLoader(importlib.machinery.SourceFileLoader):
+    """A source file loader that compiles the current source and neither reads nor writes a bytecode cache."""
+
+    def get_code(self, fullname):
+        path = self.get_filename(fullname)
+        return self.source_to_code(self.get_data(path), path)
+
+
+def _micronaut_restore_source_loader(module):
+    """Gives a module reloaded from its source the source file loader the path finder gives it."""
+    spec = getattr(module, "__spec__", None)
+    loader = getattr(spec, "loader", None)
+    if type(loader) is _MicronautSourceLoader:
+        restored = importlib.machinery.SourceFileLoader(loader.name, loader.path)
+        spec.loader = restored
+        module.__loader__ = restored
+
+
+def _micronaut_forget_module(module):
+    """Removes a module from sys.modules, under every name that refers to it, and from its package, so that the
+    next import executes it again."""
+    for name, value in list(sys.modules.items()):
+        if value is not module:
+            continue
         del sys.modules[name]
-    parent_name, _, child = name.rpartition(".")
-    parent = sys.modules.get(parent_name) if parent_name else None
-    if parent is not None and getattr(parent, child, None) is module:
-        try:
-            delattr(parent, child)
-        except AttributeError:
-            pass
+        parent_name, _, child = name.rpartition(".") if isinstance(name, str) else ("", "", "")
+        parent = sys.modules.get(parent_name) if parent_name else None
+        if parent is not None and getattr(parent, child, None) is module:
+            try:
+                delattr(parent, child)
+            except AttributeError:
+                pass

@@ -233,8 +233,9 @@ public final class PythonContextRuntime {
      * The application modules are those whose source lies under the {@code src} directory of the
      * virtual file system or under another {@code sys.path} directory outside the Python installation.
      * Built-in modules, the standard library, installed packages and the Micronaut runtime modules keep
-     * their state. A module that fails to reload is logged and removed from {@code sys.modules}, so the
-     * next import of it raises its error.
+     * their state. The classes and values of the application the context state caches are dropped, so
+     * generated code resolves the reloaded ones. A module that fails to reload is logged and removed from
+     * {@code sys.modules}, so the next import of it raises its error.
      */
     public static void resetContext() {
         PythonApplicationRuntime runtime = PythonApplicationRuntime.current();
@@ -252,8 +253,14 @@ public final class PythonContextRuntime {
 
     private static void reloadApplicationModules(PythonApplicationRuntime runtime) {
         Context context = runtime.context();
-        Value failures = runtime.withContextClassLoader(() -> PythonContextRegistry.withTrackedExecutionFrame(context,
-            () -> helper(context, RELOAD_APPLICATION_MODULES).execute()));
+        Value failures;
+        try {
+            failures = runtime.withContextClassLoader(() -> PythonContextRegistry.withTrackedExecutionFrame(context,
+                () -> helper(context, RELOAD_APPLICATION_MODULES).execute()));
+        } finally {
+            // the reloaded modules hold new class objects: the cached ones, and what is bound to them, are stale
+            PythonContextRegistry.forgetApplicationObjects(context);
+        }
         for (long i = 0; i < failures.getArraySize(); i++) {
             Value failure = failures.getArrayElement(i);
             LOG.warn("Python module [{}] failed to reload; its next import executes it again:\n{}",
@@ -780,7 +787,7 @@ public final class PythonContextRuntime {
         // function of the map, which a re-entrant eval would fail as a recursive update: the
         // concurrent map settles a duplicate evaluation instead
         PythonContextRegistry.ContextState state = PythonContextRegistry.state(context);
-        String key = "value:" + expression;
+        String key = PythonContextRegistry.ContextState.VALUE_KEY_PREFIX + expression;
         Value value = state.helpers.get(key);
         if (value == null || PythonConversion.isNone(value)) {
             value = context.eval(PYTHON, expression);

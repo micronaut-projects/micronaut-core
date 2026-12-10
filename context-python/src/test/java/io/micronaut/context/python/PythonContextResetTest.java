@@ -17,6 +17,7 @@ package io.micronaut.context.python;
 
 import org.graalvm.polyglot.Context;
 import org.graalvm.polyglot.PolyglotException;
+import org.graalvm.polyglot.Value;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -25,6 +26,7 @@ import org.junit.jupiter.api.io.TempDir;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
 
 import static io.micronaut.context.python.PythonContextRuntime.PYTHON;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -211,5 +213,98 @@ final class PythonContextResetTest {
         } finally {
             context.eval(PYTHON, "import sys; sys.path.remove('/'); sys.modules.pop('reset_elsewhere', None)");
         }
+    }
+
+    @Test
+    void generatedCodeResolvesTheReloadedClass() throws IOException {
+        Files.writeString(sources.resolve("reset_bridge.py"), """
+            class Greeter:
+                def greet(self):
+                    return 'hello'
+            """);
+        var greeter = new PythonContextRuntime.PythonClassReference(
+            "reset_bridge", "Greeter", new String[0], "Greeter", "class-instance:reset_bridge.Greeter");
+        // the class cache and the allocation factory bound to the class, warmed before the edit
+        assertEquals("hello", PythonContextRuntime.newInstance(context, greeter).invokeMember("greet").asString());
+        assertEquals("hello", PythonContextRuntime.newUninitializedInstance(context, greeter).invokeMember("greet").asString());
+
+        Files.writeString(sources.resolve("reset_bridge.py"), """
+            class Greeter:
+                def greet(self):
+                    return 'hello, edited'
+            """);
+        PythonContextRuntime.resetContext();
+
+        Value reloaded = context.eval(PYTHON, "import reset_bridge; reset_bridge.Greeter");
+        assertEquals(reloaded, PythonContextRuntime.findClass(greeter, context));
+        assertEquals("hello, edited", PythonContextRuntime.newInstance(context, greeter).invokeMember("greet").asString());
+        Value uninitialized = PythonContextRuntime.newUninitializedInstance(context, greeter);
+        assertEquals(reloaded, uninitialized.getMetaObject());
+        assertEquals("hello, edited", uninitialized.invokeMember("greet").asString());
+    }
+
+    @Test
+    void aModuleReloadsAfterTheModulesItsFunctionsImportWhileItExecutes() throws IOException {
+        Files.writeString(sources.resolve("reset_config.py"), "SETTING = 'one'\n");
+        Files.writeString(sources.resolve("reset_loader.py"), """
+            def load():
+                from reset_config import SETTING
+                return SETTING
+            """);
+        Files.writeString(sources.resolve("reset_caller.py"), """
+            from reset_loader import load
+            VALUE = load()
+            """);
+        // reset_config precedes reset_caller in sys.modules, so the reverse order alone reloads the caller first
+        context.eval(PYTHON, "import reset_config, reset_caller");
+
+        Files.writeString(sources.resolve("reset_config.py"), "SETTING = 'three'\n");
+        PythonContextRuntime.resetContext();
+
+        assertEquals("three", context.eval(PYTHON, "import reset_caller; reset_caller.VALUE").asString());
+    }
+
+    @Test
+    void aModuleReloadsFromItsSourceWhenItsBytecodeCacheLooksCurrent() throws IOException {
+        Path module = sources.resolve("reset_cached.py");
+        Files.writeString(module, "VALUE = 'aa'\n");
+        context.getBindings(PYTHON).putMember("__reset_test_module", module.toString());
+        assertTrue(context.eval(PYTHON, """
+            import importlib.util, os, py_compile
+            py_compile.compile(__reset_test_module, doraise=True)
+            import reset_cached
+            os.path.exists(importlib.util.cache_from_source(__reset_test_module)) and reset_cached.VALUE == 'aa'
+            """).asBoolean());
+        FileTime modified = Files.getLastModifiedTime(module);
+
+        // the same size and modification time: the bytecode cache of the first version still looks current
+        Files.writeString(module, "VALUE = 'bb'\n");
+        Files.setLastModifiedTime(module, modified);
+        PythonContextRuntime.resetContext();
+
+        assertEquals("bb", context.eval(PYTHON, "import reset_cached; reset_cached.VALUE").asString());
+        assertEquals("SourceFileLoader", context.eval(PYTHON, "type(reset_cached.__loader__).__name__").asString());
+    }
+
+    @Test
+    void aModuleRegisteredUnderTwoNamesReloadsOnce() throws IOException {
+        Files.writeString(sources.resolve("reset_counted.py"), """
+            import builtins
+            builtins.__reset_test_executions = getattr(builtins, '__reset_test_executions', 0) + 1
+            """);
+        context.eval(PYTHON, """
+            import sys, reset_counted
+            sys.modules['reset_counted_alias'] = reset_counted
+            """);
+
+        PythonContextRuntime.resetContext();
+        assertEquals(2, context.eval(PYTHON, "import builtins; builtins.__reset_test_executions").asInt());
+
+        Files.writeString(sources.resolve("reset_counted.py"), "raise RuntimeError('broken on purpose')\n");
+        PythonContextRuntime.resetContext();
+        assertTrue(context.eval(PYTHON, """
+            import sys
+            'reset_counted' not in sys.modules and 'reset_counted_alias' not in sys.modules
+            """).asBoolean(), "a module that failed to reload must be forgotten under every name");
     }
 }
