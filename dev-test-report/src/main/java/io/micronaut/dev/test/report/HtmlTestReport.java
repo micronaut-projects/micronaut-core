@@ -110,6 +110,7 @@ public final class HtmlTestReport implements TestReportListener {
         Pattern.UNICODE_CHARACTER_CLASS);
     private static final String PYTHON_EXTENSION = ".py";
     private static final String PYTHON_PACKAGE_INITIALIZER = "__init__.py";
+    private static final String PYTHON_INITIALIZER_MODULE = "__init__";
 
     private final TestResults results = new TestResults(MAX_OUTPUT);
     private final Deque<String> history = new ArrayDeque<>();
@@ -504,15 +505,19 @@ public final class HtmlTestReport implements TestReportListener {
      * for a Python frame the package of the module the file is, which a class may follow
      * ({@code tests.test_app.TestApp}). The module of a package initializer is the package itself, so a frame of
      * {@code app/tools/__init__.py} names {@code app.tools} or a class in it: each package of the frame, the
-     * innermost first, is a candidate.
+     * innermost first, is a candidate, unless the file is imported as the module {@code __init__} itself. A
+     * malformed owner, such as one of dots alone in the text of a message, has none.
      *
      * @param owner The class or module of the frame, with the class of a Python function
      * @param file  The file of the frame
      * @return The paths, such as {@code example/Type.java} or {@code tests/test_app.py}
      */
     static List<String> relativeSources(String owner, String file) {
-        String[] segments = owner.split("\\.");
-        if (file.equals(PYTHON_PACKAGE_INITIALIZER)) {
+        String[] segments = owner.split("\\.", -1);
+        if (Arrays.asList(segments).contains("")) {
+            return List.of();
+        }
+        if (file.equals(PYTHON_PACKAGE_INITIALIZER) && !Arrays.asList(segments).contains(PYTHON_INITIALIZER_MODULE)) {
             List<String> candidates = new ArrayList<>();
             for (int i = segments.length; i > 0; i--) {
                 candidates.add(String.join("/", Arrays.copyOf(segments, i)) + "/" + file);

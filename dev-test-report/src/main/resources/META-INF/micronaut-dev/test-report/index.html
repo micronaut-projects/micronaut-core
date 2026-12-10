@@ -315,8 +315,11 @@ footer { color: var(--muted); font-size: 12px; margin-top: 24px; text-align: cen
     if (m) {
       var segments = m[1].split('.');
       var candidates = [];
-      if (m[2] === '__init__.py') {
-        // a package initializer is the module of its package, which a class may follow: the innermost first
+      // a malformed owner, such as one of dots alone in the text of a message, has no source
+      if (segments.indexOf('') >= 0) { return null; }
+      if (m[2] === '__init__.py' && segments.indexOf('__init__') < 0) {
+        // a package initializer is the module of its package, which a class may follow: the innermost first,
+        // unless it is imported as the module __init__ itself
         for (var i = segments.length; i > 0; i--) { candidates.push(segments.slice(0, i).join('/') + '/' + m[2]); }
       } else {
         var end = segments.length - 1;

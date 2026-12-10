@@ -221,6 +221,9 @@ class HtmlTestReportTest {
         Files.writeString(unicode, "def test_menu(): pass");
         Files.writeString(parentInitializer, "");
         Files.writeString(initializer, "def load(): pass");
+        // an initializer at the root, imported as the top-level module __init__
+        Path rootInitializer = pythonTests.resolve("__init__.py");
+        Files.writeString(rootInitializer, "def boot(): pass");
         Path report = directory.resolve("report");
         HtmlTestReport html = new HtmlTestReport(report, null, List.of(directory.resolve("src"), pythonTests));
         TestId test = new TestId("[engine:pytest]/[file:tests/test_app.py]/[test:test_index]", "tests.test_app", "test_index", "test_index");
@@ -232,6 +235,7 @@ class HtmlTestReportTest {
             new TestFailure("io.micronaut.pyronaut.test.PythonAssertionError", "assert 7 == 6",
                 "assert 7 == 6\n\tat tests.test_app.test_index(test_app.py:12)\n\tat test_beans.TestGreeter.test_greeter(test_beans.py:23)"
                     + "\n\tat tests.test_café.test_crème(test_café.py:4)\n\tat app.tools.load(__init__.py:12)"
+                    + "\n\tat __init__.boot(__init__.py:2)\n\tat ....x(app.py:1)"
                     + "\n\tat _pytest.python.pytest_pyfunc_call(python.py:166)"),
             null));
         html.runFinished(new TestRunSummary("run-1", 1, 1, 0, 0, Duration.ofMillis(20), false, true));
@@ -243,6 +247,9 @@ class HtmlTestReportTest {
         assertTrue(state.contains("\"tests/test_café.py\":\"" + json(unicode) + "\""), state);
         assertTrue(state.contains("\"app/tools/__init__.py\":\"" + json(initializer) + "\""), state);
         assertFalse(state.contains("\"app/__init__.py\""), state);
+        assertTrue(state.contains("\"__init__.py\":\"" + json(rootInitializer) + "\""), state);
+        // a malformed frame in the text is skipped, and the failure still renders
+        assertTrue(state.contains("\"showType\":false"), state);
         // a frame of a library is not linked
         assertFalse(state.contains("python.py\":"), state);
     }
@@ -259,6 +266,12 @@ class HtmlTestReportTest {
         assertEquals(List.of("app/tools/__init__.py", "app/__init__.py"), HtmlTestReport.relativeSources("app.tools", "__init__.py"));
         assertEquals(List.of("app/tools/Loader/__init__.py", "app/tools/__init__.py", "app/__init__.py"),
             HtmlTestReport.relativeSources("app.tools.Loader", "__init__.py"));
+        // an initializer at a source root, imported as the top-level module __init__
+        assertEquals(List.of("__init__.py"), HtmlTestReport.relativeSources("__init__", "__init__.py"));
+        assertEquals(List.of("__init__.py"), HtmlTestReport.relativeSources("__init__.Loader", "__init__.py"));
+        // a malformed owner has no source
+        assertEquals(List.of(), HtmlTestReport.relativeSources("...", "app.py"));
+        assertEquals(List.of(), HtmlTestReport.relativeSources("app..tools", "__init__.py"));
     }
 
     private static String json(Path path) {
