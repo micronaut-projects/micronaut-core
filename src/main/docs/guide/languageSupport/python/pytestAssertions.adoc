@@ -24,7 +24,7 @@ When you invoke `PyronautCompiler` yourself, pass the option through its builder
 
 The compiler rewrites the assertions of the modules pytest collects by default: those whose file name matches `test_*.py` or `*_test.py`, and `conftest.py`. A module that a custom `python_files` setting of the project's pytest configuration matches, but these names do not, keeps its plain assertions.
 
-The compiler imports pytest from the directories into its own Python context, which reads no other files: only the Python files under them. When pytest cannot be imported from them, the assertions are left plain. When pytest fails to rewrite a module, its assertions are left plain and the compiler reports a `pytest-assertion-rewrite` warning for the module. Installing, upgrading, removing or changing pytest, or a package it imports, in the directories recompiles the test modules on the next incremental build.
+The compiler imports pytest from the directories into its own Python context, which reads no other files: only the Python files under them. When pytest cannot be imported from them, the assertions are left plain. When pytest fails to rewrite a module, its assertions are left plain and the compiler reports a `pytest-assertion-rewrite` warning for the module. Installing, upgrading, removing or changing pytest, or a package it imports, in the directories (or in the directories they link to) recompiles the test modules on the next incremental build.
 
 == Run-Time Requirements
 

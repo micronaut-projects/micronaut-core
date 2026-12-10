@@ -11,6 +11,7 @@ import java.net.URL;
 import java.net.URLClassLoader;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -171,6 +172,32 @@ class PytestAssertionRewritingTest {
         Files.writeString(sitePackages.resolve("fake_pytest_dependency.py"), "PREFIX = 'upgraded and rewritten: '\n");
         compileIncrementally(sources.getParent(), output, sitePackages);
         assertEquals("AssertionError: upgraded and rewritten: sum(values) + 1 == len(values) * 2", check(output));
+
+        // the same length, and the same modification time
+        Path dependency = sitePackages.resolve("fake_pytest_dependency.py");
+        FileTime modified = Files.getLastModifiedTime(dependency);
+        Files.writeString(dependency, "PREFIX = 'UPGRADED AND REWRITTEN: '\n");
+        Files.setLastModifiedTime(dependency, modified);
+        compileIncrementally(sources.getParent(), output, sitePackages);
+        assertEquals("AssertionError: UPGRADED AND REWRITTEN: sum(values) + 1 == len(values) * 2", check(output));
+    }
+
+    @Test
+    void installingPytestThroughALinkedDirectoryRebuildsTheTestModules() throws Exception {
+        Path sources = Files.createDirectories(temporaryDirectory.resolve("src/test/python/example"));
+        Files.writeString(sources.resolve("__init__.py"), "");
+        Files.writeString(sources.resolve("test_power.py"), CHECKS.formatted("PowerCheck"));
+        File output = Files.createDirectories(temporaryDirectory.resolve("classes/test")).toFile();
+        Path sitePackages = Files.createDirectories(temporaryDirectory.resolve("site-packages"));
+        Path linked = Files.createSymbolicLink(temporaryDirectory.resolve("linked-site-packages"), sitePackages);
+
+        compileIncrementally(sources.getParent(), output, linked);
+        assertEquals("AssertionError: ", check(output));
+
+        // pytest installed into the directory the option names through a link since
+        assertEquals(sitePackages, fakePytest());
+        compileIncrementally(sources.getParent(), output, linked);
+        assertEquals("AssertionError: rewritten: sum(values) + 1 == len(values) * 2", check(output));
     }
 
     private void compileIncrementally(Path sources, File output, Path pytest) {

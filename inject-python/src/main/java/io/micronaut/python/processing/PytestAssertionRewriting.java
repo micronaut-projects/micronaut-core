@@ -177,8 +177,9 @@ public final class PytestAssertionRewriting {
 
     /**
      * The pytest the directories hold, as their Python sources are: those of pytest and of the packages it
-     * imports (pluggy, say), each by its path, size and modification time. An environment of its own for
-     * each installation, upgrade, removal or change of pytest or of a package in them.
+     * imports (pluggy, say), each by its path and content, under the real path of each directory, which the
+     * finder reads from. An environment of its own for each installation, upgrade, removal or change of
+     * pytest or of a package in them.
      *
      * @param roots The directories
      * @return The environment, the same for the same sources
@@ -187,24 +188,32 @@ public final class PytestAssertionRewriting {
         MessageDigest digest = sha256();
         for (Path root : roots) {
             update(digest, "root=" + root);
-            // links are not followed: the sources the reader reads are under a root, where the walk finds them
-            try (Stream<Path> files = Files.walk(root)) {
+            Path realRoot = realPath(root);
+            if (realRoot == null) {
+                update(digest, "missing");
+                continue;
+            }
+            // links are not followed: the sources the reader reads are under a real root, where the walk finds them
+            try (Stream<Path> files = Files.walk(realRoot)) {
                 files.filter(file -> file.toString().endsWith(".py"))
-                    .map(file -> root.relativize(file) + "=" + stamp(file))
+                    .map(file -> realRoot.relativize(file) + "=" + contentHash(file))
                     .sorted()
                     .forEach(entry -> update(digest, entry));
             } catch (IOException | UncheckedIOException e) {
-                update(digest, "missing");
+                update(digest, "unreadable");
             }
         }
         return HexFormat.of().formatHex(digest.digest());
     }
 
-    private static String stamp(Path file) {
+    private static String contentHash(Path file) {
+        if (!Files.isRegularFile(file)) {
+            return "other";
+        }
         try {
-            return Files.isRegularFile(file) ? Files.size(file) + ":" + Files.getLastModifiedTime(file).toMillis() : "other";
+            return HexFormat.of().formatHex(sha256().digest(Files.readAllBytes(file)));
         } catch (IOException e) {
-            return "missing";
+            return "unreadable";
         }
     }
 
