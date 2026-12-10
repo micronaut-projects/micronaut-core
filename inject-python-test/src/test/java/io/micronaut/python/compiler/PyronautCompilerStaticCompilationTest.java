@@ -346,6 +346,44 @@ class PyronautCompilerStaticCompilationTest {
     }
 
     @Test
+    void aRawResultOfAGenericMethodIsReturnedAtTheDeclaredParameterizedType(@TempDir Path directory) throws IOException {
+        Path output = Files.createDirectories(directory.resolve("output"));
+        // Mono.just(T) is typed as a raw Mono: returned as it is, javac would infer T from the declared
+        // Mono<HttpResponse<Object>> and refuse the MutableByteBodyHttpResponse<?> it is given
+        PyronautCompiler.builder()
+            .pythonCode("""
+                import java
+                from micronaut.http import HttpResponse
+                from micronaut.http.annotation import Controller, Get
+
+                Mono = java.type("reactor.core.publisher.Mono")
+                MutableByteBodyHttpResponse = java.type("io.micronaut.http.MutableByteBodyHttpResponse")
+                AvailableByteArrayBody = java.type("io.micronaut.http.body.stream.AvailableByteArrayBody")
+                ReadBufferFactory = java.type("io.micronaut.core.io.buffer.ReadBufferFactory")
+                StandardCharsets = java.type("java.nio.charset.StandardCharsets")
+
+                @Controller("/raw-results")
+                class RawResults:
+                    @Get(value="/mono", produces="text/plain")
+                    def mono(self) -> Mono[HttpResponse]:
+                        body = AvailableByteArrayBody.create(ReadBufferFactory.getJdkFactory().copyOf("abc", StandardCharsets.UTF_8))
+                        return Mono.just(MutableByteBodyHttpResponse.of(HttpResponse.ok(), body))
+                """)
+            .staticCompilation(StaticCompilationMode.ALL)
+            .targetDir(output.toFile())
+            .build()
+            .compile();
+
+        String generated;
+        try (var paths = Files.walk(output)) {
+            generated = Files.readString(paths.filter(path -> path.getFileName().toString().equals("RawResults.java")).findFirst().orElseThrow());
+        }
+        // compiled, not delegated to Python, and returned through Object and the raw type
+        assertTrue(generated.contains("Mono.just(MutableByteBodyHttpResponse.of("), generated);
+        assertTrue(generated.contains("(Mono) PythonConversion.asObject(Mono.just("), generated);
+    }
+
+    @Test
     void aSkippedDecisionRecordCarriesEveryField(@TempDir Path directory) throws IOException {
         PyronautCompiler.builder()
             .pythonCode(SOURCE)
