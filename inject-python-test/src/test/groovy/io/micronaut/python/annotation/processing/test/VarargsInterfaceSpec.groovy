@@ -337,7 +337,9 @@ from io.micronaut.python.annotation.processing.test import GenericArrayCopying
 @Singleton
 class Copier(GenericArrayCopying):
     def copy(self, input):
-        if len(input) > 3:
+        if len(input) == 2 and input[1] is None:
+            input[1] = input[0]
+        elif len(input) > 3:
             input[0][0] = "cleared"
             input[0] = None
         elif len(input) > 2:
@@ -360,6 +362,9 @@ class Copier(GenericArrayCopying):
         String[] held = ["held"] as String[]
         Object[] cleared = [held, "a", "b", "c"] as Object[]
         Object[] clearedReturned = copying.copy(cleared)
+        String[] aliased = ["aliased"] as String[]
+        Object[] alias = [aliased, null] as Object[]
+        Object[] aliasReturned = copying.copy(alias)
 
         then: 'the array passed, its nested String[] the same object, not the Object[] copy Python saw'
         returned.is(items)
@@ -384,6 +389,11 @@ class Copier(GenericArrayCopying):
         clearedReturned.is(cleared)
         cleared[0] == null
         held as List == ["cleared"]
+
+        and: 'a nested array Python assigned to another slot is written there as the array itself, not its Object[] copy'
+        aliasReturned.is(alias)
+        alias[0].is(aliased)
+        alias[1].is(aliased)
 
         cleanup:
         context?.close()

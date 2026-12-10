@@ -38,6 +38,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -1066,8 +1067,10 @@ public final class PythonConversion {
      * @return Whether the elements were written
      */
     static boolean writeElements(ArrayCopy arrayCopy) {
+        Map<Object, Object> originals = new IdentityHashMap<>();
+        recordOriginals(arrayCopy, originals);
         List<ArrayWrite> writes = new ArrayList<>();
-        if (!collectWrites(arrayCopy, writes)) {
+        if (!collectWrites(arrayCopy, originals, writes)) {
             return false;
         }
         try {
@@ -1080,7 +1083,22 @@ public final class PythonConversion {
         return true;
     }
 
-    private static boolean collectWrites(ArrayCopy arrayCopy, List<ArrayWrite> writes) {
+    /**
+     * Maps each copy an array reached Python as, nested ones included, to that array, so that a copy Python
+     * assigned to a slot (as {@code items[1] = items[0]} does) is written back as the array itself.
+     */
+    private static void recordOriginals(ArrayCopy arrayCopy, Map<Object, Object> originals) {
+        originals.put(arrayCopy.copy(), arrayCopy.array());
+        if (arrayCopy.nested() != null) {
+            for (ArrayCopy nested : arrayCopy.nested()) {
+                if (nested != null) {
+                    recordOriginals(nested, originals);
+                }
+            }
+        }
+    }
+
+    private static boolean collectWrites(ArrayCopy arrayCopy, Map<Object, Object> originals, List<ArrayWrite> writes) {
         Object[] copy = arrayCopy.copy();
         @Nullable Object[] made = arrayCopy.made();
         Class<?> componentType = arrayCopy.array().getClass().getComponentType();
@@ -1088,12 +1106,16 @@ public final class PythonConversion {
             // what Python assigned inside a nested array reaches it whatever the slot holds now: Python may have
             // cleared or replaced the slot after writing to it, and the caller may hold the array itself
             ArrayCopy nested = arrayCopy.nested() == null ? null : arrayCopy.nested()[i];
-            if (nested != null && !collectWrites(nested, writes)) {
+            if (nested != null && !collectWrites(nested, originals, writes)) {
                 return false;
             }
             Object element = copy[i];
             if (element == made[i]) {
                 continue;
+            }
+            Object original = element == null ? null : originals.get(element);
+            if (original != null) {
+                element = original;
             }
             if (element == null) {
                 if (componentType.isPrimitive()) {
