@@ -30,6 +30,8 @@ import java.util.*
 
 internal class KotlinOutputVisitor(private val environment: SymbolProcessorEnvironment, private val context: KotlinVisitorContext): AbstractClassWriterOutputVisitor(false) {
 
+    private val generatedFiles: MutableMap<Pair<String, String>, GeneratedFile> = HashMap()
+
     override fun visitClass(classname: String, vararg originatingElements: Element): OutputStream {
         return environment.codeGenerator.createNewFile(
             getNativeElements(classname, originatingElements),
@@ -63,24 +65,45 @@ internal class KotlinOutputVisitor(private val environment: SymbolProcessorEnvir
 
     override fun visitMetaInfFile(path: String, vararg originatingElements: Element): Optional<GeneratedFile> {
         val elements = normalizePath("META-INF/$path")
-        return Optional.of(KotlinVisitorContext.KspGeneratedFile(environment, elements, getNativeElements(path, originatingElements)))
+        return visitFile(elements, getNativeElements(path, originatingElements))
     }
 
     override fun visitGeneratedFile(path: String): Optional<GeneratedFile> {
         val elements = normalizePath(path)
-        return Optional.of(KotlinVisitorContext.KspGeneratedFile(environment, elements, Dependencies(aggregating = true, sources = emptyArray())))
+        return visitFile(elements, Dependencies(aggregating = true, sources = emptyArray()))
     }
 
     override fun visitGeneratedFile(path: String, vararg originatingElements: Element): Optional<GeneratedFile> {
         val elements = normalizePath(path)
-        return Optional.of(KotlinVisitorContext.KspGeneratedFile(environment, elements, getNativeElements(path, originatingElements)))
+        return visitFile(elements, getNativeElements(path, originatingElements))
     }
 
     override fun visitGeneratedSourceFile(packageName: String, fileNameWithoutExtension: String, vararg originatingElements: Element): Optional<GeneratedFile> {
         val elements = packageName.split('.').toMutableList()
         val fileName = "${fileNameWithoutExtension}.kt"
         elements.add(fileName)
-        return Optional.of(KotlinVisitorContext.KspGeneratedFile(environment, elements, getNativeElements("$packageName.$fileName", originatingElements)))
+        return visitFile(elements, getNativeElements("$packageName.$fileName", originatingElements))
+    }
+
+    // KSP creates a file only once per run, by the package and name it is given, so a repeat visit returns the first
+    // file and adds its originating files to it. KSP makes a file aggregating only when it creates it.
+    private fun visitFile(elements: MutableList<String>, dependencies: Dependencies): Optional<GeneratedFile> {
+        val fileName = elements.last()
+        val packageName = elements.dropLast(1).joinToString(".")
+        val key = packageName to fileName
+        val generatedFile = generatedFiles[key]
+        if (generatedFile != null) {
+            environment.codeGenerator.associate(
+                dependencies.originatingFiles,
+                packageName,
+                fileName.substringBeforeLast('.'),
+                fileName.substringAfterLast('.', "")
+            )
+            return Optional.of(generatedFile)
+        }
+        val newFile = KotlinVisitorContext.KspGeneratedFile(environment, elements, dependencies)
+        generatedFiles[key] = newFile
+        return Optional.of(newFile)
     }
 
     private fun normalizePath(path: String) = path.replace("\\\\", "/").split("/").toMutableList()
