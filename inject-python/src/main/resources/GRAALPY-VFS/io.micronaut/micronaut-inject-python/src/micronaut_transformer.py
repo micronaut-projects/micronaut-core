@@ -821,6 +821,11 @@ _CONSTRUCTION_METHODS = frozenset({'__init__', '__new__', '__init_subclass__'})
 _BUILTIN_VALUE_FUNCTIONS = frozenset({'range', 'open', 'list', 'tuple', 'dict', 'set', 'frozenset', 'str', 'bytes',
                                       'bytearray', 'sorted', 'memoryview'})
 
+# the builtins that neither call nor keep an argument: given a function of the module, or a literal, they run only
+# builtin code (a function's repr, str and hash are builtin); type only with one argument
+_INSPECTING_BUILTINS = frozenset({'callable', 'id', 'isinstance', 'issubclass', 'type', 'hasattr', 'repr', 'str',
+                                  'hash'})
+
 # the expressions whose value is of a builtin type
 _BUILTIN_VALUE_NODES = (ast.Constant, ast.List, ast.Tuple, ast.Set, ast.Dict, ast.JoinedStr, ast.ListComp, ast.SetComp,
                         ast.DictComp)
@@ -890,6 +895,7 @@ class _WriterGraph:
         self.known: set = set()
         self.known_classes: set = set()
         self.shadowed: set = set()
+        self.known_functions: set = set()
         self.eager_annotations = eager_annotations
         if module is None:
             return
@@ -898,6 +904,7 @@ class _WriterGraph:
         decorated: set = set()
         applied: set = set()
         reads: list = []
+        calls: list = []
         for node in ast.walk(module):
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
                 defined.setdefault(node.name, []).append(node)
@@ -905,6 +912,7 @@ class _WriterGraph:
                     decorated.add(node.name)
             elif isinstance(node, ast.Call):
                 applied.add(id(node.func))
+                calls.append(node)
             elif isinstance(node, ast.Name):
                 if isinstance(node.ctx, ast.Load):
                     reads.append(node)
@@ -928,6 +936,12 @@ class _WriterGraph:
         self.known = set(defined) - bound - decorated
         self.known_classes = {name for name in self.known
                               if all(isinstance(node, ast.ClassDef) for node in defined[name])}
+        self.known_functions = {name for name in self.known
+                                if all(isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                                       for node in defined[name])}
+        # a function a builtin only inspects does not escape
+        applied.update(id(argument) for call in calls if self._inspects(call)
+                       for argument in call.args + [keyword.value for keyword in call.keywords])
         escaping_reads = {node.id for node in reads if id(node) not in applied}
         methods = {id(node) for definitions in defined.values() for definition in definitions
                    if isinstance(definition, ast.ClassDef) for node in _scope_nodes(definition.body)
@@ -971,6 +985,17 @@ class _WriterGraph:
     def _builtin(self, name: str) -> bool:
         return name in _BUILTIN_NAMES and name not in self.shadowed
 
+    def _inspects(self, call: ast.Call) -> bool:
+        """Whether a call is one of a builtin that neither calls nor keeps its arguments (_INSPECTING_BUILTINS)."""
+        function = call.func
+        return (isinstance(function, ast.Name) and function.id in _INSPECTING_BUILTINS and self._builtin(function.id)
+                and (function.id != 'type' or (len(call.args) == 1 and not call.keywords)))
+
+    def _inspected_safely(self, argument) -> bool:
+        """Whether a builtin inspecting an argument runs builtin code only: a literal, a function, a builtin."""
+        return _is_literal(argument) or (isinstance(argument, ast.Name) and (
+            argument.id in self.known_functions or self._builtin(argument.id)))
+
     def _runs_applied(self, function) -> bool:
         """Whether applying a value, calling it or deriving a class from it, may run a member of W."""
         if isinstance(function, ast.Name):
@@ -1004,9 +1029,11 @@ class _WriterGraph:
         if isinstance(node, ast.Call):
             function = node.func
             if isinstance(function, ast.Name) and self._builtin(function.id):
-                # a builtin calls a callable it is passed, and the methods of a value of a type of the module
+                # a builtin calls a callable it is passed, and the methods of a value of a type of the module; one
+                # inspecting its arguments runs builtin code for a function
+                safe = self._inspected_safely if self._inspects(node) else _is_literal
                 return self.escapes and not all(
-                    _is_literal(argument) for argument in node.args + [keyword.value for keyword in node.keywords])
+                    safe(argument) for argument in node.args + [keyword.value for keyword in node.keywords])
             return self._runs_applied(function)
         if isinstance(node, (ast.Await, ast.YieldFrom)):
             value = node.value
@@ -1476,9 +1503,13 @@ class MicronautTransformer(ast.NodeTransformer):
             if position is not None:
                 self.module_position = position
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
-            # the decorators, a class's body, its metaclass and its bases' __init_subclass__ run: read before the body
-            # is visited, which rewrites its build imports
-            runs_writer = not isinstance(node, ast.Lambda) and self.writer_graph.may_run_writer([node])
+            # the decorators, defaults and eager annotations of a function, the decorators, metaclass and bases'
+            # __init_subclass__ of a class run where the definition is (what a class body runs is forgotten where it
+            # runs in it): read before the body is visited, which rewrites its build imports
+            if isinstance(node, ast.ClassDef):
+                runs_writer = self.writer_graph.node_runs_writer(node)
+            else:
+                runs_writer = not isinstance(node, ast.Lambda) and self.writer_graph.may_run_writer([node])
             # generic_visit keeps the bindings of the body in it; the definition binds its name
             try:
                 return super().visit(node)
@@ -1620,6 +1651,8 @@ class MicronautTransformer(ast.NodeTransformer):
                 self._sync_class_globals()
                 self.class_enclosing = (enclosing_class[:3] + (_declared_in_scope(node, ast.Global),)
                                         + enclosing_class[4:])
+            # the scope enclosing the nest and the module's names, as the class body starts
+            nest_before = tuple(set(part) for part in self.class_enclosing[:2] + self.class_enclosing[4:])
             self._read_class_globals()
             enclosing_scope_node = self.scope_node
             self.scope_node = node
@@ -1690,6 +1723,22 @@ class MicronautTransformer(ast.NodeTransformer):
                 self.scope_node = enclosing_scope_node
         self.build_call_names, self.build_modules = enclosing
         self.class_own_builds = enclosing_own
+        if isinstance(node, ast.ClassDef):
+            # what the class body forgot of the names the statements after it read, where it ran in the body (a call
+            # that may bind one): a later binding in the body leaves it bound
+            if enclosing_class is None:
+                self._forget_build_kinds(nest_before[0] - enclosing_after[0], nest_before[1] - enclosing_after[1])
+            else:
+                # an enclosing class reads a name it declares global from the module, another it has not bound
+                # itself from the scope enclosing the nest
+                declared = enclosing_class[3]
+                self._forget_build_kinds(
+                    {name for name in nest_before[2] - module_after[0] if name in declared}
+                    | {name for name in nest_before[0] - enclosing_after[0]
+                       if name not in declared and name not in self.class_own_builds},
+                    {module for module in nest_before[3] - module_after[1] if module.split('.')[0] in declared}
+                    | {module for module in nest_before[1] - enclosing_after[1]
+                       if module.split('.')[0] not in declared and module.split('.')[0] not in self.class_own_builds})
         if isinstance(node, ast.ClassDef) and class_globals:
             if enclosing_class is None:
                 # the statements after the class read what it, and the classes nested in it, bound of the names they

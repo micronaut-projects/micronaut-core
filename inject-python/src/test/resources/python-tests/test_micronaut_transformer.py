@@ -1272,6 +1272,56 @@ class RuntimeTransformerTest(unittest.TestCase):
                                   + "configure(build_only())\n")
         self.assertNotIn("build_only", code)
 
+    def test_a_builtin_inspecting_a_function_binding_a_global_neither_runs_it_nor_lets_it_escape(self):
+        prelude = (
+            "events = []\n"
+            "def rebind(*arguments):\n"
+            "    global configure\n"
+            "    configure = events.append\n"
+            "from pyronaut.build import Dependency as configure\n"
+        )
+        for inspection in ("callable(rebind)", "id(rebind)", "isinstance(rebind, object)", "issubclass(type, object)",
+                           "type(rebind)", "hasattr(rebind, '__call__')", "repr(rebind)", "str(rebind)",
+                           "hash(rebind)"):
+            with self.subTest(inspection):
+                code = self._runtime_code(prelude + inspection + "\nconfigure(build_only())\n")
+                self.assertNotIn("build_only", code)
+                # build_only() is never evaluated
+                exec(compile(code, "<test>", "exec"), {})
+
+    def test_a_class_body_forgets_a_global_where_a_definition_in_it_may_bind_it(self):
+        # an annotation of a method runs where the method is defined: the import after it binds the build alias again
+        code = self._runtime_code(
+            "events = []\n"
+            "def rebind(*arguments):\n"
+            "    global configure\n"
+            "    configure = events.append\n"
+            "from pyronaut.build import Dependency as configure\n"
+            "class Holder:\n"
+            "    global configure\n"
+            "    def method(self, value: rebind()):\n"
+            "        pass\n"
+            "    from pyronaut.build import Dependency as configure\n"
+            "configure(build_only())\n")
+        self.assertNotIn("build_only", code)
+        namespace = {}
+        exec(compile(code, "<test>", "exec"), namespace)
+        self.assertEqual([], namespace["events"])
+        # without the import, the statements after the class read the callback
+        code = self._runtime_code(
+            "events = []\n"
+            "def rebind(*arguments):\n"
+            "    global configure\n"
+            "    configure = events.append\n"
+            "from pyronaut.build import Dependency as configure\n"
+            "class Holder:\n"
+            "    def method(self, value: rebind()):\n"
+            "        pass\n"
+            "configure('after')\n")
+        namespace = {}
+        exec(compile(code, "<test>", "exec"), namespace)
+        self.assertEqual(['after'], namespace["events"])
+
     def test_a_call_binding_a_global_leaves_a_class_body_s_own_build_name(self):
         # (the module's binding of configure before the class)
         for name, module_binding in {"a build alias": "from pyronaut.build import Dependency as configure\n",
