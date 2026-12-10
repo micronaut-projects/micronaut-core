@@ -86,6 +86,7 @@ val pytestVersion = libs.versions.pytest.get()
 val pytestPath = providers.gradleProperty("pytest-path")
 val installedPytest = layout.buildDirectory.dir("pytest/$pytestVersion")
 val installPytest = tasks.register<Exec>("installPytest") {
+    group = "verification"
     description = "Installs pytest for the tests of pytest's assertion rewriting"
     inputs.property("pytestVersion", pytestVersion)
     outputs.dir(installedPytest)
