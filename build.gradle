@@ -28,10 +28,6 @@ tasks.named("qodanaScan") {
     }
 }
 
-repositories {
-    mavenCentral()
-}
-
 def languageSnippetSources = files(
         fileTree("test-suite/src/test/java") {
             include "**/*.java"
