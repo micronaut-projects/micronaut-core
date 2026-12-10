@@ -27,11 +27,14 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
+import java.nio.file.attribute.PosixFileAttributeView;
+import java.nio.file.attribute.PosixFilePermissions;
 
 import static io.micronaut.context.python.PythonContextRuntime.PYTHON;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
  * {@link PythonContextRuntime#resetContext()} with context reuse enabled reloads the application modules of the
@@ -351,5 +354,76 @@ final class PythonContextResetTest {
 
         PolyglotException failure = assertThrows(PolyglotException.class, () -> context.eval(PYTHON, "import reset_cached_broken"));
         assertTrue(failure.getMessage().contains("SyntaxError") || failure.getMessage().contains("unterminated"), failure.getMessage());
+    }
+
+    @Test
+    void anImportForTypeCheckersOnlyDoesNotOrderTheReload() throws IOException {
+        Files.writeString(sources.resolve("reset_tc_provider.py"), """
+            from typing import TYPE_CHECKING
+            if TYPE_CHECKING:
+                import reset_tc_consumer
+            VALUE = 'p1'
+            """);
+        Files.writeString(sources.resolve("reset_tc_helper.py"), """
+            def load():
+                from reset_tc_provider import VALUE
+                return VALUE
+            """);
+        Files.writeString(sources.resolve("reset_tc_consumer.py"), """
+            from reset_tc_helper import load
+            VALUE = load()
+            """);
+        context.eval(PYTHON, "import reset_tc_consumer, reset_tc_provider");
+
+        Files.writeString(sources.resolve("reset_tc_provider.py"), """
+            from typing import TYPE_CHECKING
+            if TYPE_CHECKING:
+                import reset_tc_consumer
+            VALUE = 'p22'
+            """);
+        PythonContextRuntime.resetContext();
+
+        assertEquals("p22 p22", context.eval(PYTHON, """
+            import reset_tc_consumer, reset_tc_provider
+            reset_tc_provider.VALUE + ' ' + reset_tc_consumer.VALUE
+            """).asString());
+    }
+
+    @Test
+    void aModuleThatFailedToReloadImportsFromItsSourceWhenItsBytecodeCacheCannotBeRemoved() throws IOException {
+        assumeTrue(Files.getFileAttributeView(sources, PosixFileAttributeView.class) != null);
+        Path module = sources.resolve("reset_read_only_cache.py");
+        Files.writeString(module, "VALUE = 'bb'\n");
+        context.getBindings(PYTHON).putMember("__reset_test_module", module.toString());
+        Path cache = Path.of(context.eval(PYTHON, """
+            import importlib.util, os, py_compile
+            py_compile.compile(__reset_test_module, doraise=True)
+            import reset_read_only_cache
+            importlib.util.cache_from_source(__reset_test_module)
+            """).asString());
+        assertTrue(Files.exists(cache));
+        FileTime modified = Files.getLastModifiedTime(module);
+        Path cacheDirectory = cache.getParent();
+        Files.setPosixFilePermissions(cacheDirectory, PosixFilePermissions.fromString("r-xr-xr-x"));
+        try {
+            // a superuser writes to a read-only directory
+            assumeTrue(!Files.isWritable(cacheDirectory));
+            // a syntax error of the same size and modification time as the version the cache holds
+            Files.writeString(module, "VALUE = (bb'\n");
+            Files.setLastModifiedTime(module, modified);
+            PythonContextRuntime.resetContext();
+
+            assertTrue(Files.exists(cache), "the cache of the earlier version must still be there");
+            PolyglotException failure = assertThrows(PolyglotException.class, () -> context.eval(PYTHON, "import reset_read_only_cache"));
+            assertTrue(failure.getMessage().contains("SyntaxError") || failure.getMessage().contains("unterminated"), failure.getMessage());
+
+            Files.writeString(module, "VALUE = 'fixed'\n");
+            assertEquals("fixed SourceFileLoader", context.eval(PYTHON, """
+                import reset_read_only_cache
+                reset_read_only_cache.VALUE + ' ' + type(reset_read_only_cache.__loader__).__name__
+                """).asString());
+        } finally {
+            Files.setPosixFilePermissions(cacheDirectory, PosixFilePermissions.fromString("rwxr-xr-x"));
+        }
     }
 }

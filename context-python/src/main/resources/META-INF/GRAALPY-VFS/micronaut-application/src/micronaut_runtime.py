@@ -1840,9 +1840,10 @@ def __micronaut_reload_application_modules():
 
     A module is reloaded once, by the name its spec gives, however many names of sys.modules refer to it, and
     after the application modules its current source imports, so that ``from greeting import MESSAGE`` binds
-    the edited value. It is compiled from its current source and its bytecode cache is removed: a cache written
-    for an earlier version of the same size and modification time is read neither by the reload nor by a later
-    import. A module that fails to reload is removed from ``sys.modules`` under every name that refers to it:
+    the edited value; an import for type checkers only (``if TYPE_CHECKING:``) does not order it. It is compiled
+    from its current source and its bytecode cache is removed: a cache written for an earlier version of the same
+    size and modification time is read neither by the reload nor by a later import. Where the cache cannot be
+    removed, the next imports of a module that failed to reload compile its source until one executes it. A module that fails to reload is removed from ``sys.modules`` under every name that refers to it:
     the next import executes it again and raises its error where the application imports it, as a new
     interpreter would. Returns the ``(name, traceback)`` of each module that failed.
     """
@@ -1864,8 +1865,7 @@ def __micronaut_reload_application_modules():
                 # SystemExit or KeyboardInterrupt raised by a module body ends its execution, not the reset
                 failures.append((name, traceback.format_exc()))
                 _micronaut_forget_module(module)
-            else:
-                _micronaut_restore_source_loader(module)
+                _micronaut_import_from_source(name)
     finally:
         try:
             sys.meta_path.remove(finder)
@@ -1996,6 +1996,11 @@ def _micronaut_module_imports(module, name):
             if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
                 visit(child, deferred)
                 continue
+            if isinstance(child, ast.If) and _micronaut_is_type_checking(child.test):
+                # imports for type checkers only, which never run
+                for statement in child.orelse:
+                    visit(ast.Module(body=[statement], type_ignores=[]), imported)
+                continue
             if isinstance(child, ast.Import):
                 for alias in child.names:
                     add(imported, alias.name)
@@ -2012,6 +2017,13 @@ def _micronaut_module_imports(module, name):
             visit(child, imported)
     visit(tree, executed)
     return executed, deferred
+
+
+def _micronaut_is_type_checking(test):
+    """Whether the condition of an if statement is ``TYPE_CHECKING`` or ``typing.TYPE_CHECKING``, false at run time."""
+    import ast
+    return (isinstance(test, ast.Name) and test.id == "TYPE_CHECKING") \
+        or (isinstance(test, ast.Attribute) and test.attr == "TYPE_CHECKING")
 
 
 def _micronaut_reload_order(modules, names):
@@ -2070,17 +2082,17 @@ def _micronaut_reload_order(modules, names):
 
 
 class _MicronautSourceFinder:
-    """Finds the modules a reset reloads as the other finders of sys.meta_path do, and has a module found with
+    """Finds the modules of a set of names as the other finders of sys.meta_path do, and has a module found with
     a source file loader compiled from its source.
 
     A bytecode cache is checked against the modification time and size of the source, both of which an edit
     made within the same second may leave as they were."""
 
-    def __init__(self, modules):
-        self.modules = modules
+    def __init__(self, names):
+        self.names = names
 
     def find_spec(self, fullname, path=None, target=None):
-        if fullname not in self.modules:
+        if fullname not in self.names:
             return None
         for finder in list(sys.meta_path):
             if finder is self or not hasattr(finder, "find_spec"):
@@ -2096,7 +2108,8 @@ class _MicronautSourceFinder:
 
 class _MicronautSourceLoader(importlib.machinery.SourceFileLoader):
     """A source file loader that compiles the current source and removes the bytecode cache of the module: the
-    cache may stand for an earlier version, which the next import, after a failed reload, would read again."""
+    cache may stand for an earlier version, which a later import would read again. A module it executes gets
+    the source file loader the path finder gives it."""
 
     def get_code(self, fullname):
         import importlib.util
@@ -2105,19 +2118,33 @@ class _MicronautSourceLoader(importlib.machinery.SourceFileLoader):
         try:
             os.remove(importlib.util.cache_from_source(path))
         except (OSError, NotImplementedError, ValueError):
-            # no cache, or one that cannot be removed, such as one in a read-only file system
+            # no cache, or one that cannot be removed, such as one in a read-only directory: a module that
+            # failed to reload stays on the source-only path until it executes (_micronaut_import_from_source)
             pass
         return self.source_to_code(self.get_data(path), path)
 
+    def exec_module(self, module):
+        super().exec_module(module)
+        _micronaut_source_only_names.discard(self.name)
+        restored = importlib.machinery.SourceFileLoader(self.name, self.path)
+        spec = getattr(module, "__spec__", None)
+        if spec is not None and spec.loader is self:
+            spec.loader = restored
+        if getattr(module, "__loader__", None) is self:
+            module.__loader__ = restored
 
-def _micronaut_restore_source_loader(module):
-    """Gives a module reloaded from its source the source file loader the path finder gives it."""
-    spec = getattr(module, "__spec__", None)
-    loader = getattr(spec, "loader", None)
-    if type(loader) is _MicronautSourceLoader:
-        restored = importlib.machinery.SourceFileLoader(loader.name, loader.path)
-        spec.loader = restored
-        module.__loader__ = restored
+
+# the modules that failed to reload, which the next imports compile from their source until one executes them
+_micronaut_source_only_names = set()
+_micronaut_source_only_finder = _MicronautSourceFinder(_micronaut_source_only_names)
+
+
+def _micronaut_import_from_source(name):
+    """Has the next imports of a module that failed to reload compile its source: its bytecode cache, which may
+    stand for the version before the edit, may be one that cannot be removed."""
+    _micronaut_source_only_names.add(name)
+    if not any(finder is _micronaut_source_only_finder for finder in sys.meta_path):
+        sys.meta_path.insert(0, _micronaut_source_only_finder)
 
 
 def _micronaut_forget_module(module):
