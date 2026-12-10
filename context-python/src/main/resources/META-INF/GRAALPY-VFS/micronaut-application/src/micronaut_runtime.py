@@ -1839,10 +1839,10 @@ def __micronaut_reload_application_modules():
     they are.
 
     A module is reloaded once, by the name its spec gives, however many names of sys.modules refer to it, and
-    after the application modules its current source imports, at the top level or in a function it may call
-    while it executes, so that ``from greeting import MESSAGE`` binds the edited value. It is compiled from its
-    current source: a bytecode cache written for an earlier version of the same size and modification time is
-    not read. A module that fails to reload is removed from ``sys.modules`` under every name that refers to it:
+    after the application modules its current source imports, so that ``from greeting import MESSAGE`` binds
+    the edited value. It is compiled from its current source and its bytecode cache is removed: a cache written
+    for an earlier version of the same size and modification time is read neither by the reload nor by a later
+    import. A module that fails to reload is removed from ``sys.modules`` under every name that refers to it:
     the next import executes it again and raises its error where the application imports it, as a new
     interpreter would. Returns the ``(name, traceback)`` of each module that failed.
     """
@@ -1967,8 +1967,8 @@ def _micronaut_application_modules():
 
 
 def _micronaut_module_imports(module, name):
-    """The names of the modules the current source of a module imports, at the top level or in its functions,
-    which it may call while it executes."""
+    """The names of the modules the current source of a module imports: those it imports while it executes,
+    outside functions, and those its functions import, which it may call while it executes or long after."""
     import ast
     import importlib.util
     try:
@@ -1977,44 +1977,78 @@ def _micronaut_module_imports(module, name):
         tree = ast.parse(source, getattr(module, "__file__", None) or name) if source is not None else None
     except Exception:
         # the reload reports a source it cannot read or parse
-        return []
+        return [], []
     if tree is None:
-        return []
+        return [], []
     package = getattr(module, "__package__", None)
     if package is None:
         package = name if hasattr(module, "__path__") else name.rpartition(".")[0]
-    imported = []
+    executed = []
+    deferred = []
 
-    def add(qualified):
+    def add(imported, qualified):
         # importing a.b.c imports a and a.b first
         parts = qualified.split(".")
         imported.extend(".".join(parts[:i]) for i in range(1, len(parts) + 1))
 
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            for alias in node.names:
-                add(alias.name)
-        elif isinstance(node, ast.ImportFrom):
-            try:
-                source_module = importlib.util.resolve_name("." * node.level + (node.module or ""), package) \
-                    if node.level else node.module
-            except (ImportError, ValueError):
+    def visit(node, imported):
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+                visit(child, deferred)
                 continue
-            if source_module:
-                add(source_module)
-                # from a package import a submodule
-                imported.extend(source_module + "." + alias.name for alias in node.names if alias.name != "*")
-    return imported
+            if isinstance(child, ast.Import):
+                for alias in child.names:
+                    add(imported, alias.name)
+            elif isinstance(child, ast.ImportFrom):
+                try:
+                    source_module = importlib.util.resolve_name("." * child.level + (child.module or ""), package) \
+                        if child.level else child.module
+                except (ImportError, ValueError):
+                    continue
+                if source_module:
+                    add(imported, source_module)
+                    # from a package import a submodule
+                    imported.extend(source_module + "." + alias.name for alias in child.names if alias.name != "*")
+            visit(child, imported)
+    visit(tree, executed)
+    return executed, deferred
 
 
 def _micronaut_reload_order(modules, names):
-    """The application modules, each after the application modules it imports; an import cycle is broken in the
-    reverse order of sys.modules, which holds a module before the modules its first execution imported."""
+    """The application modules, each after the application modules it imports.
+
+    The imports a module makes while it executes come first. An import in a function, which the module may
+    call while it executes, orders the module after the imported one only where that makes no cycle: a
+    function that is never called while the module executes must not reverse an import that is. A cycle of
+    imports made while executing is broken in the reverse order of sys.modules, which holds a module before
+    the modules its first execution imported."""
+    def canonical(imported, name):
+        return [dependency for dependency in dict.fromkeys(names.get(module) for module in imported)
+                if dependency is not None and dependency != name]
+
     dependencies = {}
+    deferred = {}
     for name, module in modules.items():
-        found = (names.get(imported) for imported in _micronaut_module_imports(module, name))
-        dependencies[name] = [dependency for dependency in dict.fromkeys(found)
-                              if dependency is not None and dependency != name]
+        executed, in_functions = _micronaut_module_imports(module, name)
+        dependencies[name] = canonical(executed, name)
+        deferred[name] = canonical(in_functions, name)
+
+    def reaches(start, target):
+        seen = {start}
+        pending = [start]
+        while pending:
+            for dependency in dependencies[pending.pop()]:
+                if dependency == target:
+                    return True
+                if dependency not in seen:
+                    seen.add(dependency)
+                    pending.append(dependency)
+        return False
+
+    for name in modules:
+        for dependency in deferred[name]:
+            if dependency not in dependencies[name] and not reaches(dependency, name):
+                dependencies[name].append(dependency)
     order = []
     state = {}
     for start in reversed(list(modules)):
@@ -2061,10 +2095,18 @@ class _MicronautSourceFinder:
 
 
 class _MicronautSourceLoader(importlib.machinery.SourceFileLoader):
-    """A source file loader that compiles the current source and neither reads nor writes a bytecode cache."""
+    """A source file loader that compiles the current source and removes the bytecode cache of the module: the
+    cache may stand for an earlier version, which the next import, after a failed reload, would read again."""
 
     def get_code(self, fullname):
+        import importlib.util
+        import os
         path = self.get_filename(fullname)
+        try:
+            os.remove(importlib.util.cache_from_source(path))
+        except (OSError, NotImplementedError, ValueError):
+            # no cache, or one that cannot be removed, such as one in a read-only file system
+            pass
         return self.source_to_code(self.get_data(path), path)
 
 

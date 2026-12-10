@@ -307,4 +307,49 @@ final class PythonContextResetTest {
             'reset_counted' not in sys.modules and 'reset_counted_alias' not in sys.modules
             """).asBoolean(), "a module that failed to reload must be forgotten under every name");
     }
+
+    @Test
+    void anImportInAnUncalledFunctionDoesNotReverseAnImportMadeWhileExecuting() throws IOException {
+        Files.writeString(sources.resolve("reset_provider.py"), """
+            VALUE = 'p1'
+
+            def unused():
+                import reset_consumer
+            """);
+        Files.writeString(sources.resolve("reset_consumer.py"), "from reset_provider import VALUE\n");
+        Files.writeString(sources.resolve("reset_third.py"), "import reset_provider\n");
+        // sys.modules holds reset_consumer, reset_provider, then reset_third: the reverse order starts at reset_third
+        context.eval(PYTHON, "import reset_consumer, reset_third");
+
+        Files.writeString(sources.resolve("reset_provider.py"), """
+            VALUE = 'p22'
+
+            def unused():
+                import reset_consumer
+            """);
+        PythonContextRuntime.resetContext();
+
+        assertEquals("p22", context.eval(PYTHON, "import reset_consumer; reset_consumer.VALUE").asString());
+    }
+
+    @Test
+    void theImportAfterAFailedReloadReadsTheSourceWhenItsBytecodeCacheLooksCurrent() throws IOException {
+        Path module = sources.resolve("reset_cached_broken.py");
+        Files.writeString(module, "VALUE = 'bb'\n");
+        context.getBindings(PYTHON).putMember("__reset_test_module", module.toString());
+        context.eval(PYTHON, """
+            import py_compile
+            py_compile.compile(__reset_test_module, doraise=True)
+            import reset_cached_broken
+            """);
+        FileTime modified = Files.getLastModifiedTime(module);
+
+        // a syntax error of the same size and modification time as the version the bytecode cache holds
+        Files.writeString(module, "VALUE = (bb'\n");
+        Files.setLastModifiedTime(module, modified);
+        PythonContextRuntime.resetContext();
+
+        PolyglotException failure = assertThrows(PolyglotException.class, () -> context.eval(PYTHON, "import reset_cached_broken"));
+        assertTrue(failure.getMessage().contains("SyntaxError") || failure.getMessage().contains("unterminated"), failure.getMessage());
+    }
 }
