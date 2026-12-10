@@ -67,6 +67,20 @@ if not globals().get('_defined', False):
     def take():
         return _held.stack.pop()
 
+    def load(name):
+        # ``from pyronaut.build import name``: the name the stand-in holds as the import runs, or the ImportError the
+        # import of a name a module does not hold raises, so an application's ``except ImportError`` runs
+        try:
+            return getattr(build, name)
+        except AttributeError:
+            pass
+        raise ImportError(f"cannot import name {name!r} from 'pyronaut.build' (unknown location)",
+                          name='pyronaut.build', path=None)
+
+    def has(name):
+        # ``from pyronaut.build import *`` binds a public name only where the stand-in holds it (it has no __all__)
+        return hasattr(build, name)
+
     # what ``import pyronaut.build`` binds: one module object for the interpreter, as every import of a module gives
     # the same object (a name one module sets on it is read by another), holding the build calls and the switches alone
     build = types.ModuleType('pyronaut.build')

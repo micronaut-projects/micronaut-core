@@ -1879,47 +1879,126 @@ class RuntimeTransformerTest(unittest.TestCase):
             "def named():\n"
             "    from pyronaut.build import Dependency\n"
             "    Dependency(argument())\n"
-            "def starred():\n"
-            "    from pyronaut.build import *\n"
-            "    Dependency(argument())\n"
             "def attribute():\n"
             "    import pyronaut.build as b\n"
             "    b.Dependency(argument())\n"
             "def assigned():\n"
             "    import pyronaut.build as b\n"
             "    cb = b.Dependency\n"
-            "    cb('x')\n", proven_guarded=False)
+            "    cb(argument())\n"
+            "def assigned_again():\n"
+            "    from pyronaut.build import Dependency\n"
+            "    cb = Dependency\n"
+            "    other = cb\n"
+            "    other(argument())\n", proven_guarded=False)
+        # a star import is only allowed at the top of a module
+        starred = _generated_code(
+            "from pyronaut.build import *\n"
+            "Dependency(argument())\n", proven_guarded=False)
         module_level = _generated_code(
             "from pyronaut.build import Dependency\n"
             "import pyronaut.build as b\n"
-            "Dependency('x')\n"
-            "b.Dependency('x')\n"
+            "Dependency(argument())\n"
+            "b.Dependency(argument())\n"
             "cb = b.Dependency\n"
-            "cb('x')\n", proven_guarded=False)
+            "cb(argument())\n", proven_guarded=False)
         runtime = sys.modules[RUNTIME_MODULE]
         events = []
         namespace = {"events": events}
         exec(compile(reader, "<reader>", "exec"), namespace)
+
+        def run(call):
+            events.clear()
+            if call == "starred":
+                exec(compile(starred, "<starred>", "exec"), {"events": events, "argument": namespace["argument"]})
+            elif call == "module level":
+                exec(compile(module_level, "<module level>", "exec"), {"events": events,
+                                                                         "argument": namespace["argument"]})
+            else:
+                namespace[call]()
+            return list(events)
+
+        calls = ("named", "starred", "attribute", "assigned", "assigned_again", "module level")
         try:
-            for call in ("named", "starred", "attribute", "assigned"):
+            for call in calls:
                 with self.subTest("before the setter", call=call):
-                    events.clear()
-                    namespace[call]()
-                    self.assertEqual([], events)
+                    self.assertEqual([], run(call))
             exec(compile(setter, "<setter>", "exec"), {"events": events})
-            for call in ("named", "starred", "attribute", "assigned"):
+            for call in calls:
                 with self.subTest("after the setter", call=call):
-                    events.clear()
-                    namespace[call]()
-                    self.assertEqual(['x'] if call == "assigned" else ['evaluated', 'x'], events)
-            with self.subTest("a module importing after the setter"):
-                events.clear()
-                exec(compile(module_level, "<module level>", "exec"), {"events": events})
-                self.assertEqual(['x', 'x', 'x'], events)
+                    expected = ['evaluated', 'x'] * (3 if call == "module level" else 1)
+                    self.assertEqual(expected, run(call))
         finally:
             runtime.build.Dependency = runtime.Dependency
         self.assertIn("_build_hold(b.Dependency)", str(reader))
+        self.assertIn("_build_hold(cb)", str(reader))
+        self.assertIn("_build_hold(other)", str(reader))
         self.assertIn("_build_hold(Dependency)", str(module_level))
+        self.assertIn("_build_hold(cb)", str(module_level))
+
+    def test_an_import_of_a_name_a_module_deleted_from_pyronaut_build_is_as_python_s(self):
+        # after ``del b.Dependency`` on the one pyronaut.build: a from-import of the name raises the ImportError
+        # Python's raises (an application's ``except ImportError`` runs), a star import binds the public names the
+        # module still holds, leaving the others as they were, and ``import pyronaut.build as b`` still binds it
+        named = _generated_code(
+            "from pyronaut.build import Dependency\n")
+        aliased = _generated_code(
+            "from pyronaut.build import MavenRepository, Dependency as configure\n")
+        fallback = _generated_code(
+            "try:\n"
+            "    from pyronaut.build import Dependency\n"
+            "except ImportError as error:\n"
+            "    caught = error\n"
+            "    def Dependency(*arguments):\n"
+            "        events.append(arguments)\n"
+            "Dependency('fallback')\n", proven_guarded=False)
+        starred = _generated_code(
+            "Dependency = 'mine'\n"
+            "from pyronaut.build import *\n")
+        module = _generated_code(
+            "import pyronaut.build as b\n"
+            "held = b\n"
+            "has_dependency = hasattr(b, 'Dependency')\n"
+            "repository = b.MavenRepository\n")
+        runtime = sys.modules[RUNTIME_MODULE]
+        deleter = _generated_code(
+            "import pyronaut.build as b\n"
+            "del b.Dependency\n")
+        exec(compile(deleter, "<deleter>", "exec"), {})
+        try:
+            for name, code in (("named", named), ("aliased", aliased)):
+                with self.subTest(name):
+                    with self.assertRaises(ImportError) as raised:
+                        exec(compile(code, "<named>", "exec"), {})
+                    self.assertNotIsInstance(raised.exception, ModuleNotFoundError)
+                    self.assertEqual("cannot import name 'Dependency' from 'pyronaut.build' (unknown location)",
+                                     str(raised.exception))
+                    self.assertEqual('pyronaut.build', raised.exception.name)
+                    self.assertIsNone(raised.exception.path)
+            with self.subTest("the except ImportError fallback"):
+                events = []
+                namespace = {"events": events}
+                exec(compile(fallback, "<fallback>", "exec"), namespace)
+                self.assertIsInstance(namespace["caught"], ImportError)
+                self.assertEqual([('fallback',)], events)
+            with self.subTest("a star import"):
+                namespace = {}
+                exec(compile(starred, "<starred>", "exec"), namespace)
+                self.assertEqual('mine', namespace["Dependency"])
+                for member in ("AppConfig", "MavenRepository", "CompileStatic", "TypeChecked"):
+                    self.assertIs(getattr(runtime, member), namespace[member])
+            with self.subTest("import pyronaut.build as b"):
+                namespace = {}
+                exec(compile(module, "<module>", "exec"), namespace)
+                self.assertIs(runtime.build, namespace["held"])
+                self.assertFalse(namespace["has_dependency"])
+                self.assertIs(runtime.MavenRepository, namespace["repository"])
+        finally:
+            runtime.build.Dependency = runtime.Dependency
+        with self.subTest("the name set again"):
+            namespace = {}
+            exec(compile(named, "<named>", "exec"), namespace)
+            self.assertIs(runtime.Dependency, namespace["Dependency"])
 
     def test_a_switch_pickles_as_itself(self):
         # a switch, imported by name, under an alias or read through an import of the module, pickles by reference and

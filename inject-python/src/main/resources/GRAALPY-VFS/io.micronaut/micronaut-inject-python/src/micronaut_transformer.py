@@ -485,6 +485,11 @@ PYRONAUT_BUILD_GUARD_HELPERS = ('hold', 'take')
 # the stand-ins of the module pyronaut.build and of the package pyronaut, which an import of pyronaut.build binds
 PYRONAUT_BUILD_STAND_IN = 'build'
 PYRONAUT_BUILD_PACKAGE_STAND_IN = 'package'
+# the helpers of a from-import of pyronaut.build: load reads a name the import names from the stand-in, raising the
+# ImportError a from-import raises where the stand-in holds none; has tells whether it holds one, which a star import
+# binds only then, as a star import of a module without __all__ binds the public names it holds
+PYRONAUT_BUILD_IMPORT_HELPER = 'load'
+PYRONAUT_BUILD_STAR_HELPER = 'has'
 
 
 def pyronaut_build_runtime_import(prefix: str, members) -> str:
@@ -555,18 +560,61 @@ def pyronaut_build_runtime_code(node: ast.ImportFrom, prefix: str) -> str:
     The definitions binding the names a ``from pyronaut.build import ...`` binds at run time, in their order: each to
     the attribute of the stand-in of pyronaut.build (PYRONAUT_BUILD_RUNTIME_MODULE) it names, read as the import runs,
     as a from-import reads its module's: a module setting ``pb.Dependency`` before the import gives it what it set.
+    A name the stand-in does not hold (a module deleted it) raises the ImportError the import raises; a star import
+    binds a public name only where the stand-in holds it, leaving the name as it was otherwise.
     """
     definitions = []
     for alias in node.names:
         if alias.name == '*':
-            bound = [(member, member) for member in sorted(PYRONAUT_BUILD_SWITCHES | PYRONAUT_BUILD_CALLS)]
-        elif alias.name in PYRONAUT_BUILD_SWITCHES or alias.name in PYRONAUT_BUILD_CALLS:
-            bound = [(alias.name, alias.asname or alias.name)]
+            build = pyronaut_build_sentinel(prefix, PYRONAUT_BUILD_STAND_IN)
+            has = pyronaut_build_sentinel(prefix, PYRONAUT_BUILD_STAR_HELPER)
+            for member in sorted(PYRONAUT_BUILD_SWITCHES | PYRONAUT_BUILD_CALLS):
+                definitions.append(f'if {has}({member!r}):\n    {member} = {build}.{member}\n')
         else:
-            bound = []
-        for member, name in bound:
-            definitions.append(f'{name} = {pyronaut_build_sentinel(prefix, PYRONAUT_BUILD_STAND_IN)}.{member}\n')
+            load = pyronaut_build_sentinel(prefix, PYRONAUT_BUILD_IMPORT_HELPER)
+            definitions.append(f'{alias.asname or alias.name} = {load}({alias.name!r})\n')
     return ''.join(definitions)
+
+
+def _may_reach_build_call(value, names: set, roots: set) -> bool:
+    """
+    Whether an expression may evaluate to a build call: a name that may hold one, or a build call read through a name
+    an import of pyronaut.build binds (pb.Dependency, pyronaut.build.Dependency).
+    """
+    if isinstance(value, ast.Name):
+        return value.id in names
+    if isinstance(value, ast.Attribute) and value.attr in PYRONAUT_BUILD_CALLS:
+        path = _dotted_name(value.value)
+        return path is not None and path.split('.')[0] in roots
+    return False
+
+
+def _build_call_aliases(module: ast.Module, names: set, roots: set) -> tuple:
+    """
+    The names that may hold a build call, and those that may hold pyronaut.build, anywhere in the module, with the
+    names a plain assignment binds to either: ``cb = pb.Dependency`` (or ``cb = Dependency``, ``other = cb``) makes cb
+    a name that may hold a build call, ``m = pb`` a name through which one is read, to a fixed point. Only a name
+    assigned with ``=`` follows: an attribute, a subscript, an unpacked target, a container or a function's return
+    holding a build call does not.
+    """
+    names, roots = set(names), set(roots)
+    assignments = [node for node in ast.walk(module) if isinstance(node, ast.Assign)]
+    changed = bool(names or roots)
+    while changed:
+        changed = False
+        for assignment in assignments:
+            targets = [target.id for target in assignment.targets if isinstance(target, ast.Name)]
+            if _may_reach_build_call(assignment.value, names, roots):
+                bound = names
+            elif isinstance(assignment.value, ast.Name) and assignment.value.id in roots:
+                bound = roots
+            else:
+                continue
+            for target in targets:
+                if target not in bound:
+                    bound.add(target)
+                    changed = True
+    return names, roots
 
 
 def _build_call_imports(module: ast.Module) -> tuple:
@@ -593,7 +641,10 @@ def _build_call_imports(module: ast.Module) -> tuple:
                 elif alias.name in PYRONAUT_BUILD_SWITCHES:
                     switches.add(alias.name)
                 # the names are read from the stand-in of the module as the import runs
-                switches.add(PYRONAUT_BUILD_STAND_IN)
+                if alias.name == '*':
+                    switches |= {PYRONAUT_BUILD_STAND_IN, PYRONAUT_BUILD_STAR_HELPER}
+                else:
+                    switches.add(PYRONAUT_BUILD_IMPORT_HELPER)
         elif isinstance(node, ast.Import):
             for alias in node.names:
                 if alias.name == PYRONAUT_BUILD_MODULE:
@@ -603,6 +654,7 @@ def _build_call_imports(module: ast.Module) -> tuple:
                     switches.add(PYRONAUT_BUILD_STAND_IN)
                     if alias.asname is None:
                         switches.add(PYRONAUT_BUILD_PACKAGE_STAND_IN)
+    names, roots = _build_call_aliases(module, names, roots)
     return names, roots, members, switches
 
 
@@ -4067,7 +4119,8 @@ class MicronautRuntimeTransformer(MicronautTransformer):
             self.modified = True
         if self.build_call_members or self.build_switch_members:
             # the imports of pyronaut.build read the stand-ins, and the guarded calls the helpers, wherever they run
-            members = self.build_switch_members & {PYRONAUT_BUILD_STAND_IN, PYRONAUT_BUILD_PACKAGE_STAND_IN}
+            members = self.build_switch_members & {PYRONAUT_BUILD_STAND_IN, PYRONAUT_BUILD_PACKAGE_STAND_IN,
+                                                   PYRONAUT_BUILD_IMPORT_HELPER, PYRONAUT_BUILD_STAR_HELPER}
             if self.guards_build_calls:
                 members |= set(PYRONAUT_BUILD_GUARD_HELPERS)
             sentinel_nodes = ast.parse(pyronaut_build_runtime_import(self.build_runtime_name, members)).body
@@ -4373,14 +4426,10 @@ class MicronautRuntimeTransformer(MicronautTransformer):
     def _may_call_build(self, function) -> bool:
         """
         Whether a callee may be a build call at run time: a name a from-import of pyronaut.build binds to one, or a
-        build call read through a name an import of pyronaut.build binds (pb.Dependency, pyronaut.build.Dependency).
+        plain assignment binds to one (cb = pb.Dependency), or a build call read through a name an import of
+        pyronaut.build binds (pb.Dependency, pyronaut.build.Dependency) or a plain assignment binds to one (m = pb).
         """
-        if isinstance(function, ast.Name):
-            return function.id in self.possible_build_calls
-        if isinstance(function, ast.Attribute) and function.attr in PYRONAUT_BUILD_CALLS:
-            path = _dotted_name(function.value)
-            return path is not None and path.split('.')[0] in self.possible_build_roots
-        return False
+        return _may_reach_build_call(function, self.possible_build_calls, self.possible_build_roots)
 
     def _build_guard_helpers(self) -> tuple:
         """The names of the guard's helpers, hold and take (PYRONAUT_BUILD_GUARD_HELPERS)."""
