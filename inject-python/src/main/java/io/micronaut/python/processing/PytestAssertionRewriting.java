@@ -25,7 +25,10 @@ import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.Arrays;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Objects;
 import java.util.function.Function;
@@ -152,12 +155,6 @@ public final class PytestAssertionRewriting {
             return _mn_pytest_rewriters[environment]
         """, "micronaut-pytest-rewrite.py").cached(true).buildLiteral();
 
-    /**
-     * The files of pytest whose changes change the rewriting: its rewriter, and its version, which an
-     * upgrade changes.
-     */
-    private static final List<String> ENVIRONMENT_FILES = List.of("_pytest/assertion/rewrite.py", "_pytest/_version.py");
-
     private PytestAssertionRewriting() {
     }
 
@@ -179,35 +176,49 @@ public final class PytestAssertionRewriting {
     }
 
     /**
-     * The pytest the directories hold, as the files of pytest that change the rewriting are, and as the
-     * modules and packages installed next to it are, which pytest imports (pluggy, say): an environment
-     * of its own for each installation, upgrade or removal of pytest or of a package in them.
+     * The pytest the directories hold, as their Python sources are: those of pytest and of the packages it
+     * imports (pluggy, say), each by its path, size and modification time. An environment of its own for
+     * each installation, upgrade, removal or change of pytest or of a package in them.
      *
      * @param roots The directories
-     * @return The environment, the same for the same files
+     * @return The environment, the same for the same sources
      */
     public static String environment(List<Path> roots) {
-        StringBuilder environment = new StringBuilder();
+        MessageDigest digest = sha256();
         for (Path root : roots) {
-            for (String name : ENVIRONMENT_FILES) {
-                Path file = root.resolve(name);
-                environment.append(file).append('=');
-                try {
-                    environment.append(Files.size(file)).append(':').append(Files.getLastModifiedTime(file).toMillis());
-                } catch (IOException e) {
-                    environment.append("missing");
-                }
-                environment.append('\n');
-            }
-            // an installation adds a top-level module or package, and its metadata directory, which names its version
-            try (Stream<Path> entries = Files.list(root)) {
-                entries.map(entry -> entry.getFileName().toString()).sorted()
-                    .forEach(entry -> environment.append(root).append(File.separatorChar).append(entry).append('\n'));
+            update(digest, "root=" + root);
+            // links are not followed: the sources the reader reads are under a root, where the walk finds them
+            try (Stream<Path> files = Files.walk(root)) {
+                files.filter(file -> file.toString().endsWith(".py"))
+                    .map(file -> root.relativize(file) + "=" + stamp(file))
+                    .sorted()
+                    .forEach(entry -> update(digest, entry));
             } catch (IOException | UncheckedIOException e) {
-                environment.append(root).append("=missing\n");
+                update(digest, "missing");
             }
         }
-        return environment.toString();
+        return HexFormat.of().formatHex(digest.digest());
+    }
+
+    private static String stamp(Path file) {
+        try {
+            return Files.isRegularFile(file) ? Files.size(file) + ":" + Files.getLastModifiedTime(file).toMillis() : "other";
+        } catch (IOException e) {
+            return "missing";
+        }
+    }
+
+    private static void update(MessageDigest digest, String value) {
+        digest.update(value.getBytes(StandardCharsets.UTF_8));
+        digest.update((byte) '\n');
+    }
+
+    private static MessageDigest sha256() {
+        try {
+            return MessageDigest.getInstance("SHA-256");
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 is not available", e);
+        }
     }
 
     /**

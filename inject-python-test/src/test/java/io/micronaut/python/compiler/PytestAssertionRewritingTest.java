@@ -150,7 +150,7 @@ class PytestAssertionRewritingTest {
     }
 
     @Test
-    void installingAPytestDependencyIntoTheDirectoryRebuildsTheTestModules() throws Exception {
+    void installingOrChangingAPytestDependencyRebuildsTheTestModules() throws Exception {
         Path sources = Files.createDirectories(temporaryDirectory.resolve("src/test/python/example"));
         Files.writeString(sources.resolve("__init__.py"), "");
         Files.writeString(sources.resolve("test_power.py"), CHECKS.formatted("PowerCheck"));
@@ -166,6 +166,11 @@ class PytestAssertionRewritingTest {
         Files.writeString(sitePackages.resolve("fake_pytest_dependency.py"), DEPENDENCY);
         compileIncrementally(sources.getParent(), output, sitePackages);
         assertEquals("AssertionError: rewritten: sum(values) + 1 == len(values) * 2", check(output));
+
+        // the dependency changed in place, as an upgrade that keeps its file names changes it
+        Files.writeString(sitePackages.resolve("fake_pytest_dependency.py"), "PREFIX = 'upgraded and rewritten: '\n");
+        compileIncrementally(sources.getParent(), output, sitePackages);
+        assertEquals("AssertionError: upgraded and rewritten: sum(values) + 1 == len(values) * 2", check(output));
     }
 
     private void compileIncrementally(Path sources, File output, Path pytest) {
