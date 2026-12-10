@@ -70,6 +70,9 @@ import io.micronaut.python.processing.staticcompile.Ir;
 import io.micronaut.python.processing.staticcompile.StaticBodyGenerator;
 import io.micronaut.python.processing.staticcompile.StaticCompilationPlan;
 import io.micronaut.python.processing.staticcompile.StaticLineMap;
+import io.micronaut.python.processing.stub.CompiledDelegateGenerator;
+import io.micronaut.python.processing.stub.EnumStubGenerator;
+import io.micronaut.python.processing.stub.StubIrInspector;
 import io.micronaut.python.processing.visitor.PythonVisitorContext;
 import io.micronaut.sourcegen.model.AbstractElementBuilder;
 import io.micronaut.sourcegen.model.AnnotationDef;
@@ -137,9 +140,11 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
     private static final String GENERATED_PROPERTY_MEMBERS = "io.micronaut.context.python.ValueCoercible$GeneratedPropertyMembers";
     private static final String GENERATED_PROPERTY_MEMBERS_CANONICAL = "io.micronaut.context.python.ValueCoercible.GeneratedPropertyMembers";
     private static final String MEMBER_PRE_DESTROY = "preDestroy";
-    private static final String COMPILED_FROM = "Compiled from ";
+    @Internal
+    public static final String COMPILED_FROM = "Compiled from ";
     private static final String PUT_MEMBER = "putMember";
-    private static final String CLASS_FIELD = "class";
+    @Internal
+    public static final String CLASS_FIELD = "class";
     public static final TypeDef POLYGLOT_CONTEXT = TypeDef.of(Context.class);
     public static final VariableDef.StaticField CLASS_OBJECT = ClassTypeDef.of(Object.class).getStaticField(CLASS_FIELD, TypeDef.CLASS);
     public static final String AS_POLYGLOT_VALUE = "asPolyglotValue";
@@ -169,15 +174,30 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
     private static final String SERIAL_VERSION_UID = "serialVersionUID";
     private static final String CONTEXT_POOLED_ANNOTATION = "io.micronaut.context.python.scope.ContextPooled";
     private static final String AS_OBJECT_METHOD = "asObject";
-    private static final String CONVERT_VALUE = "convertValue";
+    @Internal
+    public static final String CONVERT_VALUE = "convertValue";
     private static final String EQUALS_METHOD = "equals";
-    private static final String TO_STRING_METHOD = "toString";
+    @Internal
+    public static final String TO_STRING_METHOD = "toString";
     private static final String PYTHON_STR_METHOD = "__str__";
     private static final String PYTHON_REPR_METHOD = "__repr__";
-    private static final String TO_STRING_METHOD_KEY = TO_STRING_METHOD + "()";
+    @Internal
+    public static final String TO_STRING_METHOD_KEY = TO_STRING_METHOD + "()";
     private static final String AS_STRING_METHOD = "asString";
-    private static final String ENUM_STRING_VALUE = "enumStringValue";
     private static final String VALUE_PARAMETER = "value";
+    /**
+     * The parameter of a generated converter lambda, which the generated code places in methods whose parameters
+     * and locals are named as the Python code names them: {@code $mnValue}, a Java identifier no Python identifier
+     * is, so it is none of them. SourceGen renders the name of a lambda parameter, and of a reference to it, as a
+     * JavaPoet format, where {@code $$} stands for {@code $}.
+     */
+    private static final String CONVERTER_PARAMETER = "$$mnValue";
+    /**
+     * The parameter of a generated lambda converting a value read from Python (an attribute, the result of a
+     * method a compiled body calls), named unlike {@link #CONVERTER_PARAMETER}, as the conversion in its body
+     * can hold a converter lambda of its own (the elements of a {@code list[Row]}).
+     */
+    private static final String READ_CONVERTER_PARAMETER = "$$mnRead";
     private static final String NEW_INSTANCE = "newInstance";
     private static final String NEW_INTRODUCTION = "newIntroduction";
     private static final String NEW_INSTANCE_OMITTING_DEFAULTED_NULLS = "newInstanceOmittingDefaultedNulls";
@@ -199,7 +219,8 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
     public static final ClassTypeDef PYTHON_EXCEPTIONS = ClassTypeDef.of("io.micronaut.context.python.PythonExceptions");
     public static final ClassTypeDef PYTHON_HTTP_CONVERSION = ClassTypeDef.of("io.micronaut.context.python.PythonHttpConversion");
     public static final ClassTypeDef PYTHON_INVOCATION = ClassTypeDef.of("io.micronaut.context.python.PythonInvocation");
-    private static final ClassTypeDef PYTHON_STATIC = ClassTypeDef.of("io.micronaut.context.python.PythonStatic");
+    @Internal
+    public static final ClassTypeDef PYTHON_STATIC = ClassTypeDef.of("io.micronaut.context.python.PythonStatic");
     /**
      * The name of the nested class through which the Python side of a compiled method calls its Java body.
      */
@@ -208,8 +229,10 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
     private static final ClassTypeDef STATIC_ADVICE_TARGET = ClassTypeDef.of("io.micronaut.context.python.aop.StaticAdviceTarget");
     private static final String STATIC_ADVICE_FIELD = "__mn_advice";
     private static final String STATIC_ADVICE_BIND = "bindStaticAdvice";
-    // the parameter of a compiled delegate method carrying the Python object
-    private static final String COMPILED_SELF = "__mnSelf";
+    // the parameter of a compiled delegate method carrying the Python object, prefixed with underscores
+    // until it is none of the names the compiled body uses
+    @Internal
+    public static final String COMPILED_SELF = "__mnSelf";
     // the Python object a stub extending a Python class stub last bound to the compiled bodies of its classes
     private static final String COMPILED_BOUND_FIELD = "graalpyInternalCompiledValue";
     private static final String LAZY_CLASS_REFERENCE_FIELD = "graalpyInternalLazyClassReference";
@@ -224,7 +247,8 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
     private static final ClassTypeDef JAVA_BASE_MEMBERS = ClassTypeDef.of("io.micronaut.context.python.ValueCoercible.JavaBaseMembers");
     private static final String INVOKE_JAVA_BASE_METHOD = "micronautInvokeJavaBaseMethod";
     private static final String INVOKE_PYTHON_METHOD = "invokePythonMethod";
-    private static final String CONVERT_METHOD = "convert";
+    @Internal
+    public static final String CONVERT_METHOD = "convert";
     public static final ClassTypeDef PYTHON_CLASS_REFERENCE = ClassTypeDef.of("io.micronaut.context.python.PythonContextRuntime.PythonClassReference");
     public static final ClassTypeDef PYTHON_CLASS_ANNOTATION = ClassTypeDef.of("io.micronaut.context.python.annotation.PythonClass");
     /**
@@ -253,7 +277,8 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
     private static final String CONVERT_PUBLISHER = "convertPublisher";
     private static final String GET_MEMBER = "getMember";
     private static final String MAP_OF = "mapOf";
-    private static final String ENUM_VALUE = "enumValue";
+    @Internal
+    public static final String ENUM_VALUE = "enumValue";
     private static final String TARGET_VALUE = "targetValue";
     private static final String REMEMBER_POOLED_VALUE = "rememberPooledValue";
     private static final String COERCE_MAP = "coerceMap";
@@ -435,6 +460,10 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
             enumDefs.clear();
             interfaceDefs.clear();
             annotationDefs.clear();
+            copiedRuntimeAnnotations.clear();
+            junitExtensionAnnotations.clear();
+            reflectionGate = null;
+            allClasses = Map.of();
         }
     }
 
@@ -539,7 +568,7 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
             && !superType.isInterface();
         return !element.hasStereotype(Introspected.class)
             && !extendsHostClass
-            && element.getEnclosedElement(ElementQuery.ALL_METHODS.onlyInstance().annotated(ann -> ann.hasDeclaredAnnotation(JUNIT_TEST))).isEmpty();
+            && element.getEnclosedElement(ElementQuery.ALL_METHODS.onlyInstance().annotated(PythonStubGenerator::isJunit5TestMethod)).isEmpty();
     }
 
     /**
@@ -555,17 +584,24 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
     /**
      * The name the stub builder of a class is created with. A member stub is built under its simple name
      * in the package: adding it to the enclosing stub renames it to the binary name of the member type.
+     *
+     * @param classElement The Python class or enum element
+     * @return The stub builder type name
      */
-    private static String stubBuilderName(AbstractPythonClassElement classElement) {
+    @Internal
+    public static String stubBuilderName(AbstractPythonClassElement classElement) {
         if (isMemberStub(classElement)) {
             String name = classElement.getName();
-            return classElement.getPackageName() + "." + name.substring(name.lastIndexOf('$') + 1);
+            String pkg = classElement.getPackageName();
+            String simple = name.substring(name.lastIndexOf('$') + 1);
+            return pkg.isEmpty() ? simple : pkg + "." + simple;
         }
         return classElement.getName();
     }
 
     @Override
     public void start(VisitorContext visitorContext) {
+        this.pythonFreeConstructors.clear();
         this.reflectionGate = PythonReflectionGate.of(visitorContext);
         if (visitorContext instanceof PythonVisitorContext pythonVisitorContext) {
             this.allClasses = pythonVisitorContext.getProcessingEnvironment().classes();
@@ -910,71 +946,73 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
                 VariableDef.MethodParameter arguments = methodParameters.get(1);
                 ExpressionDef arity = arguments.invoke("size", TypeDef.Primitive.INT);
                 List<StatementDef> statements = new ArrayList<>();
-                for (Map.Entry<String, List<MethodElement>> entry : baseMethods.entrySet()) {
-                    List<StatementDef> overloads = new ArrayList<>();
-                    // as in Java, an overload taking the arguments as they are is selected before a varargs one
-                    List<MethodElement> methods = new ArrayList<>(entry.getValue());
-                    methods.sort(Comparator.comparing(MethodElement::isVarArgs));
-                    for (MethodElement method : methods) {
-                        ParameterElement[] parameters = method.getParameters();
-                        boolean varArgs = method.isVarArgs() && parameters.length > 0;
-                        // the parameters taking one argument each: all but the varargs parameter
-                        int fixedParameters = varArgs ? parameters.length - 1 : parameters.length;
-                        boolean sameArityOverloads = entry.getValue().stream()
-                            .filter(other -> other != method && (varArgs || other.isVarArgs() || other.getParameters().length == parameters.length))
-                            .findAny()
-                            .isPresent();
-                        ExpressionDef.ConditionExpressionDef condition = varArgs
-                            ? arity.compare(ExpressionDef.ComparisonOperation.OpType.GREATER_THAN_OR_EQUAL, ExpressionDef.constant(fixedParameters))
-                            : arity.compare(ExpressionDef.ComparisonOperation.OpType.EQUAL_TO, ExpressionDef.constant(parameters.length));
-                        List<ExpressionDef> converted = new ArrayList<>(parameters.length);
-                        for (int i = 0; i < fixedParameters; i++) {
-                            ExpressionDef argument = arguments.invoke("get", POLYGLOT_VALUE, ExpressionDef.constant(i));
-                            if (sameArityOverloads) {
-                                condition = condition.and(VALUE_COERCIBLES.invokeStatic("matchesArgument", TypeDef.Primitive.BOOLEAN, argument, classLiteral(parameters[i].getType())).isTrue());
-                            }
-                            // a parameterized type is converted to its erasure: the type arguments of an
-                            // inherited signature are not always resolved against the extended type. So is a
-                            // type variable of a Java base, which renders as Object: one a raw base
-                            // (Composite<T extends Component>) leaves unresolved takes the erased bound in
-                            // super.label(T), and one an inherited interface resolves (HasComponents extends
-                            // HasComponentsOfType<Component>) takes its resolution in super.addComponentAsFirst(T).
-                            // The erasure of a type variable drops its array dimensions (addEach(T[])), so they
-                            // are put back
-                            ClassElement parameterType = parameters[i].getGenericType();
-                            if (isJavaTypeVariable(parameterType)) {
-                                TypeDef erased = erasedType(parameterType);
-                                if (parameterType.isArray()) {
-                                    erased = erased.array(parameterType.getArrayDimensions());
+                if (!baseMethods.isEmpty()) {
+                    Map<ExpressionDef.Constant, StatementDef> cases = new LinkedHashMap<>();
+                    for (Map.Entry<String, List<MethodElement>> entry : baseMethods.entrySet()) {
+                        List<StatementDef> overloads = new ArrayList<>();
+                        // as in Java, an overload taking the arguments as they are is selected before a varargs one
+                        List<MethodElement> methods = new ArrayList<>(entry.getValue());
+                        methods.sort(Comparator.comparing(MethodElement::isVarArgs));
+                        for (MethodElement method : methods) {
+                            ParameterElement[] parameters = method.getParameters();
+                            boolean varArgs = method.isVarArgs() && parameters.length > 0;
+                            // the parameters taking one argument each: all but the varargs parameter
+                            int fixedParameters = varArgs ? parameters.length - 1 : parameters.length;
+                            boolean sameArityOverloads = entry.getValue().stream()
+                                .anyMatch(other -> other != method && (varArgs || other.isVarArgs() || other.getParameters().length == parameters.length));
+                            ExpressionDef.ConditionExpressionDef condition = varArgs
+                                ? arity.compare(ExpressionDef.ComparisonOperation.OpType.GREATER_THAN_OR_EQUAL, ExpressionDef.constant(fixedParameters))
+                                : arity.compare(ExpressionDef.ComparisonOperation.OpType.EQUAL_TO, ExpressionDef.constant(parameters.length));
+                            List<ExpressionDef> converted = new ArrayList<>(parameters.length);
+                            for (int i = 0; i < fixedParameters; i++) {
+                                ExpressionDef argument = arguments.invoke("get", POLYGLOT_VALUE, ExpressionDef.constant(i));
+                                if (sameArityOverloads) {
+                                    condition = condition.and(VALUE_COERCIBLES.invokeStatic("matchesArgument", TypeDef.Primitive.BOOLEAN, argument, classLiteral(parameters[i].getType())).isTrue());
                                 }
-                                converted.add(PYTHON_CONVERSION.invokeStatic(CONVERT_VALUE, ClassTypeDef.OBJECT, argument, ExpressionDef.constant(erased)).cast(erased));
-                            } else {
-                                converted.add(isParameterizedReference(parameterType)
-                                    ? PYTHON_CONVERSION.invokeStatic(CONVERT_VALUE, ClassTypeDef.OBJECT, argument, classLiteral(parameterType)).cast(erasedType(parameterType))
-                                    : convertValueForType(parameterType, argument));
+                                // a parameterized type is converted to its erasure: the type arguments of an
+                                // inherited signature are not always resolved against the extended type. So is a
+                                // type variable of a Java base, which renders as Object: one a raw base
+                                // (Composite<T extends Component>) leaves unresolved takes the erased bound in
+                                // super.label(T), and one an inherited interface resolves (HasComponents extends
+                                // HasComponentsOfType<Component>) takes its resolution in super.addComponentAsFirst(T).
+                                // The erasure of a type variable drops its array dimensions (addEach(T[])), so they
+                                // are put back
+                                ClassElement parameterType = parameters[i].getGenericType();
+                                if (isJavaTypeVariable(parameterType)) {
+                                    TypeDef erased = erasedType(parameterType);
+                                    if (parameterType.isArray()) {
+                                        erased = erased.array(parameterType.getArrayDimensions());
+                                    }
+                                    converted.add(PYTHON_CONVERSION.invokeStatic(CONVERT_VALUE, ClassTypeDef.OBJECT, argument, ExpressionDef.constant(erased)).cast(erased));
+                                } else {
+                                    converted.add(isParameterizedReference(parameterType)
+                                        ? PYTHON_CONVERSION.invokeStatic(CONVERT_VALUE, ClassTypeDef.OBJECT, argument, classLiteral(parameterType)).cast(erasedType(parameterType))
+                                        : convertValueForType(parameterType, argument));
+                                }
                             }
-                        }
-                        if (varArgs) {
-                            // the trailing arguments, any number of them, make up the array of the
-                            // component type; the inherited signature of an E... parameter does not
-                            // always keep its array shape, so the array type is built from the component
-                            ClassElement varArgsType = parameters[fixedParameters].getGenericType();
-                            ClassElement componentType = varArgsType.isArray() ? varArgsType.fromArray() : varArgsType;
-                            ExpressionDef componentClass = classLiteral(componentType);
-                            if (sameArityOverloads) {
-                                condition = condition.and(PYTHON_JAVA_BASES.invokeStatic("matchesVarargs", TypeDef.Primitive.BOOLEAN,
-                                    arguments, ExpressionDef.constant(fixedParameters), componentClass).isTrue());
+                            if (varArgs) {
+                                // the trailing arguments, any number of them, make up the array of the
+                                // component type; the inherited signature of an E... parameter does not
+                                // always keep its array shape, so the array type is built from the component
+                                ClassElement varArgsType = parameters[fixedParameters].getGenericType();
+                                ClassElement componentType = varArgsType.isArray() ? varArgsType.fromArray() : varArgsType;
+                                ExpressionDef componentClass = classLiteral(componentType);
+                                if (sameArityOverloads) {
+                                    condition = condition.and(PYTHON_JAVA_BASES.invokeStatic("matchesVarargs", TypeDef.Primitive.BOOLEAN,
+                                        arguments, ExpressionDef.constant(fixedParameters), componentClass).isTrue());
+                                }
+                                converted.add(PYTHON_JAVA_BASES.invokeStatic("varargs", TypeDef.OBJECT,
+                                    arguments, ExpressionDef.constant(fixedParameters), componentClass).cast(erasedType(componentType).array()));
                             }
-                            converted.add(PYTHON_JAVA_BASES.invokeStatic("varargs", TypeDef.OBJECT,
-                                arguments, ExpressionDef.constant(fixedParameters), componentClass).cast(erasedType(componentType).array()));
+                            ExpressionDef.InvokeInstanceMethod invocation = aThis.superRef().invoke(method.getName(), TypeDef.OBJECT, converted);
+                            StatementDef result = method.getReturnType().isVoid()
+                                ? StatementDef.multi((StatementDef) invocation, ExpressionDef.nullValue().returning())
+                                : invocation.returning();
+                            overloads.add(condition.doIf(result));
                         }
-                        ExpressionDef.InvokeInstanceMethod invocation = aThis.superRef().invoke(method.getName(), TypeDef.OBJECT, converted);
-                        StatementDef result = method.getReturnType().isVoid()
-                            ? StatementDef.multi((StatementDef) invocation, ExpressionDef.nullValue().returning())
-                            : invocation.returning();
-                        overloads.add(condition.doIf(result));
+                        cases.put(ExpressionDef.constant(entry.getKey()), StatementDef.multi(overloads));
                     }
-                    statements.add(ExpressionDef.constant(entry.getKey()).invoke(EQUALS_METHOD, TypeDef.Primitive.BOOLEAN, name).isTrue().doIf(StatementDef.multi(overloads)));
+                    statements.add(name.isNonNull().doIf(name.asStatementSwitch(TypeDef.VOID, cases)));
                 }
                 statements.add(PYTHON_JAVA_BASES.invokeStatic("noSuchMethod", ClassTypeDef.of(IllegalArgumentException.class),
                     ExpressionDef.constant(superType.getName()), name, arguments).doThrow());
@@ -1873,8 +1911,7 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
      * first when there are any.
      */
     private static StatementDef returnBound(ClassStubModel model, ExpressionDef value) {
-        StaticCompilationPlan plan = model.pythonVisitorContext().getProcessingEnvironment().staticCompilationPlan().get();
-        if (plan == null || compiledOwnersOf(plan, model).isEmpty()) {
+        if (!CompiledDelegateGenerator.bindsCompiled(model.pythonVisitorContext(), model.element())) {
             return value.returning();
         }
         return value.newLocal(TARGET_VALUE, created -> StatementDef.multi(
@@ -2070,7 +2107,7 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
                         // bound yet is bound to the bodies of every class of its MRO here
                         FieldDef bound = FieldDef.builder(COMPILED_BOUND_FIELD)
                             .ofType(POLYGLOT_VALUE)
-                            .addModifiers(Modifier.PRIVATE, Modifier.TRANSIENT)
+                            .addModifiers(Modifier.PRIVATE, Modifier.TRANSIENT, Modifier.VOLATILE)
                             .build();
                         builder.addField(bound);
                         return aThis.superRef().invoke(AS_POLYGLOT_VALUE, POLYGLOT_VALUE).newLocal(VALUE_PARAMETER, value -> StatementDef.multi(
@@ -2243,6 +2280,7 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
                 );
             }
             final boolean isAbstractIntroCtor = element.isAbstract() && isAopProxy && element.hasStereotype(Introduction.class);
+            final boolean javaBaseFirst = constructsJavaBaseFirst(model, isAbstractIntroCtor);
             final int requiredConstructorParameterCount = requiredConstructorParameterCount(parameters);
             final boolean hasDefaultedConstructorParameters = requiredConstructorParameterCount < parameters.length;
             final boolean constructorParametersBackedByFields = constructorParametersBackedByFields(parameters, propertyFields);
@@ -2275,7 +2313,36 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
                 && isPythonDataclass(element)
                 && !hasHandwrittenInit(element)
                 && (hasDefaultOnlyPythonCanApply(parameters) || hasFieldInitializedOnlyByPython(element, parameters));
-            if (!constructsJavaBaseFirst(model, isAbstractIntroCtor) && !(extendsJavaBase && !isJunit5Test)
+            final @Nullable FieldDef ctorParamNamesField;
+            final @Nullable FieldDef ctorDefaultedField;
+            if (appliesPythonDefaults
+                && !javaBaseFirst
+                && !(extendsJavaBase && !isJunit5Test)
+                && isIntrospectedBean
+                && (constructorParametersBackedByFields || hasDynamicBeanProperties)) {
+                List<ExpressionDef> parameterNames = new ArrayList<>(parameters.length);
+                List<ExpressionDef> defaulted = new ArrayList<>(parameters.length);
+                for (ParameterElement parameter : parameters) {
+                    parameterNames.add(ExpressionDef.constant(parameter.getName()));
+                    defaulted.add(ExpressionDef.constant(hasDefaultValue(parameter)));
+                }
+                ctorParamNamesField = FieldDef.builder("__PYTHON_CTOR_PARAM_NAMES")
+                    .ofType(TypeDef.STRING.array())
+                    .addModifiers(Modifier.PRIVATE, Modifier.STATIC, Modifier.FINAL)
+                    .initializer(TypeDef.STRING.array().instantiate(parameterNames))
+                    .build();
+                ctorDefaultedField = FieldDef.builder("__PYTHON_CTOR_DEFAULTED")
+                    .ofType(TypeDef.Primitive.BOOLEAN.array())
+                    .addModifiers(Modifier.PRIVATE, Modifier.STATIC, Modifier.FINAL)
+                    .initializer(TypeDef.Primitive.BOOLEAN.array().instantiate(defaulted))
+                    .build();
+                builder.addField(ctorParamNamesField);
+                builder.addField(ctorDefaultedField);
+            } else {
+                ctorParamNamesField = null;
+                ctorDefaultedField = null;
+            }
+            if (!javaBaseFirst && !(extendsJavaBase && !isJunit5Test)
                 && isIntrospectedBean && constructorParametersBackedByFields
                 && !hasConfigurationBuilderProperty && !hasDynamicBeanProperties && !extendsPythonClass && !runsHandwrittenInit && !appliesPythonDefaults) {
                 // the constructor below only assigns the Java fields: the Python object is created when first needed
@@ -2283,7 +2350,7 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
             }
                 builder.addMethod(
                 constructor.addModifiers(Modifier.PUBLIC).build(((aThis, methodParameters) -> {
-                    if (constructsJavaBaseFirst(model, isAbstractIntroCtor)) {
+                    if (javaBaseFirst) {
                         return constructJavaBaseFirst(model, aThis, parameters, methodParameters, requiredConstructorParameterCount);
                     }
                     if (extendsJavaBase && !isJunit5Test) {
@@ -2293,15 +2360,10 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
                     if (isIntrospectedBean && (constructorParametersBackedByFields || hasDynamicBeanProperties)) {
                         if (hasConfigurationBuilderProperty || hasDynamicBeanProperties || requiresPythonInstance || appliesPythonDefaults) {
                             List<ExpressionDef> arguments = new ArrayList<>(List.of(pythonClassReference(element, pythonClassReference)));
-                            if (appliesPythonDefaults) {
-                                List<ExpressionDef> parameterNames = new ArrayList<>(parameters.length);
-                                List<ExpressionDef> defaulted = new ArrayList<>(parameters.length);
-                                for (ParameterElement parameter : parameters) {
-                                    parameterNames.add(ExpressionDef.constant(parameter.getName()));
-                                    defaulted.add(ExpressionDef.constant(hasDefaultValue(parameter)));
-                                }
-                                arguments.add(TypeDef.STRING.array().instantiate(parameterNames));
-                                arguments.add(TypeDef.Primitive.BOOLEAN.array().instantiate(defaulted));
+                            if (ctorParamNamesField != null && ctorDefaultedField != null) {
+                                // the fields exist exactly when the constructor applies the Python defaults here
+                                arguments.add(thisType.getStaticField(ctorParamNamesField.getName(), TypeDef.STRING.array()));
+                                arguments.add(thisType.getStaticField(ctorDefaultedField.getName(), TypeDef.Primitive.BOOLEAN.array()));
                             } else if (omitsTrailingNullArguments) {
                                 arguments.add(ExpressionDef.constant(keptConstructorArgumentCount));
                             }
@@ -2772,7 +2834,7 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
         return withTypeAnnotations(interfaceTypeDef, anInterface);
     }
 
-    private static MethodElement resolvedInterfaceMethod(MethodElement rawMethod, List<MethodElement> resolvedMethods, int index) {
+    static MethodElement resolvedInterfaceMethod(MethodElement rawMethod, List<MethodElement> resolvedMethods, int index) {
         if (index < resolvedMethods.size() && resolvedMethods.get(index).getName().equals(rawMethod.getName())) {
             return resolvedMethods.get(index);
         }
@@ -3822,13 +3884,13 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
             ClassTypeDef thisType = ClassTypeDef.of(typeName);
             FieldDef instanceField = FieldDef.builder("INSTANCE")
                 .ofType(thisType)
-                .addModifiers(Modifier.PUBLIC, Modifier.STATIC)
+                .addModifiers(Modifier.PUBLIC, Modifier.STATIC, Modifier.VOLATILE)
                 .build();
 
             // Add the GraalPy value field
             FieldDef pythonValue = FieldDef.builder("graalpyInternalValue")
                 .ofType(POLYGLOT_VALUE)
-                .addModifiers(Modifier.PRIVATE, Modifier.STATIC)
+                .addModifiers(Modifier.PRIVATE, Modifier.STATIC, Modifier.VOLATILE)
                 .build();
 
             // Default constructor for classes without __init__ or with no parameters
@@ -4120,7 +4182,8 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
         return t.getName().replace('$', '.');
     }
 
-    private static ClassTypeDef javaClassType(ClassElement t) {
+    @Internal
+    public static ClassTypeDef javaClassType(ClassElement t) {
         if (t instanceof GenericPlaceholderElement placeholder) {
             return javaClassType(resolvedOrFirstBound(placeholder));
         }
@@ -4355,7 +4418,8 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
         return element.getSimpleName();
     }
 
-    static FieldDef pythonClassReferenceField(String fieldName, ClassElement element) {
+    @Internal
+    public static FieldDef pythonClassReferenceField(String fieldName, ClassElement element) {
         return pythonClassReferenceField(fieldName, element, false);
     }
 
@@ -4399,7 +4463,8 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
         );
     }
 
-    static AnnotationDef pythonClassAnnotation(ClassElement element) {
+    @Internal
+    public static AnnotationDef pythonClassAnnotation(ClassElement element) {
         PythonClassReferenceDef classReference = pythonClassReferenceDef(element);
         return AnnotationDef.builder(PYTHON_CLASS_ANNOTATION)
             .addMember("packageName", classReference.packageName())
@@ -4446,7 +4511,8 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
         referencedPythonClassReferenceFields(owner, methods).forEach(builder::addField);
     }
 
-    private static void addReferencedPythonClassReferenceFields(EnumDef.EnumDefBuilder builder, ClassElement owner, List<MethodElement> methods) {
+    @Internal
+    public static void addReferencedPythonClassReferenceFields(EnumDef.EnumDefBuilder builder, ClassElement owner, List<MethodElement> methods) {
         referencedPythonClassReferenceFields(owner, methods).forEach(builder::addField);
     }
 
@@ -4467,11 +4533,13 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
         return fields;
     }
 
-    static ExpressionDef pythonClassReference(ClassElement owner, FieldDef field) {
+    @Internal
+    public static ExpressionDef pythonClassReference(ClassElement owner, FieldDef field) {
         return javaClassType(owner).getStaticField(field.getName(), PYTHON_CLASS_REFERENCE);
     }
 
-    static ExpressionDef pythonClassReference(ClassElement owner, ClassElement element) {
+    @Internal
+    public static ExpressionDef pythonClassReference(ClassElement owner, ClassElement element) {
         if (!(element instanceof AbstractPythonClassElement) || owner.getName().equals(element.getName())) {
             return javaClassType(owner).getStaticField(PYTHON_CLASS_REFERENCE_FIELD, PYTHON_CLASS_REFERENCE);
         }
@@ -4662,7 +4730,8 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
      * @param typeName       The name of the generated type that carries the declaration
      * @param visitorContext The visitor context
      */
-    private void copyRuntimeAnnotations(Element element, AbstractElementBuilder<?> builder, ElementType declaration, String typeName, VisitorContext visitorContext) {
+    @Internal
+    public void copyRuntimeAnnotations(Element element, AbstractElementBuilder<?> builder, ElementType declaration, String typeName, VisitorContext visitorContext) {
         AnnotationMetadata annotationMetadata = element.getAnnotationMetadata();
         for (String annotationName : annotationMetadata.getDeclaredAnnotationNames()) {
             if (!isCopiedRuntimeAnnotation(annotationName, declaration, typeName, element, visitorContext)) {
@@ -4989,154 +5058,29 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
      * @return The generated enum definition
      */
     EnumDef buildEnumDef(AbstractPythonClassElement classElement, VisitorContext context) {
-        ClassTypeDef thisType = ClassTypeDef.of(classElement.getName());
-        FieldDef pythonClassReference = pythonClassReferenceField("__PYTHON_CLASS_REFERENCE", classElement);
-        EnumDef.EnumDefBuilder enumBuilder = EnumDef.builder(classElement.getName())
-            .addModifiers(Modifier.PUBLIC)
-            .addAnnotation(Vetoed.class)
-            .addAnnotation(pythonClassAnnotation(classElement))
-            .addSuperinterface(ClassTypeDef.of("io.micronaut.context.python.PooledValueCoercible"));
-        enumBuilder.addField(pythonClassReference);
-        copyRuntimeAnnotations(classElement, enumBuilder, ElementType.TYPE, classElement.getName(), context);
-        List<String> enumConstants = classElement instanceof EnumElement enumElement ? enumElement.values() : List.of();
-        for (String enumConstant : enumConstants) {
-            enumBuilder.addEnumConstant(enumConstant);
-        }
-        enumBuilder.addMethod(MethodDef.builder(AS_POLYGLOT_VALUE)
-            .addAnnotation(Override.class)
-            .addModifiers(Modifier.PUBLIC)
-            .returns(POLYGLOT_VALUE)
-            .build((aThis, parameters) -> PYTHON_CONTEXT_RUNTIME.invokeStatic(
-                ENUM_VALUE,
-                POLYGLOT_VALUE,
-                pythonClassReference(classElement, pythonClassReference),
-                aThis.invoke("name", TypeDef.STRING)
-            ).returning()));
-        enumBuilder.addMethod(MethodDef.builder(AS_POLYGLOT_VALUE)
-            .addAnnotation(Override.class)
-            .addModifiers(Modifier.PUBLIC)
-            .addParameter(POLYGLOT_CONTEXT)
-            .returns(POLYGLOT_VALUE)
-            .build((aThis, parameters) -> PYTHON_COERCION.invokeStatic(
-                "coercePooledValue",
-                POLYGLOT_VALUE,
-                aThis,
-                parameters.getFirst()
-            ).returning()));
-        enumBuilder.addMethod(MethodDef.builder(RECONSTRUCT_POLYGLOT_VALUE)
-            .addAnnotation(Override.class)
-            .addModifiers(Modifier.PUBLIC)
-            .addParameter(POLYGLOT_CONTEXT)
-            .returns(POLYGLOT_VALUE)
-            .build((aThis, parameters) -> PYTHON_CONTEXT_RUNTIME.invokeStatic(
-                ENUM_VALUE,
-                POLYGLOT_VALUE,
-                parameters.getFirst(),
-                pythonClassReference(classElement, pythonClassReference),
-                aThis.invoke("name", TypeDef.STRING)
-            ).returning()));
-        enumBuilder.addMethod(MethodDef.builder(FROM_POLYGLOT_VALUE)
-            .addModifiers(Modifier.PUBLIC, Modifier.STATIC)
-            .addParameter(POLYGLOT_VALUE)
-            .returns(thisType)
-            .build((aThis, methodParameters) -> PYTHON_CONVERSION.invokeStatic(
-                CONVERT_VALUE,
-                thisType,
-                methodParameters.get(0),
-                thisType.getStaticField(CLASS_FIELD, TypeDef.CLASS)
-            ).returning()));
-        Set<String> addedMethodNames = new LinkedHashSet<>();
-        MethodElement jsonValueMethod = enumJsonValueMethod(classElement);
-        List<MethodElement> enumMethods = classElement.getEnclosedElements(ElementQuery.ALL_METHODS.onlyInstance().onlyDeclared());
-        addReferencedPythonClassReferenceFields(enumBuilder, classElement, enumMethods);
-        for (MethodElement methodElement : enumMethods) {
-            addBridgeMethod(BridgeMethodSpec.of(methodElement, classElement), enumBuilder, context, addedMethodNames);
-        }
-        if (jsonValueMethod != null && !TO_STRING_METHOD.equals(jsonValueMethod.getName()) && addedMethodNames.add(TO_STRING_METHOD_KEY)) {
-            enumBuilder.addMethod(MethodDef.builder(TO_STRING_METHOD)
-                .addAnnotation(Override.class)
-                .addModifiers(Modifier.PUBLIC)
-                .returns(TypeDef.STRING)
-                .build((aThis, parameters) -> aThis.invoke(jsonValueMethod.getName(), TypeDef.STRING).returning()));
-        } else if (jsonValueMethod == null && addedMethodNames.add(TO_STRING_METHOD_KEY)) {
-            enumBuilder.addMethod(MethodDef.builder("jsonValue")
-                .addAnnotation("com.fasterxml.jackson.annotation.JsonValue")
-                .addModifiers(Modifier.PUBLIC)
-                .returns(TypeDef.STRING)
-                .build((aThis, parameters) -> aThis.invoke("name", TypeDef.STRING).returning()));
-            enumBuilder.addMethod(MethodDef.builder(TO_STRING_METHOD)
-                .addAnnotation(Override.class)
-                .addModifiers(Modifier.PUBLIC)
-                .returns(TypeDef.STRING)
-                // the value of an IntEnum member, or of any member that is not a str, has no asString()
-                .build((aThis, parameters) -> PYTHON_CONVERSION.invokeStatic(
-                    ENUM_STRING_VALUE,
-                    TypeDef.STRING,
-                    aThis.invoke(AS_POLYGLOT_VALUE, POLYGLOT_VALUE)
-                ).returning()));
-        }
-        return enumBuilder.build();
+        return EnumStubGenerator.buildEnumDef(this, classElement, context);
     }
 
     private static ClassDef buildEnumConverterDef(AbstractPythonClassElement classElement) {
-        ClassTypeDef thisType = ClassTypeDef.of(classElement.getName());
-        TypeDef typeConverterType = TypeDef.parameterized(
-            ClassTypeDef.of("io.micronaut.core.convert.TypeConverter"),
-            ClassTypeDef.of(CharSequence.class),
-            thisType
-        );
-        ClassDef.ClassDefBuilder builder = ClassDef.builder(classElement.getName() + "TypeConverter")
-            .addModifiers(Modifier.PUBLIC, Modifier.FINAL)
-            .addAnnotation(ClassTypeDef.of("jakarta.inject.Singleton"))
-            .addSuperinterface(typeConverterType);
-        builder.addMethod(MethodDef.builder(CONVERT_METHOD)
-            .addAnnotation(Override.class)
-            .addModifiers(Modifier.PUBLIC)
-            .addParameter("object", ClassTypeDef.of(CharSequence.class))
-            .addParameter("targetType", TypeDef.parameterized(Class.class, thisType))
-            .addParameter("context", ClassTypeDef.of("io.micronaut.core.convert.ConversionContext"))
-            .returns(TypeDef.parameterized(Optional.class, thisType))
-            .build((aThis, methodParameters) -> enumConverterBody(classElement, thisType, methodParameters.getFirst())));
-        return builder.build();
+        return EnumStubGenerator.buildEnumConverterDef(classElement);
     }
 
-    private static StatementDef enumConverterBody(AbstractPythonClassElement classElement, ClassTypeDef thisType, VariableDef.MethodParameter object) {
-        List<StatementDef> statements = new ArrayList<>();
-        List<String> enumConstants = classElement instanceof EnumElement enumElement ? enumElement.values() : List.of();
-        for (String enumConstant : enumConstants) {
-            ExpressionDef enumName = ExpressionDef.constant(enumConstant);
-            ExpressionDef enumValue = PYTHON_CONVERSION.invokeStatic(
-                ENUM_STRING_VALUE,
-                TypeDef.STRING,
-                PYTHON_CONTEXT_RUNTIME.invokeStatic(
-                    ENUM_VALUE,
-                    POLYGLOT_VALUE,
-                    pythonClassReference(classElement, classElement),
-                    enumName
-                )
-            );
-            ExpressionDef enumField = thisType.getStaticField(enumConstant, thisType);
-            StatementDef returnMatch = ClassTypeDef.of(Optional.class)
-                .invokeStatic("of", TypeDef.parameterized(Optional.class, thisType), enumField)
-                .returning();
-            statements.add(enumName.invoke("contentEquals", TypeDef.Primitive.BOOLEAN, object).isTrue().doIf(returnMatch));
-            statements.add(enumValue.invoke("contentEquals", TypeDef.Primitive.BOOLEAN, object).isTrue().doIf(returnMatch));
-        }
-        statements.add(ClassTypeDef.of(Optional.class)
-            .invokeStatic("empty", TypeDef.parameterized(Optional.class, thisType))
-            .returning());
-        return StatementDef.multi(statements);
-    }
-
-    private static @Nullable MethodElement enumJsonValueMethod(ClassElement classElement) {
-        for (MethodElement methodElement : classElement.getEnclosedElements(ElementQuery.ALL_METHODS.onlyInstance().onlyDeclared())) {
-            if (methodElement.hasAnnotation("com.fasterxml.jackson.annotation.JsonValue")
-                && methodElement.getParameters().length == 0
-                && String.class.getName().equals(methodElement.getReturnType().getName())) {
-                return methodElement;
-            }
-        }
-        return null;
+    /**
+     * Adds a Python enum method bridge to a generated {@link EnumDef}.
+     *
+     * @param methodElement The Python method element
+     * @param classElement The enclosing enum element
+     * @param enumBuilder The enum builder
+     * @param visitorContext The visitor context
+     * @param addedMethodNames The set tracking already-emitted method signatures
+     */
+    @Internal
+    public void addEnumBridgeMethod(MethodElement methodElement,
+                                    AbstractPythonClassElement classElement,
+                                    EnumDef.EnumDefBuilder enumBuilder,
+                                    VisitorContext visitorContext,
+                                    Set<String> addedMethodNames) {
+        addBridgeMethod(BridgeMethodSpec.of(methodElement, classElement), enumBuilder, visitorContext, addedMethodNames);
     }
 
     private void addBridgeMethod(BridgeMethodSpec spec, ObjectDefBuilder<?> builder, VisitorContext visitorContext, Set<String> addedMethodNames) {
@@ -5334,8 +5278,9 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
     }
 
     /**
-     * How a static method of a module's generated class reaches what it needs: the injected
-     * attributes of the module are static fields of the class; there is no instance.
+     * How a static method of a module's generated class reaches what it needs. There is no
+     * instance, and the injected attributes of the module are instance fields of the bean, so the
+     * lowering refuses a static body reading one.
      */
     private StaticBodyGenerator.SelfAccess staticScriptSelfAccess(VisitorContext context, ClassTypeDef thisType) {
         return scriptSelfAccess(context, thisType::getStaticField);
@@ -5564,13 +5509,13 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
         String name = fixedReaderName(model.element(), readers.size());
         FieldDef slot = FieldDef.builder(name)
             .ofType(PYTHON_FIXED_SLOT)
-            .addModifiers(Modifier.PRIVATE, Modifier.TRANSIENT)
+            .addModifiers(Modifier.PRIVATE, Modifier.TRANSIENT, Modifier.VOLATILE)
             .build();
         builder.addField(slot);
         // the value converted as a read of the attribute through the Python object converts it, boxed
         MethodDef convertMethod = MethodDef.builder(CONVERT_METHOD)
             .addModifiers(Modifier.PUBLIC, Modifier.ABSTRACT)
-            .addParameter(ParameterDef.of(VALUE_PARAMETER, POLYGLOT_VALUE))
+            .addParameter(ParameterDef.of(READ_CONVERTER_PARAMETER, POLYGLOT_VALUE))
             .returns(TypeDef.OBJECT)
             .build();
         Optional<PropertyElement> element = propertyElement(model, property);
@@ -5793,7 +5738,7 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
         // result is handed to a converter, so the method is invoked once
         MethodDef convertMethod = MethodDef.builder(CONVERT_METHOD)
             .addModifiers(Modifier.PUBLIC, Modifier.ABSTRACT)
-            .addParameter(ParameterDef.of(VALUE_PARAMETER, POLYGLOT_VALUE))
+            .addParameter(ParameterDef.of(READ_CONVERTER_PARAMETER, POLYGLOT_VALUE))
             .returns(TypeDef.OBJECT)
             .build();
         MethodDef implementation = MethodDef.override(convertMethod)
@@ -5863,7 +5808,13 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
                 propertyType = context.getClassElement(erasedName);
             }
             if (propertyType.isPresent()) {
-                return convertValueForType(propertyType.get(), member);
+                if (typeName.indexOf('<') < 0) {
+                    return convertValueForType(propertyType.get(), member);
+                }
+                // the elements of a List<Greeting> are converted to Greeting; the value is the raw type the
+                // compiled body declares, which Java's invariant generics hand to a List<Greeting>
+                ExpressionDef converted = convertValueForType(withTypeArgumentsOf(context, propertyType.get(), typeName), member);
+                return PYTHON_CONVERSION.invokeStatic(AS_OBJECT_METHOD, TypeDef.OBJECT, converted).cast(type);
             }
         }
         if (type instanceof TypeDef.Primitive primitive) {
@@ -5885,123 +5836,81 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
     }
 
     /**
+     * The type with the type arguments a type name of the IR spells ({@code java.util.List<pkg.Greeting>}),
+     * an argument with type arguments of its own resolved with them ({@code List<List<DayOfWeek>>}); the type
+     * itself when one does not resolve or their number differs.
+     */
+    private static ClassElement withTypeArgumentsOf(VisitorContext context, ClassElement type, String typeName) {
+        List<String> names = typeArgumentNames(typeName);
+        Map<String, ClassElement> declared = type.getTypeArguments();
+        if (declared.size() != names.size()) {
+            return type;
+        }
+        Map<String, ClassElement> arguments = new LinkedHashMap<>();
+        int index = 0;
+        for (String variable : declared.keySet()) {
+            String name = names.get(index++).trim();
+            int generic = name.indexOf('<');
+            Optional<ClassElement> argument = context.getClassElement((generic < 0 ? name : name.substring(0, generic)).replace('$', '.'));
+            if (argument.isEmpty()) {
+                return type;
+            }
+            arguments.put(variable, generic < 0 ? argument.get() : withTypeArgumentsOf(context, argument.get(), name));
+        }
+        try {
+            return type.withTypeArguments(arguments);
+        } catch (UnsupportedOperationException e) {
+            return type;
+        }
+    }
+
+    /**
+     * The top-level type argument names of a type name of the IR, split at the commas outside nested
+     * brackets: {@code java.util.Map<java.lang.String, java.util.List<pkg.Greeting>>} gives
+     * {@code java.lang.String} and {@code java.util.List<pkg.Greeting>}, untrimmed.
+     */
+    private static List<String> typeArgumentNames(String typeName) {
+        String inner = typeName.substring(typeName.indexOf('<') + 1, typeName.lastIndexOf('>'));
+        List<String> names = new ArrayList<>();
+        int depth = 0;
+        int start = 0;
+        for (int i = 0; i < inner.length(); i++) {
+            char c = inner.charAt(i);
+            if (c == '<') {
+                depth++;
+            } else if (c == '>') {
+                depth--;
+            } else if (c == ',' && depth == 0) {
+                names.add(inner.substring(start, i));
+                start = i + 1;
+            }
+        }
+        names.add(inner.substring(start));
+        return names;
+    }
+
+    /**
      * Whether the stub declares the delegate of its own compiled bodies.
      */
     private static boolean declaresCompiledDelegate(ClassStubModel model) {
-        StaticCompilationPlan plan = model.pythonVisitorContext().getProcessingEnvironment().staticCompilationPlan().get();
-        return plan != null && !instanceBodiesOf(plan, model.element().getName()).isEmpty();
+        return CompiledDelegateGenerator.hasCompiledDelegate(model.pythonVisitorContext(), model.element());
     }
 
-    /**
-     * The compiled bodies of the instance methods of a class, which its delegate carries: a static
-     * method or a module-level function is a static Java method of the generated class, which its
-     * Python callers call directly (see {@code apply_delegation}).
-     */
-    private static List<Ir.CompiledBody> instanceBodiesOf(StaticCompilationPlan plan, String className) {
-        List<Ir.CompiledBody> bodies = new ArrayList<>();
-        for (Ir.CompiledBody body : plan.bodiesOf(className)) {
-            if (!body.staticMethod() && !body.moduleLevel()) {
-                bodies.add(body);
-            }
-        }
-        return bodies;
-    }
-
-    /**
-     * The statements binding the Python object of this stub to the compiled bodies of every class of
-     * its MRO that has some, when there are any, else nothing. Each class binds its own delegate, so a
-     * rewritten method runs the body of the class it is defined in: {@code super().m()} from a
-     * subclass reaches the base's body, not the override. The stub itself cannot be handed to
-     * Python: a generated wrapper entering Python becomes its Python object again, so each delegate
-     * is a stateless Java object that takes the Python object first.
-     */
     private static StatementDef bindWrapper(ClassStubModel model, ExpressionDef value) {
-        StaticCompilationPlan plan = model.pythonVisitorContext().getProcessingEnvironment().staticCompilationPlan().get();
-        if (plan == null) {
-            return StatementDef.multi();
-        }
-        List<ClassElement> owners = compiledOwnersOf(plan, model);
-        if (owners.isEmpty()) {
-            return StatementDef.multi();
-        }
-        List<StatementDef> binds = new ArrayList<>(owners.size());
-        for (ClassElement owner : owners) {
-            binds.add(PYTHON_STATIC.invokeStatic("bindCompiled", TypeDef.VOID, value, ExpressionDef.constant(owner.getName()), compiledDelegateType(owner).instantiate()));
-        }
-        return value.isNonNull().doIf(StatementDef.multi(binds));
+        return CompiledDelegateGenerator.bindWrapper(model.pythonVisitorContext(), model.element(), value);
     }
 
-    /**
-     * Whether the Python object of the stub is bound to compiled bodies, see {@link #bindWrapper}.
-     */
     private static boolean bindsCompiled(ClassStubModel model) {
-        StaticCompilationPlan plan = model.pythonVisitorContext().getProcessingEnvironment().staticCompilationPlan().get();
-        return plan != null && !compiledOwnersOf(plan, model).isEmpty();
+        return CompiledDelegateGenerator.bindsCompiled(model.pythonVisitorContext(), model.element());
     }
 
-    /**
-     * The classes of the MRO of the stub's class with compiled bodies of their own: the class
-     * itself and its Python bases, in the order Python resolves a method.
-     */
-    private static List<ClassElement> compiledOwnersOf(StaticCompilationPlan plan, ClassStubModel model) {
-        List<ClassElement> chain = new ArrayList<>();
-        chain.add(model.element());
-        if (model.element() instanceof PythonClassElement pythonClass) {
-            // every Python base, in the order Python resolves a method (a class with several bases included)
-            chain.addAll(pythonClass.pythonMro());
-        }
-        List<ClassElement> owners = new ArrayList<>();
-        Set<String> seen = new HashSet<>();
-        for (ClassElement current : chain) {
-            if (seen.add(current.getName()) && !instanceBodiesOf(plan, current.getName()).isEmpty()) {
-                owners.add(current);
-            }
-        }
-        return owners;
-    }
-
-    private static ClassTypeDef compiledDelegateType(ClassElement owner) {
-        return ClassTypeDef.of(owner.getName().replace('$', '.') + "." + COMPILED_DELEGATE);
-    }
-
-    /**
-     * The nested class holding one Java method per compiled body of the stub's own class, each
-     * running the body over the Python object it is given: the Python side of a compiled method
-     * calls these, see {@code apply_delegation}. The body reads and writes the attributes of the
-     * Python object, as the Python code it replaces does; a bridge of the stub carrying the same body
-     * cannot be called instead, since not every compiled method has one (a test method, an override
-     * of a Java method, a method the stub does not bridge), and the bridge would enter Python again.
-     * A failure Python raises as an exception of its own reaches the Python caller as that
-     * exception, see {@code PythonStatic.forPython}.
-     */
     private ClassDef compiledDelegate(ClassStubModel model) {
         StaticCompilationPlan plan = model.pythonVisitorContext().getProcessingEnvironment().staticCompilationPlan().get();
-        ClassDef.ClassDefBuilder delegate = ClassDef.builder(model.element().getPackageName() + "." + COMPILED_DELEGATE)
-            .addModifiers(Modifier.PUBLIC, Modifier.STATIC, Modifier.FINAL);
-        delegate.addMethod(MethodDef.constructor().addModifiers(Modifier.PUBLIC).build((aThis, parameters) -> StatementDef.multi()));
-        for (Ir.CompiledBody body : instanceBodiesOf(plan, model.element().getName())) {
-            TypeDef returnType = Ir.VOID.equals(body.returnType()) ? TypeDef.VOID : StaticBodyGenerator.type(body.returnType());
-            MethodDef.MethodDefBuilder method = MethodDef.builder(body.methodName()).addModifiers(Modifier.PUBLIC).returns(returnType);
-            // the Python object, under a name none of the Python parameters has
-            String selfName = COMPILED_SELF;
-            while (body.parameterNames().contains(selfName)) {
-                selfName = "_".concat(selfName);
-            }
-            method.addParameter(ParameterDef.of(selfName, POLYGLOT_VALUE));
-            for (int i = 0; i < body.parameterNames().size(); i++) {
-                method.addParameter(ParameterDef.of(body.parameterNames().get(i), StaticBodyGenerator.type(body.parameterTypes().get(i))));
-            }
-            if (body.span() != null) {
-                method.addJavadoc(COMPILED_FROM + body.span().location());
-            }
-            delegate.addMethod(method.build((aThis, parameters) -> {
-                VariableDef.MethodParameter self = parameters.get(0);
-                StatementDef statements = StaticBodyGenerator.generate(body, parameters.subList(1, parameters.size()), pythonSelfAccess(model, self, null), plan.trace());
-                return new StatementDef.Try(statements).doCatch(RuntimeException.class, exception ->
-                    PYTHON_STATIC.invokeStatic("forPython", List.of(POLYGLOT_VALUE, ClassTypeDef.of(RuntimeException.class)), ClassTypeDef.of(RuntimeException.class), self, exception).doThrow());
-            }));
-        }
-        return delegate.build();
+        return CompiledDelegateGenerator.compiledDelegate(
+            model.element(),
+            plan,
+            self -> pythonSelfAccess(model, self, null)
+        );
     }
 
     /**
@@ -6073,7 +5982,7 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
             return false;
         }
         for (Ir.CompiledBody body : plan.bodiesOf(model.element().getName())) {
-            if (String.valueOf(body.body()).contains("fixed=true")) {
+            if (StubIrInspector.hasFixedPropertyRead(body)) {
                 return true;
             }
         }
@@ -6292,7 +6201,11 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
         @NonNull ParameterElement[] parameters = methodElement.getParameters();
         int receiverOffset = parameters.length - parameterDefs.size();
 
-        boolean spreadsVarargs = spreadsVarargs(methodElement, bridgeOwner);
+        // a Python method implementing a Java method (an interface's) takes its arguments as a Python caller of the
+        // Java signature passes them: only a Java varargs method spreads its trailing array
+        boolean spreadsVarargs = signatureMethod != methodElement && methodElement instanceof PythonMethodElement
+            ? spreadsJavaVarargs(signatureMethod, methodElement)
+            : spreadsVarargs(methodElement, bridgeOwner);
         Ir.CompiledBody compiledBody = compiledBody(spec, model, visitorContext);
         if (compiledBody != null && sameLayout(compiledBody, parameterDefs, methodTypeVariables, methodSourceReturnType, genericToArray)) {
             // the body runs as Java: no crossing into Python for callers of the stub
@@ -6335,24 +6248,36 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
                     arguments.add(ExpressionDef.constant(pythonFunctionName));
                     if (spreadsVarargs) {
                         // `*args`: the trailing Java array is spread into positional Python arguments
+                        List<ExpressionDef> fixedArguments = new ArrayList<>(methodParameters.subList(0, methodParameters.size() - 1));
+                        if (methodElement instanceof PythonMethodElement pythonMethod) {
+                            ExpressionDef classReference = arguments.getFirst();
+                            for (PythonMethodElement.InjectedArgument injected : pythonMethod.injectedArguments()) {
+                                int index = Math.min(injected.position(), fixedArguments.size());
+                                fixedArguments.add(index, PYTHON_CONTEXT_RUNTIME.invokeStatic(
+                                    "getStaticAttribute", POLYGLOT_VALUE, classReference, ExpressionDef.constant(injected.attribute())));
+                            }
+                        }
                         arguments.add(PYTHON_INVOCATION.invokeStatic(
                             WITH_VARARGS,
                             TypeDef.OBJECT.array(),
-                            TypeDef.OBJECT.array().instantiate(methodParameters.subList(0, methodParameters.size() - 1)),
+                            TypeDef.OBJECT.array().instantiate(fixedArguments),
                             methodParameters.getLast()
                         ));
                     } else {
-                        arguments.addAll(methodParameters);
+                        List<ExpressionDef> fixedArguments = new ArrayList<>(methodParameters);
                         if (methodElement instanceof PythonMethodElement pythonMethod) {
                             // a parameter injected with a bean: the bean injected into the module attribute the
                             // processor declares, read from the module
                             ExpressionDef classReference = arguments.getFirst();
                             for (PythonMethodElement.InjectedArgument injected : pythonMethod.injectedArguments()) {
-                                int index = Math.min(2 + injected.position(), arguments.size());
-                                arguments.add(index, PYTHON_CONTEXT_RUNTIME.invokeStatic(
+                                int index = Math.min(injected.position(), fixedArguments.size());
+                                fixedArguments.add(index, PYTHON_CONTEXT_RUNTIME.invokeStatic(
                                     "getStaticAttribute", POLYGLOT_VALUE, classReference, ExpressionDef.constant(injected.attribute())));
                             }
                         }
+                        // one explicit Object[]: a single reference array parameter would otherwise become the
+                        // whole Object... of the runtime call
+                        arguments.add(TypeDef.OBJECT.array().instantiate(fixedArguments));
                     }
                     invokedValue = PYTHON_CONTEXT_RUNTIME.invokeStatic(
                         "invokeStaticMethod",
@@ -6415,7 +6340,15 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
                 if (isJunit5Test) {
                     return (StatementDef) invokedValue;
                 } else {
-                    if (effectiveReturnType.isVoid()) {
+                    boolean voidJavaMethod = effectiveReturnType.isVoid()
+                        || TypeDef.VOID.equals(methodSourceReturnType);
+                    if (voidJavaMethod && isAsyncMethod) {
+                        // an async def implementing a void Java method (Runnable.run, an event listener): calling it
+                        // only creates the coroutine, which is started here and runs to its end without the caller
+                        return PYTHON_ASYNCIO_RUNTIME.invokeStatic("runDetached", TypeDef.VOID,
+                            PYTHON_ASYNCIO_RUNTIME.invokeStatic("toCompletionStage", TypeDef.of(CompletionStage.class), invokedValue),
+                            ExpressionDef.constant(bridgeOwner.getName() + "." + methodElement.getName()));
+                    } else if (effectiveReturnType.isVoid()) {
                         return (StatementDef) invokedValue;
                     } else if (isAsyncGeneratorPythonMethod(methodElement)) {
                         return invokedValue.newLocal("pythonAsyncGenerator", pythonAsyncGenerator ->
@@ -6516,11 +6449,19 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
             return javaClassType(signatureType);
         }
         List<? extends GenericPlaceholderElement> methodTypeVariables = signatureMethod.getDeclaredTypeVariables();
-        if (Class.class.getName().equals(signatureType.getName()) && methodTypeVariables.size() == 1) {
-            return TypeDef.parameterized(
-                ClassTypeDef.of(Class.class),
-                List.of(TypeDef.variable(methodTypeVariables.getFirst().getVariableName()))
-            );
+        if (Class.class.getName().equals(signatureType.getName()) && !methodTypeVariables.isEmpty()) {
+            ClassElement firstTypeArgument = signatureType.getFirstTypeArgument().orElse(null);
+            if (firstTypeArgument instanceof GenericPlaceholderElement placeholder) {
+                String variableName = placeholder.getVariableName();
+                boolean matchesMethodTypeVariable = methodTypeVariables.stream()
+                    .anyMatch(typeVariable -> variableName.equals(typeVariable.getVariableName()));
+                if (matchesMethodTypeVariable) {
+                    return TypeDef.parameterized(
+                        ClassTypeDef.of(Class.class),
+                        List.of(TypeDef.variable(variableName))
+                    );
+                }
+            }
         }
         ClassElement resolvedParameterType = signatureParameter == resolvedSignatureParameter
             ? parameter.getGenericType()
@@ -6699,8 +6640,13 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
 
     /**
      * Whether the bridge spreads its trailing array parameter into positional Python arguments: the Python
-     * implementation declares {@code *args}. When the bridged method is the Java interface method itself
-     * (the Python type hints did not match its signature), the Python method is looked up by name and arity.
+     * method declares {@code *args}, which the trailing array stands for. When the bridged method is a Java
+     * method (the interface's, the Python type hints not matching its signature), the Python method of its
+     * name is looked up, and only a Java varargs method spreads, see {@link #spreadsJavaVarargs}.
+     *
+     * @param methodElement The bridged method
+     * @param owner         The class declaring the Python method
+     * @return Whether to spread the trailing array
      */
     static boolean spreadsVarargs(MethodElement methodElement, ClassElement owner) {
         ParameterElement[] parameters = methodElement.getParameters();
@@ -6712,9 +6658,26 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
         }
         return owner.getEnclosedElements(ElementQuery.ALL_METHODS.onlyDeclared().onlyInstance().named(methodElement.getName()))
             .stream()
-            .anyMatch(declared -> declared instanceof PythonMethodElement pythonMethod
-                && pythonMethod.isVarArgs()
-                && pythonMethod.getParameters().length == parameters.length);
+            .anyMatch(declared -> spreadsJavaVarargs(methodElement, declared));
+    }
+
+    /**
+     * Whether the bridge of a Java method a Python method implements spreads the Java method's trailing array
+     * into positional Python arguments, so that the Python method receives the arguments a Python caller of
+     * the same signature passes: the fixed Java parameters, then the varargs elements, fill the Python
+     * positional parameters in order, and {@code *args} collects what is left ({@code join("p", "a", "b")}
+     * calls {@code def join(self, *values)} with {@code ("p", "a", "b")}). A fixed-arity Java method taking
+     * an array ({@code send(String topic, byte[] payload)}) passes the array as one argument, which
+     * {@code *args} collects as it is; so does a Python method without {@code *args}.
+     *
+     * @param javaMethod   The Java method
+     * @param pythonMethod The Python method implementing it
+     * @return Whether to spread the trailing array
+     */
+    static boolean spreadsJavaVarargs(MethodElement javaMethod, MethodElement pythonMethod) {
+        return javaMethod.isVarArgs()
+            && pythonMethod instanceof PythonMethodElement python
+            && python.isVarArgs();
     }
 
     private static String bridgeMethodNameAndArity(String bridgeMethodKey) {
@@ -7794,6 +7757,15 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
                                 generatedWrapperConverter(componentType)
                             ), returnType);
                         }
+                        if (componentType != null && hasTypedElements(componentType)) {
+                            yield uncheckedCast(PYTHON_CONVERSION.invokeStatic(
+                                "convertNestedList",
+                                List.of(POLYGLOT_VALUE, POLYGLOT_VALUE_CONVERTER),
+                                ClassTypeDef.of(List.class),
+                                invokedValue,
+                                nestedElementConverter(allClasses, componentType)
+                            ), returnType);
+                        }
                         ExpressionDef genericType = toClassExpression(componentType);
                         yield uncheckedCast(PYTHON_CONVERSION.invokeStatic("convertList", ClassTypeDef.of(List.class),
                                 invokedValue, genericType), returnType);
@@ -7989,7 +7961,7 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
     private static ExpressionDef valueConstructorReference(ClassTypeDef thisType) {
         MethodDef convertMethod = MethodDef.builder(CONVERT_METHOD)
             .addModifiers(Modifier.PUBLIC, Modifier.ABSTRACT)
-            .addParameter(ParameterDef.of("element", POLYGLOT_VALUE))
+            .addParameter(ParameterDef.of(CONVERTER_PARAMETER, POLYGLOT_VALUE))
             .returns(TypeDef.OBJECT)
             .build();
         MethodDef implementation = MethodDef.override(convertMethod)
@@ -8414,6 +8386,17 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
                                 generatedWrapperConverter(componentType)
                             );
                         }
+                        if (componentType != null && hasTypedElements(componentType)) {
+                            // the inner containers of a List<List<DayOfWeek>> are converted at their own type
+                            // arguments, not as plain lists whose elements stay Python strings
+                            return uncheckedCast(PYTHON_CONVERSION.invokeStatic(
+                                "convertNestedList",
+                                List.of(POLYGLOT_VALUE, POLYGLOT_VALUE_CONVERTER),
+                                ClassTypeDef.of(List.class),
+                                member,
+                                nestedElementConverter(allClasses, componentType)
+                            ), type);
+                        }
                         ExpressionDef genericType = toClassExpression(componentType);
                         return uncheckedCast(PYTHON_CONVERSION.invokeStatic("convertList", ClassTypeDef.of(List.class), member, genericType), type);
                     } else if (type.isAssignable(Map.class)) {
@@ -8438,10 +8421,56 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
         }
     }
 
+    /**
+     * Whether a container element type names the types of its own elements ({@code List<DayOfWeek>},
+     * {@code Map<String, Integer>}), which a conversion by its erased class would lose.
+     */
+    private static boolean hasTypedElements(ClassElement type) {
+        if (type instanceof GenericPlaceholderElement || type instanceof WildcardElement
+            || !isCollectionLike(type) && !type.isAssignable(java.util.Optional.class)) {
+            return false;
+        }
+        for (ClassElement argument : type.getTypeArguments().values()) {
+            if (!(argument instanceof GenericPlaceholderElement) && !(argument instanceof WildcardElement)
+                && !Object.class.getName().equals(argument.getName())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * The converter of each element of a list whose element type names its own element types
+     * ({@code List<DayOfWeek>} in a {@code List<List<DayOfWeek>>}), composed from the converters of
+     * {@code io.micronaut.context.python.PythonConversion}: the generated code declares no lambda of its own,
+     * whose parameter could clash with a name of the enclosing method (a Python parameter is named as written).
+     * A generated wrapper element keeps the converter of its class.
+     */
+    private static ExpressionDef nestedElementConverter(Map<String, ClassElement> allClasses, ClassElement elementType) {
+        if (isGeneratedWrapperType(allClasses, elementType)) {
+            return generatedWrapperConverter(elementType);
+        }
+        Map<String, ClassElement> typeArguments = elementType.getTypeArguments();
+        if (elementType.isAssignable(Map.class)) {
+            return PYTHON_CONVERSION.invokeStatic("mapConverter", List.of(TypeDef.CLASS, TypeDef.CLASS), POLYGLOT_VALUE_CONVERTER,
+                toClassExpression(typeArguments.get("K")), toClassExpression(typeArguments.get("V")));
+        }
+        ClassElement component = elementType.getFirstTypeArgument().orElse(null);
+        if (elementType.isAssignable(List.class)) {
+            if (component != null && (hasTypedElements(component) || isGeneratedWrapperType(allClasses, component))) {
+                return PYTHON_CONVERSION.invokeStatic("listConverter", List.of(POLYGLOT_VALUE_CONVERTER), POLYGLOT_VALUE_CONVERTER,
+                    nestedElementConverter(allClasses, component));
+            }
+            return PYTHON_CONVERSION.invokeStatic("listConverter", List.of(TypeDef.CLASS), POLYGLOT_VALUE_CONVERTER, toClassExpression(component));
+        }
+        String factory = elementType.isAssignable(Set.class) ? "setConverter" : "optionalConverter";
+        return PYTHON_CONVERSION.invokeStatic(factory, List.of(TypeDef.CLASS), POLYGLOT_VALUE_CONVERTER, toClassExpression(component));
+    }
+
     private static ExpressionDef generatedWrapperConverter(ClassElement componentType) {
         MethodDef convertMethod = MethodDef.builder(CONVERT_METHOD)
             .addModifiers(Modifier.PUBLIC, Modifier.ABSTRACT)
-            .addParameter(ParameterDef.of("element", POLYGLOT_VALUE))
+            .addParameter(ParameterDef.of(CONVERTER_PARAMETER, POLYGLOT_VALUE))
             .returns(TypeDef.OBJECT)
             .build();
         MethodDef implementation = MethodDef.override(convertMethod)

@@ -5,6 +5,7 @@ import io.micronaut.context.python.PythonStatic
 import io.micronaut.http.HttpStatus
 import io.micronaut.http.client.HttpClient
 import io.micronaut.http.client.exceptions.HttpClientResponseException
+import io.micronaut.python.annotation.processing.test.collections.RowsRegistry
 import io.micronaut.python.compiler.PyronautCompiler
 import io.micronaut.python.processing.staticcompile.StaticCompilationDecision
 import io.micronaut.python.processing.staticcompile.StaticCompilationMode
@@ -207,6 +208,321 @@ def quiet(name: str) -> str:
         context?.close()
     }
 
+    void "a plain function of a scoped module reading an injected bean stays in python: the bean holds the injected field"() {
+        given: "the plain function is a static Java method of the generated class, which has no bean to read the field of"
+        PythonStatic.resetEntries()
+        ApplicationContext context = buildContext(CONTROLLER_MODULE.replace('{scope}', 'Singleton()') + '''
+def shout(name: str) -> str:
+    return greeter.greet(name).upper()
+
+@Get("/shout/{name}")
+def shouted(name: str) -> str:
+    return shout(name)
+''', true)
+        def server = context.getBean(EmbeddedServer)
+        server.start()
+        def client = context.createBean(HttpClient, server.URL)
+
+        expect:
+        decisions.find { it.qualifiedName() == 'shout' }.outcome() == StaticCompilationDecision.Outcome.SKIPPED
+        decisions.find { it.qualifiedName() == 'shout' }.reasons()*.rule() == ['unknown-type']
+        decisions.find { it.qualifiedName() == 'shout' }.reasons()[0].message().contains("the injected [greeter] is held by the module's bean")
+
+        when:
+        def shouted = client.toBlocking().retrieve("/ctl/shout/Ann")
+
+        then:
+        shouted == "HELLO ANN"
+
+        cleanup:
+        client?.close()
+        context?.close()
+    }
+
+    void "a compiled route reaching a Python bean through Java stays off the event loop"() {
+        given:
+        ApplicationContext context = buildContext('''
+from jakarta.inject import Singleton
+from micronaut.http.annotation import Controller, Get
+from java.util import Objects
+from io.micronaut.python.annotation.processing.test import PooledGreeting
+from micronaut.aop import Around, InterceptorBean, MethodInvocationContext
+import java
+
+MethodInterceptor = java.type("io.micronaut.aop.MethodInterceptor")
+
+@Around
+def Logged(target):
+    return target
+
+@Singleton
+@InterceptorBean(Logged)
+class LoggingInterceptor(MethodInterceptor):
+    def intercept(self, context: MethodInvocationContext):
+        return context.proceed()
+
+@Singleton
+class PyGreeting(PooledGreeting):
+    def greet(self, name: str) -> str:
+        return "hi " + name
+
+@Singleton
+class Note:
+    def text(self) -> str:
+        return "note"
+
+@Controller("/safety")
+class SafetyController:
+    def __init__(self, greeting: PooledGreeting, note: Note):
+        self.greeting = greeting
+        self.note = note
+
+    @Get("/plain/{name}")
+    def plain(self, name: str) -> str:
+        return name + "!"
+
+    @Get("/via/{name}")
+    def via(self, name: str) -> str:
+        return self.greeting.greet(name)
+
+    @Get("/logged/{name}")
+    @Logged
+    def logged(self, name: str) -> str:
+        return name + "?"
+
+    @Get("/hashed/{name}")
+    def hashed(self, name: str) -> int:
+        return Objects.hashCode(self.note) + len(name)
+''', true)
+        def controller = context.classLoader.loadClass("python.SafetyController")
+        def definition = context.getBeanDefinition(controller)
+        def safe = { String method -> definition.findMethod(method, String).get().hasAnnotation("io.micronaut.context.python.annotation.EventLoopSafe") }
+
+        expect: "the Java interface is implemented by a Python bean of the compilation, the Java method may hash the Python object, the interceptor chain may run a Python interceptor"
+        ['plain', 'via', 'hashed', 'logged'].every { name ->
+            def decision = decisions.find { it.qualifiedName() == "SafetyController.$name" }
+            assert decision.outcome() == StaticCompilationDecision.Outcome.COMPILED : "$name: ${decision.reasons()*.message()}"
+            true
+        }
+        safe('plain')
+        !safe('via')
+        !safe('hashed')
+        !safe('logged')
+
+        cleanup:
+        context?.close()
+    }
+
+    void "a compiled route handing a Python object to a Java helper or constructor stays off the event loop"() {
+        given:
+        ApplicationContext context = buildContext('''
+from jakarta.inject import Singleton
+from micronaut.http.annotation import Controller, Get
+from io.micronaut.python.annotation.processing.test import GreetingRelay, GreetingRenderer, PooledGreeting
+
+@Singleton
+class PyGreeting(PooledGreeting):
+    def greet(self, name: str) -> str:
+        return "hi " + name
+
+@Singleton
+class Note:
+    def text(self) -> str:
+        return "note"
+
+class LoudRenderer(GreetingRenderer):
+    def text(self) -> str:
+        return "loud"
+
+@Controller("/relay")
+class RelayController:
+    def __init__(self, greeting: PooledGreeting, greetings: list[PooledGreeting], note: Note):
+        self.greeting = greeting
+        self.greetings = greetings
+        self.note = note
+
+    @Get("/plain/{name}")
+    def plain(self, name: str) -> str:
+        return GreetingRelay(name).text()
+
+    @Get("/helper/{name}")
+    def helper(self, name: str) -> str:
+        return GreetingRelay.relay(self.greeting, name)
+
+    @Get("/elements/{name}")
+    def elements(self, name: str) -> str:
+        return GreetingRelay.relayFirst(self.greetings, name)
+
+    @Get("/registered/{name}")
+    def registered(self, name: str) -> str:
+        return GreetingRelay.relayFirst(GreetingRelay.registered(), name)
+
+    @Get("/constructed/{name}")
+    def constructed(self, name: str) -> str:
+        return GreetingRelay(self.note).text() + name
+
+    @Get("/hashed/{name}")
+    def hashed(self, name: str) -> str:
+        return str(len(set(GreetingRelay.registered()))) + name
+
+    @Get("/rendered/{name}")
+    def rendered(self, name: str) -> str:
+        renderer = GreetingRenderer(name)
+        return name
+
+    @Get("/rendered-note/{name}")
+    def renderedNote(self, name: str) -> str:
+        renderer = GreetingRenderer(self.note)
+        return name
+''', true)
+        def controller = context.classLoader.loadClass("python.RelayController")
+        def definition = context.getBeanDefinition(controller)
+        def safe = { String method -> definition.findMethod(method, String).get().hasAnnotation("io.micronaut.context.python.annotation.EventLoopSafe") }
+
+        expect: "a static helper takes the Java interface a Python bean of the compilation implements, or a list of it, whatever the list comes from; a constructor may render the Python object; a set hashes its elements"
+        ['plain', 'helper', 'elements', 'registered', 'constructed', 'hashed', 'rendered', 'renderedNote'].every { name ->
+            def decision = decisions.find { it.qualifiedName() == "RelayController.$name" }
+            assert decision.outcome() == StaticCompilationDecision.Outcome.COMPILED : "$name: ${decision.reasons()*.message()}"
+            true
+        }
+        safe('plain')
+        !safe('helper')
+        !safe('elements')
+        !safe('registered')
+        !safe('constructed')
+        !safe('hashed')
+
+        and: "the constructor of a Java class a Python class extends is Java's, which may render what it is handed"
+        safe('rendered')
+        !safe('renderedNote')
+
+        cleanup:
+        context?.close()
+    }
+
+    void "a compiled route handing a nested list attribute to Java converts the inner elements at their type"() {
+        given:
+        PythonStatic.resetEntries()
+        ApplicationContext context = buildContext('''
+from typing import Any
+from java.time import DayOfWeek
+from jakarta.inject import Singleton
+from micronaut.http.annotation import Controller, Get
+from io.micronaut.python.annotation.processing.test import GreetingRelay
+
+@Singleton
+class DaySource:
+    week: list[list[DayOfWeek]]
+
+    def __init__(self):
+        names: Any = [["THURSDAY"]]
+        self.week = names
+
+    def days(self) -> list[list[DayOfWeek]]:
+        # the bare except keeps the method in Python: its list crosses to Java as a Python list
+        try:
+            names: Any = [["WEDNESDAY"]]
+        except:
+            names = []
+        return names
+
+class Week:
+    def __init__(self, days: list[list[DayOfWeek]]):
+        self.days = days
+
+    def first(self) -> str:
+        return GreetingRelay.firstDay(self.days)
+
+@Controller("/days")
+class DaysController:
+    days: list[list[DayOfWeek]]
+    week: Week
+
+    def __init__(self, source: DaySource):
+        names: Any = [["TUESDAY"]]
+        self.days = names
+        self.source = source
+        friday: Any = [["FRIDAY"]]
+        self.week = Week(friday)
+
+    @Get("/first")
+    def first(self) -> str:
+        return GreetingRelay.firstDay(self.days)
+
+    @Get("/sourced")
+    def sourced(self) -> str:
+        return GreetingRelay.firstDay(self.source.days())
+
+    @Get("/held")
+    def held(self) -> str:
+        return GreetingRelay.firstDay(self.source.week)
+
+    @Get("/weekly")
+    def weekly(self) -> str:
+        return self.week.first()
+''', true)
+        def server = context.getBean(EmbeddedServer)
+        server.start()
+        def client = context.createBean(HttpClient, server.URL)
+
+        expect:
+        ['DaysController.first', 'DaysController.sourced', 'DaysController.held', 'DaysController.weekly', 'Week.first'].every { name ->
+            def decision = decisions.find { it.qualifiedName() == name }
+            assert decision.outcome() == StaticCompilationDecision.Outcome.COMPILED : "$name: ${decision.reasons()*.message()}"
+            true
+        }
+        decisions.find { it.qualifiedName() == 'DaySource.days' }.outcome() != StaticCompilationDecision.Outcome.COMPILED
+
+        when: "the elements of the inner list are converted to the DayOfWeek the IR names, not left as Python strings"
+        def responses = ['first', 'sourced', 'held', 'weekly'].collectEntries { name ->
+            try {
+                [(name): client.toBlocking().retrieve("/days/$name")]
+            } catch (HttpClientResponseException e) {
+                [(name): e.status]
+            }
+        }
+
+        then: "a property of self, the result of a Python method, a property of another bean and an attribute the IR alone types"
+        responses == [first: "TUESDAY", sourced: "WEDNESDAY", held: "THURSDAY", weekly: "FRIDAY"]
+        ['first', 'sourced', 'held', 'weekly'].every { PythonStatic.entries("python.DaysController#$it") == 1 }
+        PythonStatic.entries('python.Week#first') == 1
+
+        cleanup:
+        client?.close()
+        context?.close()
+    }
+
+    void "a compiled route handing back a Java list of lists that went through Python hands back the same list"() {
+        given:
+        RowsRegistry.rows().clear()
+        ApplicationContext context = buildContext('''
+from micronaut.http.annotation import Controller, Get
+from io.micronaut.python.annotation.processing.test.collections import RowsRegistry
+
+@Controller("/rows")
+class RowsController:
+    rows: list[list[str]]
+
+    def __init__(self):
+        self.rows = RowsRegistry.rows()
+
+    @Get("/same")
+    def same(self) -> str:
+        return RowsRegistry.describe(self.rows)
+''', true)
+        def server = context.getBean(EmbeddedServer)
+        server.start()
+        def client = context.createBean(HttpClient, server.URL)
+
+        expect:
+        decisions.find { it.qualifiedName() == 'RowsController.same' }.outcome() == StaticCompilationDecision.Outcome.COMPILED
+        client.toBlocking().retrieve("/rows/same") == "same"
+
+        cleanup:
+        client?.close()
+        context?.close()
+    }
+
     void "an advised module route is not compiled: its validation and its interceptors run"() {
         given:
         PythonStatic.resetEntries()
@@ -263,6 +579,50 @@ def logged(name: str) -> str:
         then:
         def e = thrown(HttpClientResponseException)
         e.status == HttpStatus.BAD_REQUEST
+
+        cleanup:
+        client?.close()
+        context?.close()
+    }
+
+    void "a compiled route whose parameter is named value or element calls Python methods with it"() {
+        given:
+        ApplicationContext context = buildContext('''
+from micronaut.http.annotation import Controller, Get
+
+
+class Shouter:
+    def shout(self, text: str) -> str:
+        return text + "!"
+
+
+@Controller("/named")
+class NamedController:
+    shouter: Shouter
+
+    def __init__(self):
+        self.shouter = Shouter()
+
+    def suffix(self, text: str) -> str:
+        return text + "?"
+
+    @Get("/value/{value}")
+    def value(self, value: str) -> str:
+        return self.suffix(value) + self.shouter.shout(value)
+
+    @Get("/element/{element}")
+    def element(self, element: str) -> str:
+        return self.suffix(element) + self.shouter.shout(element)
+''', true)
+        def server = context.getBean(EmbeddedServer)
+        server.start()
+        def client = context.createBean(HttpClient, server.URL)
+
+        expect: "the converter of the Python call's result names its parameter as no Python parameter can be named"
+        decisions.find { it.qualifiedName() == 'NamedController.value' }.outcome() == StaticCompilationDecision.Outcome.COMPILED
+        decisions.find { it.qualifiedName() == 'NamedController.element' }.outcome() == StaticCompilationDecision.Outcome.COMPILED
+        client.toBlocking().retrieve("/named/value/a") == "a?a!"
+        client.toBlocking().retrieve("/named/element/b") == "b?b!"
 
         cleanup:
         client?.close()

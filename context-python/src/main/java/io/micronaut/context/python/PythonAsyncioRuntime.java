@@ -93,6 +93,25 @@ public final class PythonAsyncioRuntime {
     }
 
     /**
+     * Let the coroutine of an {@code async def} implementing a {@code void} Java method run to its
+     * end without the caller, as a Java caller of a {@code void} method expects nothing back: the
+     * stage is started already ({@link #toCompletionStage(Value)} or the pooled runtime's async
+     * call), and a failure is logged, since no caller sees it. The caller does not wait for it:
+     * it may be the event loop the coroutine runs on.
+     *
+     * @param stage  The stage of the coroutine
+     * @param method The Java method, for the log
+     */
+    @UsedByGeneratedCode
+    public static void runDetached(CompletionStage<?> stage, String method) {
+        stage.whenComplete((ignored, failure) -> {
+            if (failure != null) {
+                LOG.error("The coroutine of the async def implementing the void method [{}] failed", method, failure);
+            }
+        });
+    }
+
+    /**
      * Convert a Python coroutine or awaitable value into a Java {@link CompletionStage}.
      *
      * @param value The Python result value.

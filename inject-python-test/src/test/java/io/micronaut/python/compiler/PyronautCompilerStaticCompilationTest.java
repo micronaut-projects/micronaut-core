@@ -93,6 +93,11 @@ class PyronautCompilerStaticCompilationTest {
                 if doubled > 10:
                     raise IllegalArgumentException("too big: " + str(doubled))
                 return doubled
+
+            def first(self, names: list[str]) -> str:
+                if len(names) == 0:
+                    raise IllegalArgumentException("no names")
+                return names[0]
         """;
 
     @Test
@@ -176,7 +181,7 @@ class PyronautCompilerStaticCompilationTest {
         assertTrue(reader.contains("\"rate\""), reader);
         assertTrue(reader.contains("graalpyInternalFixedAttributes"), reader);
         assertTrue(reader.contains("asDouble()"), reader);
-        assertTrue(generated.contains("private transient PythonFixedAttributes.Slot graalpyInternalFixed0;"), generated);
+        assertTrue(generated.contains("private transient volatile PythonFixedAttributes.Slot graalpyInternalFixed0;"), generated);
         // the delegate Python callers run reads the Python object, as the Python body does
         assertTrue(generated.contains("__mnSelf.getMember(\"rate\").asDouble()"), generated);
         // the method that is not compiled keeps its bridge
@@ -199,12 +204,79 @@ class PyronautCompilerStaticCompilationTest {
             generated = Files.readString(paths.filter(path -> path.getFileName().toString().equals("PricingService.java")).findFirst().orElseThrow());
         }
         assertTrue(generated.contains("PythonStatic.entered(\"python.PricingService#total\")"), generated);
-        assertTrue(generated.contains("PythonStatic.bindCompiled(value, \"python.PricingService\", new python.PricingService.PyronautCompiled())"), generated);
+        assertTrue(generated.contains("PythonStatic.bindCompiled(value, \"python.PricingService\", PyronautCompiled.INSTANCE)"), generated);
         assertTrue(generated.contains("public static final class PyronautCompiled"), generated);
         // stateless: the delegate takes the Python object, so binding an object keeps nothing alive
         assertTrue(generated.contains("public double total(Value __mnSelf, int quantity, double unit_price)"), generated);
         assertTrue(generated.contains("throw PythonStatic.forPython(__mnSelf, "), generated);
         assertEquals(2, generated.split("Compiled from ", -1).length - 1, generated);
+    }
+
+    @Test
+    void theCompiledDelegateNamesItsPythonObjectUnlikeAnyLocalOfTheBody(@TempDir Path directory) throws IOException {
+        Path output = Files.createDirectories(directory.resolve("output"));
+        PyronautCompiler.builder()
+            .pythonCode("""
+                from jakarta.inject import Singleton
+
+                @Singleton
+                class Shadowing:
+                    def __init__(self, rate: float):
+                        self.rate = rate
+
+                    def total(self, quantity: int, unit_price: float) -> float:
+                        __mnSelf = quantity * unit_price
+                        return __mnSelf * self.rate
+                """)
+            .staticCompilation(StaticCompilationMode.ALL)
+            .targetDir(output.toFile())
+            .build()
+            .compile();
+
+        String generated;
+        try (var paths = Files.walk(output)) {
+            generated = Files.readString(paths.filter(path -> path.getFileName().toString().equals("Shadowing.java")).findFirst().orElseThrow());
+        }
+        assertTrue(generated.contains("public static final class PyronautCompiled"), generated);
+        String delegate = generated.substring(generated.indexOf("public static final class PyronautCompiled"));
+        assertTrue(delegate.contains("public double total(Value ___mnSelf, int quantity, double unit_price)"), delegate);
+    }
+
+    @Test
+    void theConverterOfACalledPythonMethodAndOfItsElementsNameTheirParametersApart(@TempDir Path directory) throws IOException {
+        Path output = Files.createDirectories(directory.resolve("output"));
+        PyronautCompiler.builder()
+            .pythonCode("""
+                from jakarta.inject import Singleton
+                from micronaut.context.python.annotation import CompileStatic
+
+                class Row:
+                    def __init__(self, name: str):
+                        self.name = name
+
+                @Singleton
+                class Holder:
+                    def __init__(self, rate: float):
+                        self.rate = rate
+
+                    @CompileStatic(False)
+                    def rows_of(self) -> list[Row]:
+                        return [Row("a")]
+
+                    def count(self) -> int:
+                        rows = self.rows_of()
+                        return len(rows)
+                """)
+            .staticCompilation(StaticCompilationMode.ALL)
+            .targetDir(output.toFile())
+            .build()
+            .compile();
+        String generated;
+        try (var paths = Files.walk(output)) {
+            generated = Files.readString(paths.filter(path -> path.getFileName().toString().equals("Holder.java")).findFirst().orElseThrow());
+        }
+        // the element converter is a lambda inside the lambda converting the result: their parameters differ
+        assertTrue(generated.contains("($mnRead) -> (List) PythonConversion.asObject(PythonConversion.convertList($mnRead, ($mnValue) -> Row.fromPolyglotValue($mnValue)))"), generated);
     }
 
     @Test
@@ -537,6 +609,16 @@ class PyronautCompilerStaticCompilationTest {
             assertEquals("example.Checks", frame.getClassName(), frame.toString());
             assertEquals("checks.py", frame.getFileName(), frame.toString());
             assertEquals(10, frame.getLineNumber(), frame.toString());
+
+            // a body taking a list runs in its shared entry, which keeps the Python lines as well
+            Method first = checks.getMethod("first", List.class);
+            assertEquals("a", first.invoke(bean, List.of("a", "b")));
+            failure = assertThrows(InvocationTargetException.class, () -> first.invoke(bean, List.of()));
+            assertEquals(IllegalArgumentException.class, failure.getCause().getClass());
+            frame = failure.getCause().getStackTrace()[0];
+            assertEquals("example.Checks", frame.getClassName(), frame.toString());
+            assertEquals("checks.py", frame.getFileName(), frame.toString());
+            assertEquals(15, frame.getLineNumber(), frame.toString());
         }
 
         // the classes of an in-memory compilation are mapped as well
