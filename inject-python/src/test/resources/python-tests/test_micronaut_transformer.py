@@ -1767,6 +1767,48 @@ class RuntimeTransformerTest(unittest.TestCase):
             self.assertEqual(['evaluated', 'org:artifact:1.0'], namespace["events"])
         self.assertIn("_build_hold(configure)", str(code))
 
+    def test_every_import_of_pyronaut_build_binds_one_object(self):
+        # every import of a module gives the same module object: a name one import of pyronaut.build sets is read
+        # through another, in a module and across modules, as is one set on the pyronaut it binds where there is no
+        # package; a reload of the runtime module keeps the object
+        first = self._runtime_code(
+            "import pyronaut.build as first\n"
+            "import pyronaut.build as second\n"
+            "import pyronaut.build\n"
+            "first.marker = 42\n"
+            "pyronaut.package_marker = 'package'\n"
+            "result = (second.marker, first is second, first is pyronaut.build)\n")
+        other = self._runtime_code(
+            "import pyronaut.build as third\n"
+            "import pyronaut.build\n"
+            "result = (third.marker, pyronaut.package_marker, third is pyronaut.build,\n"
+            "          [hasattr(third, name) for name in ('hold', 'take', 'package')])\n")
+        saved = sys.modules.pop('pyronaut', None)
+        first_namespace = {}
+        try:
+            exec(compile(first, "<first>", "exec"), first_namespace)
+            with self.subTest("in a module"):
+                self.assertEqual((42, True, True), first_namespace["result"])
+            other_namespace = {}
+            exec(compile(other, "<other>", "exec"), other_namespace)
+            with self.subTest("across modules"):
+                self.assertEqual((42, 'package', True, [False, False, False]), other_namespace["result"])
+                self.assertIs(first_namespace["first"], other_namespace["third"])
+                self.assertIs(first_namespace["pyronaut"], other_namespace["pyronaut"])
+            with self.subTest("a reload"):
+                importlib.reload(sys.modules[RUNTIME_MODULE])
+                later_namespace = {}
+                exec(compile(self._runtime_code("import pyronaut.build as later\n"), "<later>", "exec"),
+                     later_namespace)
+                self.assertIs(first_namespace["first"], later_namespace["later"])
+                self.assertEqual(42, later_namespace["later"].marker)
+        finally:
+            for target, name in (("first", "marker"), ("pyronaut", "package_marker")):
+                if hasattr(first_namespace.get(target), name):
+                    delattr(first_namespace[target], name)
+            if saved is not None:
+                sys.modules['pyronaut'] = saved
+
     def test_a_switch_pickles_as_itself(self):
         # a switch, imported by name, under an alias or read through an import of the module, pickles by reference and
         # reads back as itself, still a decorator

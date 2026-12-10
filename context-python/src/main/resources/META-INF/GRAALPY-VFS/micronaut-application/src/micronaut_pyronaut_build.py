@@ -18,6 +18,7 @@ locals(), stay as the application wrote them), and nothing runs between the two 
 another guarded call, on this thread or another, finds its own callee on top of the stack.
 """
 import threading
+import types
 
 # A reload (importlib.reload, which a reused context's reset runs on every module) runs this source again in the
 # module's own namespace. The modules imported before it hold the objects of the first run, as aliases of a build call
@@ -65,5 +66,19 @@ if not globals().get('_defined', False):
 
     def take():
         return _held.stack.pop()
+
+    # what ``import pyronaut.build`` binds: one module object for the interpreter, as every import of a module gives
+    # the same object (a name one module sets on it is read by another), holding the build calls and the switches alone
+    build = types.ModuleType('pyronaut.build')
+    build.AppConfig = AppConfig
+    build.Dependency = Dependency
+    build.MavenRepository = MavenRepository
+    build.CompileStatic = CompileStatic
+    build.TypeChecked = TypeChecked
+
+    # what ``import pyronaut.build`` binds pyronaut to where there is no pyronaut package: one object for the
+    # interpreter too, whose build is the one above
+    package = types.ModuleType('pyronaut')
+    package.build = build
 
     _defined = True

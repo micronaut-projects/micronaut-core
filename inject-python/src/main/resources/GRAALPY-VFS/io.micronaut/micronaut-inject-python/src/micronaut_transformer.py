@@ -482,6 +482,9 @@ PYRONAUT_BUILD_CALLS = frozenset({"Dependency", "MavenRepository", "AppConfig"})
 PYRONAUT_BUILD_RUNTIME_MODULE = 'micronaut_pyronaut_build'
 # the helpers of a guarded statement, which a module binds where it guards one
 PYRONAUT_BUILD_GUARD_HELPERS = ('hold', 'take')
+# the stand-ins of the module pyronaut.build and of the package pyronaut, which an import of pyronaut.build binds
+PYRONAUT_BUILD_STAND_IN = 'build'
+PYRONAUT_BUILD_PACKAGE_STAND_IN = 'package'
 
 
 def pyronaut_build_runtime_import(prefix: str, members) -> str:
@@ -497,32 +500,29 @@ def pyronaut_build_runtime_import(prefix: str, members) -> str:
 # ``pyronaut`` to the other imports binding it (``import pyronaut.http``); the names generated for pyronaut.build start
 # with it, extended until no name of the module does (_unused_prefix), so none is one the application uses
 PYRONAUT_BUILD_RUNTIME_NAME = '_pyronaut_build'
-# ``import pyronaut.build as pb``: the alias is bound to the switches and the build calls, so ``@pb.CompileStatic`` runs
+# ``import pyronaut.build as pb``: the alias is bound to the runtime module's stand-in of pyronaut.build, one object
+# for the interpreter holding the switches and the build calls, so ``@pb.CompileStatic`` runs and a name one import of
+# it sets is read through every other, as through a module
 PYRONAUT_BUILD_MODULE_RUNTIME_CODE = '''
-def {name}():
-    import types
-    return types.SimpleNamespace({arguments})
-{alias} = {name}()
-del {name}
+{alias} = {build}
 '''
 # ``import pyronaut.build``: besides the name the rewritten reads use, pyronaut is bound, as the import binds it, to the
 # pyronaut package, so a read left as written still runs (one if arm imports pyronaut.build, the other assigns pyronaut)
-# and a write reaches the package. As the import sets its submodule on the package, build is set to the switches and the
-# build calls where the package has none; with no package, pyronaut is a module of the build alone.
+# and a write reaches the package. As the import sets its submodule on the package, build is set to the stand-in of
+# pyronaut.build where the package has none; with no package, pyronaut is the runtime module's stand-in of the package,
+# one object for the interpreter as a package is, whose build is the stand-in of pyronaut.build.
 PYRONAUT_BUILD_PACKAGE_RUNTIME_CODE = '''
 def {name}():
     import builtins
-    import types
-    build = types.SimpleNamespace({arguments})
     try:
         import pyronaut as package
     except builtins.ModuleNotFoundError as error:
         if error.name != 'pyronaut':
             raise
-        package = types.ModuleType('pyronaut')
+        package = {package}
     if not builtins.hasattr(package, 'build'):
-        package.build = build
-    return build, package
+        package.build = {build}
+    return {build}, package
 {alias}, pyronaut = {name}()
 del {name}
 '''
@@ -531,18 +531,17 @@ del {name}
 def pyronaut_build_module_runtime_code(alias: str | None, prefix: str = PYRONAUT_BUILD_RUNTIME_NAME) -> str:
     """
     The statements binding an alias of ``import pyronaut.build`` at run time, where the module does not exist: with no
-    alias, the name ``prefix`` and ``pyronaut``. ``prefix`` starts no name of the module (_unused_prefix). Its switches
-    and build calls are the runtime module's (PYRONAUT_BUILD_RUNTIME_MODULE), the build calls being what a guarded call
-    through it (``pb.Dependency(...)``) tells apart by identity.
+    alias, the name ``prefix`` and ``pyronaut``. ``prefix`` starts no name of the module (_unused_prefix). The alias is
+    the runtime module's stand-in of pyronaut.build (PYRONAUT_BUILD_RUNTIME_MODULE), whose build calls are what a
+    guarded call through it (``pb.Dependency(...)``) tells apart by identity.
     """
-    arguments = [f'{member}={pyronaut_build_sentinel(prefix, member)}'
-                 for member in sorted(PYRONAUT_BUILD_SWITCHES) + sorted(PYRONAUT_BUILD_CALLS)]
     template = PYRONAUT_BUILD_PACKAGE_RUNTIME_CODE if alias is None else PYRONAUT_BUILD_MODULE_RUNTIME_CODE
     return template.format(
-        # never the name of a sentinel, {prefix}_build_{member}
+        # never the name of a member, {prefix}_build_{member}
         name=f'{prefix}_module_{alias or prefix}',
         alias=alias or prefix,
-        arguments=', '.join(arguments),
+        build=pyronaut_build_sentinel(prefix, PYRONAUT_BUILD_STAND_IN),
+        package=pyronaut_build_sentinel(prefix, PYRONAUT_BUILD_PACKAGE_STAND_IN),
     )
 
 
@@ -573,7 +572,8 @@ def _build_call_imports(module: ast.Module) -> tuple:
     """
     What the imports of pyronaut.build anywhere in the module bind: the names a ``from pyronaut.build import ...`` binds
     to a build call, the names an ``import pyronaut.build`` binds (its alias, or pyronaut), through which a build call
-    is read as an attribute, the build calls they bind (every one, for an import of the module), and the switches.
+    is read as an attribute, the build calls they bind (every one, for an import of the module), and the other members
+    of the runtime module they bind: the switches, and the stand-ins an import of the module binds.
     """
     names = set()
     roots = set()
@@ -597,6 +597,9 @@ def _build_call_imports(module: ast.Module) -> tuple:
                     roots.add(alias.asname or alias.name.split('.')[0])
                     members |= PYRONAUT_BUILD_CALLS
                     switches |= PYRONAUT_BUILD_SWITCHES
+                    switches.add(PYRONAUT_BUILD_STAND_IN)
+                    if alias.asname is None:
+                        switches.add(PYRONAUT_BUILD_PACKAGE_STAND_IN)
     return names, roots, members, switches
 
 
@@ -4038,7 +4041,7 @@ class MicronautRuntimeTransformer(MicronautTransformer):
         self.possible_build_calls: set = set()
         self.possible_build_roots: set = set()
         self.build_call_members: set = set()
-        # the switches the module binds, to the runtime module's (PYRONAUT_BUILD_RUNTIME_MODULE)
+        # the switches and stand-ins the module binds, to the runtime module's (PYRONAUT_BUILD_RUNTIME_MODULE)
         self.build_switch_members: set = set()
         # whether a statement is guarded: the module then binds the guard's helpers (PYRONAUT_BUILD_GUARD_HELPERS)
         self.guards_build_calls = False
