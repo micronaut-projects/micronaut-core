@@ -127,7 +127,10 @@ public final class PublisherBodyBinder implements NonBlockingBodyArgumentBinder<
                         pub = reader.get().readChunked(targetType, mediaType, source.getHeaders(), input,
                             bodyAnnotationBinder.maxRequestBufferSize());
                     }
-                    return () -> Optional.of(convertPublisher(pub, context));
+                    // an element that does not decode is a bad request, like a whole body that does not
+                    Argument<Publisher<?>> argument = context.getArgument();
+                    Publisher<?> elements = PieceReaders.mapReaderFailures(pub, failure -> ServerBodyAnnotationBinder.elementDecodingFailure(argument, failure));
+                    return () -> Optional.of(convertPublisher(elements, context));
                 }
             }
             // bind a single result
