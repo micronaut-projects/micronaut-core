@@ -342,7 +342,17 @@ public final class PythonHttpConversion {
             }
             return mutableResponse.body(convertedBody);
         }
-        return (HttpResponse<T>) response;
+        if (Object.class.equals(bodyType) || bodyType.isInstance(rawBody) && !PythonConversion.isGuestView(rawBody)) {
+            return (HttpResponse<T>) response;
+        }
+        // a read-only response (a wrapper) whose body is not the declared type: a copy carries the converted
+        // body, as handing the response out as the declared type would fail only when its body is read
+        T convertedBody = convertResponseBody(rawBody, bodyType);
+        if (convertedBody == null) {
+            throw new IllegalArgumentException("Cannot convert the response body of type [" + rawBody.getClass().getName()
+                + "] to the declared body type [" + bodyType.getName() + "]");
+        }
+        return response.toMutableResponse().body(convertedBody);
     }
 
     /**

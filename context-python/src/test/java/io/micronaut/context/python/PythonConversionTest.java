@@ -31,6 +31,8 @@ import java.time.ZoneOffset;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import io.micronaut.http.HttpResponse;
+import io.micronaut.http.HttpResponseWrapper;
+import io.micronaut.http.HttpStatus;
 import io.micronaut.core.io.buffer.ReadBufferFactory;
 import io.micronaut.http.MutableByteBodyHttpResponse;
 import io.micronaut.http.MutableHttpResponse;
@@ -1081,6 +1083,25 @@ class PythonConversionTest {
         } finally {
             encoded.close();
         }
+    }
+
+    @Test
+    void testConvertHttpResponseChecksTheBodyOfAReadOnlyResponse() {
+        HttpResponseWrapper<String> text = new HttpResponseWrapper<>(HttpResponse.ok("text"));
+
+        // a body of the declared type is served as it is
+        assertSame(text, PythonHttpConversion.convertHttpResponse(text, String.class));
+        assertSame(text, PythonHttpConversion.convertHttpResponse(text, Object.class));
+        // one that does not convert is refused, not handed out as the declared type
+        assertThrows(IllegalArgumentException.class, () -> PythonHttpConversion.convertHttpResponse(text, Integer.class));
+
+        // one that converts is carried by a copy keeping the status and headers
+        HttpResponseWrapper<Long> number = new HttpResponseWrapper<>(HttpResponse.<Long>status(HttpStatus.ACCEPTED).body(42L).header("X-Test", "kept"));
+        HttpResponse<Integer> converted = PythonHttpConversion.convertHttpResponse(number, Integer.class);
+        Integer body = converted.body();
+        assertEquals(42, body);
+        assertEquals(HttpStatus.ACCEPTED, converted.getStatus());
+        assertEquals("kept", converted.getHeaders().get("X-Test"));
     }
 
     @Test
