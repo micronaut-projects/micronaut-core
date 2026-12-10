@@ -26,6 +26,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Objects;
 import java.util.function.Function;
 
 /**
@@ -50,7 +51,7 @@ import java.util.function.Function;
  * @since 5.3.0
  */
 @Internal
-final class PytestAssertionRewriting {
+public final class PytestAssertionRewriting {
     /**
      * The compiler option naming the directories, separated by the platform path separator, that
      * pytest is imported from to rewrite the {@code assert} statements of the test modules
@@ -60,10 +61,12 @@ final class PytestAssertionRewriting {
     static final String OPTION = "micronaut.python.pytest.path";
 
     /**
-     * Defines {@code _mn_pytest_rewrite_asserts(roots)}, which returns pytest's {@code rewrite_asserts},
-     * or {@code None} when pytest does not import from the roots. Modules of the standard library are
-     * never taken from the roots, and a submodule is only when its package was. The finder is on
-     * {@code sys.meta_path} only while pytest is imported.
+     * Defines {@code _mn_pytest_rewrite_asserts(environment, roots, read)}, which returns pytest's
+     * {@code rewrite_asserts}, or {@code None} when pytest does not import from the roots, once per
+     * {@link #environment(List) environment}. Modules of the standard library are never taken from the
+     * roots, and a submodule is only when its package was. The finder is on {@code sys.meta_path}, and
+     * the modules imported from the roots are in {@code sys.modules}, only while pytest is imported or
+     * rewrites a module: another environment imports its own, and no other import gets them.
      */
     static final Source SOURCE = Source.newBuilder(PythonAstParser.PYTHON, """
         import sys as _mn_pytest_sys
@@ -105,23 +108,53 @@ final class PytestAssertionRewriting {
                             )
                 return None
 
+        class _MnPytestEnvironment:
+            # The modules imported from the roots, in sys.modules, and the finder, on sys.meta_path, only while in it.
+
+            def __init__(self, read, roots):
+                self.finder = _MnPytestFinder(read, roots)
+                self.modules = {}
+
+            def __enter__(self):
+                _mn_pytest_sys.meta_path.insert(0, self.finder)
+                _mn_pytest_sys.modules.update(self.modules)
+                return self
+
+            def __exit__(self, *exc_info):
+                _mn_pytest_sys.meta_path.remove(self.finder)
+                for name, module in list(_mn_pytest_sys.modules.items()):
+                    if isinstance(getattr(getattr(module, '__spec__', None), 'loader', None), _MnPytestLoader):
+                        self.modules[name] = _mn_pytest_sys.modules.pop(name)
+                return False
+
         _mn_pytest_rewriters = {}
 
-        def _mn_pytest_rewrite_asserts(roots, read):
-            roots = tuple(str(root) for root in roots)
-            if roots not in _mn_pytest_rewriters:
-                # the finder is installed only while pytest is imported, so no later import is served from the roots
-                finder = _MnPytestFinder(read, roots)
-                _mn_pytest_sys.meta_path.insert(0, finder)
-                try:
-                    from _pytest.assertion.rewrite import rewrite_asserts
-                except Exception:
-                    rewrite_asserts = None
-                finally:
-                    _mn_pytest_sys.meta_path.remove(finder)
-                _mn_pytest_rewriters[roots] = rewrite_asserts
-            return _mn_pytest_rewriters[roots]
+        def _mn_pytest_rewrite_asserts(environment, roots, read):
+            if environment not in _mn_pytest_rewriters:
+                imported = _MnPytestEnvironment(read, tuple(str(root) for root in roots))
+                with imported:
+                    try:
+                        import importlib
+                        rewrite_asserts = importlib.import_module('_pytest.assertion.rewrite').rewrite_asserts
+                    except Exception:
+                        rewrite_asserts = None
+                if rewrite_asserts is None:
+                    _mn_pytest_rewriters[environment] = None
+                else:
+                    # pytest imports some of its modules as it rewrites
+                    def rewrite(mod, source, module_path, config, rewrite_asserts=rewrite_asserts, imported=imported):
+                        with imported:
+                            rewrite_asserts(mod, source, module_path, config)
+                    rewrite.environment = imported
+                    _mn_pytest_rewriters[environment] = rewrite
+            return _mn_pytest_rewriters[environment]
         """, "micronaut-pytest-rewrite.py").cached(true).buildLiteral();
+
+    /**
+     * The files of pytest whose changes change the rewriting: its rewriter, and its version, which an
+     * upgrade changes.
+     */
+    private static final List<String> ENVIRONMENT_FILES = List.of("_pytest/assertion/rewrite.py", "_pytest/_version.py");
 
     private PytestAssertionRewriting() {
     }
@@ -132,7 +165,7 @@ final class PytestAssertionRewriting {
      * @param value The option value
      * @return The directories, none when the option is unset or blank
      */
-    static List<Path> roots(@Nullable String value) {
+    public static List<Path> roots(@Nullable String value) {
         if (value == null || value.isBlank()) {
             return List.of();
         }
@@ -141,6 +174,30 @@ final class PytestAssertionRewriting {
             .filter(root -> !root.isEmpty())
             .map(root -> Path.of(root).toAbsolutePath().normalize())
             .toList();
+    }
+
+    /**
+     * The pytest the directories hold, as the files of pytest that change the rewriting are: an
+     * environment of its own for each installation, upgrade or removal of pytest in them.
+     *
+     * @param roots The directories
+     * @return The environment, the same for the same files
+     */
+    public static String environment(List<Path> roots) {
+        StringBuilder environment = new StringBuilder();
+        for (Path root : roots) {
+            for (String name : ENVIRONMENT_FILES) {
+                Path file = root.resolve(name);
+                environment.append(file).append('=');
+                try {
+                    environment.append(Files.size(file)).append(':').append(Files.getLastModifiedTime(file).toMillis());
+                } catch (IOException e) {
+                    environment.append("missing");
+                }
+                environment.append('\n');
+            }
+        }
+        return environment.toString();
     }
 
     /**
@@ -160,15 +217,20 @@ final class PytestAssertionRewriting {
     }
 
     /**
-     * Reads the source of a module under one of the roots, for the finder of the Python context.
+     * Reads the source of a module under one of the roots, for the finder of the Python context: a
+     * {@code .py} file whose real path, links resolved, is under the real path of a root.
      *
      * @param roots The roots
-     * @return The reader, giving null for a file that is not a readable file under a root
+     * @return The reader, giving null for any other file
      */
     static Function<String, String> reader(List<Path> roots) {
+        List<Path> realRoots = roots.stream().map(PytestAssertionRewriting::realPath).filter(Objects::nonNull).toList();
         return file -> {
-            Path path = Path.of(file).toAbsolutePath().normalize();
-            if (roots.stream().noneMatch(path::startsWith) || !Files.isRegularFile(path)) {
+            if (!file.endsWith(".py")) {
+                return null;
+            }
+            Path path = realPath(Path.of(file));
+            if (path == null || realRoots.stream().noneMatch(path::startsWith) || !Files.isRegularFile(path)) {
                 return null;
             }
             try {
@@ -177,5 +239,13 @@ final class PytestAssertionRewriting {
                 return null;
             }
         };
+    }
+
+    private static @Nullable Path realPath(Path path) {
+        try {
+            return path.toRealPath();
+        } catch (IOException | SecurityException e) {
+            return null;
+        }
     }
 }

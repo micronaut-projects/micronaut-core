@@ -1106,6 +1106,7 @@ public final class PythonAstParser {
                 pytestRewriteDefined = true;
             }
             bindings.putMember("pytest_roots", pytestRoots.stream().map(Path::toString).toArray(String[]::new));
+            bindings.putMember("pytest_environment", PytestAssertionRewriting.environment(pytestRoots));
             bindings.putMember("callback_read_pytest_source", PytestAssertionRewriting.reader(pytestRoots));
         }
         List<TransformResult> results = new ArrayList<>();
@@ -1325,7 +1326,7 @@ public final class PythonAstParser {
             # assertion rewriting is applied here and the bytecode carries both (see PytestAssertionRewriting)
             pytest_diagnostics = []
             if pytest_rewrite and any(isinstance(node, ast.Assert) for node in ast.walk(transformed_runtime_tree)):
-                rewrite_asserts = _mn_pytest_rewrite_asserts(pytest_roots, callback_read_pytest_source)
+                rewrite_asserts = _mn_pytest_rewrite_asserts(pytest_environment, pytest_roots, callback_read_pytest_source)
                 if rewrite_asserts is not None:
                     # the rewriter edits the tree in place: on a failure a copy is discarded and the asserts stay plain
                     rewritten_tree = copy.deepcopy(transformed_runtime_tree)

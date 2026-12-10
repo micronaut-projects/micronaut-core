@@ -117,16 +117,54 @@ class PytestAssertionRewritingTest {
             Value imported = parser.context().eval(PythonAstParser.PYTHON, """
                 def _imported():
                     import sys
-                    import _pytest.assertion.rewrite
                     finders = [type(finder).__name__ for finder in sys.meta_path if type(finder).__name__ == '_MnPytestFinder']
+                    pytest_modules = sorted(name for name in sys.modules if name.split('.')[0] == '_pytest')
                     try:
                         import only_in_the_pytest_directories
                         return 'imported'
                     except ImportError:
-                        return 'not imported, finders: ' + str(finders)
+                        return 'not imported, finders: ' + str(finders) + ', pytest modules: ' + str(pytest_modules)
                 _imported
                 """);
-            assertEquals("not imported, finders: []", imported.execute().asString());
+            assertEquals("not imported, finders: [], pytest modules: []", imported.execute().asString());
+        } finally {
+            parser.close();
+        }
+    }
+
+    @Test
+    void anotherPytestDirectoryImportsItsOwnPytest() throws Exception {
+        Path pytest = fakePytest("""
+            import ast
+
+            def rewrite_asserts(mod, source, module_path=None, config=None):
+                mod.body.insert(0, ast.parse("REWRITTEN = True").body[0])
+            """);
+        Path empty = Files.createDirectories(directory.resolve("empty-site-packages"));
+        PythonAstParser parser = new PythonAstParser();
+        try {
+            Path testModule = directory.resolve("test_sample.py");
+            Files.writeString(testModule, SOURCE);
+
+            // the same parser, as a processing session reuses it, with pytest and then with a directory without it
+            // (a transformation forgets the results of the one before it)
+            parser.pytestRoots(List.of(pytest));
+            PythonAstParser.TransformResult rewritten = parser.transform(
+                visitorContext(), Source.newBuilder(PythonAstParser.PYTHON, testModule.toFile()).build()).get(0);
+            assertTrue(parser.requiresRuntimeBytecode(rewritten), rewritten.validationErrors().toString());
+
+            parser.pytestRoots(List.of(empty));
+            PythonAstParser.TransformResult plain = parser.transform(
+                visitorContext(), Source.newBuilder(PythonAstParser.PYTHON, testModule.toFile()).build()).get(0);
+            assertFalse(parser.requiresRuntimeBytecode(plain));
+            assertEquals("", failure(parser, plain, "test_sum"));
+
+            // pytest installed into the directory later: a new environment, which imports it
+            fakePytest(empty, "def rewrite_asserts(mod, source, module_path=None, config=None):\n    pass\n");
+            parser.pytestRoots(List.of(empty));
+            PythonAstParser.TransformResult installed = parser.transform(
+                visitorContext(), Source.newBuilder(PythonAstParser.PYTHON, testModule.toFile()).build()).get(0);
+            assertTrue(parser.requiresRuntimeBytecode(installed));
         } finally {
             parser.close();
         }
@@ -136,7 +174,10 @@ class PytestAssertionRewritingTest {
      * A directory holding a stand-in for pytest's assertion rewriting module.
      */
     private Path fakePytest(String rewrite) throws Exception {
-        Path root = directory.resolve("site-packages");
+        return fakePytest(directory.resolve("site-packages"), rewrite);
+    }
+
+    private static Path fakePytest(Path root, String rewrite) throws Exception {
         Path assertion = root.resolve("_pytest/assertion");
         Files.createDirectories(assertion);
         Files.writeString(root.resolve("_pytest/__init__.py"), "");
@@ -153,14 +194,18 @@ class PytestAssertionRewritingTest {
         PythonBytecodeCompiler.Result bytecode = parser.compileRuntimeBytecode(result, filename);
         Value run = parser.context().eval(PythonAstParser.PYTHON, """
             def _run(data, function):
+                import contextlib
                 import marshal
-                namespace = {'__name__': 'sample_module'}
-                exec(marshal.loads(bytes(b & 0xff for b in data)[16:]), namespace)
-                try:
-                    namespace[function]()
-                except AssertionError as error:
-                    return str(error)
-                return 'passed'
+                # the rewritten bytecode imports pytest, which the processor imports only in its environment
+                rewriters = [rewriter for rewriter in globals().get('_mn_pytest_rewriters', {}).values() if rewriter is not None]
+                with rewriters[-1].environment if rewriters else contextlib.nullcontext():
+                    namespace = {'__name__': 'sample_module'}
+                    exec(marshal.loads(bytes(b & 0xff for b in data)[16:]), namespace)
+                    try:
+                        namespace[function]()
+                    except AssertionError as error:
+                        return str(error)
+                    return 'passed'
             _run
             """);
         return run.execute(bytecode.bytes(), function).asString();

@@ -82,7 +82,7 @@ tasks.withType<Checkstyle>().configureEach {
 // pytest for the tests of pytest's assertion rewriting: -Ppytest-path names the site-packages of an environment that has
 // it, and otherwise the Python CI installs it into the build directory with the python3 of the runner (pytest and its
 // dependencies are pure Python, which the processor's GraalPy context imports)
-val pytestVersion = "9.2.0"
+val pytestVersion = libs.versions.pytest.get()
 val pytestPath = providers.gradleProperty("pytest-path")
 val installedPytest = layout.buildDirectory.dir("pytest/$pytestVersion")
 val installPytest = tasks.register<Exec>("installPytest") {

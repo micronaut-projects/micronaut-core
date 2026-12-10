@@ -130,6 +130,42 @@ class PytestAssertionRewritingTest {
         }
     }
 
+    @Test
+    void installingPytestIntoTheDirectoryRebuildsTheTestModules() throws Exception {
+        Path sources = Files.createDirectories(temporaryDirectory.resolve("src/test/python/example"));
+        Files.writeString(sources.resolve("__init__.py"), "");
+        Files.writeString(sources.resolve("test_power.py"), CHECKS.formatted("PowerCheck"));
+        File output = Files.createDirectories(temporaryDirectory.resolve("classes/test")).toFile();
+        Path sitePackages = Files.createDirectories(temporaryDirectory.resolve("site-packages"));
+
+        compileIncrementally(sources.getParent(), output, sitePackages);
+        assertEquals("AssertionError: ", check(output));
+
+        // the same option and sources, with pytest installed into the directory since
+        assertEquals(sitePackages, fakePytest());
+        compileIncrementally(sources.getParent(), output, sitePackages);
+        assertEquals("AssertionError: rewritten: sum(values) + 1 == len(values) * 2", check(output));
+    }
+
+    private void compileIncrementally(Path sources, File output, Path pytest) {
+        PyronautCompiler.builder()
+            .pythonSrc(sources.toString())
+            .targetDir(output)
+            .incremental(true)
+            .incrementalCacheDirectory(temporaryDirectory.resolve("cache").toFile())
+            .options(List.of("-A" + PythonAnnotationProcessor.PYTEST_PATH_OPTION + "=" + pytest))
+            .build()
+            .compile();
+    }
+
+    private static String check(File output) throws Exception {
+        try (URLClassLoader classLoader = new URLClassLoader(new URL[]{output.toURI().toURL()});
+             ApplicationContext context = ApplicationContext.builder().classLoader(classLoader).build().start()) {
+            var power = ((ValueCoercible) context.getBean(classLoader.loadClass("example.PowerCheck"))).asPolyglotValue();
+            return power.invokeMember("check").asString();
+        }
+    }
+
     /**
      * A stand-in for pytest's {@code _pytest.assertion.rewrite}, importing a top-level module of its own, as pytest
      * imports pluggy.

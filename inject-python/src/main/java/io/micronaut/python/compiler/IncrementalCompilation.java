@@ -17,6 +17,8 @@ package io.micronaut.python.compiler;
 
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.version.VersionUtils;
+import io.micronaut.python.processing.PytestAssertionRewriting;
+import io.micronaut.python.processing.PythonAnnotationProcessor;
 import io.micronaut.python.processing.model.ScriptDef;
 
 import java.io.File;
@@ -70,6 +72,7 @@ final class IncrementalCompilation {
     private static final Map<Path, FileDigest> GLOBAL_FILE_DIGESTS = new ConcurrentHashMap<>();
     private static final String STATE_FILE = "state.properties";
     private static final String STATE_VERSION = "9";
+    private static final String PYTEST_PATH_OPTION_PREFIX = "-A" + PythonAnnotationProcessor.PYTEST_PATH_OPTION + "=";
     private static final String SOURCE_PREFIX = "source.";
     private static final String JAVA_EXTENSION = ".java";
     private static final String CLASS_EXTENSION = ".class";
@@ -1551,7 +1554,14 @@ final class IncrementalCompilation {
         update(digest, "application-class=" + applicationClass);
         update(digest, "python-bytecode=" + compilePythonBytecode);
         update(digest, "python-incremental-mode=" + pythonIncrementalMode);
-        compilerOptions.forEach(option -> update(digest, "option=" + option));
+        compilerOptions.forEach(option -> {
+            update(digest, "option=" + option);
+            // the rewriting depends on the pytest the option names, which installing or upgrading pytest changes
+            if (option.startsWith(PYTEST_PATH_OPTION_PREFIX)) {
+                update(digest, "pytest=" + PytestAssertionRewriting.environment(
+                    PytestAssertionRewriting.roots(option.substring(PYTEST_PATH_OPTION_PREFIX.length()))));
+            }
+        });
         processorTypes.forEach(type -> update(digest, "processor=" + type));
         hashEntries(digest, "classpath", classpath);
         hashEntries(digest, "bootclasspath", bootclasspath);
