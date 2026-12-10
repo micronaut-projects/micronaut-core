@@ -103,6 +103,18 @@ public final class DefaultBeanDefinitionService implements BeanDefinitionService
         }
     };
 
+    // The index of a running context is appended to by registerSingleton, from the caller's thread, while
+    // lookups iterate it. Published index lists are therefore copy on write, as all and disabledBeans are.
+    // The index is built with the plain lists above and converted once, in createBeans: building a
+    // copy-on-write list by repeated add would copy the array on every bean.
+    private static final Function<Class<?>, List<BeanDefinitionProducer>> COMPUTE_PUBLISHED_INDEXES_FN = new Function<Class<?>, List<BeanDefinitionProducer>>() {
+        // Keep an anonymous class for performance
+        @Override
+        public List<BeanDefinitionProducer> apply(Class<?> indexedType) {
+            return new CopyOnWriteArrayList<>();
+        }
+    };
+
     private final BeanDefinitionsProvider beanDefinitionReferencesProvider;
     @Nullable
     private final Predicate<QualifiedBeanType<?>> beansPredicate;
@@ -202,7 +214,8 @@ public final class DefaultBeanDefinitionService implements BeanDefinitionService
         if (reference == null) {
             return;
         }
-        requireBeans().all.add(producer);
+        Beans loaded = requireBeans();
+        loaded.all.add(producer);
         Class<?> beanType = reference.getBeanType();
         boolean beanTypeIndexAdded = false;
         Set<Class<?>> exposedTypes = reference.getExposedTypes();
@@ -212,17 +225,17 @@ public final class DefaultBeanDefinitionService implements BeanDefinitionService
             exposedTypes = ReflectionUtils.getAllClassesInHierarchy(beanType);
         }
         for (Class<?> exposedType : exposedTypes) {
-            resolveTypeIndex(exposedType).add(producer);
+            resolveTypeIndex(loaded, exposedType).add(producer);
             if (beanType.equals(exposedType)) {
                 beanTypeIndexAdded = true;
             }
         }
         if (!beanTypeIndexAdded) {
-            resolveTypeIndex(beanType).add(producer);
+            resolveTypeIndex(loaded, beanType).add(producer);
         }
         for (Class<?> indexedType : reference.getIndexes()) {
             if (indexedType != beanType && !exposedTypes.contains(indexedType)) {
-                resolveTypeIndex(indexedType).add(producer);
+                resolveTypeIndex(loaded, indexedType).add(producer);
             }
         }
     }
@@ -552,7 +565,11 @@ public final class DefaultBeanDefinitionService implements BeanDefinitionService
     }
 
     private Collection<BeanDefinitionProducer> resolveTypeIndex(Class<?> indexedType) {
-        return requireBeans().beanIndex.computeIfAbsent(indexedType, COMPUTE_INDEXES_FN);
+        return resolveTypeIndex(requireBeans(), indexedType);
+    }
+
+    private static Collection<BeanDefinitionProducer> resolveTypeIndex(Beans beans, Class<?> indexedType) {
+        return beans.beanIndex.computeIfAbsent(indexedType, COMPUTE_PUBLISHED_INDEXES_FN);
     }
 
     @Override
@@ -682,13 +699,18 @@ public final class DefaultBeanDefinitionService implements BeanDefinitionService
             indexBean(indexByType, beanDefinitionProducer);
         }
 
+        ConcurrentHashMap<Class<?>, List<BeanDefinitionProducer>> publishedIndex = new ConcurrentHashMap<>(indexByType.size());
+        for (Map.Entry<Class<?>, List<BeanDefinitionProducer>> indexed : indexByType.entrySet()) {
+            publishedIndex.put(indexed.getKey(), new CopyOnWriteArrayList<>(indexed.getValue()));
+        }
+
         return new Beans(
             eagerInitBeans,
             processedBeans,
             parallelBeans,
             new CopyOnWriteArrayList<>(all),
             proxyTargetBeans,
-            new ConcurrentHashMap<>(indexByType),
+            publishedIndex,
             byConfiguration
         );
     }
@@ -750,7 +772,7 @@ public final class DefaultBeanDefinitionService implements BeanDefinitionService
         List<BeanDefinitionProducer> parallelBeans,
         List<BeanDefinitionProducer> all,
         List<BeanDefinitionProducer> proxyTargetBeans,
-        Map<Class<?>, List<BeanDefinitionProducer>> beanIndex,
+        ConcurrentHashMap<Class<?>, List<BeanDefinitionProducer>> beanIndex,
         List<Map.Entry<BeanConfiguration, List<BeanDefinitionProducer>>> byConfiguration
     ) {
     }
