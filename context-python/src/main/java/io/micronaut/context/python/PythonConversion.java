@@ -1026,30 +1026,73 @@ public final class PythonConversion {
     }
 
     /**
-     * Writes what Python assigned to the copy an array argument reached Python as to the array: the slots Python
-     * assigned, all of them or, when one cannot be held by its component type, none. A slot Python left as it was
-     * keeps the element of the array, which the copy holds a conversion of (a nested {@code String[]} as an
-     * {@code Object[]}).
+     * The copy an array argument reaches Python as, as it was made, with the copies of the arrays nested in it, so
+     * that what Python assigned to it, at any depth, can be written back to the array.
      *
      * @param array The array argument
-     * @param made The copy as it was made, before the call
-     * @param copy The copy Python returned
+     * @param passedCopy The value the argument reaches Python as
+     * @return The copy, or {@code null} when the argument does not reach Python as a copy of it
+     */
+    static @Nullable ArrayCopy arrayCopy(Object array, @Nullable Object passedCopy) {
+        if (!(passedCopy instanceof Object[] copy) || copy == array || !array.getClass().isArray()
+            || Array.getLength(array) != copy.length) {
+            return null;
+        }
+        @Nullable ArrayCopy[] nested = null;
+        if (!array.getClass().getComponentType().isPrimitive()) {
+            for (int i = 0; i < copy.length; i++) {
+                Object element = Array.get(array, i);
+                ArrayCopy nestedCopy = element == null || !element.getClass().isArray() ? null : arrayCopy(element, copy[i]);
+                if (nestedCopy != null) {
+                    if (nested == null) {
+                        nested = new ArrayCopy[copy.length];
+                    }
+                    nested[i] = nestedCopy;
+                }
+            }
+        }
+        return new ArrayCopy(array, copy, copy.clone(), nested);
+    }
+
+    /**
+     * Writes what Python assigned to the copy an array argument reached Python as to the array, and what it
+     * assigned to the copies of the arrays nested in it to those arrays: the slots Python assigned, all of them
+     * or, when one cannot be held by the component type of its array, none. A slot Python left as it was keeps the
+     * element of the array, which the copy holds a conversion of (a nested {@code String[]} as an
+     * {@code Object[]}).
+     *
+     * @param arrayCopy The copy of the array argument
      * @return Whether the elements were written
      */
-    static boolean writeElements(Object array, @Nullable Object[] made, Object[] copy) {
-        int length = Array.getLength(array);
-        if (length != copy.length || length != made.length) {
+    static boolean writeElements(ArrayCopy arrayCopy) {
+        List<ArrayWrite> writes = new ArrayList<>();
+        if (!collectWrites(arrayCopy, writes)) {
             return false;
         }
-        Class<?> componentType = array.getClass().getComponentType();
-        @Nullable Object[] elements = new Object[length];
-        boolean[] assigned = new boolean[length];
-        for (int i = 0; i < length; i++) {
+        try {
+            for (ArrayWrite write : writes) {
+                Array.set(write.array(), write.index(), write.value());
+            }
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+        return true;
+    }
+
+    private static boolean collectWrites(ArrayCopy arrayCopy, List<ArrayWrite> writes) {
+        Object[] copy = arrayCopy.copy();
+        @Nullable Object[] made = arrayCopy.made();
+        Class<?> componentType = arrayCopy.array().getClass().getComponentType();
+        for (int i = 0; i < copy.length; i++) {
             Object element = copy[i];
             if (element == made[i]) {
+                // left as it was: the array nested in it may still have been assigned to
+                ArrayCopy nested = arrayCopy.nested() == null ? null : arrayCopy.nested()[i];
+                if (nested != null && nested.copy() == element && !collectWrites(nested, writes)) {
+                    return false;
+                }
                 continue;
             }
-            assigned[i] = true;
             if (element == null) {
                 if (componentType.isPrimitive()) {
                     return false;
@@ -1064,16 +1107,7 @@ public final class PythonConversion {
                     return false;
                 }
             }
-            elements[i] = element;
-        }
-        try {
-            for (int i = 0; i < length; i++) {
-                if (assigned[i]) {
-                    Array.set(array, i, elements[i]);
-                }
-            }
-        } catch (IllegalArgumentException e) {
-            return false;
+            writes.add(new ArrayWrite(arrayCopy.array(), i, element));
         }
         return true;
     }
@@ -1445,5 +1479,19 @@ public final class PythonConversion {
                 wrappers.putIfAbsent(value, wrapper);
             }
         }
+    }
+
+    /**
+     * The copy an array argument reached Python as.
+     *
+     * @param array The array argument
+     * @param copy The copy Python received
+     * @param made The elements of the copy as it was made
+     * @param nested The copies of the arrays nested in the array, by slot, or {@code null} for none
+     */
+    record ArrayCopy(Object array, Object[] copy, @Nullable Object[] made, @Nullable ArrayCopy @Nullable [] nested) {
+    }
+
+    private record ArrayWrite(Object array, int index, @Nullable Object value) {
     }
 }

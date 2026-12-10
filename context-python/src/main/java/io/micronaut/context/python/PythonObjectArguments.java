@@ -307,8 +307,8 @@ final class PythonObjectArguments {
         }
         for (int i = 0; i < arguments.length && i < passed.length; i++) {
             Object argument = passed[i];
-            if (arguments[i] == returned && arrayCopies[i] instanceof Object[] made && argument != null) {
-                return PythonConversion.writeElements(argument, made, returned) ? context.asValue(argument) : result;
+            if (arguments[i] == returned && arrayCopies[i] instanceof PythonConversion.ArrayCopy arrayCopy && argument != null) {
+                return PythonConversion.writeElements(arrayCopy) ? context.asValue(argument) : result;
             }
         }
         return result;
@@ -325,11 +325,12 @@ final class PythonObjectArguments {
         @Nullable Object[] copies = null;
         for (int i = 0; i < passed.length && i < pythonArguments.length; i++) {
             Object argument = passed[i];
-            if (pythonArguments[i] instanceof Object[] copy && copy != argument && argument != null && argument.getClass().isArray()) {
+            PythonConversion.ArrayCopy arrayCopy = argument == null ? null : PythonConversion.arrayCopy(argument, pythonArguments[i]);
+            if (arrayCopy != null) {
                 if (copies == null) {
                     copies = new Object[passed.length];
                 }
-                copies[i] = copy.clone();
+                copies[i] = arrayCopy;
             }
         }
         return copies;

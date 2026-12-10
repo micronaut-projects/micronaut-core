@@ -337,7 +337,9 @@ from io.micronaut.python.annotation.processing.test import GenericArrayCopying
 @Singleton
 class Copier(GenericArrayCopying):
     def copy(self, input):
-        if len(input) > 1:
+        if len(input) > 2:
+            input[2][0] = "changed"
+        elif len(input) > 1:
             input[1] = "assigned"
         return input
 """, true, ["micronaut.python.pool.size": 2])
@@ -345,10 +347,13 @@ class Copier(GenericArrayCopying):
         String[] inner = ["x"] as String[]
         Object[] items = [inner] as Object[]
         Object[] both = [inner, "left"] as Object[]
+        String[] written = ["before"] as String[]
+        Object[] nestedWrite = [inner, "left", written] as Object[]
 
         when:
         Object[] returned = copying.copy(items)
         Object[] assigned = copying.copy(both)
+        Object[] nestedReturned = copying.copy(nestedWrite)
 
         then: 'the array passed, its nested String[] the same object, not the Object[] copy Python saw'
         returned.is(items)
@@ -360,6 +365,14 @@ class Copier(GenericArrayCopying):
         assigned.is(both)
         both[0].is(inner)
         both[1] == "assigned"
+
+        and: 'what Python assigned inside a nested array reaches that array, which stays the same String[]'
+        nestedReturned.is(nestedWrite)
+        nestedWrite[2].is(written)
+        written.getClass() == String[].class
+        written as List == ["changed"]
+        nestedWrite[0].is(inner)
+        inner as List == ["x"]
 
         cleanup:
         context?.close()
