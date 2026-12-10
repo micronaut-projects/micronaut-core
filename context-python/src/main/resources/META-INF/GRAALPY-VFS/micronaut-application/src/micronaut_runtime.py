@@ -1599,26 +1599,31 @@ def _micronaut_module_imports(module, name):
 
 
 def _micronaut_type_checking_guards(tree):
-    """The if statements of a module whose imports never run: those at the module level that test
-    ``TYPE_CHECKING`` imported by ``from typing import TYPE_CHECKING``, or ``typing.TYPE_CHECKING`` with ``typing``
-    imported by ``import typing``, at the module level, and bound by nothing else in the module.
+    """The if statements of a module whose imports never run: those at the module level that test a name bound to
+    ``TYPE_CHECKING`` by a module-level ``from typing import TYPE_CHECKING [as name]``, or the ``TYPE_CHECKING``
+    attribute of a name bound by a module-level ``import typing [as name]``, where nothing else in the module binds
+    that name.
 
-    Deliberately narrow: any other condition, a guard in a function or a class, an alias, a name the module binds
-    another way anywhere or a star import of another module counts the imports under it as dependencies, which
-    at worst orders a reload more strictly than needed."""
+    Deliberately narrow: any other condition, a guard in a function or a class, a name the module binds another
+    way anywhere or a star import of another module counts the imports under it as dependencies."""
     import ast
     typing_modules = ("typing", "typing_extensions")
     imported = {}
+    kinds = {}
     other = set()
     for statement in tree.body:
         if isinstance(statement, ast.ImportFrom) and statement.level == 0 and statement.module in typing_modules:
             for alias in statement.names:
-                if alias.name == "TYPE_CHECKING" and alias.asname is None:
-                    imported.setdefault("TYPE_CHECKING", []).append(statement)
+                if alias.name == "TYPE_CHECKING":
+                    bound = alias.asname or alias.name
+                    imported.setdefault(bound, []).append(statement)
+                    kinds.setdefault(bound, set()).add("TYPE_CHECKING")
         elif isinstance(statement, ast.Import):
             for alias in statement.names:
-                if alias.name in typing_modules and alias.asname is None:
-                    imported.setdefault(alias.name, []).append(statement)
+                if alias.name in typing_modules:
+                    bound = alias.asname or alias.name
+                    imported.setdefault(bound, []).append(statement)
+                    kinds.setdefault(bound, set()).add("typing")
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom):
             for alias in node.names:
@@ -1651,14 +1656,14 @@ def _micronaut_type_checking_guards(tree):
         if not isinstance(statement, ast.If):
             continue
         test = statement.test
-        if isinstance(test, ast.Name) and test.id == "TYPE_CHECKING":
-            bound = "TYPE_CHECKING"
+        if isinstance(test, ast.Name) and kinds.get(test.id) == {"TYPE_CHECKING"}:
+            bound = test.id
         elif isinstance(test, ast.Attribute) and test.attr == "TYPE_CHECKING" and isinstance(test.value, ast.Name) \
-                and test.value.id in typing_modules:
+                and kinds.get(test.value.id) == {"typing"}:
             bound = test.value.id
         else:
             continue
-        if bound in imported and bound not in other:
+        if bound not in other:
             guards.append(statement)
     return guards
 

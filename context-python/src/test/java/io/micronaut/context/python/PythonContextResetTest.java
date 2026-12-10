@@ -601,4 +601,24 @@ final class PythonContextResetTest {
             f'{reset_star_consumer.VALUE} {reset_star_checked.VALUE}'
             """).asString());
     }
+
+    @Test
+    void aModuleLevelAliasOfTypeCheckingDoesNotOrderTheReload() throws IOException {
+        for (String guard : new String[] {"from typing import TYPE_CHECKING as TC\nif TC:", "import typing as t\nif t.TYPE_CHECKING:"}) {
+            String suffix = guard.startsWith("from") ? "from" : "import";
+            String provider = "reset_tc_alias_provider_" + suffix;
+            String helper = "reset_tc_alias_helper_" + suffix;
+            String consumer = "reset_tc_alias_consumer_" + suffix;
+            Files.writeString(sources.resolve(provider + ".py"), guard + "\n    import " + consumer + "\nVALUE = 'p1'\n");
+            Files.writeString(sources.resolve(helper + ".py"), "def load():\n    from " + provider + " import VALUE\n    return VALUE\n");
+            Files.writeString(sources.resolve(consumer + ".py"), "from " + helper + " import load\nVALUE = load()\n");
+            context.eval(PYTHON, "import " + consumer + ", " + provider);
+
+            Files.writeString(sources.resolve(provider + ".py"), guard + "\n    import " + consumer + "\nVALUE = 'p22'\n");
+            PythonContextRuntime.resetContext();
+
+            assertEquals("p22 p22", context.eval(PYTHON, "import " + consumer + ", " + provider + "\n"
+                + provider + ".VALUE + ' ' + " + consumer + ".VALUE").asString(), guard);
+        }
+    }
 }
