@@ -327,7 +327,9 @@ final class PythonPooledStubGenerator {
     private static boolean isObjectMethod(MethodElement method) {
         ParameterElement[] parameters = method.getParameters();
         return switch (method.getName()) {
-            case "equals" -> parameters.length == 1 && Object.class.getName().equals(parameters[0].getType().getName());
+            // the name of an Object[] is java.lang.Object too: only equals(Object) is Object's
+            case "equals" -> parameters.length == 1 && !parameters[0].getType().isArray()
+                && Object.class.getName().equals(parameters[0].getType().getName());
             case "hashCode", "toString" -> parameters.length == 0;
             default -> false;
         };

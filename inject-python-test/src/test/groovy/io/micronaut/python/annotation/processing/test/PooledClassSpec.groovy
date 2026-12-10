@@ -268,6 +268,24 @@ class ByLength(Comparator[str]):
         context?.close()
     }
 
+    void "pooled class missing an interface's equals(Object[]) is reported, as it is not Object's equals"() {
+        when:
+        buildContext('''
+from jakarta.inject import Singleton
+from micronaut.context.python.scope import ContextPooled
+from io.micronaut.python.annotation.processing.test import ArrayEquality
+
+@ContextPooled
+@Singleton
+class NoArrayEquals(ArrayEquality):
+    pass
+''', true, ["micronaut.python.pool.size": 2])
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("The pooled class [NoArrayEquals] implements the Java interface [io.micronaut.python.annotation.processing.test.ArrayEquality] but has no method [equals] for it.")
+    }
+
     void "pooled class with introduction advice compiles without the methods of the introduced interface"() {
         given:
         def context = buildContext('''
