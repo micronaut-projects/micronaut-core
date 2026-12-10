@@ -21,6 +21,7 @@ from micronaut_runtime import (
     _micronaut_fixed_is_hook,
     _micronaut_fixed_patched,
     _micronaut_positional_layouts,
+    _micronaut_vfs_source_roots,
 )
 
 
@@ -62,16 +63,6 @@ _MICRONAUT_FUNCTION_KEPT = frozenset((
 _MICRONAUT_MODULE_KEPT = frozenset((
     "__name__", "__file__", "__package__", "__spec__", "__loader__", "__builtins__", "__path__", "__cached__",
 ))
-
-
-def _micronaut_vfs_source_roots():
-    """The directories of the virtual file system the application modules are imported from."""
-    roots = []
-    for entry in sys.path:
-        if isinstance(entry, str) and entry.replace("\\", "/").rstrip("/").endswith("graalpy_vfs/src"):
-            if entry not in roots:
-                roots.append(entry)
-    return roots or ["/graalpy_vfs/src"]
 
 
 def _micronaut_is_injected_global(annotations, name):

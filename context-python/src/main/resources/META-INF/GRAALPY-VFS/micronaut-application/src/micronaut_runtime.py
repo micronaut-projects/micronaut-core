@@ -1473,6 +1473,16 @@ def _micronaut_installation_directories():
     return [directory for directory in normalized if not _micronaut_is_file_system_root(directory)]
 
 
+def _micronaut_vfs_source_roots():
+    """The directories of the virtual file system the application modules are imported from."""
+    roots = []
+    for entry in sys.path:
+        if isinstance(entry, str) and entry.replace("\\", "/").rstrip("/").endswith("graalpy_vfs/src"):
+            if entry not in roots:
+                roots.append(entry)
+    return roots or ["/graalpy_vfs/src"]
+
+
 def _micronaut_is_file_system_root(directory):
     """Whether a normalized directory is the root of a file system (``/``, ``C:/``), which contains every module."""
     return directory.count("/") <= 1
@@ -1484,7 +1494,6 @@ def _micronaut_application_source_roots(installation):
     directory of a container started in ``/``, is none: it would hold every module the installation directories
     do not name."""
     import os
-    from micronaut_hot_patch import _micronaut_vfs_source_roots
     roots = [_micronaut_normalized_directory(root) for root in _micronaut_vfs_source_roots()]
     for entry in sys.path:
         if not isinstance(entry, str):
@@ -1554,6 +1563,7 @@ def _micronaut_module_imports(module, name):
         package = name if hasattr(module, "__path__") else name.rpartition(".")[0]
     executed = []
     deferred = []
+    type_checking = _micronaut_type_checking_names(tree)
 
     def add(imported, qualified):
         # importing a.b.c imports a and a.b first
@@ -1565,7 +1575,7 @@ def _micronaut_module_imports(module, name):
             if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
                 visit(child, deferred)
                 continue
-            if isinstance(child, ast.If) and _micronaut_is_type_checking(child.test):
+            if isinstance(child, ast.If) and _micronaut_is_type_checking(child.test, type_checking):
                 # imports for type checkers only, which never run
                 for statement in child.orelse:
                     visit(ast.Module(body=[statement], type_ignores=[]), imported)
@@ -1588,11 +1598,29 @@ def _micronaut_module_imports(module, name):
     return executed, deferred
 
 
-def _micronaut_is_type_checking(test):
-    """Whether the condition of an if statement is ``TYPE_CHECKING`` or ``typing.TYPE_CHECKING``, false at run time."""
+def _micronaut_type_checking_names(tree):
+    """The names a module reads ``typing.TYPE_CHECKING`` under: those of ``TYPE_CHECKING`` itself, as imported from
+    ``typing`` or ``typing_extensions`` or defined by the module, and those of the two modules."""
     import ast
-    return (isinstance(test, ast.Name) and test.id == "TYPE_CHECKING") \
-        or (isinstance(test, ast.Attribute) and test.attr == "TYPE_CHECKING")
+    constants = {"TYPE_CHECKING"}
+    modules = {"typing", "typing_extensions"}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.level == 0 and node.module in ("typing", "typing_extensions"):
+            constants.update(alias.asname or alias.name for alias in node.names if alias.name == "TYPE_CHECKING")
+        elif isinstance(node, ast.Import):
+            modules.update(alias.asname or alias.name for alias in node.names
+                           if alias.name in ("typing", "typing_extensions"))
+    return constants, modules
+
+
+def _micronaut_is_type_checking(test, type_checking):
+    """Whether the condition of an if statement is ``typing.TYPE_CHECKING``, false at run time, under any of the
+    names the module reads it under."""
+    import ast
+    constants, modules = type_checking
+    return (isinstance(test, ast.Name) and test.id in constants) \
+        or (isinstance(test, ast.Attribute) and test.attr == "TYPE_CHECKING"
+            and isinstance(test.value, ast.Name) and test.value.id in modules)
 
 
 def _micronaut_reload_order(modules, names):
@@ -1664,7 +1692,8 @@ class _MicronautSourceFinder:
         if fullname not in self.names:
             return None
         for finder in list(sys.meta_path):
-            if finder is self or not hasattr(finder, "find_spec"):
+            # the other source finder, which delegates to this one, would hand the name back
+            if isinstance(finder, _MicronautSourceFinder) or not hasattr(finder, "find_spec"):
                 continue
             spec = finder.find_spec(fullname, path, target)
             if spec is None:

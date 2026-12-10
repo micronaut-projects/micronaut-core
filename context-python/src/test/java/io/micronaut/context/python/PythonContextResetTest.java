@@ -426,4 +426,85 @@ final class PythonContextResetTest {
             Files.setPosixFilePermissions(cacheDirectory, PosixFilePermissions.fromString("rwxr-xr-x"));
         }
     }
+
+    @Test
+    void aResetDoesNotNeedTheHotPatchModule() throws IOException {
+        Files.writeString(sources.resolve("reset_without_hot_patch.py"), "VALUE = 1\n");
+        // a context whose Python path does not serve micronaut_hot_patch, which only a hot patch registers otherwise
+        context.eval(PYTHON, """
+            import sys, reset_without_hot_patch
+            __reset_test_hot_patch = sys.modules.pop('micronaut_hot_patch', None)
+            sys.modules['micronaut_hot_patch'] = None
+            """);
+        try {
+            Files.writeString(sources.resolve("reset_without_hot_patch.py"), "VALUE = 22\n");
+            PythonContextRuntime.resetContext();
+
+            assertEquals(22, context.eval(PYTHON, "import reset_without_hot_patch; reset_without_hot_patch.VALUE").asInt());
+        } finally {
+            context.eval(PYTHON, """
+                import sys
+                del sys.modules['micronaut_hot_patch']
+                if __reset_test_hot_patch is not None:
+                    sys.modules['micronaut_hot_patch'] = __reset_test_hot_patch
+                """);
+        }
+    }
+
+    @Test
+    void anImporterThatHandlesTheErrorOfAModuleThatFailedToReloadReloads() throws IOException {
+        Files.writeString(sources.resolve("reset_fragile.py"), "VALUE = 1\n");
+        Files.writeString(sources.resolve("reset_guarded.py"), """
+            try:
+                import reset_fragile
+                ERROR = None
+            except ValueError as e:
+                ERROR = str(e)
+            """);
+        context.eval(PYTHON, "import reset_guarded");
+
+        Files.writeString(sources.resolve("reset_fragile.py"), "raise ValueError('original failure')\n");
+        PythonContextRuntime.resetContext();
+
+        assertEquals("original failure", context.eval(PYTHON, """
+            import sys
+            sys.modules['reset_guarded'].ERROR
+            """).asString(), "the importer must see the module's own error and reload");
+    }
+
+    @Test
+    void anAliasedTypeCheckingGuardDoesNotOrderTheReload() throws IOException {
+        Files.writeString(sources.resolve("reset_alias_provider.py"), """
+            from typing import TYPE_CHECKING as TC
+            if TC:
+                import reset_alias_consumer
+            VALUE = 'p1'
+            """);
+        Files.writeString(sources.resolve("reset_alias_helper.py"), """
+            def load():
+                from reset_alias_provider import VALUE
+                return VALUE
+            """);
+        Files.writeString(sources.resolve("reset_alias_consumer.py"), """
+            import typing as t
+            from reset_alias_helper import load
+            if t.TYPE_CHECKING:
+                import reset_alias_provider
+            VALUE = load()
+            """);
+        context.eval(PYTHON, "import reset_alias_consumer, reset_alias_provider");
+
+        Files.writeString(sources.resolve("reset_alias_provider.py"), """
+            from typing import TYPE_CHECKING as TC
+            if TC:
+                import reset_alias_consumer
+            VALUE = 'p22'
+            """);
+        PythonContextRuntime.resetContext();
+
+        assertEquals("p22 p22", context.eval(PYTHON, """
+            import reset_alias_consumer, reset_alias_provider
+            reset_alias_provider.VALUE + ' ' + reset_alias_consumer.VALUE
+            """).asString());
+    }
 }
