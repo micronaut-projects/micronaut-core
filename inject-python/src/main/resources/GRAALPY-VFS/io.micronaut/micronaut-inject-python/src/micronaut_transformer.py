@@ -834,6 +834,12 @@ _FUNCTION_INSPECTING_BUILTINS = frozenset({'hash', 'repr', 'str'})
 # the value), given a literal, a function of the module or a builtin
 _CHECKING_BUILTINS = frozenset({'isinstance', 'issubclass'})
 
+# the builtins whose result is a builtin container: unpacking it, iterating it (*) or reading it as a mapping (**),
+# runs builtin code only (what they run of their arguments, as they make it, the call's judgement covers)
+_ITERABLE_BUILTINS = frozenset({'range', 'list', 'tuple', 'str', 'bytes', 'set', 'frozenset', 'dict', 'zip',
+                                'enumerate', 'reversed'})
+_MAPPING_BUILTINS = frozenset({'dict'})
+
 # the names of the builtin types
 _BUILTIN_TYPE_NAMES = frozenset(name for name in dir(builtins) if isinstance(getattr(builtins, name), type))
 
@@ -1111,12 +1117,27 @@ class _WriterGraph:
     def _unpacks_harmlessly(self, call: ast.Call) -> bool:
         """
         Whether a call's unpacked arguments run no code of the module: *iterable iterates a value, **mapping calls the
-        keys and __getitem__ of one; only a display, harmless itself, is of a builtin type.
+        keys and __getitem__ of one; only a display, or a call of a builtin making a container
+        (_builtin_container_call), harmless itself, is of a builtin type.
         """
-        return all(isinstance(argument.value, (ast.List, ast.Tuple)) and self._harmless(argument.value)
+        return all(self._unpacks_iterable(argument.value)
                    for argument in call.args if isinstance(argument, ast.Starred)) and all(
-            isinstance(keyword.value, ast.Dict) and self._harmless(keyword.value)
+            (isinstance(keyword.value, ast.Dict) and self._harmless(keyword.value))
+            or self._builtin_container_call(keyword.value, _MAPPING_BUILTINS)
             for keyword in call.keywords if keyword.arg is None)
+
+    def _unpacks_iterable(self, value) -> bool:
+        """Whether iterating an unpacked value runs no code of the module: a display, or a builtin's container."""
+        return ((isinstance(value, (ast.List, ast.Tuple)) and self._harmless(value))
+                or self._builtin_container_call(value, _ITERABLE_BUILTINS))
+
+    def _builtin_container_call(self, value, kinds: frozenset) -> bool:
+        """
+        Whether an expression is a call of a builtin of ``kinds`` (the unshadowed builtin where it is read), harmless
+        itself (_harmless): its result is a builtin container, whose iteration or mapping runs builtin code only.
+        """
+        return (isinstance(value, ast.Call) and isinstance(value.func, ast.Name) and value.func.id in kinds
+                and self._builtin(value.func) and self._harmless(value))
 
     def _builtin(self, name: ast.Name) -> bool:
         """Whether a name read is the builtin: no name of the module shadows it, no wildcard import may have."""
@@ -1169,8 +1190,8 @@ class _WriterGraph:
             return all(self._harmless(element) for element in value.elts)
         if isinstance(value, ast.Starred):
             # in a display: it iterates its value
-            if isinstance(value.value, (ast.List, ast.Tuple)):
-                return self._harmless(value.value)
+            if self._unpacks_iterable(value.value):
+                return True
         elif isinstance(value, ast.Set):
             if all(self._hashable_literal(element) for element in value.elts):
                 return True

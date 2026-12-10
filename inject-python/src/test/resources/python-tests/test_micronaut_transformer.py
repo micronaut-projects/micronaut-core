@@ -1403,16 +1403,20 @@ class RuntimeTransformerTest(unittest.TestCase):
             "items = Items()\n"
             "from pyronaut.build import Dependency as configure\n"
         )
-        for call in ("id(consume(**options))", "id(consume(*items))", "consume(**options)", "consume(*items)"):
+        for call in ("id(consume(**options))", "id(consume(*items))", "consume(**options)", "consume(*items)",
+                     "consume(*list(items))"):
             with self.subTest(call):
                 code = self._runtime_code(prelude + call + "\nconfigure('ready')\n")
                 namespace = {}
                 exec(compile(code, "<test>", "exec"), namespace)
                 self.assertEqual(['ready'], namespace["events"])
-        # a display unpacks with builtin code
-        code = self._runtime_code(prelude + "id(consume(*[1, 2], **{'a': 1}))\nconfigure(build_only())\n")
-        self.assertNotIn("build_only", code)
-        exec(compile(code, "<test>", "exec"), {})
+        # a display, or a container a builtin makes of harmless arguments, unpacks with builtin code
+        for call in ("id(consume(*[1, 2], **{'a': 1}))", "consume(*range(3))", "consume(**dict(enabled=True))",
+                     "consume(*zip([1], (2,)))"):
+            with self.subTest(call):
+                code = self._runtime_code(prelude + call + "\nconfigure(build_only())\n")
+                self.assertNotIn("build_only", code)
+                exec(compile(code, "<test>", "exec"), {})
 
     def test_nested_calls_of_builtins_are_judged_once_each(self):
         import micronaut_transformer
