@@ -1853,7 +1853,8 @@ def __micronaut_reload_application_modules():
             continue
         try:
             importlib.reload(module)
-        except (Exception, SystemExit):
+        except BaseException:
+            # SystemExit or KeyboardInterrupt raised by a module body ends its execution, not the reset
             failures.append((name, traceback.format_exc()))
             _micronaut_forget_module(name, module)
     return failures

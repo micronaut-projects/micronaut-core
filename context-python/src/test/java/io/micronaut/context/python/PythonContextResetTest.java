@@ -110,10 +110,12 @@ final class PythonContextResetTest {
     @Test
     void aModuleThatFailsToReloadIsImportedAgainWithItsError() throws IOException {
         Files.writeString(sources.resolve("reset_broken.py"), "VALUE = 1\n");
+        Files.writeString(sources.resolve("reset_exiting.py"), "VALUE = 1\n");
         Files.writeString(sources.resolve("reset_sound.py"), "VALUE = 1\n");
-        context.eval(PYTHON, "import reset_broken, reset_sound");
+        context.eval(PYTHON, "import reset_broken, reset_exiting, reset_sound");
 
         Files.writeString(sources.resolve("reset_broken.py"), "VALUE = (\n");
+        Files.writeString(sources.resolve("reset_exiting.py"), "raise SystemExit(3)\n");
         Files.writeString(sources.resolve("reset_sound.py"), "VALUE = 333\n");
         PythonContextRuntime.resetContext();
 
@@ -121,5 +123,14 @@ final class PythonContextResetTest {
             "a failure must not stop the other modules from reloading");
         PolyglotException failure = assertThrows(PolyglotException.class, () -> context.eval(PYTHON, "import reset_broken"));
         assertTrue(failure.getMessage().contains("SyntaxError") || failure.getMessage().contains("never closed"), failure.getMessage());
+        assertTrue(context.eval(PYTHON, """
+            import sys
+            try:
+                import reset_exiting
+                exited = None
+            except SystemExit as e:
+                exited = e.code
+            exited == 3 and 'reset_exiting' not in sys.modules
+            """).asBoolean(), "a module that raised SystemExit must execute again on its next import");
     }
 }
