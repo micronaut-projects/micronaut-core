@@ -1642,6 +1642,51 @@ class RuntimeTransformerTest(unittest.TestCase):
                 self.assertNotIn("_build_hold(", str(code))
                 exec(compile(code, "<test>", "exec"), {})
 
+    def test_a_module_reads_the_build_calls_another_module_set_on_the_package_as_its_own(self):
+        # the first module importing pyronaut.build sets the package's build; a later module reading the package's
+        # build where the analysis cannot erase the call takes its calls as the build's, on the build's path, and runs
+        # the application's on the other
+        first = self._runtime_code("import pyronaut.build\n")
+        second = self._runtime_code(
+            "events = []\n"
+            "class Application:\n"
+            "    def __getattr__(self, name):\n"
+            "        return self if name == 'build' else events.append\n"
+            "def build_only():\n"
+            "    events.append('evaluated')\n"
+            "    return 'org:artifact:1.0'\n"
+            "def load(application):\n"
+            "    if application:\n"
+            "        pyronaut = Application()\n"
+            "    else:\n"
+            "        import pyronaut.build\n"
+            "    pyronaut.build.Dependency(build_only())\n"
+            "    pyronaut.build.MavenRepository(build_only())\n")
+        saved = sys.modules.get('pyronaut')
+        sys.modules['pyronaut'] = types.ModuleType('pyronaut')
+        try:
+            exec(compile(first, "<first>", "exec"), {})
+            namespace = {}
+            exec(compile(second, "<second>", "exec"), namespace)
+            with self.subTest("the build's path"):
+                namespace["load"](False)
+                self.assertEqual([], namespace["events"])
+            with self.subTest("the application's path"):
+                namespace["events"].clear()
+                namespace["load"](True)
+                self.assertEqual(['evaluated', 'org:artifact:1.0', 'evaluated', 'org:artifact:1.0'],
+                                 namespace["events"])
+            with self.subTest("the build calls stay distinct"):
+                build = sys.modules['pyronaut'].build
+                self.assertIsNot(build.Dependency, build.MavenRepository)
+                self.assertIs(build.Dependency, namespace["_pyronaut_build_build_Dependency"])
+        finally:
+            if saved is None:
+                sys.modules.pop('pyronaut', None)
+            else:
+                sys.modules['pyronaut'] = saved
+        self.assertIn("_build_hold(pyronaut.build.Dependency)", str(second))
+
     def _assert_an_enum_keeps_its_members(self):
         # the guard binds nothing in the class body: an Enum has its declared members alone
         source = (

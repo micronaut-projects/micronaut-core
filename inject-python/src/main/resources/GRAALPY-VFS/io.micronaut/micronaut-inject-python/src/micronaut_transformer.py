@@ -472,17 +472,46 @@ def {name}(*arguments, **members):
     return lambda target: target
 '''
 # the object a ``from pyronaut.build import Dependency as configure`` binds a build name to at run time, and the
-# attribute of the stand-in of ``import pyronaut.build`` (``pb.Dependency``) for it, one for each build call the module
-# imports (Dependency and MavenRepository stay distinct objects, as the keys of a dict), defined
-# once at the top of the module under a name of the generated prefix (_unused_prefix), {prefix}_build_{member}. A
-# statement calling a name that may still hold one, which the analysis cannot erase, reads the name once and calls what
-# it read only where that is none of them (PYRONAUT_BUILD_GUARD_RUNTIME_CODE), so the arguments, which may name what
-# exists only in the build, are never evaluated for nothing. Where a sentinel escapes into the application (stored,
-# passed, called), it is a callable taking anything and returning None, as a build call is at run time.
+# attribute of the stand-in of ``import pyronaut.build`` (``pb.Dependency``) for it: a sentinel for each build call
+# (Dependency and MavenRepository stay distinct objects, as the keys of a dict), bound at the top of the module to names
+# of the generated prefix (_unused_prefix), {prefix}_build_{member}. A statement calling a name that may still hold
+# one, which the analysis cannot erase, reads the name once and calls what it read only where that is none of them
+# (PYRONAUT_BUILD_GUARD_RUNTIME_CODE), so the arguments, which may name what exists only in the build, are never
+# evaluated for nothing. Where a sentinel escapes into the application (stored, passed, called), it is a callable taking
+# anything and returning None, as a build call is at run time.
+# The sentinels are one set per interpreter, which every module generated for it binds: a module reads a build call
+# another module bound (the pyronaut package's build, which the first import of pyronaut.build sets, or a name it
+# exports) as one of its own. The generated code imports nothing but the standard library (the application's
+# interpreter need not have the compiler's modules), so the set lives in sys.modules, as a module under a key no import
+# names (a colon is in no module name), made by the first module running and kept by sys.modules.setdefault, which no
+# thread can interleave: every later module, on any thread, takes the set the first one stored.
+PYRONAUT_BUILD_SENTINELS_KEY = 'pyronaut:build-sentinels'
 PYRONAUT_BUILD_SENTINEL_RUNTIME_CODE = '''
-def {name}(*arguments, **members):
-    return None
+def {name}():
+    import sys
+    import types
+{definitions}
+    shared = types.ModuleType({key!r})
+{assignments}
+    shared = sys.modules.setdefault({key!r}, shared)
+    return ({members},)
+({targets},) = {name}()
+del {name}
 '''
+
+
+def pyronaut_build_sentinels_runtime_code(prefix: str, members) -> str:
+    """The statement binding the sentinels of the build calls ``members`` (PYRONAUT_BUILD_SENTINEL_RUNTIME_CODE)."""
+    calls = sorted(PYRONAUT_BUILD_CALLS)
+    members = sorted(members)
+    return PYRONAUT_BUILD_SENTINEL_RUNTIME_CODE.format(
+        name=f'{prefix}_build_sentinels',
+        key=PYRONAUT_BUILD_SENTINELS_KEY,
+        definitions=''.join(f'\n    def {call}(*arguments, **members):\n        return None\n' for call in calls),
+        assignments=''.join(f'    shared.{call} = {call}\n' for call in calls).rstrip('\n'),
+        members=', '.join(f'shared.{member}' for member in members),
+        targets=', '.join(pyronaut_build_sentinel(prefix, member) for member in members),
+    )
 # the helpers of a guarded statement, ``if {hold}(configure): {take}()(build_only())``, defined once at the top of the
 # module next to the sentinels: the statement reads its name once, as the argument of hold, and binds no name in its
 # own scope (a class body's namespace, an Enum's included, or a function's locals(), stay as the application wrote
@@ -4092,12 +4121,8 @@ class MicronautRuntimeTransformer(MicronautTransformer):
             self.modified = True
         if self.build_call_members:
             # the build names are bound to them, and the guarded calls read them, wherever they run
-            sentinel_nodes = [
-                statement
-                for member in sorted(self.build_call_members)
-                for statement in ast.parse(PYRONAUT_BUILD_SENTINEL_RUNTIME_CODE.format(
-                    name=pyronaut_build_sentinel(self.build_runtime_name, member))).body
-            ]
+            sentinel_nodes = ast.parse(
+                pyronaut_build_sentinels_runtime_code(self.build_runtime_name, self.build_call_members)).body
             if self.guards_build_calls:
                 hold, take = self._build_guard_helpers()
                 sentinel_nodes.extend(ast.parse(PYRONAUT_BUILD_GUARD_RUNTIME_CODE.format(
