@@ -33,6 +33,7 @@ import org.graalvm.polyglot.Context;
 import org.graalvm.polyglot.Engine;
 import org.graalvm.polyglot.HostAccess;
 import org.graalvm.polyglot.PolyglotException;
+import org.graalvm.polyglot.Source;
 import org.graalvm.polyglot.Value;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
@@ -43,6 +44,7 @@ import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Queue;
@@ -78,6 +80,17 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
      */
     static final String PRESTART_THREAD_NAME = "python-pool-prestart";
 
+    /**
+     * The GraalPy option that lets more than one context of a process load C extension modules.
+     */
+    static final String ISOLATE_NATIVE_MODULES_OPTION = "python.IsolateNativeModules";
+
+    /**
+     * Whether the context it is evaluated in may access native code, after every customizer has run.
+     */
+    private static final Source NATIVE_ACCESS_SOURCE = Source.newBuilder(PYTHON,
+        "__graalpython__.native_access_is_available()", "micronaut-native-access.py").cached(true).buildLiteral();
+
     private static final Logger LOG = LoggerFactory.getLogger(PythonPool.class);
 
     /**
@@ -102,6 +115,7 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
      * The most contexts to default to, however many processors there are.
      */
     private static final int MAX_DEFAULT_SIZE = 8;
+
     private final Engine engine;
     private final HostAccess hostAccess;
     private final ApplicationContext applicationContext;
@@ -116,6 +130,18 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
     private final Queue<Context> pooledQueue = new ArrayDeque<>();
     private final List<Context> pooledContexts = new CopyOnWriteArrayList<>();
     private final Map<PythonEventLoop, Context> eventLoopContexts = new ConcurrentHashMap<>();
+    /**
+     * The contexts of terminated loops that wait to be idle before they close: still contexts of the
+     * pool for its shutdown, which must not report it drained while one executes. Guarded by this for
+     * additions, so a snapshot sees a context either here or in {@link #eventLoopContexts}.
+     */
+    private final java.util.Set<Context> retiringContexts = ConcurrentHashMap.newKeySet();
+    /**
+     * The handles that detach the termination listeners of the event-loop contexts, by context: a loop
+     * that outlives the application (a shared loop, kept across dev-mode restarts) must not keep the
+     * closed pool and its contexts reachable through a listener.
+     */
+    private final Map<Context, Runnable> terminationListeners = new ConcurrentHashMap<>();
     private final Map<Context, Map<String, Value>> cache = new ConcurrentHashMap<>();
 
     private final Map<String, Map<String, Object>> scriptInjections = new ConcurrentHashMap<>();
@@ -298,6 +324,91 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
         }
         runtime.pool(this);
         cache.put(primaryContext, new ConcurrentHashMap<>());
+        // reported before the first request rather than left to fail the requests that happen to reach a
+        // context other than the one that loaded a C extension first
+        warnIfNativeModulesShareOneContext();
+    }
+
+    /**
+     * Log a warning when the pooled contexts may access native code but cannot all load C extension modules.
+     * <p>
+     * Native access is read from the primary context, which pooled contexts are built like, so it reflects
+     * {@code graalpy.context.allow-native-access}, {@code allow-all-access} and every
+     * {@link GraalPyContextCustomizer}. A {@link org.graalvm.polyglot.Context.Builder} cannot be read back and
+     * GraalPy does not expose its options to Python, so {@value #ISOLATE_NATIVE_MODULES_OPTION} is recognised
+     * only where it can be configured outside the builder: the context and engine options and the
+     * {@code polyglot.} system property.
+     */
+    private void warnIfNativeModulesShareOneContext() {
+        if (isolateNativeModulesConfigured()) {
+            return;
+        }
+        boolean nativeAccess;
+        try {
+            nativeAccess = primaryContext.eval(NATIVE_ACCESS_SOURCE).asBoolean();
+        } catch (RuntimeException e) {
+            // the warning is advice only: never fail startup over it
+            LOG.debug("Could not determine whether the Python contexts may access native code", e);
+            return;
+        }
+        String warning = nativeModulesWarning(nativeAccess, false, System.getProperty("os.name", ""));
+        if (warning != null) {
+            LOG.warn(warning);
+        }
+    }
+
+    /**
+     * Whether {@value #ISOLATE_NATIVE_MODULES_OPTION} is configured, to any value, where it can be read.
+     *
+     * @return Whether the option is set in the context or engine options, or as a system property the engine reads
+     */
+    private boolean isolateNativeModulesConfigured() {
+        return contextConfiguration.getOptions().containsKey(ISOLATE_NATIVE_MODULES_OPTION)
+            || applicationContext.findBean(GraalPyEngineFactory.GraalPyEngineConfiguration.class)
+                .map(engineConfiguration -> engineConfiguration.configuredOptions.contains(ISOLATE_NATIVE_MODULES_OPTION))
+                .orElse(false)
+            // the engine reads polyglot.* system properties only while graalpy.engine.use-system-properties is on
+            || applicationContext.getProperty(GraalPyEngineFactory.GraalPyEngineConfiguration.PREFIX + ".use-system-properties", Boolean.class)
+                .orElse(true)
+                && System.getProperty("polyglot." + ISOLATE_NATIVE_MODULES_OPTION) != null;
+    }
+
+    /**
+     * The warning that the contexts of the pool cannot all load C extension modules.
+     * <p>
+     * Unless {@value #ISOLATE_NATIVE_MODULES_OPTION} is enabled, GraalPy lets only one context of a
+     * process load the C API, and it never releases it: once a context has imported a C extension (numpy,
+     * pydantic-core, or {@code sqlite3} of the standard library), importing one in any other context fails
+     * with {@code SystemError}. Which context gets there first depends on the traffic, so without the
+     * warning a pooled application that uses a C extension fails only some of its requests.
+     * <p>
+     * Native module isolation copies the C API and the extension modules once per context. It needs
+     * {@code patchelf} on Linux and {@code delvewheel} on Windows, and GraalPy cannot relocate the
+     * Mach-O libraries of macOS, where the only remedy is to disable the pool.
+     *
+     * @param nativeAccess Whether the contexts are allowed native access, without which no C extension loads
+     * @param isolationConfigured Whether {@value #ISOLATE_NATIVE_MODULES_OPTION} is configured, to any value
+     * @param osName The name of the operating system
+     * @return The warning, or {@code null} when there is nothing to warn about
+     */
+    static @Nullable String nativeModulesWarning(boolean nativeAccess, boolean isolationConfigured, String osName) {
+        if (!nativeAccess || isolationConfigured) {
+            // without native access no context loads a C extension; with the option set, the choice was made
+            return null;
+        }
+        String remedy;
+        if (osName.toLowerCase(Locale.ROOT).startsWith("mac")) {
+            remedy = "GraalPy cannot isolate native modules on macOS: disable the pool with "
+                + PythonPoolConfiguration.PREFIX + ".enabled = false when the application uses C extensions.";
+        } else {
+            remedy = "Enable the GraalPy option " + ISOLATE_NATIVE_MODULES_OPTION + " (graalpy.context.options.\""
+                + ISOLATE_NATIVE_MODULES_OPTION + "\" = \"true\"), which needs patchelf on Linux or delvewheel on Windows"
+                + " (delvewheel 1.13.0 or later) on the PATH or in the virtual environment, or disable the pool with "
+                + PythonPoolConfiguration.PREFIX + ".enabled = false.";
+        }
+        return "Native access is allowed and the Python context pool is enabled, but GraalPy lets only one context"
+            + " in the process load C extension modules such as numpy: importing one in any other context fails with"
+            + " SystemError. " + remedy;
     }
 
     /**
@@ -488,7 +599,7 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
         PythonEventLoop eventLoop = PythonAsyncioRuntime.currentEventLoopForContext();
         if (eventLoop != null) {
             Context eventLoopContext = getEventLoopContext(eventLoop);
-            // the GraalPy GIL serialises guest execution; a Java monitor held across it can deadlock.
+            // no Java monitor around the call: the GIL already serialises guest execution.
             // A tracked frame: a closing event-loop context refuses the call instead of being revived.
             return PythonContextRegistry.withTrackedExecutionFrame(eventLoopContext, () -> callback.apply(eventLoopContext));
         }
@@ -660,7 +771,10 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
         AtomicBoolean released = new AtomicBoolean();
         stage.whenComplete((ignored, ignoredFailure) -> {
             if (released.compareAndSet(false, true)) {
-                release(c);
+                // the stage can complete while Python still runs in the context: a cancel or a timeout of
+                // the caller, or the coroutine completing the future before it has unwound. The context
+                // is lent to the next caller only once nothing executes in it any longer
+                PythonContextRegistry.onNoActiveExecutions(c, () -> release(c));
             }
         });
         return stage;
@@ -857,8 +971,63 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
         if (!result.equals(created)) {
             cache.remove(created);
             closeContext(created);
+        } else {
+            // outside the pool monitor: a loop that has terminated already runs the listener at once
+            terminationListeners.put(created, eventLoop.onTermination(() -> retireEventLoopContext(eventLoop, created)));
+            if (closed || !created.equals(eventLoopContexts.get(eventLoop))) {
+                // the pool closed, or the loop terminated, while the listener was registered: it has
+                // nothing left to do, and closePool may have detached the listeners before this one
+                detachTerminationListener(created);
+            }
         }
         return result;
+    }
+
+    private void detachTerminationListener(Context context) {
+        Runnable detach = terminationListeners.remove(context);
+        if (detach != null) {
+            detach.run();
+        }
+    }
+
+    /**
+     * Forget the context of an event loop that terminated and close it once nothing executes in it:
+     * a replacement loop gets a context of its own, so the old one would otherwise stay open until
+     * the pool closes. Marked closing at once, the context refuses new tracked calls instead of being
+     * revived; a call already running in it completes first. Runs at most once per context, and not
+     * once the pool is closing, which closes the contexts still in the map itself.
+     *
+     * @param eventLoop The terminated event loop
+     * @param context Its context
+     */
+    private void retireEventLoopContext(PythonEventLoop eventLoop, Context context) {
+        boolean retired;
+        synchronized (this) {
+            // the same monitor as closeContexts' snapshot: a context is closed by the pool or here, never both
+            retired = !closed && eventLoopContexts.remove(eventLoop, context);
+            if (retired) {
+                retiringContexts.add(context);
+            }
+        }
+        // the listener ran: the loop holds it no longer
+        terminationListeners.remove(context);
+        if (!retired) {
+            return;
+        }
+        // no monitor is held while the context closes: guest code still running in it must be able to finish
+        PythonContextRegistry.closeWhenIdle(context, () -> {
+            try {
+                GraalPyContextFactory.closeContext(context);
+            } catch (RuntimeException e) {
+                // reported by closeContext; the call whose exit closes the context, or the loop's
+                // termination, must not fail for it
+                LOG.debug("Closing the Python context of a terminated event loop failed", e);
+            } finally {
+                cache.remove(context);
+                appliedInjections.remove(context);
+                retiringContexts.remove(context);
+            }
+        });
     }
 
     /**
@@ -1092,17 +1261,19 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
     }
 
     private List<Context> snapshotIncludingPrimary() {
-        List<Context> contexts = new ArrayList<>(pooledContexts.size() + eventLoopContexts.size() + 1);
+        List<Context> contexts = new ArrayList<>(pooledContexts.size() + eventLoopContexts.size() + retiringContexts.size() + 1);
         contexts.add(primaryContext);
         contexts.addAll(pooledContexts);
         contexts.addAll(eventLoopContexts.values());
+        // a retiring context closes by itself once idle, but it is the pool's until then
+        contexts.addAll(retiringContexts);
         return contexts;
     }
 
     /*
      * Guest code never runs inside a ConcurrentHashMap remapping function: the map holds a bin lock
-     * there, and Python code re-entering the runtime for the same key would fail with a recursive
-     * update, or wait for the bin while its thread owns the GIL that the loading thread waits for.
+     * there, so Python code re-entering the runtime for the same key would fail with a recursive
+     * update, and other threads would wait on the bin for as long as the guest code runs.
      * A duplicate load settles with putIfAbsent instead.
      */
     private Value getOrCreateClass(Context c, PythonContextRuntime.PythonClassReference classReference) {
@@ -1220,6 +1391,10 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
             closed = true;
             notifyAll();
             contexts = snapshotIncludingPrimary();
+        }
+        // the pool closes its event-loop contexts itself: loops that outlive it no longer reach it
+        for (Context context : List.copyOf(terminationListeners.keySet())) {
+            detachTerminationListener(context);
         }
         PythonContextRegistry.closeWhenIdle(contexts, this::closeContexts);
     }
