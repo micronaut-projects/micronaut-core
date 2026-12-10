@@ -17,7 +17,10 @@ package io.micronaut.python.compiler;
 
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.version.VersionUtils;
+import io.micronaut.python.processing.PytestAssertionRewriting;
+import io.micronaut.python.processing.PythonAnnotationProcessor;
 import io.micronaut.python.processing.model.ScriptDef;
+import org.jspecify.annotations.Nullable;
 
 import java.io.File;
 import java.io.IOException;
@@ -50,8 +53,6 @@ import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
 import java.util.StringTokenizer;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.TimeUnit;
 import java.util.function.Predicate;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -66,10 +67,9 @@ final class IncrementalCompilation {
     static final String PYTHON_IDENTIFIER_PART = "\\p{L}\\p{Nl}\\p{Mn}\\p{Mc}\\p{Nd}\\p{Pc}";
     // a Python identifier (PEP 3131), so a class or module named with non-ASCII letters is seen like the processor sees it
     static final String PYTHON_IDENTIFIER = "[\\p{L}\\p{Nl}_][" + PYTHON_IDENTIFIER_PART + "]*";
-    private static final int MAX_GLOBAL_FILE_DIGESTS = 8192;
-    private static final Map<Path, FileDigest> GLOBAL_FILE_DIGESTS = new ConcurrentHashMap<>();
     private static final String STATE_FILE = "state.properties";
     private static final String STATE_VERSION = "9";
+    private static final String PYTEST_PATH_OPTION_PREFIX = "-A" + PythonAnnotationProcessor.PYTEST_PATH_OPTION + "=";
     private static final String SOURCE_PREFIX = "source.";
     private static final String JAVA_EXTENSION = ".java";
     private static final String CLASS_EXTENSION = ".class";
@@ -90,6 +90,17 @@ final class IncrementalCompilation {
     private static final Pattern IMPORT_ALIAS = Pattern.compile("\\s+as\\s+");
     private static final Pattern PYTHON_STAR_IMPORT = Pattern.compile("(?m)^\\s*(?:[^\\n]*:\\s*)?from\\b[^\\n]*\\bimport\\s*\\*");
     private static final Pattern PYTHON_DECLARATION = Pattern.compile(PYTHON_IDENTIFIER + "\\s*(?::|=(?!=))");
+    // what the processor models of an initializer: self.name = parameter (a property of the class), and the
+    // arguments of super().__init__ or super(Class, self).__init__; parentheses leave the parsed names as they are,
+    // around self or the whole target: ((self).alias) = raw
+    private static final String PYTHON_SELF_TARGET = "[(\\s]*self[\\s)]*\\.\\s*" + PYTHON_IDENTIFIER + "[\\s)]*=(?!=)";
+    private static final Pattern PYTHON_SELF_ASSIGNMENT = Pattern.compile(
+        PYTHON_SELF_TARGET + "[(\\s]*" + PYTHON_IDENTIFIER + "[\\s)]*(?:#.*)?");
+    // an assignment on self or the start of its target ((, (self, self.alias \, self.alias = () continued on later lines: hashed whole
+    private static final Pattern PYTHON_SELF_ASSIGNMENT_CONTINUED = Pattern.compile("[(\\s]*(?:self[\\s)]*(?:\\.\\s*"
+        + PYTHON_IDENTIFIER + "[\\s)]*(?:=(?!=)[\\s(]*)?)?)?(?:\\\\\\s*)?(?:#.*)?");
+    private static final Pattern PYTHON_BASE_INITIALIZER_CALL = Pattern.compile("super\\s*\\([^()]*\\)\\s*\\.\\s*__init__\\s*\\(");
+    private static final Pattern PYTHON_INITIALIZER_HEADER = Pattern.compile("(?:async\\s+)?def\\s+__init__\\s*\\(");
     private static final Pattern DYNAMIC_PYTHON_REFERENCE = Pattern.compile(
         "\\b(?:__import__|import_module|globals|locals)\\s*\\(|@\\s*Mixin\\b"
     );
@@ -119,6 +130,7 @@ final class IncrementalCompilation {
     private final List<String> processorTypes;
     private final PythonIncrementalMode pythonIncrementalMode;
     private final String globalFingerprint;
+    private @Nullable Map<String, ScannedSource> scannedSourcesCache;
 
     @SuppressWarnings({"checkstyle:ParameterNumber", "java:S107"})
     IncrementalCompilation(String javaSrc,
@@ -454,6 +466,7 @@ final class IncrementalCompilation {
     }
 
     void invalidate() {
+        scannedSourcesCache = null;
         try {
             Files.deleteIfExists(cacheDirectory.resolve(STATE_FILE));
         } catch (IOException ignored) {
@@ -659,8 +672,9 @@ final class IncrementalCompilation {
     private static String logicalStatements(String content) {
         // one scan over the whole source, so a string literal spanning lines is one literal: its
         // contents are blanked (an import-looking line inside it is not an import), comments are
-        // dropped, and a top-level ';' ends a statement like a newline does
-        return new StatementScanner(content.replace("\\\r\n", " ").replace("\\\n", " ")).scan();
+        // dropped, a backslash ending a line of code joins the next one to it (one ending a comment
+        // does not: Python ignores it there), and a top-level ';' ends a statement like a newline does
+        return new StatementScanner(content).scan();
     }
 
     static Set<String> pythonImports(String content) {
@@ -853,24 +867,32 @@ final class IncrementalCompilation {
     }
 
     private Map<String, ScannedSource> scanSources() {
+        if (scannedSourcesCache != null) {
+            return scannedSourcesCache;
+        }
         Map<String, ScannedSource> sources = new LinkedHashMap<>();
         if (javaRoot != null && Files.isDirectory(javaRoot)) {
-            scanRoot(javaRoot, JAVA_EXTENSION, Language.JAVA, sources);
+            scanRoot(javaRoot, JAVA_EXTENSION, Language.JAVA, sources, path -> true);
         }
         for (Path pythonRoot : pythonRoots) {
             if (Files.isDirectory(pythonRoot)) {
-                scanRoot(pythonRoot, ".py", Language.PYTHON, sources);
+                // a root nested in this one owns its sources, which are scanned once, relative to it
+                List<Path> nested = pythonRoots.stream().filter(other -> !other.equals(pythonRoot) && other.startsWith(pythonRoot)).toList();
+                scanRoot(pythonRoot, ".py", Language.PYTHON, sources, path -> nested.stream().noneMatch(path::startsWith));
             }
         }
+        scannedSourcesCache = sources;
         return sources;
     }
 
     private static void scanRoot(Path root,
                                  String extension,
                                  Language language,
-                                 Map<String, ScannedSource> sources) {
+                                 Map<String, ScannedSource> sources,
+                                 Predicate<Path> owned) {
         try (Stream<Path> paths = Files.walk(root)) {
             paths.filter(Files::isRegularFile)
+                .filter(owned)
                 .filter(path -> path.getFileName().toString().endsWith(extension))
                 .sorted()
                 .forEach(path -> {
@@ -1024,7 +1046,7 @@ final class IncrementalCompilation {
         return relativePath.substring(0, relativePath.length() - ".py".length()).replace('/', '.');
     }
 
-    private static String pythonSharedFingerprint(String content) {
+    static String pythonSharedFingerprint(String content) {
         MessageDigest digest = digest();
         ArrayDeque<PythonScope> scopes = new ArrayDeque<>();
         boolean continuation = false;
@@ -1041,7 +1063,14 @@ final class IncrementalCompilation {
                 boolean functionHeader = stripped.startsWith("def ") || stripped.startsWith("async def ");
                 boolean classHeader = stripped.startsWith("class ");
                 boolean insideFunction = scopes.stream().anyMatch(PythonScope::function);
-                boolean sharedInput = continuation || (!insideFunction && (
+                PythonScope enclosing = scopes.peek();
+                // the initializer of a class is a body, but what it assigns on self and passes to
+                // super().__init__ is part of the class others see
+                boolean initializerDeclaration = enclosing != null && enclosing.initializer()
+                    && (PYTHON_SELF_ASSIGNMENT.matcher(stripped).matches()
+                        || (PYTHON_SELF_ASSIGNMENT_CONTINUED.matcher(stripped).matches() && (bracketDelta(stripped) > 0 || stripped.endsWith("\\")))
+                        || PYTHON_BASE_INITIALIZER_CALL.matcher(stripped).lookingAt());
+                boolean sharedInput = continuation || initializerDeclaration || (!insideFunction && (
                     stripped.startsWith("@")
                         || classHeader
                         || functionHeader
@@ -1050,7 +1079,8 @@ final class IncrementalCompilation {
                         || PYTHON_DECLARATION.matcher(stripped).lookingAt()
                 ));
                 if (sharedInput) {
-                    update(digest, stripped);
+                    // how deep in the initializer: only its direct assignments are properties
+                    update(digest, initializerDeclaration && enclosing != null ? (indentation - enclosing.indentation()) + ":" + stripped : stripped);
                     bracketDepth += bracketDelta(stripped);
                     continuation = bracketDepth > 0 || stripped.endsWith("\\");
                     if (!continuation) {
@@ -1058,7 +1088,10 @@ final class IncrementalCompilation {
                     }
                 }
                 if (classHeader || functionHeader) {
-                    scopes.addFirst(new PythonScope(indentation, functionHeader));
+                    // a class defined in a function is a body like any other, its initializer too
+                    boolean initializer = functionHeader && !insideFunction && enclosing != null && !enclosing.function()
+                        && PYTHON_INITIALIZER_HEADER.matcher(stripped).lookingAt();
+                    scopes.addFirst(new PythonScope(indentation, functionHeader, initializer));
                 }
             }
         }
@@ -1551,7 +1584,14 @@ final class IncrementalCompilation {
         update(digest, "application-class=" + applicationClass);
         update(digest, "python-bytecode=" + compilePythonBytecode);
         update(digest, "python-incremental-mode=" + pythonIncrementalMode);
-        compilerOptions.forEach(option -> update(digest, "option=" + option));
+        compilerOptions.forEach(option -> {
+            update(digest, "option=" + option);
+            // the rewriting depends on the pytest the option names, which installing or upgrading pytest changes
+            if (option.startsWith(PYTEST_PATH_OPTION_PREFIX)) {
+                update(digest, "pytest=" + PytestAssertionRewriting.environment(
+                    PytestAssertionRewriting.roots(option.substring(PYTEST_PATH_OPTION_PREFIX.length()))));
+            }
+        });
         processorTypes.forEach(type -> update(digest, "processor=" + type));
         hashEntries(digest, "classpath", classpath);
         hashEntries(digest, "bootclasspath", bootclasspath);
@@ -1567,43 +1607,19 @@ final class IncrementalCompilation {
             if (!Files.exists(path)) {
                 update(digest, "missing");
             } else if (Files.isRegularFile(path)) {
-                updateFile(digest, path);
+                IncrementalFileDigests.updateFile(digest, path);
             } else if (Files.isDirectory(path)) {
                 try (Stream<Path> paths = Files.walk(path)) {
                     paths.filter(Files::isRegularFile)
                         .sorted()
                         .forEach(file -> {
                             update(digest, path.relativize(file).toString());
-                            updateFile(digest, file);
+                            IncrementalFileDigests.updateFile(digest, file);
                         });
                 } catch (IOException e) {
                     throw new PyronautCompilerException("Failed to fingerprint classpath directory " + path + ": " + e.getMessage());
                 }
             }
-        }
-    }
-
-    private static void updateFile(MessageDigest digest, Path file) {
-        try {
-            Path normalized = file.toAbsolutePath().normalize();
-            long size = Files.size(normalized);
-            long modified = Files.getLastModifiedTime(normalized).to(TimeUnit.NANOSECONDS);
-            FileDigest cached = GLOBAL_FILE_DIGESTS.get(normalized);
-            String value;
-            if (cached != null && cached.size() == size && cached.modified() == modified) {
-                value = cached.digest();
-            } else {
-                MessageDigest fileDigest = digest();
-                fileDigest.update(Files.readAllBytes(normalized));
-                value = HexFormat.of().formatHex(fileDigest.digest());
-                if (GLOBAL_FILE_DIGESTS.size() >= MAX_GLOBAL_FILE_DIGESTS) {
-                    GLOBAL_FILE_DIGESTS.clear();
-                }
-                GLOBAL_FILE_DIGESTS.put(normalized, new FileDigest(size, modified, value));
-            }
-            update(digest, value);
-        } catch (IOException e) {
-            throw new PyronautCompilerException("Failed to fingerprint " + file + ": " + e.getMessage());
         }
     }
 
@@ -1798,9 +1814,6 @@ final class IncrementalCompilation {
                                Set<String> types) {
     }
 
-    private record FileDigest(long size, long modified, String digest) {
-    }
-
     private record ScannedSource(SourceState state, String content) {
     }
 
@@ -1809,8 +1822,12 @@ final class IncrementalCompilation {
      *
      * @param indentation The indentation of its header
      * @param function Whether the block is a function
+     * @param initializer Whether the block is the {@code __init__} of a class
      */
-    record PythonScope(int indentation, boolean function) {
+    record PythonScope(int indentation, boolean function, boolean initializer) {
+        PythonScope(int indentation, boolean function) {
+            this(indentation, function, false);
+        }
     }
 
     /**
@@ -1905,7 +1922,8 @@ final class IncrementalCompilation {
 
         private void insideString(char c) {
             if (c == '\\' && position < source.length()) {
-                position++;
+                // an escape, or a line continuation (CRLF counts as one line end)
+                position += source.startsWith("\r\n", position) ? 2 : 1;
             } else if (c == quote && (!triple || source.startsWith(String.valueOf(quote).repeat(3), position - 1))) {
                 if (triple) {
                     position += 2;
@@ -1944,7 +1962,23 @@ final class IncrementalCompilation {
                     statements.append(c);
                 }
                 case ';' -> statements.append(depth == 0 ? '\n' : c);
+                case '\\' -> continuation();
                 default -> statements.append(c);
+            }
+        }
+
+        /**
+         * A backslash in code: before a line end it joins the next line to this one.
+         */
+        private void continuation() {
+            if (source.startsWith("\n", position)) {
+                position++;
+                statements.append(' ');
+            } else if (source.startsWith("\r\n", position)) {
+                position += 2;
+                statements.append(' ');
+            } else {
+                statements.append('\\');
             }
         }
     }

@@ -8,6 +8,7 @@ datetime construction, async member adaptation).
 import datetime
 import enum
 import importlib
+import importlib.machinery
 import inspect
 import keyword
 import pkgutil
@@ -182,6 +183,27 @@ def __micronaut_bind_compiled(instance, owner, delegate):
 # side reads the attribute again. A write of any other attribute reports nothing. Held weakly by the
 # class: a class created at run time goes with its objects.
 _MICRONAUT_FIXED_EPOCHS = weakref.WeakKeyDictionary()
+# The classes given hooks of their own (_micronaut_fixed_hooks), whether or not a slot then watched them:
+# a hot patch may give a base class its own methods, which the hooks would then run in place of object's.
+_MICRONAUT_FIXED_HOOKED = weakref.WeakSet()
+# The hook functions themselves, known by identity: an attribute marking them would be copied onto an
+# application's setter by functools.wraps, which would then pass for a hook whose writes are reported
+_MICRONAUT_FIXED_HOOKS = weakref.WeakSet()
+# The descriptors type itself reads a class's MRO and namespace with: a metaclass may declare either name,
+# and the runtime runs none of an application's code to inspect a class
+_MICRONAUT_TYPE_MRO = type.__dict__["__mro__"]
+_MICRONAUT_TYPE_DICT = type.__dict__["__dict__"]
+
+
+def _micronaut_mro(cls):
+    return _MICRONAUT_TYPE_MRO.__get__(cls, type)
+
+
+def _micronaut_own(cls):
+    return _MICRONAUT_TYPE_DICT.__get__(cls, type)
+
+
+_MICRONAUT_FUNCTION_TYPE = type(_micronaut_mro)
 
 
 def _micronaut_fixed_changed(cls, name):
@@ -193,29 +215,99 @@ def _micronaut_fixed_changed(cls, name):
                 epoch.changed()
 
 
+def _micronaut_fixed_is_hook(value):
+    """Whether a class's __setattr__ or __delattr__ is one of the hooks the runtime gave a class."""
+    return type(value) is _MICRONAUT_FUNCTION_TYPE and value in _MICRONAUT_FIXED_HOOKS
+
+
+def _micronaut_fixed_shadows(cls):
+    """Whether a base class of a class given hooks now has a __setattr__ or __delattr__ of its own.
+
+    The hooks continue to it as super() would, but a class whose writes no longer end in object's gives
+    them up, and inherits as it would have. A base class's own copy of the hooks is passed over: it hides
+    nothing itself, and may be given up in the same pass, so stopping at it would make the answer depend on
+    the order the classes are visited."""
+    for klass in _micronaut_mro(cls)[1:]:
+        if klass is object:
+            break
+        own = _micronaut_own(klass)
+        for name in ("__setattr__", "__delattr__"):
+            if name in own and not _micronaut_fixed_is_hook(own[name]):
+                return True
+    return False
+
+
+def _micronaut_fixed_patched():
+    """Moves every epoch on after a hot patch: the patch may have given a class its own __setattr__ or
+    __delattr__ (or a base class one), which writes past the hooks that report changes, or a class
+    attribute of a name a slot holds, so every slot asks __micronaut_fixed_member again. A class whose
+    hooks now continue to a base class's new methods gives them up, and inherits them as it would have.
+
+    Runs after the edit was applied, so it fails at nothing: a class it cannot inspect or change keeps its
+    hooks, which run the methods of the classes after it all the same."""
+    for cls in list(_MICRONAUT_FIXED_HOOKED):
+        try:
+            if _micronaut_fixed_shadows(cls):
+                own = _micronaut_own(cls)
+                for name in ("__setattr__", "__delattr__"):
+                    if _micronaut_fixed_is_hook(own.get(name)):
+                        type.__delattr__(cls, name)
+                _MICRONAUT_FIXED_HOOKED.discard(cls)
+        except Exception:
+            pass
+    epochs = {}
+    for watched in list(_MICRONAUT_FIXED_EPOCHS.values()):
+        for by_id in list(watched.values()):
+            epochs.update(by_id)
+    for epoch in epochs.values():
+        epoch.changed()
+
+
 def _micronaut_fixed_watched(cls, name):
     watched = _MICRONAUT_FIXED_EPOCHS.get(cls)
     return watched is not None and name in watched
 
 
-def _micronaut_fixed_setattr(self, name, value):
-    """The __setattr__ of a class whose attributes a stub holds in Java fields: object's, reporting a change of an attribute a stub holds that the object has."""
-    if not _micronaut_fixed_watched(type(self), name):
-        object.__setattr__(self, name, value)
-        return
-    try:
-        present = name in object.__getattribute__(self, "__dict__")
-    except AttributeError:
-        present = False
-    object.__setattr__(self, name, value)
-    if present:
+def _micronaut_fixed_hooks(owner):
+    """The __setattr__ and __delattr__ given to a class whose attributes a stub holds in Java fields,
+    reporting a change of an attribute a stub holds that the object has.
+
+    Each continues as super() would from the class it is given to, by the MRO of the object written: a class
+    after it there, such as a sibling base of a subclass, runs its own method as if the class had none."""
+
+    def _micronaut_fixed_setattr(self, name, value):
+        cls = type(self)
+        if not _micronaut_fixed_watched(cls, name):
+            super(owner, self).__setattr__(name, value)
+            return
+        try:
+            present = name in object.__getattribute__(self, "__dict__")
+        except AttributeError:
+            present = False
+        super(owner, self).__setattr__(name, value)
+        if present:
+            _micronaut_fixed_changed(cls, name)
+
+    def _micronaut_fixed_delattr(self, name):
+        super(owner, self).__delattr__(name)
         _micronaut_fixed_changed(type(self), name)
 
+    _MICRONAUT_FIXED_HOOKS.add(_micronaut_fixed_setattr)
+    _MICRONAUT_FIXED_HOOKS.add(_micronaut_fixed_delattr)
+    return _micronaut_fixed_setattr, _micronaut_fixed_delattr
 
-def _micronaut_fixed_delattr(self, name):
-    """The __delattr__ of a class whose attributes a stub holds in Java fields: object's, reporting a change of an attribute a stub holds."""
-    object.__delattr__(self, name)
-    _micronaut_fixed_changed(type(self), name)
+
+def _micronaut_fixed_plain(cls):
+    """Whether no class of the MRO writes or deletes attributes itself: each has object's methods, the
+    runtime's hooks, or none of its own."""
+    for klass in _micronaut_mro(cls):
+        if klass is object:
+            break
+        own = _micronaut_own(klass)
+        for name, plain in (("__setattr__", object.__setattr__), ("__delattr__", object.__delattr__)):
+            if name in own and own[name] is not plain and not _micronaut_fixed_is_hook(own[name]):
+                return False
+    return True
 
 
 def __micronaut_fixed_member(instance, name, epoch, epoch_id):
@@ -223,28 +315,38 @@ def __micronaut_fixed_member(instance, name, epoch, epoch_id):
     The attribute of an object a stub keeps in a Java field (PythonFixedAttributes.Slot), as a
     1-tuple: the entry of the object's __dict__, which is what reading the attribute gives while the
     class leaves the attribute protocol to object and declares nothing of the name, nor does any
-    class of its MRO. The class's __setattr__ and __delattr__ are made to report every change of the
-    attributes slots hold, by name, that an object has from then on (a first assignment cannot change
+    class of its MRO. The class is given a __setattr__ and __delattr__ of its own that report every change
+    of the attributes slots hold, by name, that an object has from then on (a first assignment cannot change
     a value read before; a write of any other attribute is object's, reporting nothing), so the epoch
-    moves on and the stub reads the attribute again. None when the object has no such
-    attribute (yet); False when its class serves its attributes itself, so the stub reads the
-    attribute every time.
+    moves on and the stub reads the attribute again; a class that declares object's methods itself keeps
+    them, and is read every time. None when the object has no such attribute (yet); False when its class
+    serves its attributes itself, so the stub reads the attribute every time.
     """
     cls = type(instance)
     if cls.__getattribute__ is not object.__getattribute__:
         return False
-    if cls.__setattr__ is not _micronaut_fixed_setattr or cls.__delattr__ is not _micronaut_fixed_delattr:
+    if not _micronaut_fixed_plain(cls):
+        return False
+    if not _micronaut_fixed_is_hook(cls.__setattr__) or not _micronaut_fixed_is_hook(cls.__delattr__):
         if cls.__setattr__ is not object.__setattr__ or cls.__delattr__ is not object.__delattr__:
             return False
+        own = _micronaut_own(cls)
+        if "__setattr__" in own or "__delattr__" in own:
+            # the class declares object's methods itself, perhaps over a base class's: hooks would take the
+            # declaration's place, and a hot patch giving them up would leave the base class's
+            return False
+        hooks = _micronaut_fixed_hooks(cls)
         try:
-            type.__setattr__(cls, "__setattr__", _micronaut_fixed_setattr)
-            type.__setattr__(cls, "__delattr__", _micronaut_fixed_delattr)
+            # recorded first: a class the hooks were given is one a hot patch may have to take them from
+            _MICRONAUT_FIXED_HOOKED.add(cls)
+            type.__setattr__(cls, "__setattr__", hooks[0])
+            type.__setattr__(cls, "__delattr__", hooks[1])
         except (TypeError, AttributeError):
             return False
-        if cls.__setattr__ is not _micronaut_fixed_setattr or cls.__delattr__ is not _micronaut_fixed_delattr:
+        if cls.__setattr__ is not hooks[0] or cls.__delattr__ is not hooks[1]:
             return False
-    for klass in cls.__mro__:
-        if name in klass.__dict__:
+    for klass in _micronaut_mro(cls):
+        if name in _micronaut_own(klass):
             return False
     try:
         attributes = object.__getattribute__(instance, "__dict__")
@@ -555,6 +657,18 @@ def __micronaut_python_dict(keys, values):
     return dict(zip(keys, values))
 
 
+def __micronaut_python_dict_of_distinct_keys(keys, values):
+    """
+    A dict of the keys and values of a Java map, or None when a key is unhashable or two keys are equal
+    in Python (Integer 1 and Long 1): the map then stays a Java map rather than losing an entry.
+    """
+    try:
+        result = dict(zip(keys, values))
+    except TypeError:
+        return None
+    return result if len(result) == len(keys) else None
+
+
 def __micronaut_to_python_standard_type(kind, value, nanos=0, zone=None):
     if kind == "decimal":
         # imported on first use: importing decimal with this module made the imports of a nested
@@ -604,32 +718,48 @@ def _micronaut_is_asyncio_future(value):
     return hasattr(value.__class__, "_asyncio_future_blocking") and value._asyncio_future_blocking is not None
 
 
+_inspect_isawaitable = inspect.isawaitable
+
+
+def _micronaut_async_adapt(adapter, context, value):
+    """The value of a member of an async-bridged bean as the Java adapter turns it into an awaitable."""
+    try:
+        if _inspect_isawaitable(value) or _micronaut_is_asyncio_future(value):
+            return value
+    except Exception:
+        pass
+    adapted = adapter.adaptAwaitable(context, value, _micronaut_reactive_context())
+    if adapted is not None:
+        return adapted
+    return value
+
+
+class _MicronautAsyncMember:
+    """Forwards every member of the target, adapting what it returns.
+
+    Its own state is named with the reserved prefix and the adapter is a module function, so no member of the
+    target (``_adapt``, ``_target``, ...) is shadowed by the wrapper.
+    """
+
+    __slots__ = ("_micronaut_async_target", "_micronaut_async_adapter", "_micronaut_async_context")
+
+    def __init__(self, target, adapter, context):
+        self._micronaut_async_target = target
+        self._micronaut_async_adapter = adapter
+        self._micronaut_async_context = context
+
+    def __getattr__(self, name):
+        member = getattr(self._micronaut_async_target, name)
+        adapter = self._micronaut_async_adapter
+        context = self._micronaut_async_context
+        if callable(member):
+            def invoke(*args, **kwargs):
+                return _micronaut_async_adapt(adapter, context, member(*args, **kwargs))
+            return invoke
+        return _micronaut_async_adapt(adapter, context, member)
+
+
 def __micronaut_async_member_value(target, adapter, context):
-    def adapt(value):
-        try:
-            if inspect.isawaitable(value) or _micronaut_is_asyncio_future(value):
-                return value
-        except Exception:
-            pass
-        adapted = adapter.adaptAwaitable(context, value, _micronaut_reactive_context())
-        if adapted is not None:
-            return adapted
-        return value
-
-    class _MicronautAsyncMember:
-        def __init__(self, target, adapter, context):
-            self._target = target
-            self._adapter = adapter
-            self._context = context
-
-        def __getattr__(self, name):
-            member = getattr(self._target, name)
-            if callable(member):
-                def invoke(*args, **kwargs):
-                    return adapt(member(*args, **kwargs))
-                return invoke
-            return adapt(member)
-
     return _MicronautAsyncMember(target, adapter, context)
 
 
@@ -994,6 +1124,11 @@ def __micronaut_await_stage(stage, to_awaitable):
     return _MicronautStageAwaitable(stage, to_awaitable)
 
 
+def __micronaut_list_of(items):
+    """A list of the elements the Java proxy creator took from an iterator as it boxed them, the objects themselves."""
+    return list(items)
+
+
 def __micronaut_bind_self_invocations(target, names, overrides):
     """Make the intercepted methods of a proxied bean dispatch through the interceptor chain when called on ``self``.
 
@@ -1026,6 +1161,146 @@ def __micronaut_bind_self_invocations(target, names, overrides):
         object.__setattr__(target, name, _MicronautInterceptedCall(function, overrides[i], parameters))
 
 
+_OBJECT_GETATTRIBUTE = object.__getattribute__
+_OBJECT_SETATTR = object.__setattr__
+_MICRONAUT_SCOPED_PROXY_OWN = frozenset((
+    "_micronaut_target_supplier",
+    "_micronaut_java_proxy",
+    "_micronaut_bind_java_proxy",
+    "_micronaut_overrides",
+    "_micronaut_setter_overrides",
+    "_micronaut_target",
+    "_micronaut_put_override",
+    "_micronaut_put_setter_override",
+    "_micronaut_register_member",
+    "_micronaut_sync_target_attributes",
+))
+# The proxy class of each proxied class, by the id of the proxied class: a weak reference to the proxy class.
+# Keyed by identity, as a class with a metaclass that defines equality may equal another class. The proxy class
+# is held weakly, so it lives as long as a proxy or a caller holds it; it refers to the proxied class (its base),
+# so while the reference is alive the id is that of the proxied class, and the entry goes with the proxy class.
+# Threads that miss at once each create an equivalent class, and the last one stored is the one reused.
+_MICRONAUT_SCOPED_PROXY_CLASSES = {}
+
+
+def _micronaut_forget_scoped_proxy_class(key):
+    def forget(reference):
+        if _MICRONAUT_SCOPED_PROXY_CLASSES.get(key) is reference:
+            _MICRONAUT_SCOPED_PROXY_CLASSES.pop(key, None)
+    return forget
+
+
+def _micronaut_scoped_proxy_class(base_cls):
+    """The proxy class every scoped proxy of a class shares, made once and cached weakly."""
+    proxy_class = _micronaut_cached_scoped_proxy_class(base_cls)
+    if proxy_class is None:
+        proxy_class = _micronaut_new_scoped_proxy_class(base_cls)
+        _micronaut_cache_scoped_proxy_class(base_cls, proxy_class)
+    return proxy_class
+
+
+def _micronaut_cached_scoped_proxy_class(base_cls):
+    """The shared proxy class of a class if one is cached, or None."""
+    reference = _MICRONAUT_SCOPED_PROXY_CLASSES.get(id(base_cls))
+    return None if reference is None else reference()
+
+
+def _micronaut_cache_scoped_proxy_class(base_cls, proxy_class):
+    """Caches the proxy class every scoped proxy of a class then shares."""
+    key = id(base_cls)
+    try:
+        _MICRONAUT_SCOPED_PROXY_CLASSES[key] = weakref.ref(proxy_class, _micronaut_forget_scoped_proxy_class(key))
+    except TypeError:
+        pass
+
+
+def _micronaut_new_scoped_proxy_class(base_cls):
+    """A new proxy class of a class: the subclass of it every attribute of which the target serves."""
+    class _MicronautScopedProxy(base_cls):
+        def __init__(self, supplier, java_proxy):
+            _OBJECT_SETATTR(self, "_micronaut_target_supplier", supplier)
+            _OBJECT_SETATTR(self, "_micronaut_java_proxy", None)
+            _OBJECT_SETATTR(self, "_micronaut_overrides", {})
+            _OBJECT_SETATTR(self, "_micronaut_setter_overrides", {})
+            if java_proxy is not None:
+                _OBJECT_GETATTRIBUTE(self, "_micronaut_bind_java_proxy")(java_proxy)
+
+        def _micronaut_bind_java_proxy(self, java_proxy):
+            _OBJECT_SETATTR(self, "_micronaut_java_proxy", java_proxy)
+            # visible to a plain member lookup as well as through __getattribute__
+            _OBJECT_SETATTR(self, "__micronaut_value_coercible_host__", java_proxy)
+
+        def _micronaut_target(self):
+            target = _OBJECT_GETATTRIBUTE(self, "_micronaut_target_supplier")()
+            _OBJECT_GETATTRIBUTE(self, "_micronaut_sync_target_attributes")(target)
+            return target
+
+        def _micronaut_put_override(self, name, value):
+            _OBJECT_GETATTRIBUTE(self, "_micronaut_overrides")[name] = _micronaut_intercepted_member(base_cls, name, value)
+
+        def _micronaut_put_setter_override(self, name, value):
+            _OBJECT_GETATTRIBUTE(self, "_micronaut_setter_overrides")[name] = value
+
+        def _micronaut_register_member(self, name):
+            if isinstance(name, str) and not name.startswith("_"):
+                _OBJECT_SETATTR(self, name, None)
+
+        def _micronaut_sync_target_attributes(self, target):
+            try:
+                attributes = getattr(target, "__dict__", {})
+                names = attributes.keys()
+            except Exception:
+                return
+            overrides = _OBJECT_GETATTRIBUTE(self, "_micronaut_overrides")
+            register = _OBJECT_GETATTRIBUTE(self, "_micronaut_register_member")
+            for name in names:
+                if name not in overrides:
+                    register(name)
+
+        def __getattribute__(self, name):
+            if name in _MICRONAUT_SCOPED_PROXY_OWN:
+                return _OBJECT_GETATTRIBUTE(self, name)
+            if name == "__micronaut_value_coercible_host__":
+                java_proxy = _OBJECT_GETATTRIBUTE(self, "_micronaut_java_proxy")
+                if java_proxy is not None:
+                    return java_proxy
+                # The host object of the proxy is the Java AOP proxy it stands in for, never the
+                # wrapper of the bean it currently resolves to. Until the Java side is bound the
+                # proxy has no host object: answering the lookup from the target would create the
+                # bean while the proxy is being created, which a bean of a custom scope that is not
+                # active at that point cannot be.
+                raise AttributeError(name)
+            overrides = _OBJECT_GETATTRIBUTE(self, "_micronaut_overrides")
+            if name in overrides:
+                return overrides[name]
+            if name.startswith("org.graalvm.python.embedding."):
+                # GraalPy probes every argument of a host call for its keyword/positional argument
+                # markers: not an attribute of the target, which a lazy target must not be resolved for
+                raise AttributeError(name)
+            target = _OBJECT_GETATTRIBUTE(self, "_micronaut_target")()
+            return getattr(target, name)
+
+        def __setattr__(self, name, value):
+            setter_overrides = _OBJECT_GETATTRIBUTE(self, "_micronaut_setter_overrides")
+            if name in setter_overrides:
+                # Attribute-backed Python beans expose PropertyElement setters, not
+                # Python methods. Route assignments through the precomputed setter
+                # chain so around advice can mutate parameters before the target write.
+                setter_overrides[name](value)
+            else:
+                target = _OBJECT_GETATTRIBUTE(self, "_micronaut_target")()
+                setattr(target, name, value)
+            _OBJECT_GETATTRIBUTE(self, "_micronaut_register_member")(name)
+
+        def __repr__(self):
+            target = _OBJECT_GETATTRIBUTE(self, "_micronaut_target")()
+            return repr(target)
+
+    if getattr(_MicronautScopedProxy, "__abstractmethods__", None):
+        _MicronautScopedProxy.__abstractmethods__ = frozenset()
+    return _MicronautScopedProxy
+
+
 def __micronaut_create_scoped_proxy(cls, target_supplier, java_proxy_reference=None):
     """A subclass of cls that forwards every attribute to the bean the supplier returns.
 
@@ -1035,89 +1310,74 @@ def __micronaut_create_scoped_proxy(cls, target_supplier, java_proxy_reference=N
     reference of the proxy (given here, or bound once the Java side exists) is the Java AOP proxy it
     stands in for, so the proxy, not the bean it currently resolves to, is what Java receives when
     Python returns it, without resolving the target.
+
+    The construction hooks of the bean class are passed over: a metaclass __call__, and a __new__
+    defined in Python. The proxy class is shared by every proxy of a class, so a hook that keeps one
+    instance per class would otherwise hand every scoped proxy of that class the first one, and run
+    its __init__ again with the second target and host reference. The hooks construct the bean the
+    proxy forwards to, not the proxy. Only object's allocator is called past a __new__ defined in
+    Python, as it gives an instance no value. The allocator of any other built-in base may need, or
+    keep, a value only the __new__ of the bean class knows the arguments for: the callable of a
+    functools.partial, the 42 of an int. Such a proxy is constructed by that __new__, on a proxy
+    class of the proxy's own, so a __new__ keeping one instance per class has none of it to hand out.
+    That class is made from the bean class directly, and the shared one is not made: a bean class
+    whose __init_subclass__ registers its subclasses by name sees one new subclass per proxy. A
+    proxy class object's allocator refuses (a mixin declaring __new__ = object.__new__ ahead of an
+    int, ...) is such a class of the proxy's own: it is made once for the attempt and never cached.
     """
-    class _MicronautScopedProxy(cls):
-        def __init__(self, supplier, java_proxy):
-            object.__setattr__(self, "_micronaut_target_supplier", supplier)
-            object.__setattr__(self, "_micronaut_java_proxy", None)
-            object.__setattr__(self, "_micronaut_overrides", {})
-            object.__setattr__(self, "_micronaut_setter_overrides", {})
-            if java_proxy is not None:
-                object.__getattribute__(self, "_micronaut_bind_java_proxy")(java_proxy)
+    builtin_new = _micronaut_builtin_new(cls)
+    if builtin_new is None:
+        proxy_class = _micronaut_scoped_proxy_class(cls)
+    elif builtin_new is _OBJECT_NEW:
+        proxy_class = _micronaut_cached_scoped_proxy_class(cls)
+        created = proxy_class is None
+        if created:
+            proxy_class = _micronaut_new_scoped_proxy_class(cls)
+        try:
+            proxy = _OBJECT_NEW(proxy_class)
+        except TypeError:
+            # constructed by the bean's __new__ as below, on the candidate made for this proxy, or
+            # on a class of its own if the refused class is the shared one
+            if not created:
+                proxy_class = _micronaut_new_scoped_proxy_class(cls)
+        else:
+            if created:
+                _micronaut_cache_scoped_proxy_class(cls, proxy_class)
+            _micronaut_own(proxy_class)["__init__"](proxy, target_supplier, java_proxy_reference)
+            return proxy
+    else:
+        proxy_class = _micronaut_new_scoped_proxy_class(cls)
+    if type(proxy_class).__call__ is not _TYPE_CALL:
+        return _TYPE_CALL(proxy_class, target_supplier, java_proxy_reference)
+    return proxy_class(target_supplier, java_proxy_reference)
 
-        def _micronaut_bind_java_proxy(self, java_proxy):
-            object.__setattr__(self, "_micronaut_java_proxy", java_proxy)
-            # visible to a plain member lookup as well as through __getattribute__
-            object.__setattr__(self, "__micronaut_value_coercible_host__", java_proxy)
 
-        def _micronaut_target(self):
-            target = object.__getattribute__(self, "_micronaut_target_supplier")()
-            object.__getattribute__(self, "_micronaut_sync_target_attributes")(target)
-            return target
+_TYPE_CALL = type.__call__
+_OBJECT_NEW = object.__dict__["__new__"]
 
-        def _micronaut_put_override(self, name, value):
-            object.__getattribute__(self, "_micronaut_overrides")[name] = _micronaut_intercepted_member(cls, name, value)
 
-        def _micronaut_put_setter_override(self, name, value):
-            object.__getattribute__(self, "_micronaut_setter_overrides")[name] = value
+_MICRONAUT_BUILTIN_FUNCTION_TYPE = type(object.__dict__["__new__"])
 
-        def _micronaut_register_member(self, name):
-            if isinstance(name, str) and not name.startswith("_"):
-                object.__setattr__(self, name, None)
 
-        def _micronaut_sync_target_attributes(self, target):
-            try:
-                attributes = getattr(target, "__dict__", {})
-                names = attributes.keys()
-            except Exception:
-                return
-            overrides = object.__getattribute__(self, "_micronaut_overrides")
-            for name in names:
-                if name not in overrides:
-                    object.__getattribute__(self, "_micronaut_register_member")(name)
+def _micronaut_builtin_new(cls):
+    """The __new__ that allocates an instance of cls past every __new__ defined in Python, or None if none is.
 
-        def __getattribute__(self, name):
-            if name in ("_micronaut_target_supplier", "_micronaut_java_proxy", "_micronaut_bind_java_proxy", "_micronaut_overrides", "_micronaut_setter_overrides", "_micronaut_target", "_micronaut_put_override", "_micronaut_put_setter_override", "_micronaut_register_member", "_micronaut_sync_target_attributes"):
-                return object.__getattribute__(self, name)
-            if name == "__micronaut_value_coercible_host__":
-                java_proxy = object.__getattribute__(self, "_micronaut_java_proxy")
-                if java_proxy is not None:
-                    return java_proxy
-                # The host object of the proxy is the Java AOP proxy it stands in for, never the
-                # wrapper of the bean it currently resolves to. Until the Java side is bound the
-                # proxy has no host object: answering the lookup from the target would create the
-                # bean while the proxy is being created, which a bean of a custom scope that is not
-                # active at that point cannot be.
-                raise AttributeError(name)
-            overrides = object.__getattribute__(self, "_micronaut_overrides")
-            if name in overrides:
-                return overrides[name]
-            if name.startswith("org.graalvm.python.embedding."):
-                # GraalPy probes every argument of a host call for its keyword/positional argument
-                # markers: not an attribute of the target, which a lazy target must not be resolved for
-                raise AttributeError(name)
-            target = object.__getattribute__(self, "_micronaut_target")()
-            return getattr(target, name)
-
-        def __setattr__(self, name, value):
-            setter_overrides = object.__getattribute__(self, "_micronaut_setter_overrides")
-            if name in setter_overrides:
-                # Attribute-backed Python beans expose PropertyElement setters, not
-                # Python methods. Route assignments through the precomputed setter
-                # chain so around advice can mutate parameters before the target write.
-                setter_overrides[name](value)
-            else:
-                target = object.__getattribute__(self, "_micronaut_target")()
-                setattr(target, name, value)
-            object.__getattribute__(self, "_micronaut_register_member")(name)
-
-        def __repr__(self):
-            target = object.__getattribute__(self, "_micronaut_target")()
-            return repr(target)
-
-    if getattr(_MicronautScopedProxy, "__abstractmethods__", None):
-        _MicronautScopedProxy.__abstractmethods__ = frozenset()
-    return _MicronautScopedProxy(target_supplier, java_proxy_reference)
+    Any __new__ in a class dictionary that is not a built-in function is defined in Python: a staticmethod
+    from a class body, or a plain function a decorator assigned to the class once it was created. The first
+    built-in one in the method resolution order after such a __new__ is the allocator of a built-in base
+    (object, dict, ...). The MRO and the class dictionaries are read the way type reads them, so a metaclass
+    that declares either name runs no code here.
+    """
+    defined_in_python = False
+    for klass in _micronaut_mro(cls):
+        new = _micronaut_own(klass).get("__new__")
+        if new is None:
+            continue
+        if type(new) is not _MICRONAUT_BUILTIN_FUNCTION_TYPE:
+            defined_in_python = True
+            continue
+        return new if defined_in_python else None
+    return None
 
 
 # the Java packages, types and annotations the application imports, served without generated modules
@@ -1126,56 +1386,96 @@ from micronaut_java_imports import _MicronautJavaType, __micronaut_java_annotati
     __micronaut_reset_java_imports, __micronaut_install_java_import_finder
 
 
-# ---------------------------------------------------------------------------------------------------------
-# Patching application modules in place (development mode)
-#
-# A body-only edit of a Python module leaves the generated Java classes byte for byte the same: the
-# development runtime then patches the module into every running context instead of starting a new
-# generation. The generated classes, the class and module caches of the runtime and the AOP proxies hold
-# the module, class and function objects of the running code, so those objects are kept and what they run
-# is changed: a function gets the new code, a class gets the new members, and the module's other globals
-# are rebound. What cannot be followed that way is refused, before anything is changed where possible, and
-# the runtime restarts instead.
-# ---------------------------------------------------------------------------------------------------------
 
-class MicronautHotPatchRefused(Exception):
-    """A change that cannot be patched in place: the development runtime restarts the application instead."""
+def __micronaut_hot_patch(relative_paths):
+    """Patches application modules in place (delegating lazily to :mod:`micronaut_hot_patch`)."""
+    from micronaut_hot_patch import __micronaut_hot_patch as _hot_patch
+    return _hot_patch(relative_paths)
 
 
-# the flags that make a function a generator or a coroutine: callers handle the two kinds differently
-_MICRONAUT_CODE_KIND_FLAGS = inspect.CO_GENERATOR | inspect.CO_COROUTINE | inspect.CO_ASYNC_GENERATOR | \
-    inspect.CO_ITERABLE_COROUTINE
-
-# class attributes a merge leaves to the class: its identity, and the state the class machinery keeps
-_MICRONAUT_CLASS_KEPT = frozenset((
-    "__dict__", "__weakref__", "__module__", "__qualname__", "__orig_bases__", "__parameters__",
-    "__abstractmethods__", "_abc_impl", "__slots__", "__firstlineno__", "__static_attributes__",
+# the modules of the Micronaut runtime, which hold the state of the context: caches, import finders, interop types
+_MICRONAUT_RUNTIME_MODULES = frozenset((
+    "micronaut_runtime", "micronaut_java_imports", "micronaut_asyncio", "micronaut_hot_patch",
+    "micronaut_pyronaut_build",
 ))
 
 
-def _micronaut_slot_descriptor_types():
-    """The types of the descriptors of slots and of the instance dictionary, bound to the class that created them."""
-    class Slotted:
-        __slots__ = ("slot",)
+def __micronaut_reload_application_modules():
+    """Reloads the application modules of this context, as ``importlib.reload`` does, for a context reused by
+    another run of the application.
 
-    class Plain:
+    An application module is one whose source file lies under a source root of the application: the
+    ``src`` directory of the virtual file system, or any other ``sys.path`` directory outside the Python
+    installation (the standard library, GraalPy's modules and the installed packages). Built-in modules,
+    the standard library, installed packages, the Micronaut runtime modules, the modules the compiler
+    generates (``__micronaut_*``) and ``__main__``, which runs once when the context starts, are left as
+    they are.
+
+    A module is reloaded once, by the name its spec gives, however many names of sys.modules refer to it, and
+    after the application modules its current source imports, so that ``from greeting import MESSAGE`` binds
+    the edited value; an import for type checkers only (``if TYPE_CHECKING:``) does not order it. It is compiled
+    from its current source and its bytecode cache is removed: a cache written for an earlier version of the same
+    size and modification time is read neither by the reload nor by a later import. Where the cache cannot be
+    removed, the next imports of a module that failed to reload compile its source until one executes it. A module that fails to reload is removed from ``sys.modules`` under every name that refers to it:
+    the next import executes it again and raises its error where the application imports it, as a new
+    interpreter would. Returns the ``(name, traceback)`` of each module that failed.
+    """
+    import traceback
+    importlib.invalidate_caches()
+    modules, names = _micronaut_application_modules()
+    failures = []
+    finder = _MicronautSourceFinder(modules)
+    sys.meta_path.insert(0, finder)
+    try:
+        for name in _micronaut_reload_order(modules, names):
+            module = modules[name]
+            if sys.modules.get(name) is not module:
+                # a module reloaded before it replaced or removed this one
+                continue
+            try:
+                importlib.reload(module)
+            except BaseException:
+                # SystemExit or KeyboardInterrupt raised by a module body ends its execution, not the reset
+                failures.append((name, traceback.format_exc()))
+                _micronaut_forget_module(module)
+                _micronaut_import_from_source(name)
+    finally:
+        try:
+            sys.meta_path.remove(finder)
+        except ValueError:
+            pass
+    return failures
+
+
+def _micronaut_normalized_directory(path):
+    import os
+    return os.path.normcase(os.path.normpath(os.path.abspath(path))).replace("\\", "/").rstrip("/") + "/"
+
+
+def _micronaut_installation_directories():
+    """The directories of the Python installation: its prefixes, the standard library and the installed packages."""
+    import site
+    import sysconfig
+    directories = [sys.prefix, sys.base_prefix, sys.exec_prefix, sys.base_exec_prefix]
+    for scheme_vars in (None, {"base": sys.base_prefix, "platbase": sys.base_exec_prefix}):
+        try:
+            paths = sysconfig.get_paths(vars=scheme_vars)
+        except Exception:
+            continue
+        directories.extend(paths.get(key) for key in ("stdlib", "platstdlib", "purelib", "platlib"))
+    try:
+        directories.extend(site.getsitepackages())
+    except Exception:
         pass
-    return type(Slotted.__dict__["slot"]), type(Plain.__dict__["__dict__"])
-
-
-_MICRONAUT_SLOT_DESCRIPTORS = _micronaut_slot_descriptor_types()
-
-
-# the attributes of a function the merge sets itself, which an implementation may keep in the function's __dict__
-_MICRONAUT_FUNCTION_KEPT = frozenset((
-    "__annotations__", "__doc__", "__name__", "__qualname__", "__module__", "__defaults__", "__kwdefaults__",
-    "__code__", "__globals__", "__closure__", "__dict__", "__type_params__", "__builtins__",
-))
-
-# module globals the import system owns
-_MICRONAUT_MODULE_KEPT = frozenset((
-    "__name__", "__file__", "__package__", "__spec__", "__loader__", "__builtins__", "__path__", "__cached__",
-))
+    try:
+        directories.append(site.getusersitepackages())
+    except Exception:
+        pass
+    normalized = set()
+    for directory in directories:
+        if isinstance(directory, str) and directory:
+            normalized.add(_micronaut_normalized_directory(directory))
+    return [directory for directory in normalized if not _micronaut_is_file_system_root(directory)]
 
 
 def _micronaut_vfs_source_roots():
@@ -1188,621 +1488,324 @@ def _micronaut_vfs_source_roots():
     return roots or ["/graalpy_vfs/src"]
 
 
-def _micronaut_is_injected_global(annotations, name):
-    """Whether a module global is declared Annotated, which marks the globals the Java side injects or binds.
-
-    Their values were set from Java after the module ran (``Annotated[Repository, Inject]``); executing the
-    module again would rebind them to their declared default, so they keep their current value.
-    """
-    annotation = annotations.get(name) if isinstance(annotations, dict) else None
-    if annotation is None:
-        return False
-    if isinstance(annotation, str):
-        return annotation.lstrip().split("[", 1)[0].rsplit(".", 1)[-1] == "Annotated"
-    return getattr(annotation, "__metadata__", None) is not None
+def _micronaut_is_file_system_root(directory):
+    """Whether a normalized directory is the root of a file system (``/``, ``C:/``), which contains every module."""
+    return directory.count("/") <= 1
 
 
-def _micronaut_same_class(a, b, mapping):
-    """Whether class a, created by executing the module again, stands for class b."""
-    if a is b or mapping.get(id(a)) is b:
-        return True
-    return isinstance(a, type) and isinstance(b, type) and a.__module__ == b.__module__ \
-        and a.__qualname__ == b.__qualname__
-
-
-def _micronaut_new_cell(value):
-    import types
-    return types.CellType(value)
-
-
-# values whose identity no program can rely on: an equal one stands for the other
-_MICRONAUT_SCALAR_TYPES = (bool, int, float, complex, str, bytes, type(None))
-
-
-def _micronaut_equal_values(old, new):
-    """Whether a scalar the module computed again equals the one it replaces, so that the importers' value stands."""
-    if type(old) is not type(new) or not isinstance(old, _MICRONAUT_SCALAR_TYPES):
-        return False
-    try:
-        return (old == new) is True
-    except Exception:
-        return False
-
-
-# the imports by value of the application modules, by path: the source in effect and what it imports
-_micronaut_import_cache = {}
-
-
-def _micronaut_application_source(module):
-    """The path and the current source of an application module, or None."""
+def _micronaut_application_source_roots(installation):
+    """The source roots of the application: the source directory of the virtual file system, and the other
+    entries of sys.path that lie outside the Python installation. A file system root, such as the working
+    directory of a container started in ``/``, is none: it would hold every module the installation directories
+    do not name."""
     import os
-    path = getattr(module, "__file__", None)
-    if not isinstance(path, str) or not path.endswith(".py"):
-        return None
-    normalized = os.path.normpath(path).replace("\\", "/")
-    if not any(normalized.startswith(root.replace("\\", "/").rstrip("/") + "/") for root in _micronaut_vfs_source_roots()):
-        return None
-    spec = getattr(module, "__spec__", None)
-    loader = getattr(spec, "loader", None) or getattr(module, "__loader__", None)
-    if loader is None or not hasattr(loader, "get_data"):
-        return None
-    try:
-        return path, loader.get_data(path)
-    except (OSError, NotImplementedError, ValueError):
-        return None
+    roots = [_micronaut_normalized_directory(root) for root in _micronaut_vfs_source_roots()]
+    for entry in sys.path:
+        if not isinstance(entry, str):
+            continue
+        root = _micronaut_normalized_directory(entry or os.getcwd())
+        if _micronaut_is_file_system_root(root):
+            continue
+        if root not in roots and not any(root.startswith(directory) for directory in installation):
+            roots.append(root)
+    return roots
 
 
-def _micronaut_parse_imports(module, path, source):
+def _micronaut_application_modules():
+    """The application modules this context has imported, by the name importlib.reload reloads them under, in
+    the order of sys.modules, and that name for every name of sys.modules that refers to one of them."""
+    installation = _micronaut_installation_directories()
+    roots = _micronaut_application_source_roots(installation)
+    entries = list(sys.modules.items())
+    candidates = {}
+    for name, module in entries:
+        if not isinstance(name, str) or name == "__main__" or name.startswith("__micronaut") \
+                or name in _MICRONAUT_RUNTIME_MODULES or id(module) in candidates:
+            continue
+        file = getattr(module, "__file__", None)
+        if not isinstance(file, str) or not file.endswith((".py", ".pyc")):
+            # built-in, frozen, extension and namespace modules
+            continue
+        path = _micronaut_normalized_directory(file).rstrip("/")
+        for root in roots:
+            if path.startswith(root):
+                # an installation inside a source root, such as a virtual environment in the project directory
+                if not any(path.startswith(directory) and directory.startswith(root) for directory in installation):
+                    candidates[id(module)] = module
+                break
+    modules = {}
+    names = {}
+    for name, module in entries:
+        if id(module) not in candidates:
+            continue
+        spec = getattr(module, "__spec__", None)
+        # importlib.reload reloads a module under the name of its spec, which must refer to it
+        canonical = getattr(spec, "name", None) if spec is not None else getattr(module, "__name__", None)
+        if not isinstance(canonical, str) or sys.modules.get(canonical) is not module or canonical == "__main__" \
+                or canonical.startswith("__micronaut") or canonical in _MICRONAUT_RUNTIME_MODULES:
+            continue
+        modules[canonical] = module
+        names[name] = canonical
+    return modules, names
+
+
+def _micronaut_module_imports(module, name):
+    """The names of the modules the current source of a module imports: those it imports while it executes,
+    outside functions, and those its functions import, which it may call while it executes or long after."""
     import ast
+    import importlib.util
     try:
-        tree = ast.parse(source, path)
-    except (SyntaxError, ValueError):
-        return None
+        loader = getattr(getattr(module, "__spec__", None), "loader", None) or getattr(module, "__loader__", None)
+        source = loader.get_source(name) if loader is not None and hasattr(loader, "get_source") else None
+        tree = ast.parse(source, getattr(module, "__file__", None) or name) if source is not None else None
+    except Exception:
+        # the reload reports a source it cannot read or parse
+        return [], []
+    if tree is None:
+        return [], []
     package = getattr(module, "__package__", None)
     if package is None:
-        package = module.__name__ if hasattr(module, "__path__") else module.__name__.rpartition(".")[0]
-    imports = []
+        package = name if hasattr(module, "__path__") else name.rpartition(".")[0]
+    executed = []
+    deferred = []
+    type_checking_guards = _micronaut_type_checking_guards(tree)
 
-    def visit(node, scope):
+    def add(imported, qualified):
+        # importing a.b.c imports a and a.b first
+        parts = qualified.split(".")
+        imported.extend(".".join(parts[:i]) for i in range(1, len(parts) + 1))
+
+    def visit(node, imported):
         for child in ast.iter_child_nodes(node):
             if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+                visit(child, deferred)
                 continue
-            if isinstance(child, ast.ClassDef):
-                # the class body binds into the class
-                visit(child, scope + (child.name,))
+            if any(child is guard for guard in type_checking_guards):
+                # imports for type checkers only, which never run
+                for statement in child.orelse:
+                    visit(ast.Module(body=[statement], type_ignores=[]), imported)
                 continue
-            if isinstance(child, ast.ImportFrom):
-                source_module = child.module or ""
-                if child.level:
-                    base = package.split(".") if package else []
-                    if child.level > 1:
-                        base = base[:len(base) - (child.level - 1)]
-                    source_module = ".".join(part for part in base + ([child.module] if child.module else []) if part)
+            if isinstance(child, ast.Import):
                 for alias in child.names:
-                    imports.append((source_module, alias.name, alias.asname or alias.name, scope))
-            visit(child, scope)
-    visit(tree, ())
-    return tuple(imports)
-
-
-def _micronaut_imports_by_value(module):
-    """The ``(module, name, bound name, class path)`` imports by value an application module runs when it is
-    executed: at module level, and in class bodies, whose class path names the class bound to; not in functions,
-    which import the current value when they run. A name of ``*`` stands for a star import. The imports of the
-    source the running module was executed from count, as well as those of its current source, when an edit not yet
-    in effect changed them. None for a module whose source is not an application source, or cannot be read.
-    """
-    found = _micronaut_application_source(module)
-    if found is None:
-        return None
-    path, source = found
-    entry = _micronaut_import_cache.get(path)
-    if entry is not None and entry[0] == source:
-        return entry[1]
-    current = _micronaut_parse_imports(module, path, source)
-    if current is None:
-        return None if entry is None else entry[1]
-    if entry is None:
-        # first seen: the source it was executed from, as far as anything tells
-        _micronaut_import_cache[path] = (source, current)
-        return current
-    return entry[1] + tuple(item for item in current if item not in entry[1])
-
-
-def _micronaut_imports_took_effect(module):
-    """The module runs its current source now: its imports are those of that source."""
-    found = _micronaut_application_source(module)
-    if found is not None:
-        _micronaut_import_cache.pop(found[0], None)
-        _micronaut_imports_by_value(module)
-
-
-class _MicronautModulePatch:
-    """The patch of one module in one context: planned first, the module's own objects are changed after.
-
-    The new code is executed into the module's own namespace, so that the functions it defines see the
-    module's globals, as the old ones do; the names it rebinds are put back to the old objects as soon as the
-    plan is made, so that a module patched after this one, which imports from it, sees the old objects too.
-    """
-
-    def __init__(self, module, path):
-        self.module = module
-        self.path = path
-        self.saved = None
-        self.actions = []
-        self.classes = {}
-        self.functions = set()
-
-    def refuse(self, reason):
-        raise MicronautHotPatchRefused(f"{self.module.__name__}: {reason}")
-
-    def load_code(self):
-        import importlib.util
-        import marshal
-        spec = getattr(self.module, "__spec__", None)
-        loader = getattr(spec, "loader", None) or getattr(self.module, "__loader__", None)
-        if loader is None or not hasattr(loader, "get_data"):
-            self.refuse("the module has no loader that reads files")
-        source = loader.get_data(self.path)
-        data = None
-        try:
-            data = loader.get_data(importlib.util.cache_from_source(self.path))
-        except (OSError, NotImplementedError, ValueError):
-            data = None
-        if data is not None and len(data) >= 16 and data[:4] == importlib.util.MAGIC_NUMBER:
-            flags = int.from_bytes(data[4:8], "little")
-            if flags & 0x1:
-                # the checked-hash bytecode the compiler wrote for a module the runtime transformer rewrites:
-                # its code is the transformed one, which compiling the source would not reproduce
-                if (flags & 0x2) and data[8:16] != importlib.util.source_hash(source):
-                    self.refuse("its bytecode was compiled from another version of the source")
-                return marshal.loads(data[16:])
-        return compile(source, self.path, "exec", dont_inherit=True)
-
-    def prepare(self):
-        code = self.load_code()
-        namespace = self.module.__dict__
-        self.saved = dict(namespace)
-        try:
-            exec(code, namespace)
-            self.plan(code)
-        except BaseException:
-            self.rollback()
-            raise
-
-    def rollback(self):
-        if self.saved is not None:
-            namespace = self.module.__dict__
-            namespace.clear()
-            namespace.update(self.saved)
-
-    def plan(self, code):
-        namespace = self.module.__dict__
-        saved = self.saved
-        annotations = saved.get("__annotations__")
-        # the classes first: a global holding an instance of a class the module defines is moved to the old class
-        for name, new in list(namespace.items()):
-            old = saved.get(name, namespace)
-            if old is not namespace and isinstance(old, type) and isinstance(new, type) and old is not new:
-                self.classes.setdefault(id(new), old)
-        for name, new in list(namespace.items()):
-            if name not in saved:
-                continue
-            old = saved[name]
-            if old is new:
-                continue
-            if name in _MICRONAUT_MODULE_KEPT or name.startswith("__micronaut") \
-                    or _micronaut_is_injected_global(annotations, name):
-                namespace[name] = old
-                continue
-            bound_value = self.plan_value(old, new, f"global '{name}'")
-            namespace[name] = bound_value
-            if bound_value is new and _micronaut_member_kind(new) is None:
-                importer = self.importer_of(name, old)
-                if importer is None:
-                    continue
-                if _micronaut_equal_values(old, new):
-                    # the importers hold the module's value still: the module keeps the object they share
-                    namespace[name] = old
-                else:
-                    self.refuse(f"the module {importer} imported '{name}', whose value changed")
-        module_annotations = namespace.get("__annotations__")
-        if isinstance(module_annotations, dict):
-            # executing the module again filled its annotations, the same dictionary, with the new classes
-            self.actions.append(lambda: module_annotations.update(self.remap_annotations(module_annotations)))
-        bound = set(code.co_names)
-        module_name = self.module.__name__
-        for name, old in self.saved.items():
-            if name in namespace and name not in bound and namespace[name] is old \
-                    and _micronaut_member_kind(old) in ("function", "class") and getattr(old, "__module__", None) == module_name \
-                    and getattr(old, "__qualname__", None) == name:
-                # a function or class the module defined that the new code no longer does: gone, as after a restart.
-                # A value the module computed cannot be told from one set on the module from outside, and stays
-                del namespace[name]
-
-    def plan_value(self, old, new, what):
-        """Plans the merge of a new value into an old one; returns the value the name is bound to."""
-        old_kind = _micronaut_member_kind(old)
-        new_kind = _micronaut_member_kind(new)
-        if old_kind != new_kind and (old_kind is not None or new_kind is not None):
-            self.refuse(f"{what} changed from {old_kind or 'a value'} to {new_kind or 'a value'}")
-        if new_kind == "function":
-            self.plan_function(old, new, what)
-            return old
-        if new_kind == "class":
-            self.plan_class(old, new, what)
-            return old
-        if new_kind in ("staticmethod", "classmethod"):
-            if _micronaut_member_kind(old.__func__) == "function" and _micronaut_member_kind(new.__func__) == "function":
-                self.plan_function(old.__func__, new.__func__, what)
-                return old
-            return new
-        if new_kind == "property":
-            return self.plan_property(old, new, what)
-        moved = self.classes.get(id(type(new)))
-        if moved is not None:
-            self.actions.append(lambda: _micronaut_set_class(new, moved))
-        return new
-
-    def plan_property(self, old, new, what):
-        parts = []
-        replaced = False
-        for accessor in ("fget", "fset", "fdel"):
-            old_part = getattr(old, accessor)
-            new_part = getattr(new, accessor)
-            if old_part is not None and new_part is not None and _micronaut_member_kind(old_part) == "function" \
-                    and _micronaut_member_kind(new_part) == "function":
-                self.plan_function(old_part, new_part, f"{what}.{accessor}")
-                parts.append(old_part)
-            else:
-                replaced = replaced or old_part is not new_part
-                parts.append(new_part)
-        if not replaced and old.__doc__ == new.__doc__:
-            return old
-        return property(parts[0], parts[1], parts[2], new.__doc__)
-
-    def plan_function(self, old, new, what):
-        if old is new or id(new) in self.functions:
-            return
-        self.functions.add(id(new))
-        old_code = old.__code__
-        new_code = new.__code__
-        if old_code.co_freevars != new_code.co_freevars:
-            self.refuse(f"the variables {what} closes over changed")
-        if (old_code.co_flags ^ new_code.co_flags) & _MICRONAUT_CODE_KIND_FLAGS:
-            self.refuse(f"{what} changed between a function, a generator and a coroutine")
-        for index, variable in enumerate(old_code.co_freevars):
-            old_cell = old.__closure__[index]
-            new_cell = new.__closure__[index]
-            try:
-                old_value = old_cell.cell_contents
-            except ValueError:
-                old_value = old_cell
-            try:
-                new_value = new_cell.cell_contents
-            except ValueError:
-                new_value = new_cell
-            if variable == "__class__":
-                if not _micronaut_same_class(new_value, old_value, self.classes):
-                    self.refuse(f"{what} is a method of another class")
-                continue
-            if old_value is new_value or old_value is old_cell or new_value is new_cell:
-                continue
-            kind = _micronaut_member_kind(new_value)
-            if kind == _micronaut_member_kind(old_value) and kind in ("function", "class"):
-                # a decorator's wrapper closes over the function it wraps
-                self.plan_value(old_value, new_value, f"{what} (closure '{variable}')")
-            else:
-                self.actions.append(lambda cell=old_cell, value=new_value: setattr(cell, "cell_contents", value))
-        attributes = {}
-        for key, value in new.__dict__.items():
-            old_value = old.__dict__.get(key)
-            if key == "__wrapped__" and old_value is not None and _micronaut_member_kind(old_value) == "function" \
-                    and _micronaut_member_kind(value) == "function":
-                self.plan_function(old_value, value, f"{what}.__wrapped__")
-                continue
-            if key.startswith("__micronaut") or key in _MICRONAUT_FUNCTION_KEPT:
-                # set from the new function below, or owned by the function; GraalPy keeps some of them in __dict__
-                continue
-            attributes[key] = value
-        defaults = new.__defaults__
-        kwdefaults = new.__kwdefaults__
-        doc = new.__doc__
-        annotations = new.__annotations__
-
-        def apply():
-            old.__code__ = new_code
-            old.__defaults__ = None if defaults is None else tuple(self.adopt_value(value) for value in defaults)
-            old.__kwdefaults__ = None if kwdefaults is None else {key: self.adopt_value(value) for key, value in kwdefaults.items()}
-            old.__doc__ = doc
-            old.__annotations__ = self.remap_annotations(annotations)
-            for key in [key for key in old.__dict__ if key not in attributes and not key.startswith("__micronaut")
-                        and key not in _MICRONAUT_FUNCTION_KEPT and key != "__wrapped__"]:
-                # set by a decorator the edit removed
-                del old.__dict__[key]
-            old.__dict__.update(attributes)
-        self.actions.append(apply)
-
-    def plan_class(self, old, new, what):
-        mapped = self.classes.get(id(new))
-        if mapped is not None and mapped is not old:
-            self.refuse(f"{what} stands for two classes")
-        if id(new) in self.functions:
-            return
-        self.functions.add(id(new))
-        self.classes[id(new)] = old
-        if not _micronaut_same_class(type(new), type(old), self.classes):
-            self.refuse(f"the metaclass of {what} changed")
-        if len(old.__bases__) != len(new.__bases__) or not all(
-                _micronaut_same_class(new_base, old_base, self.classes)
-                for old_base, new_base in zip(old.__bases__, new.__bases__)):
-            self.refuse(f"the bases of {what} changed")
-        if old.__dict__.get("__slots__") != new.__dict__.get("__slots__"):
-            self.refuse(f"the slots of {what} changed")
-        old_members = old.__dict__
-        new_members = new.__dict__
-        enum_members = set()
-        import enum
-        is_enum = isinstance(old, enum.EnumMeta)
-        if is_enum:
-            old_values = [(member.name, member.value) for member in old]
-            new_values = [(member.name, member.value) for member in new]
-            if old_values != new_values:
-                self.refuse(f"the members of the enum {what} changed")
-            enum_members = set(old.__members__)
-        introduction = old_members.get("__micronaut_introduction__", False)
-        for name, new_value in new_members.items():
-            if name in _MICRONAUT_CLASS_KEPT or name.startswith("__micronaut") or name in enum_members:
-                continue
-            if isinstance(new_value, _MICRONAUT_SLOT_DESCRIPTORS):
-                # the descriptor of a slot belongs to the class that declared it: the old class keeps its own
-                continue
-            if is_enum and _micronaut_member_kind(new_value) not in ("function", "staticmethod", "classmethod", "property"):
-                # the enum machinery's own state, created again with the class: the old class keeps its own
-                continue
-            if introduction and (name == "_is_protocol" or getattr(new_value, "__isabstractmethod__", False)):
-                # the runtime made the introduction instantiable once: its stubs and flags stay
-                continue
-            if name == "__annotations__" and isinstance(new_value, dict):
-                self.actions.append(lambda v=new_value: setattr(old, "__annotations__", self.remap_annotations(v)))
-                continue
-            member = f"{what}.{name}"
-            if name in old_members:
-                old_value = old_members[name]
-                if old_value is new_value:
-                    continue
-                bound = self.plan_value(old_value, new_value, member)
-                if bound is not old_value:
-                    self.actions.append(lambda n=name, v=bound: setattr(old, n, self.adopt(v, old)))
-            else:
-                self.actions.append(lambda n=name, v=new_value: setattr(old, n, self.adopt(v, old)))
-        for name, old_value in list(old_members.items()):
-            if name in new_members or name in _MICRONAUT_CLASS_KEPT or name in enum_members:
-                continue
-            if isinstance(old_value, _MICRONAUT_SLOT_DESCRIPTORS):
-                continue
-            if is_enum and _micronaut_member_kind(old_value) not in ("function", "staticmethod", "classmethod", "property"):
-                continue
-            if name.startswith("__micronaut") or name.startswith("_micronaut"):
-                continue
-            if getattr(old_value, "__module__", old.__module__) != old.__module__:
-                # added by the runtime, such as the default methods of the Java interfaces the class implements
-                continue
-            self.actions.append(lambda n=name: delattr(old, n))
-
-    def importer_of(self, name, old):
-        """The name of a module that imported the global by value and holds it still, or None.
-
-        ``from module import name as alias`` binds the value in the importing module, where an in-place patch
-        cannot reach it: a restart would give the importer the new value. An application module's imports are read
-        from its source, so that an alias, and a value such as True or a small int that another module may hold
-        without importing it, are told apart; a module without a source read keeps the old rule, the same name
-        bound to the same object.
-        """
-        module_name = self.module.__name__
-        exported = self.saved.get("__all__")
-        for other_name, other in list(sys.modules.items()):
-            if other is self.module:
-                continue
-            namespace = getattr(other, "__dict__", None)
-            if not isinstance(namespace, dict):
-                continue
-            # the old rule holds for every module: the same name bound to the same object, which a value the module
-            # imported may still be when its source was edited before its imports were first read
-            if old is not None and not isinstance(old, bool) and namespace.get(name, namespace) is old:
-                return other_name
-            imports = _micronaut_imports_by_value(other)
-            if imports is None:
-                continue
-            for source, imported, bound, scope in imports:
-                if source != module_name:
-                    continue
-                if imported == "*":
-                    if (name in exported) if isinstance(exported, (list, tuple)) else not name.startswith("_"):
-                        bound = name
-                    else:
-                        continue
-                elif imported != name:
-                    continue
-                holder = namespace
-                for class_name in scope:
-                    # the module's dictionary, then the mapping proxy of each enclosing class
-                    owner = holder.get(class_name) if holder is not None else None
-                    holder = owner.__dict__ if isinstance(owner, type) else None
-                if holder is not None and holder.get(bound, holder) is old:
-                    return other_name if not scope else other_name + "." + ".".join(scope)
-        return None
-
-    def remap_annotations(self, annotations):
-        """Annotations naming a class of the module name its old class, which the module keeps."""
-        if not isinstance(annotations, dict):
-            return annotations
-        return {key: self.remap_annotation(value) for key, value in annotations.items()}
-
-    def remap_annotation(self, annotation):
-        """An annotation with the classes of the module it names, at any depth (list[Point], Point | None), mapped."""
-        if isinstance(annotation, type) and not hasattr(annotation, "__origin__"):
-            return self.classes.get(id(annotation), annotation)
-        args = getattr(annotation, "__args__", None)
-        if not isinstance(args, tuple) or not args:
-            return annotation
-        mapped = tuple(self.remap_annotation(arg) for arg in args)
-        metadata = getattr(annotation, "__metadata__", None)
-        if metadata is None and all(new is old for new, old in zip(mapped, args)):
-            return annotation
-        try:
-            import types
-            import typing
-            if metadata is not None:
-                return typing.Annotated[(self.remap_annotation(annotation.__origin__),) + tuple(metadata)]
-            if isinstance(annotation, types.UnionType):
-                import functools
-                import operator
-                return functools.reduce(operator.or_, mapped)
-            if isinstance(annotation, types.GenericAlias):
-                return types.GenericAlias(annotation.__origin__, mapped)
-            copy_with = getattr(annotation, "copy_with", None)
-            if copy_with is not None:
-                return copy_with(mapped)
-        except Exception:
-            pass
-        return annotation
-
-    def adopt_value(self, value):
-        """A value the new code created, such as a default argument: a class of the module stands for its old
-        class, and an instance of one is moved to the old class."""
-        if isinstance(value, type):
-            return self.classes.get(id(value), value)
-        moved = self.classes.get(id(type(value)))
-        if moved is not None:
-            _micronaut_set_class(value, moved)
-        return value
-
-    def adopt(self, value, owner):
-        """A member the edit added to a class, whose methods calling super() would name the discarded class."""
-        kind = _micronaut_member_kind(value)
-        if kind == "function":
-            return self.adopt_function(value, owner)
-        if kind == "staticmethod":
-            return staticmethod(self.adopt_function(value.__func__, owner)) \
-                if _micronaut_member_kind(value.__func__) == "function" else value
-        if kind == "classmethod":
-            return classmethod(self.adopt_function(value.__func__, owner)) \
-                if _micronaut_member_kind(value.__func__) == "function" else value
-        if kind == "property":
-            parts = [self.adopt_function(part, owner) if part is not None and _micronaut_member_kind(part) == "function"
-                     else part for part in (value.fget, value.fset, value.fdel)]
-            return property(parts[0], parts[1], parts[2], value.__doc__)
-        return value
-
-    def adopt_function(self, function, owner):
-        import types
-        code = function.__code__
-        if "__class__" not in code.co_freevars:
-            return function
-        index = code.co_freevars.index("__class__")
-        closure = list(function.__closure__)
-        try:
-            if closure[index].cell_contents is owner:
-                return function
-        except ValueError:
-            pass
-        closure[index] = _micronaut_new_cell(owner)
-        adopted = types.FunctionType(code, function.__globals__, function.__name__, function.__defaults__, tuple(closure))
-        adopted.__kwdefaults__ = function.__kwdefaults__
-        adopted.__qualname__ = function.__qualname__
-        adopted.__doc__ = function.__doc__
-        adopted.__annotations__ = function.__annotations__
-        adopted.__dict__.update(function.__dict__)
-        return adopted
-
-    def apply(self):
-        for action in self.actions:
-            action()
-
-
-def _micronaut_member_kind(value):
-    import types
-    if isinstance(value, types.FunctionType):
-        return "function"
-    if isinstance(value, type):
-        return "class"
-    if isinstance(value, staticmethod):
-        return "staticmethod"
-    if isinstance(value, classmethod):
-        return "classmethod"
-    if isinstance(value, property):
-        return "property"
-    return None
-
-
-def _micronaut_set_class(instance, cls):
-    try:
-        instance.__class__ = cls
-    except TypeError as e:
-        raise MicronautHotPatchRefused(f"an instance of {cls.__qualname__} cannot be moved to the patched class: {e}")
-
-
-def __micronaut_hot_patch(relative_paths):
-    """Patches the application modules of the given files in place, in this context.
-
-    The paths are relative to the source root of the virtual file system: ``app/hello.py``, or the bytecode
-    the compiler wrote for it, ``app/__pycache__/hello.graalpy253-313.pyc``. A module this context has not
-    imported is left alone; it imports the new version when it is first needed. Every module is planned
-    before any is changed: a refusal (``MicronautHotPatchRefused``) or any other error raised while planning
-    leaves the modules as they were.
-    Returns ``(names, None)`` with the names of the modules patched, or ``(None, reason)`` when the change was
-    refused or failed: the failure is a value rather than an exception, so that the host reports it without
-    walking the guest frames of the merge.
-    """
-    try:
-        return (_micronaut_hot_patch(relative_paths), None)
-    except MicronautHotPatchRefused as e:
-        return (None, str(e))
-    except BaseException as e:
-        import traceback
-        return (None, f"{type(e).__name__}: {e}\n{traceback.format_exc()}")
-
-
-def _micronaut_hot_patch(relative_paths):
-    import importlib.util
-    import os
-    importlib.invalidate_caches()
-    files = set()
-    for relative in relative_paths:
-        relative = str(relative)
-        for root in _micronaut_vfs_source_roots():
-            path = os.path.join(root, *relative.split("/"))
-            if path.endswith(".pyc"):
+                    add(imported, alias.name)
+            elif isinstance(child, ast.ImportFrom):
                 try:
-                    path = importlib.util.source_from_cache(path)
-                except ValueError:
-                    # bytecode of another implementation, which this one never reads
+                    source_module = importlib.util.resolve_name("." * child.level + (child.module or ""), package) \
+                        if child.level else child.module
+                except (ImportError, ValueError):
                     continue
-            files.add(os.path.normpath(path))
-    patches = []
-    seen = set()
-    for name, module in list(sys.modules.items()):
-        file = getattr(module, "__file__", None)
-        if not isinstance(file, str) or id(module) in seen:
+                if source_module:
+                    add(imported, source_module)
+                    # from a package import a submodule
+                    imported.extend(source_module + "." + alias.name for alias in child.names if alias.name != "*")
+            visit(child, imported)
+    visit(tree, executed)
+    return executed, deferred
+
+
+def _micronaut_type_checking_guards(tree):
+    """The if statements of a module whose imports never run: those at the module level that test a name bound to
+    ``TYPE_CHECKING`` by a module-level ``from typing import TYPE_CHECKING [as name]``, or the ``TYPE_CHECKING``
+    attribute of a name bound by a module-level ``import typing [as name]``, where nothing else in the module binds
+    that name.
+
+    Deliberately narrow: any other condition, a guard in a function or a class, a name the module binds another
+    way anywhere or a star import of another module counts the imports under it as dependencies."""
+    import ast
+    typing_modules = ("typing", "typing_extensions")
+    imported = {}
+    kinds = {}
+    other = set()
+    for statement in tree.body:
+        if isinstance(statement, ast.ImportFrom) and statement.level == 0 and statement.module in typing_modules:
+            for alias in statement.names:
+                if alias.name == "TYPE_CHECKING":
+                    bound = alias.asname or alias.name
+                    imported.setdefault(bound, []).append(statement)
+                    kinds.setdefault(bound, set()).add("TYPE_CHECKING")
+        elif isinstance(statement, ast.Import):
+            for alias in statement.names:
+                if alias.name in typing_modules:
+                    bound = alias.asname or alias.name
+                    imported.setdefault(bound, []).append(statement)
+                    kinds.setdefault(bound, set()).add("typing")
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            for alias in node.names:
+                if alias.name == "*":
+                    if node.module not in typing_modules or node.level:
+                        return []
+                elif not (node in imported.get(alias.asname or alias.name, ())):
+                    other.add(alias.asname or alias.name)
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                bound = alias.asname or alias.name.split(".")[0]
+                if node not in imported.get(bound, ()):
+                    other.add(bound)
+        elif isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load):
+            other.add(node.id)
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            other.add(node.name)
+        elif isinstance(node, ast.arg):
+            other.add(node.arg)
+        elif isinstance(node, (ast.Global, ast.Nonlocal)):
+            other.update(node.names)
+        elif isinstance(node, ast.ExceptHandler) and node.name:
+            other.add(node.name)
+        elif type(node).__name__ in ("MatchAs", "MatchStar") and getattr(node, "name", None):
+            other.add(node.name)
+        elif type(node).__name__ == "MatchMapping" and getattr(node, "rest", None):
+            other.add(node.rest)
+    guards = []
+    for statement in tree.body:
+        if not isinstance(statement, ast.If):
             continue
-        path = os.path.normpath(file)
-        if path in files:
-            seen.add(id(module))
-            patches.append(_MicronautModulePatch(module, file))
-    prepared = []
-    try:
-        for patch in patches:
-            patch.prepare()
-            prepared.append(patch)
-    except BaseException:
-        for patch in reversed(prepared):
-            patch.rollback()
-        raise
-    for patch in patches:
-        patch.apply()
-    for patch in patches:
-        _micronaut_imports_took_effect(patch.module)
-    # parameter layouts are cached by function, and a patched function may lay out its defaults differently
-    _micronaut_positional_layouts.clear()
-    return [patch.module.__name__ for patch in patches]
+        test = statement.test
+        if isinstance(test, ast.Name) and kinds.get(test.id) == {"TYPE_CHECKING"}:
+            bound = test.id
+        elif isinstance(test, ast.Attribute) and test.attr == "TYPE_CHECKING" and isinstance(test.value, ast.Name) \
+                and kinds.get(test.value.id) == {"typing"}:
+            bound = test.value.id
+        else:
+            continue
+        if bound not in other:
+            guards.append(statement)
+    return guards
+
+
+def _micronaut_reload_order(modules, names):
+    """The application modules, each after the application modules it imports.
+
+    The imports a module makes while it executes come first. An import in a function, which the module may
+    call while it executes, orders the module after the imported one only where that makes no cycle: a
+    function that is never called while the module executes must not reverse an import that is. A cycle of
+    imports made while executing is broken in the reverse order of sys.modules, which holds a module before
+    the modules its first execution imported."""
+    def canonical(imported, name):
+        return [dependency for dependency in dict.fromkeys(names.get(module) for module in imported)
+                if dependency is not None and dependency != name]
+
+    dependencies = {}
+    deferred = {}
+    for name, module in modules.items():
+        executed, in_functions = _micronaut_module_imports(module, name)
+        dependencies[name] = canonical(executed, name)
+        deferred[name] = canonical(in_functions, name)
+
+    def reaches(start, target):
+        seen = {start}
+        pending = [start]
+        while pending:
+            for dependency in dependencies[pending.pop()]:
+                if dependency == target:
+                    return True
+                if dependency not in seen:
+                    seen.add(dependency)
+                    pending.append(dependency)
+        return False
+
+    for name in modules:
+        for dependency in deferred[name]:
+            if dependency not in dependencies[name] and not reaches(dependency, name):
+                dependencies[name].append(dependency)
+    order = []
+    state = {}
+    for start in reversed(list(modules)):
+        if start in state:
+            continue
+        state[start] = False
+        stack = [(start, iter(dependencies[start]))]
+        while stack:
+            name, pending = stack[-1]
+            dependency = next(pending, None)
+            if dependency is None:
+                stack.pop()
+                state[name] = True
+                order.append(name)
+            elif dependency not in state:
+                state[dependency] = False
+                stack.append((dependency, iter(dependencies[dependency])))
+    return order
+
+
+class _MicronautSourceFinder:
+    """Finds the modules of a set of names as the other finders of sys.meta_path do, and has a module found with
+    a source file loader compiled from its source.
+
+    A bytecode cache is checked against the modification time and size of the source, both of which an edit
+    made within the same second may leave as they were."""
+
+    def __init__(self, names):
+        self.names = names
+
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname not in self.names:
+            return None
+        for finder in list(sys.meta_path):
+            # the other source finder, which delegates to this one, would hand the name back
+            if isinstance(finder, _MicronautSourceFinder) or not hasattr(finder, "find_spec"):
+                continue
+            spec = finder.find_spec(fullname, path, target)
+            if spec is None:
+                continue
+            if type(spec.loader) is importlib.machinery.SourceFileLoader:
+                spec.loader = _MicronautSourceLoader(spec.loader.name, spec.loader.path)
+            return spec
+        return None
+
+
+class _MicronautSourceLoader(importlib.machinery.SourceFileLoader):
+    """A source file loader that compiles the current source and removes the bytecode cache of the module: the
+    cache may stand for an earlier version, which a later import would read again. A module it executes gets
+    the source file loader the path finder gives it."""
+
+    def get_code(self, fullname):
+        import importlib.util
+        import os
+        path = self.get_filename(fullname)
+        try:
+            os.remove(importlib.util.cache_from_source(path))
+        except (OSError, NotImplementedError, ValueError):
+            # no cache, or one that cannot be removed, such as one in a read-only directory: a module that
+            # failed to reload stays on the source-only path until it executes (_micronaut_import_from_source)
+            pass
+        return self.source_to_code(self.get_data(path), path)
+
+    def exec_module(self, module):
+        super().exec_module(module)
+        _micronaut_source_only_names.discard(self.name)
+        restored = importlib.machinery.SourceFileLoader(self.name, self.path)
+        spec = getattr(module, "__spec__", None)
+        if spec is not None and spec.loader is self:
+            spec.loader = restored
+        if getattr(module, "__loader__", None) is self:
+            module.__loader__ = restored
+
+
+# the modules that failed to reload, which the next imports compile from their source until one executes them
+_micronaut_source_only_names = set()
+_micronaut_source_only_finder = _MicronautSourceFinder(_micronaut_source_only_names)
+
+
+def _micronaut_import_from_source(name):
+    """Has the next imports of a module that failed to reload compile its source: its bytecode cache, which may
+    stand for the version before the edit, may be one that cannot be removed."""
+    _micronaut_source_only_names.add(name)
+    if not any(finder is _micronaut_source_only_finder for finder in sys.meta_path):
+        sys.meta_path.insert(0, _micronaut_source_only_finder)
+
+
+def _micronaut_forget_module(module):
+    """Removes a module from sys.modules, under every name that refers to it, and from its package, so that the
+    next import executes it again."""
+    for name, value in list(sys.modules.items()):
+        if value is not module:
+            continue
+        del sys.modules[name]
+        parent_name, _, child = name.rpartition(".") if isinstance(name, str) else ("", "", "")
+        parent = sys.modules.get(parent_name) if parent_name else None
+        if parent is not None and getattr(parent, child, None) is module:
+            try:
+                delattr(parent, child)
+            except AttributeError:
+                pass

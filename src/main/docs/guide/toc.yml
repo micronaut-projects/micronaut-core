@@ -392,6 +392,7 @@ languageSupport:
     pythonThreading: Python Threading
     decorators: Annotations as Decorators
     sourceRoots: Main and Test Sources
+    pytestAssertions: Pytest Assertion Rewriting
     typeOrdering: Type Ordering and Forward References
     interfaces: Interfaces and Introduction Advice
     standardTypes: Standard Library Type Conversions
@@ -399,6 +400,7 @@ languageSupport:
     runtimeTypes: Python Classes and Objects at Run Time
     javaImports: Importing Java Types
     keywords: Python Keywords in Java APIs
+    overloads: Java Overloads and Variadic Parameters
     nestedTypes: Nested Java Types
     pythonExceptions: Python Exceptions Extending Java Exceptions
     functionalInterfaces: Python Callables as Functional Interfaces

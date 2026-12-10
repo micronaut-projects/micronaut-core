@@ -20,7 +20,9 @@ import org.graalvm.polyglot.Source;
 
 import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Pattern;
 
 /**
@@ -46,6 +48,8 @@ public record TypeCheckConfiguration(TypeCheckMode mode, List<String> annotation
      * No checking at all.
      */
     public static final TypeCheckConfiguration OFF = new TypeCheckConfiguration(TypeCheckMode.OFF, DEFAULT_ANNOTATION_NAMES);
+
+    private static final Map<String, Pattern> SIMPLE_NAME_PATTERNS = new ConcurrentHashMap<>();
 
     public TypeCheckConfiguration {
         Objects.requireNonNull(mode, "mode");
@@ -78,7 +82,8 @@ public record TypeCheckConfiguration(TypeCheckMode mode, List<String> annotation
             .map(name -> name.substring(name.lastIndexOf('.') + 1))
             .distinct()
             // the simple name as a whole word, on a line before any comment
-            .map(simpleName -> Pattern.compile("(?m)^[^#\\n]*\\b" + Pattern.quote(simpleName) + "\\b"))
+            .map(simpleName -> SIMPLE_NAME_PATTERNS.computeIfAbsent(simpleName,
+                name -> Pattern.compile("(?m)^[^#\\n]*\\b" + Pattern.quote(name) + "\\b")))
             .toList();
         for (Source source : sources) {
             CharSequence text = source.getCharacters();

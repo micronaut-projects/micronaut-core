@@ -15,6 +15,9 @@
  */
 package io.micronaut.context.python;
 
+import io.micronaut.core.async.propagation.ReactorPropagation;
+import io.micronaut.core.propagation.PropagatedContext;
+import io.micronaut.core.propagation.PropagatedContextElement;
 import org.graalvm.polyglot.Context;
 import org.graalvm.polyglot.PolyglotException;
 import org.graalvm.polyglot.Value;
@@ -25,6 +28,7 @@ import org.reactivestreams.Publisher;
 import org.reactivestreams.Subscriber;
 import org.reactivestreams.Subscription;
 import reactor.core.publisher.Flux;
+import reactor.core.publisher.Mono;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -57,6 +61,51 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * cancellation, errors and the threads the Python side runs on.
  */
 final class PythonAsyncioStreamsTest {
+
+    @Test
+    void demandAddedWhileTheDriverIsPublishedBeforeTheIncrementReachesItOnce() {
+        // the adder reads no driver, then the driver is published and drains nothing, then the
+        // adder counts its demand: the adder must pass it on itself
+        assertDemandReachesTheDriverOnce(1);
+    }
+
+    @Test
+    void demandAddedWhileTheDriverIsPublishedAfterTheIncrementReachesItOnce() {
+        // the adder counts its demand, then the driver is published and drains it, then the adder
+        // sees the driver: the demand must not be passed on a second time
+        assertDemandReachesTheDriverOnce(2);
+    }
+
+    private static void assertDemandReachesTheDriverOnce(int publishOnRead) {
+        String driver = "driver";
+        List<Long> passed = new ArrayList<>();
+        AtomicInteger reads = new AtomicInteger();
+        // without a loop the creating thread publishes the driver concurrently with request(): this
+        // handoff publishes it at a chosen read of the adder, the exact interleaving of the race. The
+        // first read still sees no driver; a later read sees the one just published
+        PythonAsyncioStreams.DemandHandoff<String> handoff = new PythonAsyncioStreams.DemandHandoff<>() {
+            @Override
+            String driver() {
+                String seen = super.driver();
+                if (reads.incrementAndGet() == publishOnRead) {
+                    long pending = publish(driver);
+                    if (pending > 0) {
+                        passed.add(pending);
+                    }
+                    return publishOnRead == 1 ? seen : super.driver();
+                }
+                return seen;
+            }
+        };
+        handoff.add(5, (current, total) -> {
+            assertEquals(driver, current);
+            passed.add(total);
+        });
+        assertEquals(List.of(5L), passed, "the driver received the requested total exactly once");
+        assertEquals(driver, handoff.driver());
+        handoff.add(3, (current, total) -> passed.add(total));
+        assertEquals(List.of(5L, 3L), passed, "demand after publication goes straight to the driver");
+    }
 
     private ThreadEventLoop eventLoop;
     private Context context;
@@ -401,6 +450,35 @@ final class PythonAsyncioStreamsTest {
     }
 
     @Test
+    void aCallbackQueuedDuringAReadyStreamWithUnboundedDemandRunsBeforeTheStreamEnds() throws Exception {
+        Publisher<?> publisher = publisher("""
+            import asyncio
+            from micronaut_asyncio import as_publisher
+            produced = []
+            seen_by_callback = []
+            async def ready():
+                # queued on the loop before the first item: it must not wait for the whole stream
+                asyncio.get_running_loop().call_soon(lambda: seen_by_callback.append(len(produced)))
+                for value in range(1000):
+                    produced.append(value)
+                    yield value
+            as_publisher(ready)
+            """);
+        ProbeSubscriber probe = new ProbeSubscriber();
+        publisher.subscribe(probe);
+        assertTrue(probe.subscribed.await(5, TimeUnit.SECONDS));
+        probe.subscription.request(Long.MAX_VALUE);
+        assertTrue(probe.terminated.await(30, TimeUnit.SECONDS));
+        assertTrue(probe.completed.get());
+        assertEquals(1000, probe.items.size());
+        awaitReleased();
+        Value seen = context.getBindings(PYTHON).getMember("seen_by_callback");
+        assertEquals(1, seen.getArraySize());
+        int producedBeforeCallback = seen.getArrayElement(0).asInt();
+        assertTrue(producedBeforeCallback < 1000, "the queued callback waited for the whole ready stream");
+    }
+
+    @Test
     void zeroDemandNeverAdvancesTheGeneratorAndIncrementalDemandProducesExactlyThatMany() throws Exception {
         Publisher<?> publisher = publisher("""
             from micronaut_asyncio import as_publisher
@@ -576,6 +654,169 @@ final class PythonAsyncioStreamsTest {
         assertTrue(probe.error.get().getMessage().contains("3.9"));
         Thread.sleep(100);
         assertEquals(0, advances());
+        awaitReleased();
+    }
+
+    @Test
+    void aViolationFromAnotherThreadIsNotSignalledWhileAnElementIsBeingDelivered() throws Exception {
+        Publisher<?> publisher = publisher("""
+            from micronaut_asyncio import as_publisher
+            async def numbers():
+                value = 0
+                while True:
+                    yield value
+                    value += 1
+            as_publisher(numbers)
+            """);
+        CountDownLatch inOnNext = new CountDownLatch(1);
+        CountDownLatch releaseOnNext = new CountDownLatch(1);
+        AtomicInteger inSignal = new AtomicInteger();
+        AtomicInteger maxInSignal = new AtomicInteger();
+        ProbeSubscriber probe = new ProbeSubscriber() {
+            @Override
+            public void onNext(Object item) {
+                maxInSignal.accumulateAndGet(inSignal.incrementAndGet(), Math::max);
+                try {
+                    inOnNext.countDown();
+                    releaseOnNext.await(10, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                } finally {
+                    super.onNext(item);
+                    inSignal.decrementAndGet();
+                }
+            }
+
+            @Override
+            public void onError(Throwable throwable) {
+                maxInSignal.accumulateAndGet(inSignal.incrementAndGet(), Math::max);
+                super.onError(throwable);
+                inSignal.decrementAndGet();
+            }
+        };
+        publisher.subscribe(probe);
+        probe.subscription.request(1);
+        assertTrue(inOnNext.await(10, TimeUnit.SECONDS));
+
+        // Reactive Streams 1.3: the failure waits for the element being delivered on the loop
+        probe.subscription.request(0);
+        assertEquals(1, probe.terminated.getCount(), "onError was signalled while onNext runs");
+        releaseOnNext.countDown();
+
+        assertTrue(probe.terminated.await(10, TimeUnit.SECONDS));
+        assertInstanceOf(IllegalArgumentException.class, probe.error.get());
+        assertEquals(1, maxInSignal.get(), "signals overlapped");
+        assertEquals(List.of(0), probe.intItems());
+        awaitReleased();
+    }
+
+    @Test
+    void aViolationFromAnotherThreadIsNotSignalledWhileOnSubscribeRuns() throws Exception {
+        Publisher<?> publisher = publisher("""
+            from micronaut_asyncio import as_publisher
+            async def numbers():
+                value = 0
+                while True:
+                    yield value
+                    value += 1
+            as_publisher(numbers)
+            """);
+        AtomicInteger inSignal = new AtomicInteger();
+        AtomicInteger maxInSignal = new AtomicInteger();
+        ProbeSubscriber probe = new ProbeSubscriber() {
+            @Override
+            public void onSubscribe(Subscription subscription) {
+                maxInSignal.accumulateAndGet(inSignal.incrementAndGet(), Math::max);
+                try {
+                    // the subscriber hands the subscription to another thread before onSubscribe returns
+                    Thread other = new Thread(() -> subscription.request(0));
+                    other.start();
+                    other.join(TimeUnit.SECONDS.toMillis(10));
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                } finally {
+                    super.onSubscribe(subscription);
+                    inSignal.decrementAndGet();
+                }
+            }
+
+            @Override
+            public void onError(Throwable throwable) {
+                maxInSignal.accumulateAndGet(inSignal.incrementAndGet(), Math::max);
+                super.onError(throwable);
+                inSignal.decrementAndGet();
+            }
+        };
+        publisher.subscribe(probe);
+
+        // Reactive Streams 1.3: onError waits for onSubscribe to return
+        assertTrue(probe.terminated.await(10, TimeUnit.SECONDS));
+        assertInstanceOf(IllegalArgumentException.class, probe.error.get());
+        assertEquals(1, maxInSignal.get(), "onError was signalled while onSubscribe runs");
+        awaitReleased();
+    }
+
+    @Test
+    void theIteratorFactoryRunsInThePropagatedContextOfAPlainSubscriber() throws Exception {
+        bindContextualClient();
+        Publisher<?> publisher = publisher("""
+            from micronaut_asyncio import as_publisher
+            def values():
+                # a synchronous factory reading the context, as __anext__ does
+                element = target.client.propagatedElement()
+                async def generate():
+                    yield element
+                return generate()
+            as_publisher(values)
+            """);
+        ProbeSubscriber probe = new ProbeSubscriber();
+        try (PropagatedContext.Scope ignored = PropagatedContext.getOrEmpty().plus(new TestElement("E3")).propagate()) {
+            publisher.subscribe(probe);
+        }
+        probe.subscription.request(10);
+        assertTrue(probe.terminated.await(10, TimeUnit.SECONDS));
+        assertNull(probe.error.get());
+        assertEquals(List.of("E3"), probe.items);
+        awaitReleased();
+    }
+
+    @Test
+    void theGeneratorAwaitsPublishersInTheReactorContextOfTheSubscriber() throws Exception {
+        bindContextualClient();
+        Publisher<?> publisher = publisher("""
+            from micronaut_asyncio import as_publisher
+            async def values():
+                yield await target.client.transaction()
+                yield target.client.propagatedElement()
+            as_publisher(values)
+            """);
+        PropagatedContext propagatedContext = PropagatedContext.empty().plus(new TestElement("E1"));
+        List<?> items = Flux.from(publisher)
+            .contextWrite(ctx -> ReactorPropagation.addPropagatedContext(ctx.put("tx", "T1"), propagatedContext))
+            .collectList()
+            .block(java.time.Duration.ofSeconds(10));
+        assertEquals(List.of("T1", "E1"), items);
+        awaitReleased();
+    }
+
+    @Test
+    void theGeneratorRunsInThePropagatedContextOfAPlainSubscriber() throws Exception {
+        bindContextualClient();
+        Publisher<?> publisher = publisher("""
+            from micronaut_asyncio import as_publisher
+            async def values():
+                yield target.client.propagatedElement()
+                yield await target.client.transaction()
+            as_publisher(values)
+            """);
+        ProbeSubscriber probe = new ProbeSubscriber();
+        try (PropagatedContext.Scope ignored = PropagatedContext.getOrEmpty().plus(new TestElement("E2")).propagate()) {
+            publisher.subscribe(probe);
+        }
+        probe.subscription.request(10);
+        assertTrue(probe.terminated.await(10, TimeUnit.SECONDS));
+        assertNull(probe.error.get());
+        assertEquals(List.of("E2", "none"), probe.items);
         awaitReleased();
     }
 
@@ -773,6 +1014,51 @@ final class PythonAsyncioStreamsTest {
         assertFalse(probe.completed.get());
     }
 
+    @Test
+    void cancellingAQueuedAdvanceAfterTheFirstItemClosesTheGeneratorAndReleasesTheStream() throws Exception {
+        Publisher<?> publisher = publisher("""
+            from micronaut_asyncio import as_publisher
+            events = []
+            async def two():
+                try:
+                    yield "first"
+                    events.append("advanced")
+                    yield "second"
+                finally:
+                    events.append("finally")
+            as_publisher(two)
+            """);
+        ProbeSubscriber probe = new ProbeSubscriber();
+        publisher.subscribe(probe);
+        probe.subscription.request(1);
+        probe.awaitItems(1);
+
+        // hold the loop so the second request and the cancel queue behind each other: the request
+        // creates the advance, and the cancel reaches it before its first step
+        CountDownLatch holding = new CountDownLatch(1);
+        CountDownLatch resume = new CountDownLatch(1);
+        eventLoop.execute(() -> {
+            holding.countDown();
+            try {
+                resume.await(10, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        assertTrue(holding.await(10, TimeUnit.SECONDS));
+        probe.subscription.request(1);
+        probe.subscription.cancel();
+        resume.countDown();
+
+        awaitEvent("finally");
+        awaitReleased();
+        assertEquals(List.of("first"), probe.items);
+        assertFalse(probe.completed.get());
+        assertNull(probe.error.get());
+        assertFalse(context.getBindings(PYTHON).getMember("events").toString().contains("advanced"),
+            "the cancelled advance stepped the generator");
+    }
+
     /**
      * A subscribed generator that produced one item and is suspended, holding its context's execution.
      *
@@ -815,6 +1101,16 @@ final class PythonAsyncioStreamsTest {
         return context.eval(PYTHON, source).asHostObject();
     }
 
+    private void bindContextualClient() {
+        Value target = context.eval(PYTHON, """
+            class Target:
+                pass
+            Target()
+            """);
+        PythonCoercion.putMember(target, "client", PythonCoercion.asyncMemberValue(target, new ContextualClient()));
+        context.getBindings(PYTHON).putMember("target", target);
+    }
+
     private int advances() {
         return (int) context.getBindings(PYTHON).getMember("advances").getArraySize();
     }
@@ -843,6 +1139,23 @@ final class PythonAsyncioStreamsTest {
             Thread.sleep(10);
         }
         assertEquals(0, activeExecutions(), "the stream did not release its execution");
+    }
+
+    public record TestElement(String name) implements PropagatedContextElement {
+    }
+
+    /**
+     * Members whose results read the Reactor context of their subscriber or the propagated context of the caller.
+     */
+    public static final class ContextualClient {
+
+        public Mono<String> transaction() {
+            return Mono.deferContextual(ctx -> Mono.just(ctx.getOrDefault("tx", "none")));
+        }
+
+        public String propagatedElement() {
+            return PropagatedContext.getOrEmpty().find(TestElement.class).map(TestElement::name).orElse("none");
+        }
     }
 
     /**

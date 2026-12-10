@@ -40,6 +40,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.atomic.LongAdder;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 /**
@@ -227,9 +228,7 @@ final class PythonContextRegistry {
      * Drop the Python scoped proxies created in a context for the beans of an application that shuts
      * down while the context lives on (a reused context): the proxies, and the bean context they
      * resolve their targets through, are then no longer reachable from the context state. A proxy of
-     * an application still running gets a new Python scoped proxy on its next use. Cached no-arg
-     * {@code @ContextPooled} instances of that application are dropped with them, so the next
-     * unpooled call constructs a fresh bean.
+     * an application still running gets a new Python scoped proxy on its next use.
      *
      * @param context The context the application used
      */
@@ -239,26 +238,28 @@ final class PythonContextRegistry {
             synchronized (state.scopedProxies) {
                 state.scopedProxies.clear();
             }
-            forgetPooledInstances(state);
         }
     }
 
     /**
-     * Drop the cached no-arg {@code @ContextPooled} instances of a context that outlives the
-     * application that created them, or whose modules have just been reloaded. The next unpooled
-     * call constructs a fresh instance.
+     * Drop what the state of a context holds of the application's Python classes and values, after its
+     * application modules were reloaded (a reset of a reused context): a reload creates new class
+     * objects, which the next lookups resolve and cache again. The helpers of the runtime modules,
+     * which a reset does not reload, are kept.
      *
-     * @param context The context whose cached instances should be forgotten
+     * @param context The context whose application modules were reloaded
      */
-    static void forgetPooledInstances(Context context) {
+    static void forgetApplicationObjects(Context context) {
         ContextState state = CONTEXT_STATES.get(context);
         if (state != null) {
-            forgetPooledInstances(state);
+            state.classes.clear();
+            state.coroutineClasses.clear();
+            state.uninitializedInstanceFactories.clear();
+            state.preparedIntroductionClasses.clear();
+            state.asyncFunctionKinds.clear();
+            state.foreignEnumMembers.clear();
+            state.helpers.keySet().removeIf(key -> key.startsWith(ContextState.VALUE_KEY_PREFIX));
         }
-    }
-
-    private static void forgetPooledInstances(ContextState state) {
-        state.instances.clear();
     }
 
     /**
@@ -308,6 +309,14 @@ final class PythonContextRegistry {
      * untracked and {@code createState} is false
      */
     private static @Nullable ContextState tryEnterExecution(Context context, boolean nested, boolean createState) {
+        return tryEnterExecution(context, nested, createState, false);
+    }
+
+    /**
+     * {@link #tryEnterExecution(Context, boolean, boolean)}, also entering a closing context that
+     * something still executes in when {@code whileBusy} is set.
+     */
+    private static @Nullable ContextState tryEnterExecution(Context context, boolean nested, boolean createState, boolean whileBusy) {
         while (true) {
             ContextState state = CONTEXT_STATES.get(context);
             if (state == null) {
@@ -320,7 +329,7 @@ final class PythonContextRegistry {
             }
             // counted in the aggregate first: it never reads below what the states count
             ACTIVE_EXECUTIONS.increment();
-            int entered = state.tryEnter(nested);
+            int entered = state.tryEnter(nested, whileBusy);
             if (entered == ContextState.ENTERED) {
                 return state;
             }
@@ -346,10 +355,136 @@ final class PythonContextRegistry {
      * @throws X When the operation throws
      */
     static <T, X extends Throwable> T withExecutionFrame(Context ctx, CallableOp<T, X> operation) throws X {
-        if (CURRENT_EXECUTION.isBound()) {
-            return runWithExecutionFrame(ctx, CURRENT_EXECUTION.get(), operation);
+        ExecutionFrame frame = ownFrame();
+        if (frame != null) {
+            return runWithExecutionFrame(ctx, frame, operation);
         }
         return ScopedValue.where(CURRENT_EXECUTION, new ExecutionFrame()).call(() -> runWithExecutionFrame(ctx, CURRENT_EXECUTION.get(), operation));
+    }
+
+    /**
+     * {@link #withExecutionFrame(Context, CallableOp)} for a context the calling thread holds alone:
+     * a pooled context it borrowed, which {@link #leasedContext} finds for the duration of the operation.
+     * <p>
+     * The lease is the thread's, not the context's: other threads executing in the context, such as
+     * the workers of {@code asyncio.run_in_executor} its Python code started, run in frames of it
+     * without holding it.
+     *
+     * @param ctx The context the calling thread holds alone
+     * @param operation The operation to run
+     * @param <T> The operation result type
+     * @param <X> The checked exception type the operation may throw
+     * @return The operation result
+     * @throws X When the operation throws
+     */
+    static <T, X extends Throwable> T withLeasedExecutionFrame(Context ctx, CallableOp<T, X> operation) throws X {
+        ExecutionFrame frame = ownFrame();
+        if (frame != null) {
+            return runWithLease(ctx, frame, operation);
+        }
+        return ScopedValue.where(CURRENT_EXECUTION, new ExecutionFrame()).call(() -> runWithLease(ctx, CURRENT_EXECUTION.get(), operation));
+    }
+
+    private static <T, X extends Throwable> T runWithLease(Context ctx, ExecutionFrame frame, CallableOp<T, X> operation) throws X {
+        frame.lease(ctx);
+        try {
+            return runWithExecutionFrame(ctx, frame, operation);
+        } finally {
+            frame.endLease(ctx);
+        }
+    }
+
+    /**
+     * The innermost context the calling thread holds alone (see {@link #withLeasedExecutionFrame})
+     * that a predicate accepts, or {@code null}.
+     *
+     * @param accepted Whether a context qualifies
+     * @return The innermost accepted context the thread holds, or {@code null}
+     */
+    static @Nullable Context leasedContext(Predicate<Context> accepted) {
+        ExecutionFrame frame = ownFrame();
+        if (frame == null) {
+            return null;
+        }
+        List<Context> leases = frame.leases;
+        if (leases == null) {
+            return null;
+        }
+        for (int i = leases.size() - 1; i >= 0; i--) {
+            Context context = leases.get(i);
+            if (accepted.test(context)) {
+                return context;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Hand the lease the calling thread holds on a context to the thread that goes on executing in it
+     * for the caller, which runs in a frame from {@link #withTrackedExecutionFrame(Context, boolean, CallableOp)}:
+     * the calling thread no longer holds the context alone, so the two never both reuse it.
+     *
+     * @param ctx The context, or a view of it
+     * @return The context the calling thread held alone and handed off, or {@code null} when it held none
+     */
+    static @Nullable Context handOffLease(Context ctx) {
+        ExecutionFrame frame = ownFrame();
+        return frame == null ? null : frame.endLease(ctx);
+    }
+
+    /**
+     * Take back a lease that {@link #handOffLease} handed off, when the thread it was handed to will
+     * not run.
+     *
+     * @param held The context {@link #handOffLease} returned
+     */
+    static void resumeLease(Context held) {
+        ExecutionFrame frame = ownFrame();
+        if (frame != null) {
+            frame.lease(held);
+        }
+    }
+
+    /**
+     * The execution frame of the calling thread, or {@code null}. A frame is the thread's own: a
+     * thread forked in a structured task scope inherits the binding of its parent's frame, but not the
+     * contexts the parent holds, so it gets a frame of its own.
+     *
+     * @return The frame bound by this thread, or {@code null}
+     */
+    private static @Nullable ExecutionFrame ownFrame() {
+        if (!CURRENT_EXECUTION.isBound()) {
+            return null;
+        }
+        ExecutionFrame frame = CURRENT_EXECUTION.get();
+        return frame.owner == Thread.currentThread() ? frame : null;
+    }
+
+    /**
+     * {@link #withExecutionFrame(Context, CallableOp)} for an operation whose result may be {@code null}.
+     *
+     * @param ctx The context used by this execution
+     * @param operation The operation to run
+     * @param <T> The operation result type
+     * @param <X> The checked exception type the operation may throw
+     * @return The operation result
+     * @throws X When the operation throws
+     */
+    static <T, X extends Throwable> @Nullable T withExecutionFrameOrNull(Context ctx, CallableOp<? extends @Nullable T, X> operation) throws X {
+        return withExecutionFrame(ctx, () -> new NullableResult<T>(operation.call())).value();
+    }
+
+    /**
+     * {@link #withExecutionFrame(Context, CallableOp)} for an operation without a result.
+     *
+     * @param ctx The context used by this execution
+     * @param operation The operation to run
+     */
+    static void runInExecutionFrame(Context ctx, Runnable operation) {
+        withExecutionFrame(ctx, () -> {
+            operation.run();
+            return Boolean.TRUE;
+        });
     }
 
     /**
@@ -363,10 +498,28 @@ final class PythonContextRegistry {
      * @return {@code false} when the callback was skipped because the context is closing or closed
      */
     static boolean tryWithExecutionFrame(Context ctx, Runnable operation) {
+        return tryWithExecutionFrame(ctx, operation, false);
+    }
+
+    /**
+     * Run a callback inside an execution frame like {@link #tryWithExecutionFrame(Context, Runnable)},
+     * also in a closing context while something still executes in it: for a callback that helps
+     * those executions end (the cancellation of a task a worker waits for), which the close waits for.
+     * A context that is idle once closing still refuses it, since its close may run.
+     *
+     * @param ctx The context of the callback
+     * @param operation The callback
+     * @return {@code false} when the callback was skipped because the context is closed or closing and idle
+     */
+    static boolean tryWithExecutionFrameWhileBusy(Context ctx, Runnable operation) {
+        return tryWithExecutionFrame(ctx, operation, true);
+    }
+
+    private static boolean tryWithExecutionFrame(Context ctx, Runnable operation, boolean whileBusy) {
         CallableOp<Boolean, RuntimeException> run = () -> {
             ExecutionFrame frame = CURRENT_EXECUTION.get();
             boolean nested = frame.contexts.contains(ctx);
-            ContextState state = tryEnterExecution(ctx, nested, false);
+            ContextState state = tryEnterExecution(ctx, nested, false, whileBusy);
             if (state == null) {
                 return false;
             }
@@ -376,7 +529,7 @@ final class PythonContextRegistry {
             });
             return true;
         };
-        if (CURRENT_EXECUTION.isBound()) {
+        if (ownFrame() != null) {
             return run.call();
         }
         return ScopedValue.where(CURRENT_EXECUTION, new ExecutionFrame()).call(run);
@@ -403,15 +556,39 @@ final class PythonContextRegistry {
      * @throws X When the operation throws
      */
     static <T, X extends Throwable> T withTrackedExecutionFrame(Context ctx, CallableOp<T, X> operation) throws X {
+        return withTrackedExecutionFrame(ctx, false, operation);
+    }
+
+    /**
+     * {@link #withTrackedExecutionFrame(Context, CallableOp)} that also holds the context alone for the
+     * operation when {@code leased} is set: for the thread a lease was handed to by {@link #handOffLease}.
+     *
+     * @param ctx The context
+     * @param leased Whether the calling thread holds the context alone for the operation
+     * @param operation The operation
+     * @param <T> The result type
+     * @param <X> The exception type
+     * @return The result
+     * @throws X When the operation throws
+     */
+    static <T, X extends Throwable> T withTrackedExecutionFrame(Context ctx, boolean leased, CallableOp<T, X> operation) throws X {
         CallableOp<T, X> run = () -> {
             ExecutionFrame frame = CURRENT_EXECUTION.get();
             ContextState state = tryEnterExecution(ctx, frame.contexts.contains(ctx), false);
             if (state == null) {
                 throw new IllegalStateException("The Python context is closing or closed");
             }
-            return runEnteredExecutionFrame(ctx, state, frame, operation);
+            if (!leased) {
+                return runEnteredExecutionFrame(ctx, state, frame, operation);
+            }
+            frame.lease(ctx);
+            try {
+                return runEnteredExecutionFrame(ctx, state, frame, operation);
+            } finally {
+                frame.endLease(ctx);
+            }
         };
-        if (CURRENT_EXECUTION.isBound()) {
+        if (ownFrame() != null) {
             return run.call();
         }
         return ScopedValue.where(CURRENT_EXECUTION, new ExecutionFrame()).call(run);
@@ -428,11 +605,36 @@ final class PythonContextRegistry {
      * @return The innermost entered context, or {@code null} when this thread is not in one
      */
     static @Nullable Context currentContext() {
-        if (!CURRENT_EXECUTION.isBound()) {
+        ExecutionFrame frame = ownFrame();
+        if (frame == null) {
             return null;
         }
-        List<Context> contexts = CURRENT_EXECUTION.get().contexts;
+        List<Context> contexts = frame.contexts;
         return contexts.isEmpty() ? null : contexts.get(contexts.size() - 1);
+    }
+
+    /**
+     * The innermost context this thread is executing in that a predicate accepts, or {@code null}.
+     *
+     * <p>Unlike {@link #currentContext()}, this also finds a context entered below other frames: a
+     * thread that holds a pooled context and has since entered the primary one still holds the pooled one.
+     *
+     * @param accepted Whether a context qualifies
+     * @return The innermost accepted context, or {@code null} when no frame of this thread has one
+     */
+    static @Nullable Context innermostContext(Predicate<Context> accepted) {
+        ExecutionFrame frame = ownFrame();
+        if (frame == null) {
+            return null;
+        }
+        List<Context> contexts = frame.contexts;
+        for (int i = contexts.size() - 1; i >= 0; i--) {
+            Context context = contexts.get(i);
+            if (accepted.test(context)) {
+                return context;
+            }
+        }
+        return null;
     }
 
     private static <T, X extends Throwable> T runEnteredExecutionFrame(Context ctx, ContextState state, ExecutionFrame frame, CallableOp<T, X> operation) throws X {
@@ -643,24 +845,32 @@ final class PythonContextRegistry {
     /**
      * Run every action even when one fails: the remaining actions run before the failure
      * propagates with its own type, whatever it is, so one failing close never keeps the next
-     * gate waiting. When several fail, the last failure is the one seen.
+     * gate waiting. When several fail, the first failure is the one seen and the later ones are
+     * suppressed by it.
      *
      * @param actions The actions
      */
     static void runEach(List<Runnable> actions) {
-        runFrom(actions, 0);
+        Throwable first = null;
+        for (Runnable action : actions) {
+            try {
+                action.run();
+            } catch (Throwable t) { // NOSONAR java:S1181 every failure, whatever its type, propagates once the rest have run
+                if (first == null) {
+                    first = t;
+                } else if (first != t) {
+                    first.addSuppressed(t);
+                }
+            }
+        }
+        if (first != null) {
+            throw sneakyThrow(first);
+        }
     }
 
-    private static void runFrom(List<Runnable> actions, int index) {
-        if (index >= actions.size()) {
-            return;
-        }
-        try {
-            actions.get(index).run();
-        } finally {
-            // the failure, whatever its type, propagates once the rest have run
-            runFrom(actions, index + 1);
-        }
+    @SuppressWarnings("unchecked")
+    private static <E extends Throwable> E sneakyThrow(Throwable throwable) throws E {
+        throw (E) throwable;
     }
 
     /**
@@ -669,7 +879,8 @@ final class PythonContextRegistry {
      * @return {@code true} when a frame with at least one context is bound
      */
     static boolean inExecutionFrame() {
-        return CURRENT_EXECUTION.isBound() && !CURRENT_EXECUTION.get().contexts.isEmpty();
+        ExecutionFrame frame = ownFrame();
+        return frame != null && !frame.contexts.isEmpty();
     }
 
     /**
@@ -787,8 +998,9 @@ final class PythonContextRegistry {
     }
 
     private static void onNoActiveExecutionsAfterCurrentFrame(Context context, Runnable listener, boolean closing) {
-        if (CURRENT_EXECUTION.isBound() && !CURRENT_EXECUTION.get().contexts.isEmpty()) {
-            CURRENT_EXECUTION.get().exitListeners.add(() -> onNoActiveExecutions(context, listener, closing));
+        ExecutionFrame frame = ownFrame();
+        if (frame != null && !frame.contexts.isEmpty()) {
+            frame.exitListeners.add(() -> onNoActiveExecutions(context, listener, closing));
             return;
         }
         onNoActiveExecutions(context, listener, closing);
@@ -993,6 +1205,8 @@ final class PythonContextRegistry {
      * The runtime state of one GraalPy context.
      */
     static final class ContextState {
+        /** The prefix of the key of a value evaluated from an expression in {@link #helpers}. */
+        static final String VALUE_KEY_PREFIX = "value:";
         /** {@link #tryEnter} counted the execution. */
         static final int ENTERED = 0;
         /** {@link #tryEnter} refused the execution: the context is closing. */
@@ -1036,20 +1250,22 @@ final class PythonContextRegistry {
          * bean reaches the contexts it has served.
          *
          * <p>Weakly held, so a prototype bean collected while this context lives on is not kept
-         * reachable by having been served here.
+         * reachable by having been served here. Synchronized, because beans publish into it from any
+         * thread without the registry lock: a {@code WeakHashMap} written concurrently loses entries,
+         * and a lost holder keeps an instance of the closed context, and with it its heap.
          */
-        final Set<PythonPooledInstance> pooledHolders = Collections.newSetFromMap(new WeakHashMap<>());
+        final Set<PythonPooledInstance> pooledHolders = Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
         /** Helper functions and cached pooled values, keyed by name or expression. */
         final Map<String, Value> helpers = new ConcurrentHashMap<>();
+        /**
+         * Instances of pooled classes for the application using this context, constructed or being
+         * constructed, keyed by class cache key; replaced as a whole when a reused context's application ends.
+         */
+        volatile Map<String, PythonContextRuntime.SharedInstance> pooledInstances = new ConcurrentHashMap<>(); // NOSONAR java:S3077 the map is concurrent; the field is only replaced
         /** The micronaut_runtime module imported into this context, once resolved. */
         final AtomicReference<@Nullable Value> runtimeModule = new AtomicReference<>();
         /** Python classes resolved in this context, keyed by their qualified name. */
         final Map<String, Value> classes = new ConcurrentHashMap<>();
-        /**
-         * Cached no-arg instances of {@code @ContextPooled} classes used when the Python pool is
-         * disabled and calls run on the primary context.
-         */
-        final Map<String, Value> instances = new ConcurrentHashMap<>();
         /** The Python scoped proxies standing in for generated AOP proxies of Python classes, by proxy instance. */
         final IdentityHashMap<Object, Value> scopedProxies = new IdentityHashMap<>();
         /**
@@ -1082,18 +1298,20 @@ final class PythonContextRegistry {
         private final AtomicLong executions = new AtomicLong();
 
         /**
-         * Count an execution in, unless the context is closing and the execution is an outermost one.
+         * Count an execution in, unless the context is closing and the execution is an outermost one
+         * (that does not join executions still in flight, when {@code whileBusy} is set).
          *
          * @param nested Whether the execution is nested in one of the same context
+         * @param whileBusy Whether a closing context still counts the execution in while others run in it
          * @return {@link #ENTERED}, {@link #REFUSED} or {@link #DROPPED}
          */
-        int tryEnter(boolean nested) {
+        int tryEnter(boolean nested, boolean whileBusy) {
             long current = executions.get();
             while (true) {
                 if ((current & DROPPED_STATE) != 0) {
                     return DROPPED;
                 }
-                if ((current & CLOSING) != 0 && !nested) {
+                if ((current & CLOSING) != 0 && !nested && !(whileBusy && (current & COUNT) != 0)) {
                     return REFUSED;
                 }
                 long witness = executions.compareAndExchange(current, current + 1);
@@ -1159,6 +1377,13 @@ final class PythonContextRegistry {
             return executions.getAndSet(DROPPED_STATE) & COUNT;
         }
 
+        /**
+         * @return Whether the state was dropped from the registry: what is added to it now is never cleared
+         */
+        boolean isDropped() {
+            return (executions.get() & DROPPED_STATE) != 0;
+        }
+
         boolean isIdle() {
             long word = executions.get();
             return (word & COUNT) == 0 && (word & DROPPED_STATE) == 0;
@@ -1175,21 +1400,31 @@ final class PythonContextRegistry {
 
         private void clear(Context owner) {
             // tell each pooled bean to forget this context before the state goes. A holder's map is a
-            // ConcurrentHashMap, so this takes no monitor: clear() runs under the registry lock, and
+            // ConcurrentHashMap, so forgetting takes no monitor: clear() runs under the registry lock, and
             // taking a bean's lock here while a thread holding that bean's lock waits for the registry
-            // lock is the deadlock this ordering avoids.
-            for (PythonPooledInstance holder : List.copyOf(pooledHolders)) {
-                holder.forget(owner);
+            // lock is the deadlock this ordering avoids. The set's own monitor is safe to take: no thread
+            // holds it while taking the registry lock, and a holder that publishes after the snapshot
+            // sees the state dropped and forgets the context itself. Each holder forgets only what it
+            // published into this state: a replacement published into the state created since stays
+            List<PythonPooledInstance> holders;
+            synchronized (pooledHolders) {
+                holders = List.copyOf(pooledHolders);
+                pooledHolders.clear();
             }
-            pooledHolders.clear();
+            for (PythonPooledInstance holder : holders) {
+                holder.forget(owner, this);
+            }
             coroutineClasses.clear();
             uninitializedInstanceFactories.clear();
             preparedIntroductionClasses.clear();
             asyncFunctionKinds.clear();
             helpers.clear();
+            pooledInstances = new ConcurrentHashMap<>();
             classes.clear();
-            instances.clear();
-            scopedProxies.clear();
+            synchronized (scopedProxies) {
+                // every other access holds the map's monitor; a call in flight may still resolve a proxy
+                scopedProxies.clear();
+            }
             viewedValues.clear();
             handedOverCopies.clear();
             foreignEnumMembers.clear();
@@ -1202,7 +1437,48 @@ final class PythonContextRegistry {
     }
 
     private static final class ExecutionFrame {
+        /** The thread that bound the frame; a forked thread that inherits the binding is not it. */
+        private final Thread owner = Thread.currentThread();
         private final List<Context> contexts = new ArrayList<>();
         private final List<Runnable> exitListeners = new ArrayList<>();
+        /** The contexts the owner holds alone, innermost last; created on the first lease. */
+        private @Nullable List<Context> leases;
+
+        void lease(Context context) {
+            List<Context> held = leases;
+            if (held == null) {
+                held = new ArrayList<>(2);
+                leases = held;
+            }
+            held.add(context);
+        }
+
+        /**
+         * End the innermost lease of a context; a lease handed off already has ended.
+         *
+         * @param context The context, or a view of it
+         * @return The context the frame held, or {@code null}
+         */
+        @Nullable Context endLease(Context context) {
+            List<Context> held = leases;
+            if (held == null) {
+                return null;
+            }
+            for (int i = held.size() - 1; i >= 0; i--) {
+                if (held.get(i).equals(context)) {
+                    return held.remove(i);
+                }
+            }
+            return null;
+        }
+    }
+
+    /**
+     * The result of {@link #withExecutionFrameOrNull}, which an execution frame returns never null.
+     *
+     * @param value The result
+     * @param <T> The result type
+     */
+    private record NullableResult<T>(@Nullable T value) {
     }
 }

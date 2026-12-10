@@ -33,7 +33,7 @@ import java
 
 from micronaut_typecheck import (Bindings, CheckUnit, JavaReceiverRules, TypeFacts, PythonClasses, PythonClassModel, ScopeModes,
                                 ScopeResolver, SCOPE_CLASS, SCOPE_FUNCTION, SCOPE_MODE, class_key, function_node, TRANSPARENT_BASES)
-from micronaut_lowering import JAVA_RESERVED_NAMES, Lowering, stub_type_name, _child_nodes, _decorated_with, _LEAVES
+from micronaut_lowering import JAVA_RESERVED_NAMES, Lowering, python_implementer, stub_type_name, _child_nodes, _decorated_with, _LEAVES
 
 PythonDiagnostic = java.type("io.micronaut.python.processing.diagnostic.PythonDiagnostic")
 Decision = java.type("io.micronaut.python.processing.staticcompile.StaticCompilationDecision")
@@ -487,7 +487,23 @@ class StaticPlanner:
         if body is not None:
             classes = getattr(self.checker, "python_classes", None)
             by_qualified = classes.by_qualified if classes is not None else {}
-            entry = lowering.python_entry or EventLoopSafety.pythonEntry(body, lambda name: name in by_qualified)
+            # a Python class of the compilation, or a Java type one implements: a value of it may be the
+            # object of a Python bean, whose hashCode, equals or toString runs Python
+            implemented = {}
+
+            def python_class(name):
+                if name in by_qualified:
+                    return True
+                if name not in implemented:
+                    implemented[name] = python_implementer(self.checker, name) is not None
+                return implemented[name]
+
+            entry = lowering.python_entry or EventLoopSafety.pythonEntry(body, lambda name: name in by_qualified, python_class)
+            if entry is None and body.advised():
+                # the Java method runs the interceptor chain first, which a Python interceptor of the compilation may be in
+                interceptor = python_implementer(self.checker, "io.micronaut.aop.Interceptor")
+                if interceptor is not None:
+                    entry = f"runs the interceptor chain of the method, which the Python interceptor [{interceptor}] may be in"
             self._python_entries[id(node)] = (entry, list(lowering.callees), list(lowering.constructions))
         return body, lowering.reasons
 
@@ -1313,9 +1329,14 @@ def _mn_static_call(name, method, arguments, kinds, retry=True, translated=False
     found = _mn_static_class(name)
     if found is None:
         return None
-    try:
-        from micronaut_runtime import _micronaut_fits as fits
-    except Exception:
+    fits = _mn_static_classes.get(("_fits_fn",), False)
+    if fits is False:
+        try:
+            from micronaut_runtime import _micronaut_fits as fits
+        except Exception:
+            fits = None
+        _mn_static_classes[("_fits_fn",)] = fits
+    if fits is None:
         return None
     for argument, kind in zip(arguments, kinds):
         if not fits(argument, kind):
@@ -1338,7 +1359,11 @@ def _mn_static_call(name, method, arguments, kinds, retry=True, translated=False
     import java as __mn_java_module
     if __mn_java_module.is_object(failure):
         # raises the Python exception of a failure Python raises one for, or the checked exception of a Java call
-        __mn_java_module.type("io.micronaut.context.python.PythonStatic").forPython(failure)
+        python_static = _mn_static_classes.get(("_python_static",), False)
+        if python_static is False:
+            python_static = __mn_java_module.type("io.micronaut.context.python.PythonStatic")
+            _mn_static_classes[("_python_static",)] = python_static
+        python_static.forPython(failure)
     raise failure
 
 

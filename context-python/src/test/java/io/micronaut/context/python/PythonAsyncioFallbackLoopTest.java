@@ -16,6 +16,8 @@
 package io.micronaut.context.python;
 
 import io.micronaut.context.ApplicationContext;
+import io.micronaut.inject.qualifiers.Qualifiers;
+import io.micronaut.scheduling.TaskExecutors;
 import org.graalvm.polyglot.Context;
 import org.graalvm.polyglot.Value;
 import org.junit.jupiter.api.Test;
@@ -24,10 +26,17 @@ import reactor.core.scheduler.NonBlocking;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
+import java.util.function.Supplier;
 
 import static io.micronaut.context.python.PythonContextRuntime.PYTHON;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -108,6 +117,222 @@ final class PythonAsyncioFallbackLoopTest {
             assertEquals("response", result[1]);
             eventLoop.join(TimeUnit.SECONDS.toMillis(10));
         }
+    }
+
+    @Test
+    void cancellingAnOffloadedCoroutineKeepsItsPooledContextUntilTheCoroutineHasLeftIt() throws Exception {
+        try (ApplicationContext applicationContext = ApplicationContext.run(Map.of(
+            "micronaut.python.pool.enabled", true,
+            "micronaut.python.pool.size", 1
+        ))) {
+            PythonPool pool = applicationContext.getBean(PythonPool.class);
+            // a response that never comes: only a cancel ends the coroutine
+            CompletableFuture<String> never = new CompletableFuture<>();
+            CountDownLatch entered = new CountDownLatch(1);
+            AtomicBoolean cancelled = new AtomicBoolean();
+            AtomicBoolean release = new AtomicBoolean();
+            AtomicBoolean finished = new AtomicBoolean();
+            CompletionStage<?> stage = startOnNonBlockingThread(() -> pool.withLeasedContextUntilComplete(c -> {
+                Value target = deferredTarget(c, never);
+                Value coroutine = c.eval(PYTHON, """
+                    import asyncio
+                    async def call(target, entered, cancelled, release, finished):
+                        try:
+                            entered.countDown()
+                            await target.client.exchange()
+                        except asyncio.CancelledError:
+                            cancelled.set(True)
+                            # the coroutine still runs in its context after the cancel, until the test lets it go
+                            while not release.get():
+                                await asyncio.sleep(0.01)
+                            finished.set(True)
+                            raise
+                    call
+                    """).execute(target, entered, cancelled, release, finished);
+                return PythonAsyncioRuntime.toCompletionStage(coroutine);
+            }));
+            assertTrue(entered.await(60, TimeUnit.SECONDS), "the coroutine did not start");
+            assertEquals(0, pool.availableContextCount());
+
+            assertTrue(stage.toCompletableFuture().cancel(true));
+            awaitTrue(cancelled::get, "the cancel did not reach the coroutine");
+
+            assertEquals(0, pool.availableContextCount(), "the context was lent again while the coroutine runs in it");
+            release.set(true);
+            awaitTrue(() -> pool.availableContextCount() == 1, "the context was not released once the coroutine finished");
+            assertTrue(finished.get(), "the context was released before the coroutine finished");
+        }
+    }
+
+    @Test
+    void anOffloadedCoroutineHoldsTheContextItsCallerLeasedForIt() throws Exception {
+        try (ApplicationContext applicationContext = ApplicationContext.run(Map.of(
+            "micronaut.python.pool.enabled", true,
+            "micronaut.python.pool.size", 1
+        ))) {
+            PythonPool pool = applicationContext.getBean(PythonPool.class);
+            AtomicReference<Context> leased = new AtomicReference<>();
+            AtomicReference<Context> seen = new AtomicReference<>();
+            // the worker runs the coroutine for the caller, which has returned: host calls of the coroutine
+            // get the context leased for it rather than one of their own
+            Supplier<String> callback = () -> pool.withContext(inner -> {
+                seen.set(inner);
+                return Thread.currentThread().getName();
+            });
+            CompletionStage<?> stage = startOnNonBlockingThread(() -> pool.withLeasedContextUntilComplete(c -> {
+                leased.set(c);
+                Value coroutine = c.eval(PYTHON, """
+                    async def call(callback):
+                        return callback.get()
+                    call
+                    """).execute(callback);
+                return PythonAsyncioRuntime.toCompletionStage(coroutine);
+            }));
+
+            String worker = stage.toCompletableFuture().get(60, TimeUnit.SECONDS).toString();
+            assertNotEquals("test-event-loop", worker);
+            assertEquals(leased.get(), seen.get(), "the coroutine's host call did not get the context leased for it");
+            awaitTrue(() -> pool.availableContextCount() == 1, "the context was not released once the coroutine finished");
+            assertEquals(0, pool.overflowContextCount());
+        }
+    }
+
+    @Test
+    void cancellingACoroutineWhoseWorkerIsQueuedKeepsItsPooledContextUntilTheWorkerHasRun() throws Exception {
+        try (ApplicationContext applicationContext = ApplicationContext.run(Map.of(
+            "micronaut.python.pool.enabled", true,
+            "micronaut.python.pool.size", 1,
+            "micronaut.executors.io.type", "fixed",
+            "micronaut.executors.io.number-of-threads", 1
+        ))) {
+            PythonPool pool = applicationContext.getBean(PythonPool.class);
+            ExecutorService io = applicationContext.getBean(ExecutorService.class, Qualifiers.byName(TaskExecutors.IO));
+            // the only blocking thread is busy: the worker of the coroutine waits in the queue
+            CountDownLatch busy = new CountDownLatch(1);
+            CountDownLatch unblock = new CountDownLatch(1);
+            io.execute(() -> {
+                busy.countDown();
+                try {
+                    unblock.await(30, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            });
+            assertTrue(busy.await(10, TimeUnit.SECONDS));
+            AtomicBoolean ran = new AtomicBoolean();
+            CompletionStage<?> stage = startOnNonBlockingThread(() -> pool.withLeasedContextUntilComplete(c -> {
+                Value coroutine = c.eval(PYTHON, """
+                    async def call(ran):
+                        ran.set(True)
+                    call
+                    """).execute(ran);
+                return PythonAsyncioRuntime.toCompletionStage(coroutine);
+            }));
+
+            assertTrue(stage.toCompletableFuture().cancel(true));
+            assertEquals(0, pool.availableContextCount(), "the context was lent again while the worker that enters it is queued");
+
+            unblock.countDown();
+            awaitTrue(() -> pool.availableContextCount() == 1, "the context was not released once the worker had run");
+            assertFalse(ran.get(), "the worker ran a cancelled coroutine");
+        }
+    }
+
+    @Test
+    void aCancelReachesAnOffloadedCoroutineOfAClosingContext() throws Exception {
+        try (ApplicationContext applicationContext = ApplicationContext.run(Map.of(
+            "micronaut.python.pool.enabled", true,
+            "micronaut.python.pool.size", 1
+        ))) {
+            PythonPool pool = applicationContext.getBean(PythonPool.class);
+            CompletableFuture<String> never = new CompletableFuture<>();
+            CountDownLatch entered = new CountDownLatch(1);
+            AtomicBoolean cancelled = new AtomicBoolean();
+            AtomicReference<Context> leased = new AtomicReference<>();
+            CompletionStage<?> stage = startOnNonBlockingThread(() -> pool.withLeasedContextUntilComplete(c -> {
+                leased.set(c);
+                Value target = deferredTarget(c, never);
+                Value coroutine = c.eval(PYTHON, """
+                    import asyncio
+                    async def call(target, entered, cancelled):
+                        try:
+                            entered.countDown()
+                            await target.client.exchange()
+                        except asyncio.CancelledError:
+                            cancelled.set(True)
+                            raise
+                    call
+                    """).execute(target, entered, cancelled);
+                return PythonAsyncioRuntime.toCompletionStage(coroutine);
+            }));
+            assertTrue(entered.await(60, TimeUnit.SECONDS), "the coroutine did not start");
+
+            // the context closes once idle: only the cancel can end the coroutine the worker waits for
+            CountDownLatch closed = new CountDownLatch(1);
+            PythonContextRegistry.closeWhenIdle(leased.get(), closed::countDown);
+            assertTrue(stage.toCompletableFuture().cancel(true));
+
+            assertTrue(closed.await(30, TimeUnit.SECONDS), "the close waits for a coroutine the cancel never reached");
+            assertTrue(cancelled.get());
+        }
+    }
+
+    @Test
+    void aCompletedCoroutineOfAFallbackLoopNoLongerHoldsItsCancellation() throws Exception {
+        Context context = Context.newBuilder(PYTHON).allowAllAccess(true).build();
+        try {
+            // a plain context has no GraalPy virtual file system: load the module from the classpath
+            PythonAsyncioRuntime.asyncioHelper(context, "as_publisher");
+            Value coroutine = context.eval(PYTHON, """
+                async def one():
+                    return 1
+                one
+                """).execute();
+
+            CompletionStage<?> stage = PythonAsyncioRuntime.toCompletionStage(coroutine);
+
+            assertEquals(1, ((Number) stage.toCompletableFuture().get(10, TimeUnit.SECONDS)).intValue());
+            // the cancellation captures the task and its loop: kept, they would keep the context reachable
+            assertFalse(((PythonAsyncioRuntime.PythonCompletableFuture) stage).holdsCancelCallback(),
+                "the completed stage still holds the cancellation of its Python task");
+        } finally {
+            PythonContextRegistry.unregisterContext(context);
+            context.close(true);
+        }
+    }
+
+    private static CompletionStage<?> startOnNonBlockingThread(Supplier<CompletionStage<?>> start) throws Exception {
+        CompletableFuture<CompletionStage<?>> started = new CompletableFuture<>();
+        NonBlockingThread eventLoop = new NonBlockingThread(() -> {
+            try {
+                started.complete(start.get());
+            } catch (Throwable e) {
+                started.completeExceptionally(e);
+            }
+        });
+        eventLoop.start();
+        // generous: the first evaluation in a fresh pooled context is slow in the interpreted runtime
+        CompletionStage<?> stage = started.get(60, TimeUnit.SECONDS);
+        eventLoop.join(TimeUnit.SECONDS.toMillis(60));
+        return stage;
+    }
+
+    private static Value deferredTarget(Context context, CompletableFuture<String> response) {
+        Value target = context.eval(PYTHON, """
+            class Target:
+                pass
+            Target()
+            """);
+        PythonCoercion.putMember(target, "client", PythonCoercion.asyncMemberValue(target, new DeferredClient(response)));
+        return target;
+    }
+
+    private static void awaitTrue(BooleanSupplier condition, String message) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+        while (!condition.getAsBoolean() && System.nanoTime() < deadline) {
+            Thread.sleep(5);
+        }
+        assertTrue(condition.getAsBoolean(), message);
     }
 
     public static final class DeferredClient {

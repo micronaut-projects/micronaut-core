@@ -755,24 +755,56 @@ public sealed class PythonClassElement extends AbstractPythonClassElement permit
         return false;
     }
 
+    /**
+     * Whether the interface comes from an {@code @Introduction} of the class alone: the class does not also
+     * declare it as a base, which makes it the class's own to implement.
+     *
+     * @param anInterface The interface
+     * @return Whether only the introduction contributes it
+     */
+    @Internal
+    public boolean isIntroducedOnly(ClassElement anInterface) {
+        if (!isIntroductionInterface(anInterface)) {
+            return false;
+        }
+        for (TypeRef base : getNativeType().bases()) {
+            ClassElement baseElement = findPythonClass(base);
+            if (baseElement == null) {
+                baseElement = toJavaType(base).orElse(null);
+            }
+            if (baseElement != null && baseElement.getName().equals(anInterface.getName())) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * The introduction interfaces of the class, then the interfaces it declares as bases, each listed once: a
+     * declared base replaces an introduction interface of the same name, as it carries the type arguments the
+     * class gives it ({@code Supplier[str]} rather than the raw {@code Supplier} an advice introduces).
+     */
     @Override
     public Collection<ClassElement> getInterfaces() {
         List<TypeRef> bases = getNativeType().bases();
-        Set<ClassElement> interfaces = new LinkedHashSet<>(introductionInterfaces);
+        Map<String, ClassElement> interfaces = new LinkedHashMap<>();
+        for (ClassElement introductionInterface : introductionInterfaces) {
+            interfaces.putIfAbsent(introductionInterface.getName(), introductionInterface);
+        }
         for (TypeRef basis : bases) {
             ClassElement baseElement = findPythonClass(basis);
             if (baseElement != null) {
                 if (baseElement.isInterface()) {
-                    interfaces.add(resolveTypeArguments(baseElement, basis));
+                    interfaces.put(baseElement.getName(), resolveTypeArguments(baseElement, basis));
                 }
             } else {
                 ClassElement javaInterface = toJavaType(basis).orElse(null);
                 if (javaInterface != null && javaInterface.isInterface()) {
-                    interfaces.add(javaInterface);
+                    interfaces.put(javaInterface.getName(), javaInterface);
                 }
             }
         }
-        return interfaces;
+        return interfaces.values();
     }
 
     /**
@@ -898,7 +930,8 @@ public sealed class PythonClassElement extends AbstractPythonClassElement permit
             return;
         }
         Set<String> interfaceNames = new LinkedHashSet<>();
-        collectIntroductionInterfaceNames(javaVisitorContext, getNativeType().decorators(), interfaceNames);
+        Set<String> visited = new LinkedHashSet<>();
+        collectIntroductionInterfaceNames(javaVisitorContext, getNativeType().decorators(), interfaceNames, visited);
         if (interfaceNames.isEmpty()) {
             return;
         }
@@ -914,33 +947,47 @@ public sealed class PythonClassElement extends AbstractPythonClassElement permit
         }
     }
 
-    private void collectIntroductionInterfaceNames(JavaVisitorContext javaVisitorContext, List<DecoratorDef> decorators, Set<String> interfaceNames) {
+    private void collectIntroductionInterfaceNames(JavaVisitorContext javaVisitorContext,
+                                                   List<DecoratorDef> decorators,
+                                                   Set<String> interfaceNames,
+                                                   Set<String> visited) {
         for (DecoratorDef decorator : decorators) {
-            if (Introduction.class.getName().equals(decorator.annotationName())) {
+            String annotationName = decorator.annotationName();
+            if (Introduction.class.getName().equals(annotationName)) {
                 collectIntroductionInterfaceNames(decorator.members().get("interfaces"), interfaceNames);
             }
-            javaVisitorContext.getClassElement(decorator.annotationName())
+            if (!Introduction.class.getName().equals(annotationName) && !visited.add("D:" + annotationName)) {
+                continue;
+            }
+            javaVisitorContext.getClassElement(annotationName)
                 .map(annotationElement -> annotationElement.getAnnotation(Introduction.class))
                 .ifPresent(introduction -> collectIntroductionInterfaceNames(introduction, interfaceNames));
-            javaVisitorContext.getClassElement(decorator.annotationName()).filter(annotationElement -> decorator.members().isEmpty()).ifPresent(annotationElement ->
+            javaVisitorContext.getClassElement(annotationName).filter(annotationElement -> decorator.members().isEmpty()).ifPresent(annotationElement ->
                 environment.annotationMetadataBuilder()
                     .mapAnnotation(decorator)
-                    .forEach(annotationValue -> collectIntroductionInterfaceNames(javaVisitorContext, annotationValue, interfaceNames))
+                    .forEach(annotationValue -> collectIntroductionInterfaceNames(javaVisitorContext, annotationValue, interfaceNames, visited))
             );
-            collectIntroductionInterfaceNames(javaVisitorContext, decorator.stereotypes(), interfaceNames);
+            collectIntroductionInterfaceNames(javaVisitorContext, decorator.stereotypes(), interfaceNames, visited);
         }
     }
 
-    private void collectIntroductionInterfaceNames(JavaVisitorContext javaVisitorContext, AnnotationValue<?> annotationValue, Set<String> interfaceNames) {
-        if (Introduction.class.getName().equals(annotationValue.getAnnotationName())) {
+    private void collectIntroductionInterfaceNames(JavaVisitorContext javaVisitorContext,
+                                                   AnnotationValue<?> annotationValue,
+                                                   Set<String> interfaceNames,
+                                                   Set<String> visited) {
+        String annotationName = annotationValue.getAnnotationName();
+        if (Introduction.class.getName().equals(annotationName)) {
             collectIntroductionInterfaceNames(annotationValue, interfaceNames);
         }
-        javaVisitorContext.getClassElement(annotationValue.getAnnotationName())
+        if (!Introduction.class.getName().equals(annotationName) && !visited.add("A:" + annotationName)) {
+            return;
+        }
+        javaVisitorContext.getClassElement(annotationName)
             .map(annotationElement -> annotationElement.getAnnotation(Introduction.class))
             .ifPresent(introduction -> collectIntroductionInterfaceNames(introduction, interfaceNames));
         List<AnnotationValue<?>> stereotypes = annotationValue.getStereotypes();
         if (stereotypes != null) {
-            stereotypes.forEach(stereotype -> collectIntroductionInterfaceNames(javaVisitorContext, stereotype, interfaceNames));
+            stereotypes.forEach(stereotype -> collectIntroductionInterfaceNames(javaVisitorContext, stereotype, interfaceNames, visited));
         }
     }
 
