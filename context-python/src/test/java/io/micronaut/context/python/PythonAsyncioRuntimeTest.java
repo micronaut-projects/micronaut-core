@@ -42,6 +42,7 @@ import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Delayed;
 import java.util.concurrent.ExecutorService;
@@ -49,6 +50,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -58,6 +60,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static io.micronaut.context.python.PythonContextRuntime.PYTHON;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -949,7 +952,8 @@ final class PythonAsyncioRuntimeTest {
                 """);
             CompletionStage<?> stage = PythonAsyncioRuntime.toCompletionStage(coroutine);
             eventLoop.runUntilComplete(stage);
-            assertEquals("first,first,explicit", stage.toCompletableFuture().get(1, TimeUnit.SECONDS));
+            // Ready call_soon callbacks drain in one tick before scheduled call_later timers
+            assertEquals("first,explicit,first", stage.toCompletableFuture().get(1, TimeUnit.SECONDS));
         } finally {
             PythonAsyncioRuntime.setEventLoopProviders(List.of());
         }
@@ -1922,6 +1926,111 @@ final class PythonAsyncioRuntimeTest {
     }
 
     @Test
+    void cancellingAfterTheContextClosedDoesNotThrowOrEnterIt() throws Exception {
+        RecordingEventLoop eventLoop = new RecordingEventLoop();
+        PythonAsyncioRuntime.setEventLoopProviders(List.of(() -> Optional.of(eventLoop)));
+        try {
+            CompletionStage<?> stage;
+            try (Context context = Context.newBuilder(PYTHON).allowAllAccess(true).build()) {
+                Value coroutine = context.eval(PYTHON, """
+                    import asyncio
+                    async def wait_forever():
+                        await asyncio.get_running_loop().create_future()
+                    wait_forever()
+                    """);
+                stage = PythonAsyncioRuntime.toCompletionStage(coroutine);
+                eventLoop.drainTasks(8);
+            }
+            int queued = eventLoop.taskCount();
+
+            // the cancelling thread (a timer, a client loop) runs no guest code: the cancel is queued on the loop
+            assertDoesNotThrow(() -> stage.toCompletableFuture().cancel(true));
+            assertTrue(stage.toCompletableFuture().isCancelled());
+            assertEquals(queued + 1, eventLoop.taskCount());
+        } finally {
+            PythonAsyncioRuntime.setEventLoopProviders(List.of());
+        }
+    }
+
+    @Test
+    void aCancelForAPythonLoopIsSkippedOnceTheContextIsClosed() {
+        PythonAsyncioRuntime.PythonCompletableFuture future = new PythonAsyncioRuntime.PythonCompletableFuture();
+        Value cancel;
+        try (Context context = Context.newBuilder(PYTHON).allowAllAccess(true).build()) {
+            cancel = context.eval(PYTHON, "lambda: None");
+            // the context is tracked, as the one of a scheduled coroutine is
+            PythonContextRegistry.enterExecution(cancel.getContext());
+            PythonContextRegistry.exitExecution(cancel.getContext());
+        }
+        future.cancelInContext(cancel);
+
+        assertDoesNotThrow(() -> future.cancel(true));
+        assertTrue(future.isCancelled());
+    }
+
+    @Test
+    void aSchedulingQueuedFromAnotherThreadIsRefusedOnceTheContextIsClosing() throws Exception {
+        RecordingEventLoop eventLoop = new RecordingEventLoop();
+        PythonAsyncioRuntime.setEventLoopProviders(List.of(() -> Optional.of(eventLoop)));
+        try (Context context = Context.newBuilder(PYTHON).allowAllAccess(true).build()) {
+            Value coroutine = context.eval(PYTHON, """
+                ran = False
+                async def message():
+                    global ran
+                    ran = True
+                    return "ok"
+                message()
+                """);
+            // not on the loop: the scheduling is queued on it
+            CompletionStage<?> stage = PythonAsyncioRuntime.toCompletionStage(coroutine);
+            AtomicBoolean closed = new AtomicBoolean();
+            PythonContextRegistry.closeWhenIdle(coroutine.getContext(), () -> closed.set(true));
+            assertFalse(closed.get(), "the coroutine is an execution of the context");
+
+            eventLoop.runNext();
+
+            ExecutionException failure = assertThrows(ExecutionException.class, () -> stage.toCompletableFuture().get(1, TimeUnit.SECONDS));
+            assertInstanceOf(IllegalStateException.class, failure.getCause());
+            assertTrue(closed.get(), "the refused coroutine ended its execution");
+            eventLoop.drainTasks(8);
+            assertFalse(context.getBindings(PYTHON).getMember("ran").asBoolean(), "no task was started in the closing context");
+        } finally {
+            PythonAsyncioRuntime.setEventLoopProviders(List.of());
+        }
+    }
+
+    @Test
+    void aCompletionTheLoopRefusesRunsNoGuestCodeOnTheCompletingThread() throws Exception {
+        RecordingEventLoop eventLoop = new RecordingEventLoop();
+        PythonAsyncioRuntime.setEventLoopProviders(List.of(() -> Optional.of(eventLoop)));
+        try (Context context = Context.newBuilder(PYTHON).allowAllAccess(true).build()) {
+            CompletableFuture<String> response = new CompletableFuture<>();
+            Value awaitable = PythonAsyncioRuntime.toAwaitable(context, response);
+            Value coroutine = context.eval(PYTHON, """
+                async def wait(awaitable):
+                    return await awaitable
+                wait
+                """).execute(awaitable);
+            CompletionStage<?> stage = PythonAsyncioRuntime.toCompletionStage(coroutine);
+            eventLoop.drainTasks(8);
+            assertFalse(stage.toCompletableFuture().isDone());
+
+            // the loop shuts down: nothing can resume the awaiting task any longer
+            eventLoop.rejecting = true;
+            Thread completer = new Thread(() -> response.complete("late"), "stage-completer");
+            completer.start();
+            completer.join(TimeUnit.SECONDS.toMillis(10));
+
+            assertFalse(eventLoop.callbackThreads.contains("stage-completer"), "guest code ran on the completing thread: " + eventLoop.callbackThreads);
+            // the coroutine can never complete on the dead loop: its execution ends with the cancel
+            assertDoesNotThrow(() -> stage.toCompletableFuture().cancel(true));
+            assertEquals(0, PythonContextRegistry.activeExecutions(coroutine.getContext()));
+        } finally {
+            PythonAsyncioRuntime.setEventLoopProviders(List.of());
+        }
+    }
+
+    @Test
     void coroutineBridgeReportsActiveExecutionUntilCompletion() throws Exception {
         RecordingEventLoop eventLoop = new RecordingEventLoop();
         PythonAsyncioRuntime.setEventLoopProviders(List.of(() -> Optional.of(eventLoop)));
@@ -2371,6 +2480,216 @@ final class PythonAsyncioRuntimeTest {
         }
     }
 
+    @Test
+    void theBridgeEntryPointsResolveTheirHelpersOncePerContext() throws Exception {
+        PythonAsyncioRuntime.setEventLoopProviders(List.of());
+        try (Context context = Context.newBuilder(PYTHON).allowAllAccess(true).build()) {
+            Map<String, Value> helpers = PythonContextRegistry.state(context).helpers;
+            String schedulerKey = "micronaut_asyncio.__micronaut_asyncio_to_completion_stage";
+            String factoryKey = "micronaut_asyncio.__micronaut_completion_stage_awaitable";
+            String completerKey = "micronaut_asyncio.__micronaut_complete_completion_stage_awaitable";
+
+            // an awaitable of a completed stage resolves the scheduler and the factory, and is completed at once
+            Value awaitable = PythonAsyncioRuntime.toAwaitable(context, CompletableFuture.completedFuture("first"));
+            Value scheduler = helpers.get(schedulerKey);
+            Value factory = helpers.get(factoryKey);
+            Value completer = helpers.get(completerKey);
+            assertTrue(scheduler != null && factory != null && completer != null, "the bridge resolved its helpers uncached: " + helpers.keySet());
+
+            Value wait = context.eval(PYTHON, """
+                async def wait(awaitable):
+                    return await awaitable
+                wait
+                """);
+            CompletionStage<?> first = PythonAsyncioRuntime.toCompletionStage(wait.execute(awaitable));
+            assertEquals("first", first.toCompletableFuture().get(10, TimeUnit.SECONDS));
+            CompletionStage<?> second = PythonAsyncioRuntime.toCompletionStage(
+                wait.execute(PythonAsyncioRuntime.toAwaitable(context, CompletableFuture.completedFuture("second"))));
+            assertEquals("second", second.toCompletableFuture().get(10, TimeUnit.SECONDS));
+
+            assertSame(scheduler, helpers.get(schedulerKey));
+            assertSame(factory, helpers.get(factoryKey));
+            assertSame(completer, helpers.get(completerKey));
+        }
+    }
+
+    @Test
+    void terminatedEventLoopFreesAdmittedSlotForSubsequentLoop() {
+        RecordingEventLoop firstLoop = new RecordingEventLoop();
+        RecordingEventLoop secondLoop = new RecordingEventLoop();
+        AtomicReference<RecordingEventLoop> activeLoop = new AtomicReference<>(firstLoop);
+        PythonAsyncioRuntime.setEventLoopProviders(List.of(() -> Optional.ofNullable(activeLoop.get())));
+        PythonAsyncioRuntime.setMaxEventLoops(1);
+        try {
+            assertSame(firstLoop, PythonAsyncioRuntime.currentEventLoopForContext());
+            activeLoop.set(secondLoop);
+            assertNull(PythonAsyncioRuntime.currentEventLoopForContext());
+
+            firstLoop.terminate();
+            assertSame(secondLoop, PythonAsyncioRuntime.currentEventLoopForContext());
+        } finally {
+            PythonAsyncioRuntime.setMaxEventLoops(0);
+            PythonAsyncioRuntime.setEventLoopProviders(List.of());
+        }
+    }
+
+    @Test
+    void aLoopRefusedUntilItTerminatesIsForgotten() {
+        RecordingEventLoop admittedLoop = new RecordingEventLoop();
+        RecordingEventLoop refusedLoop = new RecordingEventLoop();
+        AtomicReference<RecordingEventLoop> activeLoop = new AtomicReference<>(admittedLoop);
+        PythonAsyncioRuntime.setEventLoopProviders(List.of(() -> Optional.ofNullable(activeLoop.get())));
+        PythonAsyncioRuntime.setMaxEventLoops(1);
+        try {
+            assertSame(admittedLoop, PythonAsyncioRuntime.currentEventLoopForContext());
+            activeLoop.set(refusedLoop);
+            assertNull(PythonAsyncioRuntime.currentEventLoopForContext());
+            assertTrue(PythonAsyncioRuntime.isRefused(refusedLoop));
+
+            refusedLoop.terminate();
+            assertFalse(PythonAsyncioRuntime.isRefused(refusedLoop), "a terminated loop stays remembered as refused");
+        } finally {
+            PythonAsyncioRuntime.setMaxEventLoops(0);
+            PythonAsyncioRuntime.setEventLoopProviders(List.of());
+        }
+    }
+
+    @Test
+    void aCallSoonTheLoopRefusesNeverRunsWhenALaterDispatchIsAccepted() throws Exception {
+        RecordingEventLoop eventLoop = new RecordingEventLoop();
+        PythonAsyncioRuntime.setEventLoopProviders(List.of(() -> Optional.of(eventLoop)));
+        try (Context context = Context.newBuilder(PYTHON).allowAllAccess(true).build()) {
+            Value callSoon = callSoonProbe(context, eventLoop);
+            eventLoop.callbacksToReject.set(1);
+            assertEquals("refused", callSoon.getArrayElement(0).execute("refused").asString());
+            assertEquals(0, eventLoop.taskCount());
+
+            assertEquals("accepted", callSoon.getArrayElement(0).execute("accepted").asString());
+            assertEquals(1, eventLoop.taskCount());
+            eventLoop.runNext();
+            assertEquals(List.of("accepted"), PythonConversion.convertValue(callSoon.getArrayElement(1).execute(), List.class));
+            assertEquals(0, eventLoop.taskCount());
+        } finally {
+            PythonAsyncioRuntime.setEventLoopProviders(List.of());
+        }
+    }
+
+    @Test
+    void aCallSoonOfAnotherThreadDuringARefusedDispatchStillRuns() throws Exception {
+        RecordingEventLoop eventLoop = new RecordingEventLoop();
+        PythonAsyncioRuntime.setEventLoopProviders(List.of(() -> Optional.of(eventLoop)));
+        try (Context context = Context.newBuilder(PYTHON).allowAllAccess(true).build()) {
+            Value callSoon = callSoonProbe(context, eventLoop);
+            CountDownLatch refusing = new CountDownLatch(1);
+            CountDownLatch refuse = new CountDownLatch(1);
+            eventLoop.callbacksToReject.set(1);
+            eventLoop.beforeRejecting = () -> {
+                refusing.countDown();
+                try {
+                    refuse.await(10, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            };
+            AtomicReference<String> first = new AtomicReference<>();
+            AtomicReference<String> second = new AtomicReference<>();
+            Thread refused = new Thread(() -> first.set(callSoon.getArrayElement(0).execute("refused").asString()), "refused-caller");
+            refused.start();
+            assertTrue(refusing.await(10, TimeUnit.SECONDS));
+            Thread concurrent = new Thread(() -> second.set(callSoon.getArrayElement(0).execute("concurrent").asString()), "concurrent-caller");
+            concurrent.start();
+            // let the second caller reach the loop while the first dispatch is still pending
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+            while (concurrent.getState() != Thread.State.WAITING && concurrent.getState() != Thread.State.BLOCKED
+                && concurrent.getState() != Thread.State.TERMINATED && System.nanoTime() < deadline) {
+                Thread.onSpinWait();
+            }
+            refuse.countDown();
+            refused.join(TimeUnit.SECONDS.toMillis(10));
+            concurrent.join(TimeUnit.SECONDS.toMillis(10));
+
+            assertEquals("refused", first.get());
+            assertEquals("accepted", second.get());
+            assertEquals(1, eventLoop.taskCount(), "the accepted call_soon has no drain");
+            eventLoop.runNext();
+            assertEquals(List.of("concurrent"), PythonConversion.convertValue(callSoon.getArrayElement(1).execute(), List.class));
+        } finally {
+            PythonAsyncioRuntime.setEventLoopProviders(List.of());
+        }
+    }
+
+    /**
+     * A Python function scheduling a name with {@code call_soon} on the asyncio loop of a Java loop,
+     * and one returning the names that ran.
+     */
+    private static Value callSoonProbe(Context context, RecordingEventLoop eventLoop) {
+        PythonAsyncioRuntime.asyncioHelper(context, "as_publisher");
+        Value pyLoop = context.getBindings(PYTHON).getMember("__micronaut_asyncio_module")
+            .getMember("__micronaut_install_asyncio_event_loop")
+            .execute(eventLoop, TimeUnit.NANOSECONDS);
+        return context.eval(PYTHON, """
+            order = []
+            def make_probe(loop):
+                def call_soon(name):
+                    try:
+                        loop.call_soon(order.append, name)
+                    except BaseException:
+                        return "refused"
+                    return "accepted"
+                return call_soon, lambda: list(order)
+            make_probe
+            """).execute(pyLoop);
+    }
+
+    @Test
+    void batchedCallSoonPreservesOrderCancellationReentrantAndThreadsafeScheduling() throws Exception {
+        RecordingEventLoop eventLoop = new RecordingEventLoop();
+        PythonAsyncioRuntime.setEventLoopProviders(List.of(() -> Optional.of(eventLoop)));
+        try (Context context = Context.newBuilder(PYTHON).allowAllAccess(true).build()) {
+            PythonAsyncioRuntime.asyncioHelper(context, "as_publisher");
+            Value asyncioMod = context.getBindings(PYTHON).getMember("__micronaut_asyncio_module");
+            Value pyLoop = asyncioMod.getMember("__micronaut_install_asyncio_event_loop")
+                .execute(eventLoop, TimeUnit.NANOSECONDS);
+            Value script = context.eval(PYTHON, """
+                order = []
+                def make_runner(loop):
+                    def start():
+                        h1 = loop.call_soon(lambda: order.append("first"))
+                        h2 = loop.call_soon(lambda: order.append("cancelled"))
+                        h2.cancel()
+                        def reentrant():
+                            order.append("second")
+                            loop.call_soon(lambda: order.append("next_tick"))
+                        loop.call_soon(reentrant)
+                    return start, lambda: list(order)
+                make_runner
+                """).execute(pyLoop);
+            script.getArrayElement(0).executeVoid();
+            assertEquals(1, eventLoop.taskCount(), "Multiple call_soon registrations should batch into one callback");
+            eventLoop.runNext();
+            assertEquals(List.of("first", "second"),
+                PythonConversion.convertValue(script.getArrayElement(1).execute(), List.class));
+            assertEquals(1, eventLoop.taskCount(), "Reentrant call_soon should be scheduled on the next turn");
+            eventLoop.runNext();
+            assertEquals(List.of("first", "second", "next_tick"),
+                PythonConversion.convertValue(script.getArrayElement(1).execute(), List.class));
+
+            Thread external = new Thread(() -> pyLoop.invokeMember("call_soon_threadsafe",
+                (ProxyExecutable) args -> {
+                    context.eval(PYTHON, "order.append('threadsafe')");
+                    return null;
+                }));
+            external.start();
+            external.join(5_000);
+            assertEquals(1, eventLoop.taskCount());
+            eventLoop.runNext();
+            assertEquals(List.of("first", "second", "next_tick", "threadsafe"),
+                PythonConversion.convertValue(script.getArrayElement(1).execute(), List.class));
+        } finally {
+            PythonAsyncioRuntime.setEventLoopProviders(List.of());
+        }
+    }
+
     public static final class StageClient {
         private final CompletionStage<Object> stage;
 
@@ -2391,7 +2710,27 @@ final class PythonAsyncioRuntimeTest {
 
     private static final class RecordingEventLoop implements PythonEventLoop {
         private final BlockingQueue<Runnable> tasks = new LinkedBlockingQueue<>();
+        /** The threads that queued a Python callback: guest code ran on them. */
+        private final List<String> callbackThreads = new CopyOnWriteArrayList<>();
+        private final List<Runnable> terminationListeners = new CopyOnWriteArrayList<>();
+        /** The number of the next callback dispatches to refuse, as a loop briefly unable to queue work does. */
+        private final AtomicInteger callbacksToReject = new AtomicInteger();
+        /** Runs in a dispatch about to be refused, so a test can hold it. */
+        private volatile Runnable beforeRejecting;
+        private volatile boolean rejecting;
         private boolean inEventLoop;
+
+        @Override
+        public Runnable onTermination(Runnable listener) {
+            terminationListeners.add(listener);
+            return () -> terminationListeners.remove(listener);
+        }
+
+        void terminate() {
+            for (Runnable listener : terminationListeners) {
+                listener.run();
+            }
+        }
 
         @Override
         public boolean inEventLoop() {
@@ -2400,7 +2739,23 @@ final class PythonAsyncioRuntimeTest {
 
         @Override
         public void execute(Runnable runnable) {
+            if (rejecting) {
+                throw new RejectedExecutionException("The event loop is shut down");
+            }
             tasks.add(runnable);
+        }
+
+        @Override
+        public void executeCallback(Value callback) {
+            callbackThreads.add(Thread.currentThread().getName());
+            if (callbacksToReject.getAndUpdate(count -> Math.max(0, count - 1)) > 0) {
+                Runnable hold = beforeRejecting;
+                if (hold != null) {
+                    hold.run();
+                }
+                throw new RejectedExecutionException("The event loop refused the dispatch");
+            }
+            execute(callback::executeVoid);
         }
 
         @Override

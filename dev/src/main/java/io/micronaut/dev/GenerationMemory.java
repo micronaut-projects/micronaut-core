@@ -27,6 +27,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.beans.Introspector;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -60,8 +61,7 @@ final class GenerationMemory {
      * tells why it cannot reach the JDK's virtual thread internals, without {@code --add-opens}, whose stack trace holds
      * the classes on the stack of the thread that first checked, such as the generation's declarative clients. Netty's
      * {@code OpenSsl} keeps, the same way, the exception that tells why netty-tcnative is not available, which an HTTP
-     * client's SSL support first asks for as the client is created. Truffle's {@code LibGraalObject}, on a JVM with
-     * libgraal, registers a shutdown hook as it initializes, as UCP does, which the first polyglot engine asks for.
+     * client's SSL support first asks for as the client is created.
      */
     private static final List<String> PARENT_TIER_STATICS = List.of(
         "io.netty.util.internal.PlatformDependent",
@@ -69,7 +69,16 @@ final class GenerationMemory {
         "io.netty.handler.ssl.OpenSsl",
         "org.h2.message.DbException",
         "org.h2.engine.OnExitDatabaseCloser",
-        "oracle.ucp.admin.UniversalConnectionPoolManagerBase",
+        "oracle.ucp.admin.UniversalConnectionPoolManagerBase"
+    );
+    /**
+     * What a library of the parent tier initializes once per JVM and keeps only on HotSpot: Truffle's
+     * {@code LibGraalObject}, on a JVM with libgraal, registers a shutdown hook as it initializes, as UCP does, which the
+     * first polyglot engine asks for. In a native image, such as a native development launcher, Truffle runs without
+     * libgraal, and the {@code truffle-runtime} classes a parent tier may hold cannot initialize there: they fail with an
+     * {@link InternalError}, since the image keeps only the polyglot internals its own Truffle runtime uses.
+     */
+    private static final List<String> HOTSPOT_PARENT_TIER_STATICS = List.of(
         "com.oracle.truffle.runtime.hotspot.libgraal.LibGraalObject"
     );
     /**
@@ -122,10 +131,10 @@ final class GenerationMemory {
         // a thread a library creates as it initializes, such as UCP's shutdown hook, takes the parent tier's loader
         thread.setContextClassLoader(parentTier);
         try {
-            for (String name : PARENT_TIER_STATICS) {
+            for (String name : parentTierStatics(NativeImageUtils.inImageRuntimeCode())) {
                 try {
                     Class.forName(name, true, parentTier);
-                } catch (ClassNotFoundException | LinkageError e) {
+                } catch (ClassNotFoundException | LinkageError | InternalError e) {
                     // not there, or not initializable outside the application: the generation that uses it initializes it
                     LOG.trace("Not initialized ahead of the first generation: {}", name, e);
                 }
@@ -143,6 +152,22 @@ final class GenerationMemory {
         } catch (ClassNotFoundException | LinkageError e) {
             LOG.trace("The threads of Reactor's schedulers keep the context class loader of the thread that creates them", e);
         }
+    }
+
+    /**
+     * The classes of the parent tier to initialize ahead of the first generation, without those that only HotSpot can
+     * initialize when the runtime is a native image.
+     *
+     * @param inImage Whether the runtime is a native image
+     * @return The classes of the parent tier to initialize ahead of the first generation
+     */
+    static List<String> parentTierStatics(boolean inImage) {
+        if (inImage) {
+            return PARENT_TIER_STATICS;
+        }
+        List<String> statics = new ArrayList<>(PARENT_TIER_STATICS);
+        statics.addAll(HOTSPOT_PARENT_TIER_STATICS);
+        return statics;
     }
 
     private static void useWeakHikariThreadLocals(ClassLoader parentTier) {

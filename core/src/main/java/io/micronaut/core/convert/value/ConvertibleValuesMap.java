@@ -42,6 +42,12 @@ import java.util.function.BiConsumer;
  */
 public class ConvertibleValuesMap<V> implements ConvertibleValues<V>, ConversionServiceAware {
 
+    /**
+     * The hash code of an empty map, {@code Objects.hash(Collections.emptyMap())}, which {@link ConvertibleValues#EMPTY}
+     * shares. A constant, so that reading it does not initialize this class.
+     */
+    static final int EMPTY_HASH_CODE = 31;
+
     protected final Map<? extends CharSequence, V> map;
     private ConversionService conversionService;
 
@@ -141,20 +147,23 @@ public class ConvertibleValuesMap<V> implements ConvertibleValues<V>, Conversion
     }
 
     /**
-     * An empty {@link ConvertibleValuesMap}.
+     * An empty {@link ConvertibleValuesMap}. It is equal to {@link ConvertibleValues#EMPTY}.
      *
      * @param <V> The generic type
      * @return The empty {@link ConvertibleValuesMap}
      */
     @SuppressWarnings("unchecked")
     public static <V> ConvertibleValues<V> empty() {
-        return EMPTY;
+        return (ConvertibleValues<V>) EmptyHolder.EMPTY;
     }
 
     @Override
-    public boolean equals(Object o) {
+    public boolean equals(@Nullable Object o) {
         if (this == o) {
             return true;
+        }
+        if (o == ConvertibleValues.EMPTY) {
+            return getClass() == ConvertibleValuesMap.class && map.isEmpty();
         }
         if (o == null || getClass() != o.getClass()) {
             return false;
@@ -176,5 +185,13 @@ public class ConvertibleValuesMap<V> implements ConvertibleValues<V>, Conversion
     @Override
     public void forEach(BiConsumer<String, V> action) {
         map.forEach((k, v) -> action.accept(k.toString(), v));
+    }
+
+    /**
+     * Holds the empty map, created on first use, so that initializing this class does not create a map and
+     * initialize the shared conversion service.
+     */
+    private static final class EmptyHolder {
+        private static final ConvertibleValuesMap<Object> EMPTY = new ConvertibleValuesMap<>(Collections.emptyMap());
     }
 }
