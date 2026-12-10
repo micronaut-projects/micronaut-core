@@ -615,7 +615,7 @@ public final class PythonConversion {
      * @return The converted object
      */
     public static @Nullable Object convertObject(@Nullable Value value) {
-        return convertObjectResponseBody(value);
+        return convertObjectValue(value, null);
     }
 
     /**
@@ -1007,35 +1007,118 @@ public final class PythonConversion {
     }
 
     /**
-     * Convert a value returned to the HTTP layer (a response body, a publisher element) to a Java
-     * object while keeping generated wrappers intact: a wrapper's host object is returned rather than
-     * a Python view of it, so the response is serialised by its Java type. A plain Python value is
-     * converted with {@link Value#as(Class) Value.as(Object.class)}, whatever GraalPy maps it to.
+     * Convert a value returned to the HTTP layer (a response body, a publisher element, the data of a
+     * server-sent event) to a Java object while keeping generated wrappers intact: a wrapper's host
+     * object is returned rather than a Python view of it, so the response is serialised by its Java type.
+     * A Python {@code dict}, {@code list}, {@code tuple} or {@code set} is copied into a
+     * {@link LinkedHashMap}, {@link ArrayList} or {@link LinkedHashSet}, its elements converted the same
+     * way, because the serializer reads the body after the Python call has returned, on another thread
+     * and outside the context the call ran in: a live view would enter that context again, contend for
+     * it with the request it serves next, fail once the context is closed, and show the changes Python
+     * makes to the container afterwards. Every other value is converted with
+     * {@link Value#as(Class) Value.as(Object.class)}, whatever GraalPy and the registered mappings map
+     * it to (a standard library value to its Java counterpart, a bytes value to {@code byte[]}).
      *
-     * @param rawBody The raw body: a polyglot value, a proxy, or already a Java object
+     * @param rawBody The raw body: a polyglot value, a proxy, a polyglot view, or already a Java object
      * @return The Java object, or {@code null} for a null body
+     * @throws IllegalArgumentException When a container contains itself
      */
     static @Nullable Object convertObjectResponseBody(@Nullable Object rawBody) {
-        if (rawBody == null) {
+        return convertObjectValue(rawBody, new HashSet<>());
+    }
+
+    /**
+     * Whether an object is a view of a Python container (the {@code Map} or {@code List} GraalPy hands
+     * Java for a {@code dict} or a {@code list} passed where Java takes an {@code Object}) rather than a
+     * Java object.
+     *
+     * @param object The object
+     * @return {@code true} for a polyglot view of a guest value
+     */
+    static boolean isGuestView(@Nullable Object object) {
+        if (!(object instanceof Map<?, ?>) && !(object instanceof Iterable<?>)) {
+            return false;
+        }
+        Value value = Value.asValue(object);
+        return !value.isHostObject() && !value.isProxyObject();
+    }
+
+    /**
+     * Converts a value as {@link #convertObject(Value)} does, copying the Python containers when asked to.
+     *
+     * @param raw The value to convert
+     * @param copying The containers being copied, outermost first, or {@code null} to return views as
+     *                {@link #convertObject(Value)} does
+     */
+    private static @Nullable Object convertObjectValue(@Nullable Object raw, @Nullable Set<Value> copying) {
+        if (raw == null) {
             return null;
         }
-        if (rawBody instanceof ProxyObject proxyObject && proxyObject.hasMember(ValueCoercible.HOST_OBJECT_MEMBER)) {
+        if (raw instanceof ProxyObject proxyObject && proxyObject.hasMember(ValueCoercible.HOST_OBJECT_MEMBER)) {
             ValueCoercible host = ValueCoercibles.hostObject(proxyObject);
             if (host != null) {
                 return host;
             }
         }
-        if (rawBody instanceof Value value) {
+        if (raw instanceof Value value) {
             if (value.isHostObject()) {
-                return convertObjectResponseBody(value.asHostObject());
+                return convertObjectValue(value.asHostObject(), copying);
             }
             Object host = ValueCoercibles.hostObject(value, Object.class);
             if (host != null) {
                 return host;
             }
-            return value.as(Object.class);
+            // the registered mappings first: a bytes value, a standard library value or a mapped
+            // class becomes a Java object, and only what stays a view is copied
+            Object mapped = value.as(Object.class);
+            return copying != null && isGuestView(mapped) ? copyContainer(value, mapped, copying) : mapped;
         }
-        return rawBody;
+        if (copying != null && isGuestView(raw)) {
+            return convertObjectValue(Value.asValue(raw), copying);
+        }
+        return raw;
+    }
+
+    private static Object copyContainer(Value value, Object view, Set<Value> copying) {
+        boolean dict = value.hasHashEntries();
+        boolean sequence = !dict && value.hasArrayElements();
+        boolean set = !dict && !sequence && isPythonSet(value);
+        if (!dict && !sequence && !set) {
+            // a Python object that is no container: the view of its attributes, as before
+            return view;
+        }
+        if (!copying.add(value)) {
+            // serializing a container that contains itself would never end
+            throw new IllegalArgumentException("Cannot convert a Python " + value.getMetaObject().getMetaSimpleName()
+                + " that contains itself to a response body");
+        }
+        try {
+            if (dict) {
+                Map<@Nullable Object, @Nullable Object> result = new LinkedHashMap<>();
+                Value entries = value.getHashEntriesIterator();
+                while (entries.hasIteratorNextElement()) {
+                    Value entry = entries.getIteratorNextElement();
+                    result.put(convertObjectValue(entry.getArrayElement(0), copying), convertObjectValue(entry.getArrayElement(1), copying));
+                }
+                return result;
+            }
+            if (sequence) {
+                long size = value.getArraySize();
+                List<@Nullable Object> result = new ArrayList<>(Math.toIntExact(size));
+                for (long i = 0; i < size; i++) {
+                    result.add(convertObjectValue(value.getArrayElement(i), copying));
+                }
+                return result;
+            }
+            Set<@Nullable Object> result = new LinkedHashSet<>();
+            Value iterator = value.getIterator();
+            while (iterator.hasIteratorNextElement()) {
+                result.add(convertObjectValue(iterator.getIteratorNextElement(), copying));
+            }
+            return result;
+        } finally {
+            copying.remove(value);
+        }
     }
 
     /**
