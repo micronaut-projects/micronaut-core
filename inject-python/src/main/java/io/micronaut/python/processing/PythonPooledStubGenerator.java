@@ -336,6 +336,26 @@ final class PythonPooledStubGenerator {
     }
 
     /**
+     * Whether another Java interface of the class, extending the given one, gives an abstract method of it a
+     * default body, which Java inherits in its place ({@code interface Child extends Parent { default greet() }}).
+     */
+    private static boolean hasInheritedDefault(ClassElement element, ClassElement anInterface, MethodElement method) {
+        JavaSignature signature = JavaSignature.of(method);
+        for (ClassElement other : element.getInterfaces()) {
+            if (other.getName().equals(anInterface.getName()) || !other.isAssignable(anInterface.getName())) {
+                continue;
+            }
+            for (MethodElement candidate : other.getRawClassElement().getMethods()) {
+                if (!candidate.isAbstract() && !candidate.isStatic() && !candidate.isPrivate()
+                    && signature.equals(JavaSignature.of(candidate))) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
      * Whether a method of an interface returns a narrower type than another of the same signature, so that
      * a bridge returning it overrides both.
      */
@@ -501,8 +521,9 @@ final class PythonPooledStubGenerator {
                     MethodElement resolved = PythonStubGenerator.resolvedInterfaceMethod(method, resolvedMethods, i);
                     interfaceBridges.merge(JavaSignature.of(resolved), new InterfaceBridge(python, resolved),
                         (existing, candidate) -> narrowerReturnType(candidate.signature(), existing.signature()) ? candidate : existing);
-                } else if (method.isAbstract() && !isObjectMethod(method)) {
-                    // a default method keeps its Java body; Comparator's equals(Object) is Object's
+                } else if (method.isAbstract() && !isObjectMethod(method) && !hasInheritedDefault(element, anInterface, method)) {
+                    // a default method keeps its Java body, as does one a more specific interface of the class
+                    // gives a default body; Comparator's equals(Object) is Object's
                     throw new ProcessingException(element, "The pooled class [" + element.getSimpleName() + "] implements the Java interface ["
                         + anInterface.getName() + "] but has no method [" + method.getName() + "] for it.");
                 }

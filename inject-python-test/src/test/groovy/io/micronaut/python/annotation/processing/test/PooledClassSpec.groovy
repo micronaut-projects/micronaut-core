@@ -286,6 +286,28 @@ class NoArrayEquals(ArrayEquality):
         e.message.contains("The pooled class [NoArrayEquals] implements the Java interface [io.micronaut.python.annotation.processing.test.ArrayEquality] but has no method [equals] for it.")
     }
 
+    void "pooled class listing an interface and its parent needs no method the child gives a default body"() {
+        given:
+        def context = buildContext('''
+from jakarta.inject import Singleton
+from micronaut.context.python.scope import ContextPooled
+from io.micronaut.python.annotation.processing.test import AbstractGreeting, DefaultGreeting
+
+@ContextPooled
+@Singleton
+class InheritsGreeting(DefaultGreeting, AbstractGreeting):
+    def name(self) -> str:
+        return "inherits"
+''', true, ["micronaut.python.pool.size": 2])
+        def bean = context.getBean(context.classLoader.loadClass("python.InheritsGreeting"))
+
+        expect:
+        ((AbstractGreeting) bean).greet() == "default greeting"
+
+        cleanup:
+        context?.close()
+    }
+
     void "pooled class with introduction advice compiles without the methods of the introduced interface"() {
         given:
         def context = buildContext('''
