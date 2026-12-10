@@ -103,6 +103,13 @@ public final class PythonContextRuntime {
     private static final String JAVA_IMPORTS_MODULE_RESOURCE = "META-INF/GRAALPY-VFS/micronaut-application/src/micronaut_java_imports.py";
     private static final Source IMPORT_JAVA_IMPORTS_MODULE_SOURCE = Source.newBuilder(PYTHON, "__import__('" + JAVA_IMPORTS_MODULE_NAME + "')", "micronaut-import-java-imports.py").cached(true).buildLiteral();
     private static final AtomicReference<@Nullable String> JAVA_IMPORTS_MODULE_FALLBACK_SOURCE = new AtomicReference<>();
+    /**
+     * The module the compiled Python sources bind the names of {@code pyronaut.build} to at run time (its build calls
+     * and compiler switches); see {@link #installJavaImportFinder(Context)}.
+     */
+    private static final String PYRONAUT_BUILD_MODULE_NAME = "micronaut_pyronaut_build";
+    private static final String PYRONAUT_BUILD_MODULE_RESOURCE = "META-INF/GRAALPY-VFS/micronaut-application/src/micronaut_pyronaut_build.py";
+    private static final AtomicReference<@Nullable String> PYRONAUT_BUILD_MODULE_FALLBACK_SOURCE = new AtomicReference<>();
     private static final String INSTALL_RUNTIME_MODULE_FINDER = "__micronaut_install_runtime_module_finder";
     /**
      * Installs a meta path finder that serves runtime modules from their classpath source when the
@@ -1833,9 +1840,16 @@ public final class PythonContextRuntime {
      * import. The module is small and does not import the runtime module, whose import stays deferred
      * to the first bridge call.
      *
+     * <p>The module the compiled sources bind the names of {@code pyronaut.build} to is served from the
+     * classpath too, where the virtual file system of the context does not carry it: an application module
+     * imports it, as does unpickling a build call in a context that has run no application module yet. The
+     * finder comes after the path finder, so the copy of the virtual file system wins where there is one; the
+     * module itself is imported by its first user.</p>
+     *
      * @param context The context
      */
     static void installJavaImportFinder(Context context) {
+        installRuntimeModuleFinder(context, PYRONAUT_BUILD_MODULE_NAME, PYRONAUT_BUILD_MODULE_RESOURCE, PYRONAUT_BUILD_MODULE_FALLBACK_SOURCE);
         try {
             context.eval(IMPORT_JAVA_IMPORTS_MODULE_SOURCE);
         } catch (PolyglotException e) {

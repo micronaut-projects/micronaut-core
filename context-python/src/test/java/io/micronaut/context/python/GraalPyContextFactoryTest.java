@@ -249,6 +249,31 @@ final class GraalPyContextFactoryTest {
         }
     }
 
+    @Test
+    void aPickledBuildCallReadsBackInAContextNoApplicationModuleRanIn() {
+        // what the compiled sources bind the names of pyronaut.build to: a build call or a switch pickled in one
+        // context reads back as the runtime module's in another, which imports the module as it unpickles
+        String pickled;
+        try (ApplicationContext applicationContext = ApplicationContext.run()) {
+            pickled = applicationContext.getBean(Context.class).eval(PYTHON, """
+                import base64, pickle
+                from micronaut_pyronaut_build import CompileStatic, Dependency
+                base64.b64encode(pickle.dumps(({Dependency: 'handler'}, CompileStatic))).decode()
+                """).asString();
+        }
+        try (ApplicationContext applicationContext = ApplicationContext.run()) {
+            Context context = applicationContext.getBean(Context.class);
+            context.getBindings(PYTHON).putMember("pickled", pickled);
+            assertFalse(context.eval(PYTHON, "import sys; 'micronaut_pyronaut_build' in sys.modules").asBoolean());
+            assertTrue(context.eval(PYTHON, """
+                import base64, pickle, sys
+                table, switch = pickle.loads(base64.b64decode(pickled))
+                runtime = sys.modules['micronaut_pyronaut_build']
+                list(table.items()) == [(runtime.Dependency, 'handler')] and switch is runtime.CompileStatic
+                """).asBoolean());
+        }
+    }
+
     /**
      * Stands for the Java wrapper of a Python dataclass in the test manifest.
      */

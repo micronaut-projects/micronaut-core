@@ -20,7 +20,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 final class PythonSourceUnitTest {
 
-    private static final List<String> MODULES = List.of("test_micronaut_processor", "test_micronaut_transformer", "test_micronaut_facades", "test_micronaut_typecheck", "test_micronaut_static");
+    private static final String PYRONAUT_BUILD_RUNTIME_MODULE_RESOURCE = "META-INF/GRAALPY-VFS/micronaut-application/src/micronaut_pyronaut_build.py";
+    private static final List<String> MODULES =List.of("test_micronaut_processor", "test_micronaut_transformer", "test_micronaut_facades", "test_micronaut_typecheck", "test_micronaut_static");
 
     @Test
     void pythonUnitTestsPass() throws IOException {
@@ -28,6 +29,26 @@ final class PythonSourceUnitTest {
         try {
             Context context = parser.context();
             Value bindings = context.getBindings(PYTHON);
+            // the code the runtime transformer generates imports the runtime module of pyronaut.build, which an
+            // application context serves (micronaut-context-python); served here from its classpath source as there
+            bindings.putMember("runtime_module_source", read(PYRONAUT_BUILD_RUNTIME_MODULE_RESOURCE));
+            context.eval(PYTHON, """
+                import importlib.machinery, sys
+
+                class _RuntimeModuleFinder:
+                    def find_spec(self, fullname, path=None, target=None):
+                        if fullname != 'micronaut_pyronaut_build':
+                            return None
+                        return importlib.machinery.ModuleSpec(fullname, self, origin=fullname + '.py')
+
+                    def create_module(self, spec):
+                        return None
+
+                    def exec_module(self, module, source=runtime_module_source):
+                        exec(compile(source, module.__name__ + '.py', 'exec'), module.__dict__)
+
+                sys.meta_path.append(_RuntimeModuleFinder())
+                """);
             for (String module : MODULES) {
                 bindings.putMember("module_name", module);
                 bindings.putMember("module_source", read("python-tests/" + module + ".py"));

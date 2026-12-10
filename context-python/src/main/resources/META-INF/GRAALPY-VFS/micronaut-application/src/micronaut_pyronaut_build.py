@@ -1,0 +1,73 @@
+"""
+What the names of ``pyronaut.build`` are at run time, where that module does not exist.
+
+The compiler binds the names an application imports from ``pyronaut.build`` to the functions of this module, under
+names of its own: the build calls the build tools read (Dependency, MavenRepository, AppConfig), which do nothing at
+run time, and the compiler switches (CompileStatic, TypeChecked), which return what they decorate. Every module of
+the interpreter binds the same functions, so a module reads a build call another module bound (the pyronaut package's
+build, which the first import of ``pyronaut.build`` sets, or a name it exports) as one of its own, and a build call
+pickles by reference, as this module's function, and reads back as itself in any interpreter. Their globals are this
+module's: whatever holds one keeps no module of the application alive.
+
+A statement calling a name that may hold a build call, which the compiler cannot erase, reads the name once and calls
+what it read only where that is no build call: ``if hold(configure): take()(build_only())``. hold compares what it is
+given with each build call by identity alone (no == nor __hash__ of it runs) and holds it, where it is none, on a stack
+of the thread running it; take, the callee expression of the call, which Python evaluates before the arguments, hands
+it back. The statement binds no name in its scope (a class body's namespace, an Enum's included, or a function's
+locals(), stay as the application wrote them), and nothing runs between the two but the if: an argument running
+another guarded call, on this thread or another, finds its own callee on top of the stack.
+"""
+import threading
+
+
+def AppConfig(*arguments, **members):
+    return None
+
+
+def Dependency(*arguments, **members):
+    return None
+
+
+def MavenRepository(*arguments, **members):
+    return None
+
+
+def CompileStatic(*arguments, **members):
+    # a single argument that is no switch value is the decorated target, which may be a descriptor (a property)
+    # rather than a callable
+    if len(arguments) == 1 and not members and not isinstance(arguments[0], (bool, int, str)):
+        return arguments[0]
+    return _decorated
+
+
+def TypeChecked(*arguments, **members):
+    if len(arguments) == 1 and not members and not isinstance(arguments[0], (bool, int, str)):
+        return arguments[0]
+    return _decorated
+
+
+def _decorated(target):
+    return target
+
+
+_BUILD_CALLS = (AppConfig, Dependency, MavenRepository)
+
+
+class _Held(threading.local):
+    def __init__(self):
+        self.stack = []
+
+
+_held = _Held()
+
+
+def hold(callee):
+    for call in _BUILD_CALLS:
+        if callee is call:
+            return False
+    _held.stack.append(callee)
+    return True
+
+
+def take():
+    return _held.stack.pop()

@@ -16,7 +16,9 @@ from unittest import mock
 import java
 
 from micronaut_transformer import MicronautTransformer, MicronautRuntimeTransformer, ast_equal, ensure_non_empty_bodies, unparse
-from micronaut_transformer import PYRONAUT_BUILD_SENTINELS_KEY
+
+# the module of the Micronaut runtime the names of pyronaut.build are bound to at run time
+RUNTIME_MODULE = 'micronaut_pyronaut_build'
 
 _ClassElement = java.type("io.micronaut.inject.ast.ClassElement")
 
@@ -1706,37 +1708,104 @@ class RuntimeTransformerTest(unittest.TestCase):
         for member in ('Dependency', 'MavenRepository', 'AppConfig'):
             with self.subTest(member):
                 call = namespace[member]
-                self.assertEqual((PYRONAUT_BUILD_SENTINELS_KEY, member), (call.__module__, call.__qualname__))
+                self.assertEqual((RUNTIME_MODULE, member), (call.__module__, call.__qualname__))
+
+    def test_a_pickled_build_call_reads_back_where_no_module_bound_it(self):
+        # a build call pickled by one module reads back in an interpreter where no module ran yet: the runtime module,
+        # which the application context serves, is imported by the unpickling, and the key read is its build call
+        code = self._runtime_code(
+            "import pickle\n"
+            "from pyronaut.build import Dependency\n"
+            "pickled = pickle.dumps({Dependency: 'handler'})\n")
+        namespace = {}
+        exec(compile(code, "<producer>", "exec"), namespace)
+        produced = namespace["Dependency"]
+        saved = {name: sys.modules.pop(name, None) for name in {RUNTIME_MODULE, produced.__module__}}
+        try:
+            table = pickle.loads(namespace["pickled"])
+            self.assertEqual(['handler'], list(table.values()))
+            self.assertIs(sys.modules[RUNTIME_MODULE].Dependency, next(iter(table)))
+            self.assertIsNot(produced, next(iter(table)))
+        finally:
+            for name, value in saved.items():
+                if value is None:
+                    sys.modules.pop(name, None)
+                else:
+                    sys.modules[name] = value
+
+    def test_a_switch_pickles_as_itself(self):
+        # a switch, imported by name, under an alias or read through an import of the module, pickles by reference and
+        # reads back as itself, still a decorator
+        code = self._runtime_code(
+            "import pickle\n"
+            "from pyronaut.build import CompileStatic, TypeChecked as checked\n"
+            "import pyronaut.build as pb\n"
+            "switches = (CompileStatic, checked, pb.CompileStatic, pb.TypeChecked)\n"
+            "result = [pickle.loads(pickle.dumps(switch)) is switch for switch in switches]\n"
+            "@pickle.loads(pickle.dumps(checked))\n"
+            "def decorated():\n"
+            "    return 'decorated'\n")
+        namespace = {}
+        exec(compile(code, "<test>", "exec"), namespace)
+        self.assertEqual([True, True, True, True], namespace["result"])
+        self.assertEqual('decorated', namespace["decorated"]())
+        for switch, member in zip(namespace["switches"], ('CompileStatic', 'TypeChecked', 'CompileStatic', 'TypeChecked')):
+            with self.subTest(member):
+                self.assertEqual((RUNTIME_MODULE, member), (switch.__module__, switch.__qualname__))
 
     def test_a_build_call_keeps_no_application_module_alive(self):
-        # the build calls are the functions of the interpreter's module of them: the module first running them, gone
-        # from sys.modules and unreferenced, is collected
-        code = self._runtime_code(
-            "from pyronaut.build import Dependency\n"
-            "class Thing:\n"
-            "    pass\n"
-            "thing = Thing()\n")
-        saved = sys.modules.pop(PYRONAUT_BUILD_SENTINELS_KEY, None)
-        try:
-            module = types.ModuleType('application_module_run_first')
-            sys.modules[module.__name__] = module
-            exec(compile(code, "<application_module_run_first>", "exec"), module.__dict__)
-            dependency = module.Dependency
-            thing = weakref.ref(module.thing)
-            del sys.modules[module.__name__]
-            del module
-            # GraalPy collects on gc.collect(), though a collection may leave what a later one frees
-            for _ in range(10):
-                gc.collect()
-                if thing() is None:
-                    break
-            self.assertIsNone(thing())
-            self.assertIs(sys.modules[PYRONAUT_BUILD_SENTINELS_KEY].__dict__, dependency.__globals__)
-        finally:
-            if saved is None:
-                sys.modules.pop(PYRONAUT_BUILD_SENTINELS_KEY, None)
-            else:
-                sys.modules[PYRONAUT_BUILD_SENTINELS_KEY] = saved
+        # the build calls, the switches and the guard's helpers are the functions of the runtime module: a module
+        # running first, gone from sys.modules and unreferenced, is collected, whatever outlives it holds of them (the
+        # pyronaut package's build, which the module set, or what it stored elsewhere)
+        rows = {
+            "a build call": (
+                "from pyronaut.build import Dependency\n"
+                "kept.append(Dependency)\n",
+                lambda kept, package: kept[0]),
+            "the pyronaut package's build": (
+                "import pyronaut.build\n",
+                lambda kept, package: package.build.CompileStatic),
+            "an alias of the module and a switch, stored": (
+                "import pyronaut.build as pb\n"
+                "from pyronaut.build import TypeChecked as checked\n"
+                "kept.extend([pb, checked])\n",
+                lambda kept, package: kept[0].CompileStatic),
+            "a guarded call": (
+                "def unrelated():\n"
+                "    from pyronaut.build import Dependency as configure\n"
+                "configure = kept.append\n"
+                "configure('ready')\n",
+                lambda kept, package: None),
+        }
+        for row, (source, function) in rows.items():
+            with self.subTest(row):
+                code = self._runtime_code(source + "class Thing:\n    pass\nthing = Thing()\n")
+                kept = []
+                saved = {'pyronaut': sys.modules.pop('pyronaut', None)}
+                package = sys.modules['pyronaut'] = types.ModuleType('pyronaut')
+                try:
+                    module = types.ModuleType('application_module_run_first')
+                    module.kept = kept
+                    sys.modules[module.__name__] = module
+                    exec(compile(code, "<application_module_run_first>", "exec"), module.__dict__)
+                    thing = weakref.ref(module.thing)
+                    del sys.modules[module.__name__]
+                    del module
+                    # GraalPy collects on gc.collect(), though a collection may leave what a later one frees
+                    for _ in range(10):
+                        gc.collect()
+                        if thing() is None:
+                            break
+                    self.assertIsNone(thing())
+                    held = function(kept, package)
+                    if held is not None:
+                        self.assertIs(sys.modules[RUNTIME_MODULE].__dict__, held.__globals__)
+                finally:
+                    for name, value in saved.items():
+                        if value is None:
+                            sys.modules.pop(name, None)
+                        else:
+                            sys.modules[name] = value
 
     def _assert_an_enum_keeps_its_members(self):
         # the guard binds nothing in the class body: an Enum has its declared members alone
