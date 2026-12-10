@@ -1432,6 +1432,49 @@ class RuntimeTransformerTest(unittest.TestCase):
                 self.assertNotIn("build_only", code)
                 exec(compile(code, "<test>", "exec"), {})
 
+    def test_a_call_the_analysis_cannot_erase_runs_only_where_its_name_holds_something_else(self):
+        prelude = (
+            "events = []\n"
+            "def rebind(*arguments):\n"
+            "    global configure\n"
+            "    configure = events.append\n"
+            "class Options:\n"
+            "    def keys(self):\n"
+            "        rebind()\n"
+            "        return []\n"
+            "def consume(*values, **options):\n"
+            "    return 1\n"
+            "from pyronaut.build import Dependency as configure\n"
+        )
+        recording = "def build_only():\n    events.append('evaluated')\n    return 'ready'\n"
+        # after an escape, a builtin the analysis judges as code that may run a writer leaves configure the build
+        # call: the guard skips it, its arguments unevaluated, and the module imports where build_only does not exist
+        for call in ("bytes('ready', 'utf-8')", "print('ready')"):
+            with self.subTest(call):
+                code = self._runtime_code(prelude + call + "\nconfigure(build_only())\n")
+                self.assertIn("is not", code)
+                namespace = {}
+                exec(compile(code, "<test>", "exec"), namespace)
+                self.assertEqual([], namespace["events"])
+                code = self._runtime_code(prelude + recording + call + "\nconfigure(build_only())\n")
+                namespace = {}
+                exec(compile(code, "<test>", "exec"), namespace)
+                self.assertEqual([], namespace["events"])
+        # where the name holds the application's callback, the guard calls it with its arguments
+        code = self._runtime_code(prelude + recording + "consume(*map(rebind, [1]))\nconfigure(build_only())\n")
+        self.assertIn("is not", code)
+        namespace = {}
+        exec(compile(code, "<test>", "exec"), namespace)
+        self.assertEqual(['evaluated', 'ready'], namespace["events"])
+        # a call the analysis proves is the build call's is erased, with no guard
+        for source in ("from pyronaut.build import Dependency as configure\nconfigure(build_only())\n",
+                       prelude + "configure(build_only())\n"):
+            with self.subTest(source):
+                code = self._runtime_code(source)
+                self.assertNotIn("build_only", code)
+                self.assertNotIn("is not", code)
+                exec(compile(code, "<test>", "exec"), {})
+
     def test_nested_calls_of_builtins_are_judged_once_each(self):
         import micronaut_transformer
         graph = micronaut_transformer._WriterGraph

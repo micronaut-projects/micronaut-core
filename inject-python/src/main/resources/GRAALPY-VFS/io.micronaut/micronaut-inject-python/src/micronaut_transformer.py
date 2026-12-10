@@ -471,6 +471,16 @@ PYRONAUT_BUILD_CALL_RUNTIME_CODE = '''
 def {name}(*arguments, **members):
     return None
 '''
+# the one object a ``from pyronaut.build import Dependency as configure`` binds each build name to at run time, defined
+# once at the top of the module under a name of the generated prefix (_unused_prefix): a statement calling a name that
+# may still be one, which the analysis cannot erase, runs only where the name holds something else,
+# ``if configure is not _pyronaut_build_call: configure(build_only())``, so the arguments, which may name what exists
+# only in the build, are never evaluated for nothing. Where the sentinel escapes into the application (stored, passed,
+# called), it is a callable taking anything and returning None, as a build call is at run time.
+PYRONAUT_BUILD_SENTINEL_RUNTIME_CODE = '''
+def {name}(*arguments, **members):
+    return None
+'''
 # the name ``pyronaut.build`` is read through at run time after an unaliased ``import pyronaut.build``, which leaves
 # ``pyronaut`` to the other imports binding it (``import pyronaut.http``); the names generated for pyronaut.build start
 # with it, extended until no name of the module does (_unused_prefix), so none is one the application uses
@@ -525,23 +535,46 @@ def pyronaut_build_module_runtime_code(alias: str | None, prefix: str = PYRONAUT
     )
     template = PYRONAUT_BUILD_PACKAGE_RUNTIME_CODE if alias is None else PYRONAUT_BUILD_MODULE_RUNTIME_CODE
     return template.format(
-        name=f'{prefix}_{alias or prefix}',
+        # never the name of the build call sentinel, {prefix}_call
+        name=f'{prefix}_module_{alias or prefix}',
         alias=alias or prefix,
         members=definitions.rstrip('\n'),
         arguments=', '.join(f'{member}={member}' for member in members),
     )
 
 
-def pyronaut_build_runtime_code(node: ast.ImportFrom) -> str:
-    """The definitions binding the names a ``from pyronaut.build import ...`` binds at run time, in their order."""
+def pyronaut_build_runtime_code(node: ast.ImportFrom, sentinel: str) -> str:
+    """
+    The definitions binding the names a ``from pyronaut.build import ...`` binds at run time, in their order: a switch
+    to a decorator returning its target, a build call to the module's sentinel (PYRONAUT_BUILD_SENTINEL_RUNTIME_CODE).
+    """
     definitions = []
     for alias in node.names:
         if alias.name == '*':
-            definitions.extend(_pyronaut_build_member_runtime_code(member, member)
-                               for member in sorted(PYRONAUT_BUILD_SWITCHES | PYRONAUT_BUILD_CALLS))
+            bound = [(member, member) for member in sorted(PYRONAUT_BUILD_SWITCHES | PYRONAUT_BUILD_CALLS)]
         elif alias.name in PYRONAUT_BUILD_SWITCHES or alias.name in PYRONAUT_BUILD_CALLS:
-            definitions.append(_pyronaut_build_member_runtime_code(alias.name, alias.asname or alias.name))
+            bound = [(alias.name, alias.asname or alias.name)]
+        else:
+            bound = []
+        for member, name in bound:
+            if member in PYRONAUT_BUILD_CALLS:
+                definitions.append(f'{name} = {sentinel}\n')
+            else:
+                definitions.append(_pyronaut_build_member_runtime_code(member, name))
     return ''.join(definitions)
+
+
+def _build_call_import_names(module: ast.Module) -> set:
+    """The names a ``from pyronaut.build import ...`` anywhere in the module binds to a build call."""
+    names = set()
+    for node in ast.walk(module):
+        if isinstance(node, ast.ImportFrom) and node.module == PYRONAUT_BUILD_MODULE and node.level == 0:
+            for alias in node.names:
+                if alias.name == '*':
+                    names |= PYRONAUT_BUILD_CALLS
+                elif alias.name in PYRONAUT_BUILD_CALLS:
+                    names.add(alias.asname or alias.name)
+    return names
 
 
 def pyronaut_build_switches(node: ast.ImportFrom) -> list:
@@ -3976,11 +4009,16 @@ class MicronautRuntimeTransformer(MicronautTransformer):
         self.names_bound_after_star_import: dict = {}
         # what the names generated for pyronaut.build start with: no name of the module does
         self.build_runtime_name = PYRONAUT_BUILD_RUNTIME_NAME
+        # the names a from-import of pyronaut.build binds to a build call somewhere in the module: a statement calling
+        # one the analysis cannot erase is guarded by the sentinel they are bound to (visit_Expr)
+        self.possible_build_calls: set = set()
+        self.uses_build_call_sentinel = False
 
     def visit_Module(self, node: ast.Module) -> ast.Module:
         if self._precomputed_annotation_functions is None:
             self.scan_annotation_functions(node)
         self.build_runtime_name = _unused_prefix(node, PYRONAUT_BUILD_RUNTIME_NAME)
+        self.possible_build_calls = _build_call_import_names(node)
         bound_after: set = set()
         for statement in reversed(node.body):
             if isinstance(statement, ast.ImportFrom) and any(alias.name == '*' for alias in statement.names):
@@ -3991,6 +4029,12 @@ class MicronautRuntimeTransformer(MicronautTransformer):
         self.generic_visit(node)
         if ensure_non_empty_bodies(node):
             self.modified = True
+        if self.uses_build_call_sentinel:
+            # the build names are bound to it, and the guarded calls read it, wherever they run
+            sentinel_nodes = ast.parse(PYRONAUT_BUILD_SENTINEL_RUNTIME_CODE.format(name=self._build_call_sentinel())).body
+            mark_generated(sentinel_nodes)
+            insert_at = self._generated_code_insert_index(node)
+            node.body[insert_at:insert_at] = sentinel_nodes
 
         if (self.java_runtime_names or self.facade_bindings) and not self._has_future_annotations(node) and self._has_java_annotations(node):
             self._ensure_future_annotations(node)
@@ -4036,10 +4080,10 @@ class MicronautRuntimeTransformer(MicronautTransformer):
             self._track_build_import_from(node)
             # the switches are bound to decorators returning their target, the build names to calls doing nothing
             # (their statements are removed, but a name another path rebinds keeps its calls)
-            definitions = [
-                ast.copy_location(statement, node)
-                for statement in ast.parse(pyronaut_build_runtime_code(node)).body
-            ]
+            code = pyronaut_build_runtime_code(node, self._build_call_sentinel())
+            if any(alias.name == '*' or alias.name in PYRONAUT_BUILD_CALLS for alias in node.names):
+                self.uses_build_call_sentinel = True
+            definitions = [ast.copy_location(statement, node) for statement in ast.parse(code).body]
             return definitions or None
         if self._track_facade_import_from(node):
             # served by the Java import finder at run time, as the facade it is
@@ -4276,7 +4320,28 @@ class MicronautRuntimeTransformer(MicronautTransformer):
         if self._is_build_call(node):
             self.modified = True
             return None
-        return self.generic_visit(node)
+        visited = self.generic_visit(node)
+        call = visited.value
+        if (isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
+                and call.func.id in self.possible_build_calls):
+            # a name a build import binds, which the analysis cannot tell still holds the build call: the call runs
+            # only where it holds something else, its arguments evaluated only then (they may name what exists only
+            # in the build). A call through an attribute (pb.Dependency(...)) is left as written: guarding it would
+            # evaluate the path to it twice, which may run the application's code (a module __getattr__, a property)
+            self.modified = True
+            self.uses_build_call_sentinel = True
+            test = ast.Compare(left=ast.Name(id=call.func.id, ctx=ast.Load()), ops=[ast.IsNot()],
+                               comparators=[ast.Name(id=self._build_call_sentinel(), ctx=ast.Load())])
+            guard = ast.If(test=test, body=[visited], orelse=[])
+            for part in (guard, test, test.left, test.ops[0], test.comparators[0]):
+                ast.copy_location(part, call.func)
+            ast.copy_location(guard, node)
+            return guard
+        return visited
+
+    def _build_call_sentinel(self) -> str:
+        """The name of the one object the build calls are bound to at run time (PYRONAUT_BUILD_SENTINEL_RUNTIME_CODE)."""
+        return f'{self.build_runtime_name}_call'
 
     def _java_type_assignment_name(self, node: ast.Assign) -> str | None:
         if len(node.targets) != 1 or not isinstance(node.targets[0], ast.Name):
