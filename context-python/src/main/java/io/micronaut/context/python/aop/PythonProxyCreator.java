@@ -758,7 +758,8 @@ public final class PythonProxyCreator implements RuntimeProxyCreator {
      *
      * @param argument The type, one {@link #boxesElements(Argument)} holds for
      * @param iterator The iterator
-     * @param taken Receives the Python elements taken, in order
+     * @param taken Receives the Python elements taken, in order; an inner iterator boxing consumes is received as an
+     *              iterator over the elements taken from it
      * @return The boxed collection or array
      */
     private Object boxTaken(Argument<?> argument, Value iterator, List<Object> taken) {
@@ -769,8 +770,16 @@ public final class PythonProxyCreator implements RuntimeProxyCreator {
         List<@Nullable Object> values = new ArrayList<>();
         while (iterator.hasIteratorNextElement()) {
             Value element = iterator.getIteratorNextElement();
-            taken.add(element);
-            values.add(box(elementType, element));
+            if (boxesElements(elementType) && element.isIterator()) {
+                // boxing consumes an inner iterator too (iter(['a']) yielded for an Iterable[Iterable[str]]): the
+                // caller reads an iterator over the elements taken from it, not the exhausted one
+                List<Object> takenElements = new ArrayList<>();
+                values.add(boxTaken(elementType, element, takenElements));
+                taken.add(PythonContextRuntime.helper(element.getContext(), LIST_OF).execute(ProxyArray.fromList(takenElements)).getIterator());
+            } else {
+                taken.add(element);
+                values.add(box(elementType, element));
+            }
         }
         if (type.isArray()) {
             Object array = Array.newInstance(type.getComponentType(), values.size());

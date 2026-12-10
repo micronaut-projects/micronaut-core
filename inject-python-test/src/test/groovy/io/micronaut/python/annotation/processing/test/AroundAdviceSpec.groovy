@@ -1349,6 +1349,55 @@ class Caller:
         context?.close()
     }
 
+    void "test the caller of an advised generator yielding iterators reads the elements boxing took from them"() {
+        given:
+        def pythonCode = '''
+from java.lang import Iterable
+
+from jakarta.inject import Singleton
+from micronaut.aop import InterceptorBean, MethodInvocationContext, Around
+from micronaut.context.annotation import Executable
+import java
+
+@Around
+def Passing(func):
+    return func
+
+MethodInterceptor = java.type("io.micronaut.aop.MethodInterceptor")
+
+@InterceptorBean(Passing)
+class PassingInterceptor(MethodInterceptor):
+    def intercept(self, context : MethodInvocationContext):
+        return context.proceed()
+
+@Singleton
+class Advised:
+    @Passing
+    @Executable
+    def rows(self) -> Iterable[Iterable[str]]:
+        yield iter(["a"])
+        yield (value for value in ["b", "c"])
+        yield ["d"]
+
+@Singleton
+class Caller:
+    def __init__(self, advised: Advised):
+        self.advised = advised
+
+    @Executable
+    def run(self) -> str:
+        return "|".join(",".join(row) for row in self.advised.rows())
+'''
+        def context = buildContext(pythonCode)
+        def caller = getBean(context, "python.Caller")
+
+        expect: "the Python caller reads each row's elements, though boxing consumed the iterators yielded"
+        caller.run() == "a|b,c|d"
+
+        cleanup:
+        context?.close()
+    }
+
 
     void "test an advised Python method sees its arguments as the interceptors left them, and they see its changes"() {
         given:
