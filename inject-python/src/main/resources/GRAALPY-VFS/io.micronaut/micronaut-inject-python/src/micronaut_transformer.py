@@ -837,7 +837,8 @@ _CHECKING_BUILTINS = frozenset({'isinstance', 'issubclass'})
 # the builtins whose result is a builtin container, iterated by builtin code only. What a call of one runs as it
 # makes the container (iterating, comparing or hashing its arguments, calling a key) is the call's own judgement,
 # _harmless; iterating the result afterwards calls nothing the module defines:
-# - range, str, bytes, bytearray: a sequence of ints or characters;
+# - range, str, bytes, bytearray, memoryview: a sequence of ints or characters (a memoryview's buffer is a bytes or
+#   bytearray value, or the call is not _harmless);
 # - list, tuple, sorted: a list or tuple holding the elements already taken from the argument;
 # - set, frozenset, dict: a hash table built when called; iterating yields its elements or keys, no hashing again;
 # - reversed, enumerate, zip: an iterator over the argument, which iterates only where the argument is a builtin
@@ -845,7 +846,22 @@ _CHECKING_BUILTINS = frozenset({'isinstance', 'issubclass'})
 # map and filter call their function as they are iterated, and iter(callable, sentinel) calls it on each step: none of
 # them is listed, so unpacking one keeps judging the call as code that may run a writer.
 _CONTAINER_BUILTINS = frozenset({'range', 'list', 'tuple', 'set', 'frozenset', 'dict', 'str', 'bytes', 'bytearray',
-                                 'sorted', 'reversed', 'zip', 'enumerate'})
+                                 'memoryview', 'sorted', 'reversed', 'zip', 'enumerate'})
+
+# the builtins that, given literals only, may still run a function of the module through a hook the interpreter looks
+# up when called: a literal names code (exec, eval, __import__; compile decodes a bytes source through the codec its
+# coding comment names), or the builtin calls a hook of the sys module the application may replace (print, input,
+# help and the site's license, credits and copyright write to sys.stdout; breakpoint calls sys.breakpointhook; exit
+# and quit close sys.stdin)
+_HOOKED_BUILTINS = frozenset({'exec', 'eval', 'compile', '__import__', 'print', 'input', 'help', 'license', 'credits',
+                              'copyright', 'breakpoint', 'exit', 'quit'})
+
+# the builtins converting between str and bytes, by the position of their first argument naming a codec or an error
+# handler (encoding, then errors). Codecs are special among builtins taking literals: their argument is a name, looked
+# up in a registry the application extends, codecs.register a search function finding an encoding by name and
+# codecs.register_error a handler, so a literal name may call either. Other builtins taking a literal choice of
+# behaviour (int(x, base), format(x, spec), round(x, digits)) choose among builtin code only.
+_CODEC_BUILTINS = {'str': 1, 'bytes': 1, 'bytearray': 1, 'open': 3}
 
 # the names of the builtin types
 _BUILTIN_TYPE_NAMES = frozenset(name for name in dir(builtins) if isinstance(getattr(builtins, name), type))
@@ -1161,6 +1177,20 @@ class _WriterGraph:
         """Whether a name read is bound only to the module's functions and classes (``names``: of a kind)."""
         return name.id in (self.known if names is None else names) and not self._wildcard_may_bind(name)
 
+    def _runs_hook(self, call: ast.Call) -> bool:
+        """
+        Whether a call of a builtin may run a hook the interpreter finds when called, whatever its arguments: one of
+        _HOOKED_BUILTINS, or a conversion of _CODEC_BUILTINS naming a codec or an error handler (an argument at or past
+        the codec's position, an encoding or errors keyword, or arguments it cannot count: an unpacked one).
+        """
+        name = call.func.id
+        if name in _HOOKED_BUILTINS:
+            return True
+        codec = _CODEC_BUILTINS.get(name)
+        return codec is not None and (
+            len(call.args) > codec or any(isinstance(argument, ast.Starred) for argument in call.args)
+            or any(keyword.arg in (None, 'encoding', 'errors') for keyword in call.keywords))
+
     def _inspects(self, call: ast.Call) -> bool:
         """
         Whether a call is one of a builtin that only inspects its arguments: one reading the type or the identity of a
@@ -1263,7 +1293,9 @@ class _WriterGraph:
                 return True
             if isinstance(function, ast.Name) and self._builtin(function):
                 # a builtin calls a callable it is passed, and the methods of a value of a type of the module; one
-                # inspecting its arguments runs builtin code
+                # inspecting its arguments runs builtin code; one finding a hook by name may call it, literals or not
+                if self._runs_hook(node):
+                    return self.escapes
                 return self.escapes and not self._inspects(node) and not all(
                     self._literal(argument) for argument in node.args + [keyword.value for keyword in node.keywords])
             return self._runs_applied(function)

@@ -1399,21 +1399,34 @@ class RuntimeTransformerTest(unittest.TestCase):
             "        return iter(())\n"
             "def consume(*values, **options):\n"
             "    return 1\n"
+            "import codecs\n"
+            "def app_replace(error):\n"
+            "    rebind()\n"
+            "    return ('?', error.end)\n"
+            "codecs.register_error('app_replace', app_replace)\n"
             "options = Options()\n"
             "items = Items()\n"
             "from pyronaut.build import Dependency as configure\n"
         )
+        # a builtin finding a codec, an error handler or code by name may call a function of the module
         for call in ("id(consume(**options))", "id(consume(*items))", "consume(**options)", "consume(*items)",
-                     "consume(*list(items))", "consume(*map(rebind, [1]))", "consume(*filter(rebind, [1]))"):
+                     "consume(*list(items))", "consume(*map(rebind, [1]))", "consume(*filter(rebind, [1]))",
+                     "consume(*bytearray('\u00e9', 'ascii', 'app_replace'))",
+                     "str(b'\\xff', 'ascii', 'app_replace')",
+                     "bytes('\u00e9', encoding='ascii', errors='app_replace')",
+                     "str(b'\\xff', **{'encoding': 'ascii', 'errors': 'app_replace'})",
+                     "exec('rebind()')", "eval('rebind()')"):
             with self.subTest(call):
                 code = self._runtime_code(prelude + call + "\nconfigure('ready')\n")
                 namespace = {}
                 exec(compile(code, "<test>", "exec"), namespace)
                 self.assertEqual(['ready'], namespace["events"])
-        # a display, or a container a builtin makes of harmless arguments, unpacks with builtin code
+        # a display, or a container a builtin makes of harmless arguments, unpacks with builtin code; a builtin given a
+        # literal choice other than a codec's runs builtin code
         for call in ("id(consume(*[1, 2], **{'a': 1}))", "consume(*range(3))", "consume(**dict(enabled=True))",
                      "consume(*zip([1], (2,)))", "consume(*sorted([2, 1]))", "consume(*b'abc')", "consume(*'ab')",
-                     "consume(*reversed((1, 2)))", "consume(*{1, 2})", "consume(*f'{1}')"):
+                     "consume(*reversed((1, 2)))", "consume(*{1, 2})", "consume(*f'{1}')",
+                     "consume(*bytes(b'abc'))", "consume(*memoryview(b'abc'))", "int('7', 8)"):
             with self.subTest(call):
                 code = self._runtime_code(prelude + call + "\nconfigure(build_only())\n")
                 self.assertNotIn("build_only", code)
