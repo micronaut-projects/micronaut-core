@@ -872,35 +872,30 @@ def _run_nodes(nodes: list, eager_annotations: bool = True):
         pending.extend(ast.iter_child_nodes(node))
 
 
+def _is_hashable_literal(value) -> bool:
+    """Whether an expression is a constant, or a tuple of such: hashing and comparing it runs builtin code only."""
+    if isinstance(value, ast.Tuple):
+        return all(_is_hashable_literal(element) for element in value.elts)
+    return isinstance(value, ast.Constant)
+
+
 def _is_literal(value) -> bool:
     """Whether an expression is a literal of a builtin type, made of literals: no method of it runs the module's code."""
     if isinstance(value, ast.Constant):
         return True
-    if isinstance(value, (ast.List, ast.Tuple, ast.Set)):
+    if isinstance(value, (ast.List, ast.Tuple)):
         return all(_is_literal(element) for element in value.elts)
+    if isinstance(value, ast.Set):
+        # a set hashes its elements, and compares them
+        return all(_is_hashable_literal(element) for element in value.elts)
     if isinstance(value, ast.Dict):
-        return all(key is not None and _is_literal(key) for key in value.keys) and all(
+        return all(key is not None and _is_hashable_literal(key) for key in value.keys) and all(
             _is_literal(element) for element in value.values)
     if isinstance(value, ast.JoinedStr):
         return all(isinstance(part, ast.Constant)
                    or (isinstance(part, ast.FormattedValue) and _is_literal(part.value)
                        and (part.format_spec is None or _is_literal(part.format_spec)))
                    for part in value.values)
-    return False
-
-
-def _harmless(value) -> bool:
-    """
-    Whether evaluating an expression runs no code of the module: a literal, a name, a display of such expressions (an
-    attribute read may run a property, a subscript, an operator or a call a method).
-    """
-    if isinstance(value, (ast.Constant, ast.Name)):
-        return True
-    if isinstance(value, (ast.List, ast.Tuple, ast.Set)):
-        return all(_harmless(element) for element in value.elts)
-    if isinstance(value, ast.Dict):
-        return all(key is not None and _harmless(key) for key in value.keys) and all(
-            _harmless(element) for element in value.values)
     return False
 
 
@@ -1117,7 +1112,7 @@ class _WriterGraph:
             return False
         if function.id in _IDENTITY_BUILTINS:
             # (its argument is evaluated first)
-            return len(call.args) == 1 and _harmless(call.args[0])
+            return len(call.args) == 1 and self._harmless(call.args[0])
         if function.id in _FUNCTION_INSPECTING_BUILTINS:
             return all(_is_literal(argument)
                        or (isinstance(argument, ast.Name) and self._known(argument, self.known_functions))
@@ -1130,6 +1125,29 @@ class _WriterGraph:
                 isinstance(kind, ast.Name) and kind.id in _BUILTIN_TYPE_NAMES and self._builtin(kind)
                 for kind in checked)
         return False
+
+    def _harmless(self, value) -> bool:
+        """
+        Whether evaluating an expression may run no member of W: a literal, a name, a list or tuple display of such
+        expressions, a set or dict display hashing only constants and tuples of them, a call the predicate finds runs
+        none (node_runs_writer) of such expressions; anything else (an attribute read may run a property, a subscript,
+        an operator or a comprehension a method) only where no member escapes.
+        """
+        if isinstance(value, (ast.Constant, ast.Name)):
+            return True
+        if isinstance(value, (ast.List, ast.Tuple)):
+            return all(self._harmless(element) for element in value.elts)
+        if isinstance(value, ast.Set):
+            if all(_is_hashable_literal(element) for element in value.elts):
+                return True
+        elif isinstance(value, ast.Dict):
+            if all(key is not None and _is_hashable_literal(key) for key in value.keys):
+                return all(self._harmless(element) for element in value.values)
+        elif isinstance(value, ast.Call):
+            if isinstance(value.func, ast.Name) and not self.node_runs_writer(value):
+                return all(self._harmless(argument) for argument in value.args + [
+                    keyword.value for keyword in value.keywords])
+        return not self.escapes
 
     def _inspected_safely(self, argument) -> bool:
         """Whether a builtin checking an argument runs builtin code only: a literal, a function, a builtin."""

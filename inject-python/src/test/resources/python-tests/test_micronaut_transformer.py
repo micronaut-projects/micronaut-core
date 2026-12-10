@@ -1351,6 +1351,35 @@ class RuntimeTransformerTest(unittest.TestCase):
         exec(compile(code, "<test>", "exec"), namespace)
         self.assertEqual(['ready'], namespace["events"])
 
+    def test_a_builtin_argument_is_harmless_where_evaluating_it_runs_no_function_binding_a_global(self):
+        prelude = (
+            "events = []\n"
+            "def rebind(*arguments):\n"
+            "    global configure\n"
+            "    configure = events.append\n"
+            "class Key:\n"
+            "    def __hash__(self):\n"
+            "        rebind()\n"
+            "        return 0\n"
+            "key = Key()\n"
+            "from pyronaut.build import Dependency as configure\n"
+        )
+        # a call of a builtin with literals runs none
+        for call in ("type(range(3))", "id([range(3), (1, 'x')])", "id({(1, 'x'): key})"):
+            with self.subTest(call):
+                code = self._runtime_code(prelude + call + "\nconfigure(build_only())\n")
+                self.assertNotIn("build_only", code)
+                namespace = {}
+                exec(compile(code, "<test>", "exec"), namespace)
+                self.assertEqual([], namespace["events"])
+        # a set or dict display hashes its elements, or keys
+        for call in ("id({key: 1})", "type({key})"):
+            with self.subTest(call):
+                code = self._runtime_code(prelude + call + "\nconfigure('ready')\n")
+                namespace = {}
+                exec(compile(code, "<test>", "exec"), namespace)
+                self.assertEqual(['ready'], namespace["events"])
+
     def test_the_first_iterable_of_a_generator_expression_is_evaluated_where_the_expression_is(self):
         code = self._runtime_code(
             "events = []\n"
