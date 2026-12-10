@@ -143,12 +143,12 @@ class EnsureNonEmptyBodiesTest(unittest.TestCase):
 
 class _GeneratedCode(str):
     """
-    A module the runtime transformer generated, which runs as it is. A call it keeps but guards (a name that may still
-    hold a build call), ``if _pyronaut_build_build_hold(configure):`` then ``_pyronaut_build_build_take()('x')``, is a
-    call it keeps: ``in`` and ``count`` find it as written, ``configure('x')``, as the tests asking whether a call is
-    kept or erased read it.
+    A module the runtime transformer generated, which runs as it is. A call it keeps but guards (a callee that may
+    still be a build call, a name or an attribute path such as pb.Dependency), ``if _pyronaut_build_build_hold(configure):``
+    then ``_pyronaut_build_build_take()('x')``, is a call it keeps: ``in`` and ``count`` find it as written,
+    ``configure('x')``, as the tests asking whether a call is kept or erased read it.
     """
-    _GUARDED_CALL = re.compile(r"if (\w+)_build_hold\((\w+)\):\n(\s*)\1_build_take\(\)\(")
+    _GUARDED_CALL = re.compile(r"if (\w+)_build_hold\(([\w.]+)\):\n(\s*)\1_build_take\(\)\(")
 
     def _as_written(self) -> str:
         return self._GUARDED_CALL.sub(lambda match: match.group(3) + match.group(2) + "(", str(self))
@@ -1589,6 +1589,58 @@ class RuntimeTransformerTest(unittest.TestCase):
                 self.assertEqual(['ready'], namespace["events"])
                 self.assertEqual(('compiled', 'checked', 'packaged'), namespace["result"])
                 self.assertIn("_build_hold(configure)", str(code))
+
+    def test_a_build_call_through_an_import_of_the_module_runs_only_where_it_is_the_application_s(self):
+        # one path imports pyronaut.build, the other binds the name to an application object: only the application's
+        # path evaluates the arguments, and each path reads the attribute path once, as the call does
+        prelude = (
+            "events = []\n"
+            "class Application:\n"
+            "    reads = []\n"
+            "    def __getattr__(self, name):\n"
+            "        Application.reads.append(name)\n"
+            "        return self if name == 'build' else events.append\n"
+            "def get_coordinate():\n"
+            "    events.append('evaluated')\n"
+            "    return 'org:artifact:1.0'\n"
+        )
+        forms = {
+            "an alias": (
+                "def load(application):\n"
+                "    if application:\n"
+                "        pb = Application()\n"
+                "    else:\n"
+                "        import pyronaut.build as pb\n"
+                "    pb.Dependency(get_coordinate())\n",
+                ['Dependency'],
+            ),
+            "the package": (
+                "def load(application):\n"
+                "    if application:\n"
+                "        pyronaut = Application()\n"
+                "    else:\n"
+                "        import pyronaut.build\n"
+                "    pyronaut.build.Dependency(get_coordinate())\n",
+                ['build', 'Dependency'],
+            ),
+        }
+        for form, (load, reads) in forms.items():
+            with self.subTest(form):
+                code = self._runtime_code(prelude + load + "load(False)\nbuilt = list(events)\nload(True)\n")
+                namespace = {}
+                exec(compile(code, "<test>", "exec"), namespace)
+                self.assertEqual([], namespace["built"])
+                self.assertEqual(['evaluated', 'org:artifact:1.0'], namespace["events"])
+                self.assertEqual(reads, namespace["Application"].reads)
+                self.assertIn("_build_hold(", str(code))
+        # a call the analysis proves is the build's is erased, with no guard
+        for source in ("import pyronaut.build as pb\npb.Dependency(build_only())\n",
+                       "import pyronaut.build\npyronaut.build.MavenRepository(build_only())\n"):
+            with self.subTest(source):
+                code = self._runtime_code(source)
+                self.assertNotIn("build_only", code)
+                self.assertNotIn("_build_hold(", str(code))
+                exec(compile(code, "<test>", "exec"), {})
 
     def _assert_an_enum_keeps_its_members(self):
         # the guard binds nothing in the class body: an Enum has its declared members alone
