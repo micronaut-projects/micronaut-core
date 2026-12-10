@@ -12,7 +12,9 @@ import java.net.URLClassLoader;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
+import java.util.Arrays;
 import java.util.List;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -222,15 +224,32 @@ class PytestAssertionRewritingTest {
         Files.createSymbolicLink(dependency, two);
         compileIncrementally(sources.getParent(), output, sitePackages);
         assertEquals("AssertionError: two: sum(values) + 1 == len(values) * 2", check(output));
+
+        // linked to versions in another of the directories, unchanged between the builds
+        Path other = Files.createDirectories(temporaryDirectory.resolve("other-site-packages"));
+        Path three = Files.createDirectories(other.resolve("versions/three"));
+        Path four = Files.createDirectories(other.resolve("versions/four"));
+        Files.writeString(three.resolve("__init__.py"), "PREFIX = 'three: '\n");
+        Files.writeString(four.resolve("__init__.py"), "PREFIX = 'four: '\n");
+        Files.delete(dependency);
+        Files.createSymbolicLink(dependency, three);
+        compileIncrementally(sources.getParent(), output, sitePackages, other);
+        assertEquals("AssertionError: three: sum(values) + 1 == len(values) * 2", check(output));
+
+        Files.delete(dependency);
+        Files.createSymbolicLink(dependency, four);
+        compileIncrementally(sources.getParent(), output, sitePackages, other);
+        assertEquals("AssertionError: four: sum(values) + 1 == len(values) * 2", check(output));
     }
 
-    private void compileIncrementally(Path sources, File output, Path pytest) {
+    private void compileIncrementally(Path sources, File output, Path... pytest) {
         PyronautCompiler.builder()
             .pythonSrc(sources.toString())
             .targetDir(output)
             .incremental(true)
             .incrementalCacheDirectory(temporaryDirectory.resolve("cache").toFile())
-            .options(List.of("-A" + PythonAnnotationProcessor.PYTEST_PATH_OPTION + "=" + pytest))
+            .options(List.of("-A" + PythonAnnotationProcessor.PYTEST_PATH_OPTION + "="
+                + Arrays.stream(pytest).map(Path::toString).collect(Collectors.joining(File.pathSeparator))))
             .build()
             .compile();
     }

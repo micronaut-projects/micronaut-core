@@ -186,6 +186,7 @@ public final class PytestAssertionRewriting {
      */
     public static String environment(List<Path> roots) {
         MessageDigest digest = sha256();
+        List<Path> realRoots = roots.stream().map(PytestAssertionRewriting::realPath).filter(Objects::nonNull).toList();
         for (Path root : roots) {
             update(digest, "root=" + root);
             Path realRoot = realPath(root);
@@ -196,7 +197,7 @@ public final class PytestAssertionRewriting {
             // links are not followed, but where each one leads is part of the environment, as the finder imports through it
             try (Stream<Path> files = Files.walk(realRoot)) {
                 files.filter(file -> Files.isSymbolicLink(file) || file.toString().endsWith(".py"))
-                    .map(file -> realRoot.relativize(file) + "=" + stamp(realRoot, file))
+                    .map(file -> realRoot.relativize(file) + "=" + stamp(realRoots, file))
                     .sorted()
                     .forEach(entry -> update(digest, entry));
             } catch (IOException | UncheckedIOException e) {
@@ -207,18 +208,19 @@ public final class PytestAssertionRewriting {
     }
 
     /**
-     * A file or link under a real root, as the reader sees it: where a link leads, and the content of a
-     * Python source. Like the reader, it reads nothing whose real path is outside the root.
+     * A file or link under a real root, as the reader sees it: where a link leads, into any of the roots,
+     * and the content of a Python source. Like the reader, it reads nothing whose real path is outside
+     * the roots.
      */
-    private static String stamp(Path realRoot, Path file) {
+    private static String stamp(List<Path> realRoots, Path file) {
         Path real = realPath(file);
         if (real == null) {
             return "missing";
         }
-        if (!real.startsWith(realRoot)) {
+        if (realRoots.stream().noneMatch(real::startsWith)) {
             return "outside";
         }
-        String stamp = Files.isSymbolicLink(file) ? "link:" + realRoot.relativize(real) + ";" : "";
+        String stamp = Files.isSymbolicLink(file) ? "link:" + real + ";" : "";
         if (!file.toString().endsWith(".py") || !Files.isRegularFile(real)) {
             return stamp;
         }
