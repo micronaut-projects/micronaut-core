@@ -53,7 +53,9 @@ class UserService:
 
 The arguments the class is created with stay the `args` of the Python exception, whether it declares an `__init__` (a hinted `__init__` also gives the generated class a Java constructor taking its parameters) or takes those of its builtin base. A class extending a Python exception class of the compilation extends its generated class, as long as that class is its first base: the generated class extends one class only, so for `class E(Exception, Mixin)` or `class E(Other, Base)` it extends `RuntimeException` or the generated class of `Other`, and Java code does not see the other bases. A class extending only `BaseException` (or `KeyboardInterrupt`, `SystemExit`, ...) is not mapped to a `Throwable`.
 
-Once an exception has crossed into Java it is the generated Java class. Python code that calls back into Java, for example through an intercepted method, therefore catches the Java class rather than the Python class:
+When Python code calls an intercepted method (such as an AOP-advised bean) in the same GraalPy context and that method raises a Python exception, Micronaut restores and re-raises the original Python exception object so `except NotEligibleException` matches the Python class directly.
+
+However, once an exception crosses into non-proxy Java code, or originates from a different GraalPy context (such as a pooled bean), Python code calling back into Java catches the generated Java class rather than the Python class:
 
 [source,python]
 ----
@@ -62,7 +64,7 @@ import java
 NotEligibleException = java.type("example.NotEligibleException")
 
 try:
-    service.register(customer)
+    java_caller.invoke_service(customer)
 except NotEligibleException as rejected:
     print(rejected.getMessage())
 ----
