@@ -340,6 +340,33 @@ final class PythonContextRegistry {
     }
 
     /**
+     * {@link #withExecutionFrame(Context, CallableOp)} for an operation whose result may be {@code null}.
+     *
+     * @param ctx The context used by this execution
+     * @param operation The operation to run
+     * @param <T> The operation result type
+     * @param <X> The checked exception type the operation may throw
+     * @return The operation result
+     * @throws X When the operation throws
+     */
+    static <T, X extends Throwable> @Nullable T withExecutionFrameOrNull(Context ctx, CallableOp<? extends @Nullable T, X> operation) throws X {
+        return withExecutionFrame(ctx, () -> new NullableResult<T>(operation.call())).value();
+    }
+
+    /**
+     * {@link #withExecutionFrame(Context, CallableOp)} for an operation without a result.
+     *
+     * @param ctx The context used by this execution
+     * @param operation The operation to run
+     */
+    static void runInExecutionFrame(Context ctx, Runnable operation) {
+        withExecutionFrame(ctx, () -> {
+            operation.run();
+            return Boolean.TRUE;
+        });
+    }
+
+    /**
      * Run a callback inside an execution frame only if its context is still tracked and not closing.
      * <p>
      * The check and the execution count are one step under the registry lock, so a close that is
@@ -1205,5 +1232,14 @@ final class PythonContextRegistry {
     private static final class ExecutionFrame {
         private final List<Context> contexts = new ArrayList<>();
         private final List<Runnable> exitListeners = new ArrayList<>();
+    }
+
+    /**
+     * The result of {@link #withExecutionFrameOrNull}, which an execution frame returns never null.
+     *
+     * @param value The result
+     * @param <T> The result type
+     */
+    private record NullableResult<T>(@Nullable T value) {
     }
 }
