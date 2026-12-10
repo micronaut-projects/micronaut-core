@@ -242,6 +242,27 @@ final class PythonContextRegistry {
     }
 
     /**
+     * Drop what the state of a context holds of the application's Python classes and values, after its
+     * application modules were reloaded (a reset of a reused context): a reload creates new class
+     * objects, which the next lookups resolve and cache again. The helpers of the runtime modules,
+     * which a reset does not reload, are kept.
+     *
+     * @param context The context whose application modules were reloaded
+     */
+    static void forgetApplicationObjects(Context context) {
+        ContextState state = CONTEXT_STATES.get(context);
+        if (state != null) {
+            state.classes.clear();
+            state.coroutineClasses.clear();
+            state.uninitializedInstanceFactories.clear();
+            state.preparedIntroductionClasses.clear();
+            state.asyncFunctionKinds.clear();
+            state.foreignEnumMembers.clear();
+            state.helpers.keySet().removeIf(key -> key.startsWith(ContextState.VALUE_KEY_PREFIX));
+        }
+    }
+
+    /**
      * Drop the state of a context without running its listeners.
      * <p>
      * Used when the primary context of an application is reset: its executions leave the aggregate
@@ -1184,6 +1205,8 @@ final class PythonContextRegistry {
      * The runtime state of one GraalPy context.
      */
     static final class ContextState {
+        /** The prefix of the key of a value evaluated from an expression in {@link #helpers}. */
+        static final String VALUE_KEY_PREFIX = "value:";
         /** {@link #tryEnter} counted the execution. */
         static final int ENTERED = 0;
         /** {@link #tryEnter} refused the execution: the context is closing. */

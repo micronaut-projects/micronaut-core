@@ -28,6 +28,8 @@ import org.graalvm.polyglot.Source;
 import org.graalvm.polyglot.Value;
 import org.graalvm.polyglot.proxy.ProxyExecutable;
 import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.lang.ScopedValue.CallableOp;
 import java.io.IOException;
@@ -66,6 +68,8 @@ public final class PythonContextRuntime {
      * The GraalPy language id.
      */
     public static final String PYTHON = "python";
+
+    private static final Logger LOG = LoggerFactory.getLogger(PythonContextRuntime.class);
 
     private static final String NEW_UNINITIALIZED_INSTANCE = "__micronaut_new_uninitialized_instance";
     private static final String NEW_INSTANCE_OMITTING_DEFAULTS = "__micronaut_new_instance_omitting_defaults";
@@ -156,15 +160,7 @@ public final class PythonContextRuntime {
             sys.meta_path.append(MicronautRuntimeModuleFinder())
         """, "micronaut-install-runtime-module-finder.py").cached(true).buildLiteral();
     private static final AtomicReference<@Nullable String> RUNTIME_MODULE_FALLBACK_SOURCE = new AtomicReference<>();
-    private static final Source RELOAD_MODULES_SOURCE = Source.newBuilder(PYTHON, """
-        import importlib
-        import sys
-        for module in sys.modules.values():
-            try:
-                importlib.reload(module)
-            except:
-                pass
-        """, "micronaut-reload-modules.py").cached(true).buildLiteral();
+    private static final String RELOAD_APPLICATION_MODULES = "__micronaut_reload_application_modules";
 
     private PythonContextRuntime() {
     }
@@ -243,10 +239,18 @@ public final class PythonContextRuntime {
 
     /**
      * Uninstall every installed application runtime, so no application is running as far as
-     * generated code is concerned; with context reuse enabled it only reloads the Python modules
-     * of the primary context. An application shutting down uninstalls its own runtime through
+     * generated code is concerned; with context reuse enabled it only reloads the application
+     * modules of the primary context, so that the next run of the application in that context
+     * executes their current source. An application shutting down uninstalls its own runtime through
      * {@link GraalPyContextFactory}; this method serves tests and tooling that reset the JVM-wide
      * state between applications.
+     * <p>
+     * The application modules are those whose source lies under the {@code src} directory of the
+     * virtual file system or under another {@code sys.path} directory outside the Python installation.
+     * Built-in modules, the standard library, installed packages and the Micronaut runtime modules keep
+     * their state. The classes and values of the application the context state caches are dropped, so
+     * generated code resolves the reloaded ones. A module that fails to reload is logged and removed from
+     * {@code sys.modules}, so the next import of it raises its error.
      */
     public static void resetContext() {
         PythonApplicationRuntime runtime = PythonApplicationRuntime.current();
@@ -254,11 +258,28 @@ public final class PythonContextRuntime {
             return;
         }
         if (isReuseContext()) {
-            runtime.context().eval(RELOAD_MODULES_SOURCE);
+            reloadApplicationModules(runtime);
             return;
         }
         for (PythonApplicationRuntime uninstalled : PythonApplicationRuntime.uninstallAll()) {
             PythonContextRegistry.forgetContext(uninstalled.context());
+        }
+    }
+
+    private static void reloadApplicationModules(PythonApplicationRuntime runtime) {
+        Context context = runtime.context();
+        Value failures;
+        try {
+            failures = runtime.withContextClassLoader(() -> PythonContextRegistry.withTrackedExecutionFrame(context,
+                () -> helper(context, RELOAD_APPLICATION_MODULES).execute()));
+        } finally {
+            // the reloaded modules hold new class objects: the cached ones, and what is bound to them, are stale
+            PythonContextRegistry.forgetApplicationObjects(context);
+        }
+        for (long i = 0; i < failures.getArraySize(); i++) {
+            Value failure = failures.getArrayElement(i);
+            LOG.warn("Python module [{}] failed to reload; its next import executes it again:\n{}",
+                failure.getArrayElement(0).asString(), failure.getArrayElement(1).asString());
         }
     }
 
@@ -781,7 +802,7 @@ public final class PythonContextRuntime {
         // function of the map, which a re-entrant eval would fail as a recursive update: the
         // concurrent map settles a duplicate evaluation instead
         PythonContextRegistry.ContextState state = PythonContextRegistry.state(context);
-        String key = "value:" + expression;
+        String key = PythonContextRegistry.ContextState.VALUE_KEY_PREFIX + expression;
         Value value = state.helpers.get(key);
         if (value == null || PythonConversion.isNone(value)) {
             value = context.eval(PYTHON, expression);

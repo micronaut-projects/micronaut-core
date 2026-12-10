@@ -8,6 +8,7 @@ datetime construction, async member adaptation).
 import datetime
 import enum
 import importlib
+import importlib.machinery
 import inspect
 import keyword
 import pkgutil
@@ -1390,3 +1391,421 @@ def __micronaut_hot_patch(relative_paths):
     """Patches application modules in place (delegating lazily to :mod:`micronaut_hot_patch`)."""
     from micronaut_hot_patch import __micronaut_hot_patch as _hot_patch
     return _hot_patch(relative_paths)
+
+
+# the modules of the Micronaut runtime, which hold the state of the context: caches, import finders, interop types
+_MICRONAUT_RUNTIME_MODULES = frozenset((
+    "micronaut_runtime", "micronaut_java_imports", "micronaut_asyncio", "micronaut_hot_patch",
+    "micronaut_pyronaut_build",
+))
+
+
+def __micronaut_reload_application_modules():
+    """Reloads the application modules of this context, as ``importlib.reload`` does, for a context reused by
+    another run of the application.
+
+    An application module is one whose source file lies under a source root of the application: the
+    ``src`` directory of the virtual file system, or any other ``sys.path`` directory outside the Python
+    installation (the standard library, GraalPy's modules and the installed packages). Built-in modules,
+    the standard library, installed packages, the Micronaut runtime modules, the modules the compiler
+    generates (``__micronaut_*``) and ``__main__``, which runs once when the context starts, are left as
+    they are.
+
+    A module is reloaded once, by the name its spec gives, however many names of sys.modules refer to it, and
+    after the application modules its current source imports, so that ``from greeting import MESSAGE`` binds
+    the edited value; an import for type checkers only (``if TYPE_CHECKING:``) does not order it. It is compiled
+    from its current source and its bytecode cache is removed: a cache written for an earlier version of the same
+    size and modification time is read neither by the reload nor by a later import. Where the cache cannot be
+    removed, the next imports of a module that failed to reload compile its source until one executes it. A module that fails to reload is removed from ``sys.modules`` under every name that refers to it:
+    the next import executes it again and raises its error where the application imports it, as a new
+    interpreter would. Returns the ``(name, traceback)`` of each module that failed.
+    """
+    import traceback
+    importlib.invalidate_caches()
+    modules, names = _micronaut_application_modules()
+    failures = []
+    finder = _MicronautSourceFinder(modules)
+    sys.meta_path.insert(0, finder)
+    try:
+        for name in _micronaut_reload_order(modules, names):
+            module = modules[name]
+            if sys.modules.get(name) is not module:
+                # a module reloaded before it replaced or removed this one
+                continue
+            try:
+                importlib.reload(module)
+            except BaseException:
+                # SystemExit or KeyboardInterrupt raised by a module body ends its execution, not the reset
+                failures.append((name, traceback.format_exc()))
+                _micronaut_forget_module(module)
+                _micronaut_import_from_source(name)
+    finally:
+        try:
+            sys.meta_path.remove(finder)
+        except ValueError:
+            pass
+    return failures
+
+
+def _micronaut_normalized_directory(path):
+    import os
+    return os.path.normcase(os.path.normpath(os.path.abspath(path))).replace("\\", "/").rstrip("/") + "/"
+
+
+def _micronaut_installation_directories():
+    """The directories of the Python installation: its prefixes, the standard library and the installed packages."""
+    import site
+    import sysconfig
+    directories = [sys.prefix, sys.base_prefix, sys.exec_prefix, sys.base_exec_prefix]
+    for scheme_vars in (None, {"base": sys.base_prefix, "platbase": sys.base_exec_prefix}):
+        try:
+            paths = sysconfig.get_paths(vars=scheme_vars)
+        except Exception:
+            continue
+        directories.extend(paths.get(key) for key in ("stdlib", "platstdlib", "purelib", "platlib"))
+    try:
+        directories.extend(site.getsitepackages())
+    except Exception:
+        pass
+    try:
+        directories.append(site.getusersitepackages())
+    except Exception:
+        pass
+    normalized = set()
+    for directory in directories:
+        if isinstance(directory, str) and directory:
+            normalized.add(_micronaut_normalized_directory(directory))
+    return [directory for directory in normalized if not _micronaut_is_file_system_root(directory)]
+
+
+def _micronaut_vfs_source_roots():
+    """The directories of the virtual file system the application modules are imported from."""
+    roots = []
+    for entry in sys.path:
+        if isinstance(entry, str) and entry.replace("\\", "/").rstrip("/").endswith("graalpy_vfs/src"):
+            if entry not in roots:
+                roots.append(entry)
+    return roots or ["/graalpy_vfs/src"]
+
+
+def _micronaut_is_file_system_root(directory):
+    """Whether a normalized directory is the root of a file system (``/``, ``C:/``), which contains every module."""
+    return directory.count("/") <= 1
+
+
+def _micronaut_application_source_roots(installation):
+    """The source roots of the application: the source directory of the virtual file system, and the other
+    entries of sys.path that lie outside the Python installation. A file system root, such as the working
+    directory of a container started in ``/``, is none: it would hold every module the installation directories
+    do not name."""
+    import os
+    roots = [_micronaut_normalized_directory(root) for root in _micronaut_vfs_source_roots()]
+    for entry in sys.path:
+        if not isinstance(entry, str):
+            continue
+        root = _micronaut_normalized_directory(entry or os.getcwd())
+        if _micronaut_is_file_system_root(root):
+            continue
+        if root not in roots and not any(root.startswith(directory) for directory in installation):
+            roots.append(root)
+    return roots
+
+
+def _micronaut_application_modules():
+    """The application modules this context has imported, by the name importlib.reload reloads them under, in
+    the order of sys.modules, and that name for every name of sys.modules that refers to one of them."""
+    installation = _micronaut_installation_directories()
+    roots = _micronaut_application_source_roots(installation)
+    entries = list(sys.modules.items())
+    candidates = {}
+    for name, module in entries:
+        if not isinstance(name, str) or name == "__main__" or name.startswith("__micronaut") \
+                or name in _MICRONAUT_RUNTIME_MODULES or id(module) in candidates:
+            continue
+        file = getattr(module, "__file__", None)
+        if not isinstance(file, str) or not file.endswith((".py", ".pyc")):
+            # built-in, frozen, extension and namespace modules
+            continue
+        path = _micronaut_normalized_directory(file).rstrip("/")
+        for root in roots:
+            if path.startswith(root):
+                # an installation inside a source root, such as a virtual environment in the project directory
+                if not any(path.startswith(directory) and directory.startswith(root) for directory in installation):
+                    candidates[id(module)] = module
+                break
+    modules = {}
+    names = {}
+    for name, module in entries:
+        if id(module) not in candidates:
+            continue
+        spec = getattr(module, "__spec__", None)
+        # importlib.reload reloads a module under the name of its spec, which must refer to it
+        canonical = getattr(spec, "name", None) if spec is not None else getattr(module, "__name__", None)
+        if not isinstance(canonical, str) or sys.modules.get(canonical) is not module or canonical == "__main__" \
+                or canonical.startswith("__micronaut") or canonical in _MICRONAUT_RUNTIME_MODULES:
+            continue
+        modules[canonical] = module
+        names[name] = canonical
+    return modules, names
+
+
+def _micronaut_module_imports(module, name):
+    """The names of the modules the current source of a module imports: those it imports while it executes,
+    outside functions, and those its functions import, which it may call while it executes or long after."""
+    import ast
+    import importlib.util
+    try:
+        loader = getattr(getattr(module, "__spec__", None), "loader", None) or getattr(module, "__loader__", None)
+        source = loader.get_source(name) if loader is not None and hasattr(loader, "get_source") else None
+        tree = ast.parse(source, getattr(module, "__file__", None) or name) if source is not None else None
+    except Exception:
+        # the reload reports a source it cannot read or parse
+        return [], []
+    if tree is None:
+        return [], []
+    package = getattr(module, "__package__", None)
+    if package is None:
+        package = name if hasattr(module, "__path__") else name.rpartition(".")[0]
+    executed = []
+    deferred = []
+    type_checking_guards = _micronaut_type_checking_guards(tree)
+
+    def add(imported, qualified):
+        # importing a.b.c imports a and a.b first
+        parts = qualified.split(".")
+        imported.extend(".".join(parts[:i]) for i in range(1, len(parts) + 1))
+
+    def visit(node, imported):
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+                visit(child, deferred)
+                continue
+            if any(child is guard for guard in type_checking_guards):
+                # imports for type checkers only, which never run
+                for statement in child.orelse:
+                    visit(ast.Module(body=[statement], type_ignores=[]), imported)
+                continue
+            if isinstance(child, ast.Import):
+                for alias in child.names:
+                    add(imported, alias.name)
+            elif isinstance(child, ast.ImportFrom):
+                try:
+                    source_module = importlib.util.resolve_name("." * child.level + (child.module or ""), package) \
+                        if child.level else child.module
+                except (ImportError, ValueError):
+                    continue
+                if source_module:
+                    add(imported, source_module)
+                    # from a package import a submodule
+                    imported.extend(source_module + "." + alias.name for alias in child.names if alias.name != "*")
+            visit(child, imported)
+    visit(tree, executed)
+    return executed, deferred
+
+
+def _micronaut_type_checking_guards(tree):
+    """The if statements of a module whose imports never run: those at the module level that test a name bound to
+    ``TYPE_CHECKING`` by a module-level ``from typing import TYPE_CHECKING [as name]``, or the ``TYPE_CHECKING``
+    attribute of a name bound by a module-level ``import typing [as name]``, where nothing else in the module binds
+    that name.
+
+    Deliberately narrow: any other condition, a guard in a function or a class, a name the module binds another
+    way anywhere or a star import of another module counts the imports under it as dependencies."""
+    import ast
+    typing_modules = ("typing", "typing_extensions")
+    imported = {}
+    kinds = {}
+    other = set()
+    for statement in tree.body:
+        if isinstance(statement, ast.ImportFrom) and statement.level == 0 and statement.module in typing_modules:
+            for alias in statement.names:
+                if alias.name == "TYPE_CHECKING":
+                    bound = alias.asname or alias.name
+                    imported.setdefault(bound, []).append(statement)
+                    kinds.setdefault(bound, set()).add("TYPE_CHECKING")
+        elif isinstance(statement, ast.Import):
+            for alias in statement.names:
+                if alias.name in typing_modules:
+                    bound = alias.asname or alias.name
+                    imported.setdefault(bound, []).append(statement)
+                    kinds.setdefault(bound, set()).add("typing")
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            for alias in node.names:
+                if alias.name == "*":
+                    if node.module not in typing_modules or node.level:
+                        return []
+                elif not (node in imported.get(alias.asname or alias.name, ())):
+                    other.add(alias.asname or alias.name)
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                bound = alias.asname or alias.name.split(".")[0]
+                if node not in imported.get(bound, ()):
+                    other.add(bound)
+        elif isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load):
+            other.add(node.id)
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            other.add(node.name)
+        elif isinstance(node, ast.arg):
+            other.add(node.arg)
+        elif isinstance(node, (ast.Global, ast.Nonlocal)):
+            other.update(node.names)
+        elif isinstance(node, ast.ExceptHandler) and node.name:
+            other.add(node.name)
+        elif type(node).__name__ in ("MatchAs", "MatchStar") and getattr(node, "name", None):
+            other.add(node.name)
+        elif type(node).__name__ == "MatchMapping" and getattr(node, "rest", None):
+            other.add(node.rest)
+    guards = []
+    for statement in tree.body:
+        if not isinstance(statement, ast.If):
+            continue
+        test = statement.test
+        if isinstance(test, ast.Name) and kinds.get(test.id) == {"TYPE_CHECKING"}:
+            bound = test.id
+        elif isinstance(test, ast.Attribute) and test.attr == "TYPE_CHECKING" and isinstance(test.value, ast.Name) \
+                and kinds.get(test.value.id) == {"typing"}:
+            bound = test.value.id
+        else:
+            continue
+        if bound not in other:
+            guards.append(statement)
+    return guards
+
+
+def _micronaut_reload_order(modules, names):
+    """The application modules, each after the application modules it imports.
+
+    The imports a module makes while it executes come first. An import in a function, which the module may
+    call while it executes, orders the module after the imported one only where that makes no cycle: a
+    function that is never called while the module executes must not reverse an import that is. A cycle of
+    imports made while executing is broken in the reverse order of sys.modules, which holds a module before
+    the modules its first execution imported."""
+    def canonical(imported, name):
+        return [dependency for dependency in dict.fromkeys(names.get(module) for module in imported)
+                if dependency is not None and dependency != name]
+
+    dependencies = {}
+    deferred = {}
+    for name, module in modules.items():
+        executed, in_functions = _micronaut_module_imports(module, name)
+        dependencies[name] = canonical(executed, name)
+        deferred[name] = canonical(in_functions, name)
+
+    def reaches(start, target):
+        seen = {start}
+        pending = [start]
+        while pending:
+            for dependency in dependencies[pending.pop()]:
+                if dependency == target:
+                    return True
+                if dependency not in seen:
+                    seen.add(dependency)
+                    pending.append(dependency)
+        return False
+
+    for name in modules:
+        for dependency in deferred[name]:
+            if dependency not in dependencies[name] and not reaches(dependency, name):
+                dependencies[name].append(dependency)
+    order = []
+    state = {}
+    for start in reversed(list(modules)):
+        if start in state:
+            continue
+        state[start] = False
+        stack = [(start, iter(dependencies[start]))]
+        while stack:
+            name, pending = stack[-1]
+            dependency = next(pending, None)
+            if dependency is None:
+                stack.pop()
+                state[name] = True
+                order.append(name)
+            elif dependency not in state:
+                state[dependency] = False
+                stack.append((dependency, iter(dependencies[dependency])))
+    return order
+
+
+class _MicronautSourceFinder:
+    """Finds the modules of a set of names as the other finders of sys.meta_path do, and has a module found with
+    a source file loader compiled from its source.
+
+    A bytecode cache is checked against the modification time and size of the source, both of which an edit
+    made within the same second may leave as they were."""
+
+    def __init__(self, names):
+        self.names = names
+
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname not in self.names:
+            return None
+        for finder in list(sys.meta_path):
+            # the other source finder, which delegates to this one, would hand the name back
+            if isinstance(finder, _MicronautSourceFinder) or not hasattr(finder, "find_spec"):
+                continue
+            spec = finder.find_spec(fullname, path, target)
+            if spec is None:
+                continue
+            if type(spec.loader) is importlib.machinery.SourceFileLoader:
+                spec.loader = _MicronautSourceLoader(spec.loader.name, spec.loader.path)
+            return spec
+        return None
+
+
+class _MicronautSourceLoader(importlib.machinery.SourceFileLoader):
+    """A source file loader that compiles the current source and removes the bytecode cache of the module: the
+    cache may stand for an earlier version, which a later import would read again. A module it executes gets
+    the source file loader the path finder gives it."""
+
+    def get_code(self, fullname):
+        import importlib.util
+        import os
+        path = self.get_filename(fullname)
+        try:
+            os.remove(importlib.util.cache_from_source(path))
+        except (OSError, NotImplementedError, ValueError):
+            # no cache, or one that cannot be removed, such as one in a read-only directory: a module that
+            # failed to reload stays on the source-only path until it executes (_micronaut_import_from_source)
+            pass
+        return self.source_to_code(self.get_data(path), path)
+
+    def exec_module(self, module):
+        super().exec_module(module)
+        _micronaut_source_only_names.discard(self.name)
+        restored = importlib.machinery.SourceFileLoader(self.name, self.path)
+        spec = getattr(module, "__spec__", None)
+        if spec is not None and spec.loader is self:
+            spec.loader = restored
+        if getattr(module, "__loader__", None) is self:
+            module.__loader__ = restored
+
+
+# the modules that failed to reload, which the next imports compile from their source until one executes them
+_micronaut_source_only_names = set()
+_micronaut_source_only_finder = _MicronautSourceFinder(_micronaut_source_only_names)
+
+
+def _micronaut_import_from_source(name):
+    """Has the next imports of a module that failed to reload compile its source: its bytecode cache, which may
+    stand for the version before the edit, may be one that cannot be removed."""
+    _micronaut_source_only_names.add(name)
+    if not any(finder is _micronaut_source_only_finder for finder in sys.meta_path):
+        sys.meta_path.insert(0, _micronaut_source_only_finder)
+
+
+def _micronaut_forget_module(module):
+    """Removes a module from sys.modules, under every name that refers to it, and from its package, so that the
+    next import executes it again."""
+    for name, value in list(sys.modules.items()):
+        if value is not module:
+            continue
+        del sys.modules[name]
+        parent_name, _, child = name.rpartition(".") if isinstance(name, str) else ("", "", "")
+        parent = sys.modules.get(parent_name) if parent_name else None
+        if parent is not None and getattr(parent, child, None) is module:
+            try:
+                delattr(parent, child)
+            except AttributeError:
+                pass
