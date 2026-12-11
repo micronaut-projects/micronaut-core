@@ -81,3 +81,29 @@ For example, use the following VS Code `launch.json` configuration to attach to 
 ----
 
 The exact options supported depend on the GraalVM version. Use `graalpy --help:tools` or consult the https://www.graalvm.org/latest/reference-manual/tools/[GraalVM tools documentation].
+
+== Source files in tracebacks and debuggers
+
+The compiler copies the application's Python sources into the GraalPy virtual file system, and the application imports them from there. By default, tracebacks, the stack frames of Python exceptions and the sources a debugger sees name a module by its virtual path, such as `/graalpy_vfs/src/example/service.py`. No editor can open that path, and a breakpoint set on the project file does not bind to the module.
+
+When the sources are on disk, as while the application is developed or tested, list the source directories in `graalpy.context.source-roots`:
+
+[configuration]
+----
+graalpy:
+  context:
+    source-roots:
+      - /path/to/project/src/main/python
+      - /path/to/project/src/test/python
+----
+
+A module whose file lies at the same relative path under one of the directories, with the content it was compiled from, is then named after that file: tracebacks, exception stack frames and debuggers show `/path/to/project/src/main/python/example/service.py`, and a breakpoint set on that file suspends the module. The module still runs the source and bytecode of the virtual file system, and its `__file__` stays the virtual path. A module with no such file, such as a module the compiler generated, or whose file was changed since it was compiled, keeps its virtual path.
+
+Development tools also build GraalPy contexts outside the application context, for example to run tests. Those contexts read the same setting from the `graalpy.context.source-roots` system property, a comma-separated list of directories:
+
+[source,bash]
+----
+-Dgraalpy.context.source-roots=/path/to/project/src/main/python,/path/to/project/src/test/python
+----
+
+Leave the setting unset for a packaged application: its sources are not on disk where it runs.

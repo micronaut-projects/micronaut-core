@@ -80,12 +80,13 @@ public class GraalPyContextFactory implements BeanDestroyedEventListener<org.gra
         import sys as __micronaut_sys
         import types as __micronaut_types
 
-        def __micronaut_load_vfs_module(module_path):
+        def __micronaut_load_vfs_module(module_path, loader_type=None):
             module = __micronaut_sys.modules.get('__main__')
             if module is None:
                 module = __micronaut_types.ModuleType('__main__')
                 __micronaut_sys.modules['__main__'] = module
-            spec = __micronaut_importlib_util.spec_from_file_location('__main__', module_path)
+            loader = None if loader_type is None else loader_type('__main__', module_path)
+            spec = __micronaut_importlib_util.spec_from_file_location('__main__', module_path, loader=loader)
             module.__file__ = spec.origin
             spec.loader.exec_module(module)
         """, "micronaut-load-vfs-module.py").cached(true).buildLiteral();
@@ -641,10 +642,12 @@ public class GraalPyContextFactory implements BeanDestroyedEventListener<org.gra
             now = System.currentTimeMillis();
             PythonContextRuntime.installJavaImportFinder(context);
             LOG.debug("GraalPy Java import finder installed in {}ms", System.currentTimeMillis() - now);
+            // Before the application modules import: name them after their source files on disk
+            Value sourceRootLoader = installSourceRoots(context, fileSystem, contextConfiguration.getSourceRoots());
             // Try to load the generated pyronaut_application.py from META-INF
             now = System.currentTimeMillis();
-            evaluateMain(classLoader, INTERNAL_MAIN, context, fileSystem);
-            evaluateMain(classLoader, applicationMain, context, fileSystem);
+            evaluateMain(classLoader, INTERNAL_MAIN, context, fileSystem, sourceRootLoader);
+            evaluateMain(classLoader, applicationMain, context, fileSystem, sourceRootLoader);
             LOG.debug("GraalPy main.py evaluated in {}ms", System.currentTimeMillis() - now);
             // the dataclass wrappers the manifests record are registered by the first Java import, which
             // sources declaring only dataclasses may not make
@@ -679,6 +682,24 @@ public class GraalPyContextFactory implements BeanDestroyedEventListener<org.gra
     }
 
     static void evaluateMain(ClassLoader classLoader, String mainPy, Context context, VirtualFileSystem vfs) throws IOException {
+        evaluateMain(classLoader, mainPy, context, vfs, null);
+    }
+
+    /**
+     * Executes a module of the virtual file system as {@code __main__}.
+     *
+     * @param classLoader The class loader of the virtual file system
+     * @param mainPy The module file, relative to the source directory of the virtual file system
+     * @param context The context
+     * @param vfs The virtual file system
+     * @param loaderType The loader class for the module, null for the source file loader
+     * @throws IOException If the module cannot be read
+     */
+    static void evaluateMain(ClassLoader classLoader,
+                             String mainPy,
+                             Context context,
+                             VirtualFileSystem vfs,
+                             @Nullable Value loaderType) throws IOException {
         String mainPyPath = APPLICATION_SRC_PATH + mainPy;
         try (InputStream inputStream = classLoader
             .getResourceAsStream(mainPyPath)) {
@@ -687,9 +708,33 @@ public class GraalPyContextFactory implements BeanDestroyedEventListener<org.gra
                 LOG.debug("Evaluating main.py {}", mainPyPath);
                 String modulePath = Path.of(vfs.getMountPoint(), "src", mainPy).toString();
                 Value loader = PythonContextRuntime.helper(context, "__micronaut_load_vfs_module", LOAD_VFS_MODULE_SOURCE);
-                loader.executeVoid(modulePath);
+                loader.executeVoid(modulePath, loaderType);
             }
         }
+    }
+
+    /**
+     * Has the application modules of the virtual file system named after their source files in the given
+     * directories (see {@link GraalPyContextConfiguration#getSourceRoots()}).
+     *
+     * @param context The context
+     * @param vfs The virtual file system the modules import from
+     * @param sourceRoots The directories holding the sources on disk
+     * @return The loader class of the application modules, null when there are no source directories
+     */
+    static @Nullable Value installSourceRoots(Context context, VirtualFileSystem vfs, List<String> sourceRoots) {
+        if (sourceRoots.isEmpty()) {
+            return null;
+        }
+        long now = System.currentTimeMillis();
+        Object[] arguments = new Object[sourceRoots.size() + 1];
+        arguments[0] = Path.of(vfs.getMountPoint(), "src").toString();
+        for (int i = 0; i < sourceRoots.size(); i++) {
+            arguments[i + 1] = sourceRoots.get(i);
+        }
+        Value loaderType = PythonContextRuntime.helper(context, "_micronaut_install_source_roots").execute(arguments);
+        LOG.debug("GraalPy source roots {} installed in {}ms", sourceRoots, System.currentTimeMillis() - now);
+        return loaderType;
     }
 
     /**

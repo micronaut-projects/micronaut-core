@@ -21,6 +21,7 @@ from micronaut_runtime import (
     _micronaut_fixed_is_hook,
     _micronaut_fixed_patched,
     _micronaut_positional_layouts,
+    _micronaut_source_file,
     _micronaut_vfs_source_roots,
 )
 
@@ -216,6 +217,8 @@ class _MicronautModulePatch:
         if loader is None or not hasattr(loader, "get_data"):
             self.refuse("the module has no loader that reads files")
         source = loader.get_data(self.path)
+        # the file on disk the module's code is named after, as at its import (see _micronaut_install_source_roots)
+        filename = _micronaut_source_file(self.path, source) or self.path
         data = None
         try:
             data = loader.get_data(importlib.util.cache_from_source(self.path))
@@ -228,8 +231,12 @@ class _MicronautModulePatch:
                 # its code is the transformed one, which compiling the source would not reproduce
                 if (flags & 0x2) and data[8:16] != importlib.util.source_hash(source):
                     self.refuse("its bytecode was compiled from another version of the source")
-                return marshal.loads(data[16:])
-        return compile(source, self.path, "exec", dont_inherit=True)
+                code = marshal.loads(data[16:])
+                if filename != self.path:
+                    import _imp
+                    _imp._fix_co_filename(code, filename)
+                return code
+        return compile(source, filename, "exec", dont_inherit=True)
 
     def prepare(self):
         code = self.load_code()

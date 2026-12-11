@@ -29,6 +29,7 @@ import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -42,6 +43,14 @@ import java.util.function.Predicate;
 @ConfigurationProperties(GraalPyContextConfiguration.PREFIX)
 public final class GraalPyContextConfiguration {
     public static final String PREFIX = "graalpy.context";
+    /**
+     * The property naming the directories that hold the application's Python sources on disk (see
+     * {@link #getSourceRoots()}). A context built outside the application context, such as the reusable
+     * context of the development runtime, reads it from the system property of the same name.
+     *
+     * @since 5.3.2
+     */
+    public static final String SOURCE_ROOTS_PROPERTY = PREFIX + ".source-roots";
     static final String LOG_LEVEL_OPTION = "log.level";
     static final String ROOT_LOG_LEVEL_PROPERTY = "logger.levels.root";
     /** Package prefixes Python code can always look up: the JDK, Jakarta and the framework itself. */
@@ -100,6 +109,7 @@ public final class GraalPyContextConfiguration {
     );
     private Map<String, String> options = Map.of();
     private List<String> hostClassLookup = List.of();
+    private List<String> sourceRoots = sourceRoots(System.getProperty(SOURCE_ROOTS_PROPERTY));
     private String polyglotLogLevel = GraalPySlf4jLogHandler.polyglotRootLevel();
 
     GraalPyContextConfiguration() {
@@ -189,6 +199,59 @@ public final class GraalPyContextConfiguration {
      */
     void setHostClassLookup(@Nullable List<String> hostClassLookup) {
         this.hostClassLookup = hostClassLookup == null ? List.of() : List.copyOf(hostClassLookup);
+    }
+
+    /**
+     * The directories that hold the application's Python sources on disk, such as {@code src/main/python}
+     * and {@code src/test/python} of the project being developed or tested.
+     * <p>
+     * The compiler copies the sources into the virtual file system the application imports them from, so
+     * by default their code is named after a virtual path ({@code /graalpy_vfs/src/...}) in tracebacks, in
+     * the stack frames of Python exceptions and in the sources a debugger sees. A module whose source
+     * file lies at the same relative path under one of these directories, with the same content, is
+     * named after that file instead: editors can open its frames, and a breakpoint set on the file binds
+     * to its code. A module without such a file, or whose file was edited since it was compiled, keeps
+     * the virtual path, and its {@code __file__} remains the virtual path in either case.
+     * <p>
+     * Empty, the default, names every module after its virtual path. Development tools set it, as the
+     * system property {@value #SOURCE_ROOTS_PROPERTY} when they also build contexts outside the
+     * application context.
+     *
+     * @return The source directories, empty for none
+     * @since 5.3.2
+     */
+    public List<String> getSourceRoots() {
+        return sourceRoots;
+    }
+
+    /**
+     * Sets the directories that hold the application's Python sources on disk.
+     *
+     * @param sourceRoots The source directories
+     * @see #getSourceRoots()
+     * @since 5.3.2
+     */
+    void setSourceRoots(@Nullable List<String> sourceRoots) {
+        this.sourceRoots = sourceRoots == null ? List.of() : sourceRoots.stream()
+            .map(String::trim)
+            .filter(root -> !root.isEmpty())
+            .toList();
+    }
+
+    /**
+     * The source directories of a comma-separated list, the form of the system property.
+     *
+     * @param value The list, or null
+     * @return The source directories
+     */
+    static List<String> sourceRoots(@Nullable String value) {
+        if (value == null || value.isBlank()) {
+            return List.of();
+        }
+        return Arrays.stream(value.split(","))
+            .map(String::trim)
+            .filter(root -> !root.isEmpty())
+            .toList();
     }
 
     /**
