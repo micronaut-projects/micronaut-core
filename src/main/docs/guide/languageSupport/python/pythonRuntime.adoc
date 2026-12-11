@@ -40,24 +40,22 @@ Settings of the GraalPy context builder are configured under `graalpy.context`, 
 
 == Sockets and processes
 
-Python code in the application can open TCP and UDP sockets over IPv4 and IPv6, resolve host names, wait on sockets with `select` and `selectors`, use `ssl`, and start processes with `subprocess`, as on standalone GraalPy. HTTP clients and database drivers written in Python, such as httpx, redis-py or pg8000, depend on this.
-
-Host socket access is on by default. Turn it off when the application's Python code has no need for the network:
+Host socket access is off by default, so that the application's Python code reaches the network only where the application allows it. Python then fails with `UnsupportedOperation: socket was excluded` (or `getaddrinfo`, `select`) when it opens a socket. HTTP clients and database drivers written in Python, such as httpx, redis-py or pg8000, need it, and so does `subprocess.run` with `capture_output=True` or `communicate()`, since it waits on the child's pipes with `select`. Turn it on for every context the application builds, the pooled ones included:
 
 [configuration]
 ----
 graalpy:
   context:
-    allow-host-socket-access: false
+    allow-host-socket-access: true
 ----
 
-Python then fails with `UnsupportedOperation: socket was excluded` (or `getaddrinfo`, `select`) when it opens a socket. `subprocess.run` with `capture_output=True` or `communicate()` also needs it, since it waits on the child's pipes with `select`.
+Python code in the application can then open TCP and UDP sockets over IPv4 and IPv6, resolve host names, wait on sockets with `select` and `selectors`, use `ssl`, and start processes with `subprocess`, as on standalone GraalPy.
 
 Some features are not available:
 
 * UNIX domain sockets: the `socket` module has no `AF_UNIX`. Connect over TCP instead, for example to `127.0.0.1` rather than a database's socket file.
 * `sys.executable` names the interpreter inside the application's virtual file system, so `subprocess.run([sys.executable, ...])` fails with `FileNotFoundError`. Run a host executable by its path.
-* `asyncio` resolves host names in its default executor, a thread pool, as CPython does, so `asyncio.open_connection` and other asyncio networking need `graalpy.context.allow-create-thread: true`.
+* `asyncio` resolves host names in its default executor, a thread pool, as CPython does, so `asyncio.open_connection` and other asyncio networking also need `graalpy.context.allow-create-thread: true`.
 
 == Host class lookup
 

@@ -36,10 +36,12 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Python's own networking works in the application context: HTTP clients and database drivers written in
- * Python open sockets, resolve names and wait on them with select.
+ * Python's own networking works in the application context once the application allows it: HTTP clients and
+ * database drivers written in Python open sockets, resolve names and wait on them with select.
  */
 final class PythonHostSocketAccessTest {
+
+    private static final String ALLOW_HOST_SOCKET_ACCESS = "graalpy.context.allow-host-socket-access";
 
     private static ApplicationContext run(Map<String, Object> extra) {
         Map<String, Object> properties = new HashMap<>(Map.of(
@@ -52,8 +54,8 @@ final class PythonHostSocketAccessTest {
 
     @Test
     void pythonOpensATcpConnectionResolvesNamesAndSelects() throws IOException {
-        try (ApplicationContext applicationContext = run(Map.of());
-             ServerSocket server = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+        try (ApplicationContext applicationContext = run(Map.of(ALLOW_HOST_SOCKET_ACCESS, true));
+             ServerSocket server = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
             Thread acceptor = Thread.ofVirtual().start(() -> {
                 try (Socket accepted = server.accept(); OutputStream out = accepted.getOutputStream()) {
                     out.write("hello".getBytes(StandardCharsets.US_ASCII));
@@ -67,7 +69,14 @@ final class PythonHostSocketAccessTest {
                 import select, socket
                 with socket.create_connection(("127.0.0.1", port), timeout=10) as s:
                     readable, _, _ = select.select([s], [], [], 10)
-                    received = s.recv(5).decode() if readable else "not readable"
+                    chunks = []
+                    while readable:
+                        # TCP may deliver the bytes in more than one segment: read until the server closes
+                        chunk = s.recv(5)
+                        if not chunk:
+                            break
+                        chunks.append(chunk)
+                    received = b"".join(chunks).decode() if readable else "not readable"
                 received
                 """).asString();
             assertEquals("hello", received);
@@ -85,8 +94,8 @@ final class PythonHostSocketAccessTest {
     @Test
     void asyncioOpensAConnection() throws IOException {
         // asyncio resolves the host in its default executor, a thread pool, as CPython does
-        try (ApplicationContext applicationContext = run(Map.of("graalpy.context.allow-create-thread", true));
-             ServerSocket server = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+        try (ApplicationContext applicationContext = run(Map.of(ALLOW_HOST_SOCKET_ACCESS, true, "graalpy.context.allow-create-thread", true));
+             ServerSocket server = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
             Thread acceptor = Thread.ofVirtual().start(() -> {
                 try (Socket accepted = server.accept(); OutputStream out = accepted.getOutputStream()) {
                     out.write("hello".getBytes(StandardCharsets.US_ASCII));
@@ -102,7 +111,7 @@ final class PythonHostSocketAccessTest {
                 async def receive():
                     reader, writer = await asyncio.open_connection("127.0.0.1", port)
                     try:
-                        return (await reader.read(5)).decode()
+                        return (await reader.readexactly(5)).decode()
                     finally:
                         writer.close()
 
@@ -117,7 +126,8 @@ final class PythonHostSocketAccessTest {
 
     @Test
     void pythonRunsASubprocess() {
-        try (ApplicationContext applicationContext = run(Map.of())) {
+        // capture_output waits on the child's pipes with select
+        try (ApplicationContext applicationContext = run(Map.of(ALLOW_HOST_SOCKET_ACCESS, true))) {
             Context context = applicationContext.getBean(Context.class);
             // sys.executable names the interpreter in the virtual file system, so the test runs the JDK's java
             context.getBindings(PYTHON).putMember("java_executable",
@@ -131,8 +141,8 @@ final class PythonHostSocketAccessTest {
     }
 
     @Test
-    void hostSocketAccessCanBeTurnedOff() {
-        try (ApplicationContext applicationContext = run(Map.of("graalpy.context.allow-host-socket-access", false))) {
+    void hostSocketAccessIsOffByDefault() {
+        try (ApplicationContext applicationContext = run(Map.of())) {
             Context context = applicationContext.getBean(Context.class);
             PolyglotException denied = assertThrows(PolyglotException.class, () -> context.eval(PYTHON, """
                 import socket
