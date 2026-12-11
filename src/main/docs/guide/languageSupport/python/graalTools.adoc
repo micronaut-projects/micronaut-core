@@ -99,6 +99,20 @@ graalpy:
 
 A module whose file lies at the same relative path under one of the directories, with the content it was compiled from, is then named after that file: tracebacks, exception stack frames and debuggers show `/path/to/project/src/main/python/example/service.py`, and a breakpoint set on that file suspends the module. The module still runs the source and bytecode of the virtual file system, and its `__file__` stays the virtual path. A module with no such file, such as a module the compiler generated, or whose file was changed since it was compiled, keeps its virtual path.
 
+To debug, also keep bytecode in memory with the experimental engine option `python.KeepBytecodeInMemory`. A debugger that instruments a module rereads its precompiled bytecode, and the GraalPy version Micronaut uses can fail to read it again from the virtual file system. The option needs experimental options enabled on the engine:
+
+[configuration]
+----
+graalpy:
+  engine:
+    allow-experimental-options: true
+    options:
+      python.KeepBytecodeInMemory: true
+  context:
+    source-roots:
+      - /path/to/project/src/main/python
+----
+
 Development tools also build GraalPy contexts outside the application context, for example to run tests. Those contexts read the same setting from the `graalpy.context.source-roots` system property, a comma-separated list of directories:
 
 [source,bash]

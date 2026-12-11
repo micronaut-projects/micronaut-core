@@ -20,6 +20,7 @@ import typing
 from micronaut_runtime import (
     _micronaut_fixed_is_hook,
     _micronaut_fixed_patched,
+    _micronaut_load_bytecode,
     _micronaut_positional_layouts,
     _micronaut_source_file,
     _micronaut_vfs_source_roots,
@@ -221,7 +222,8 @@ class _MicronautModulePatch:
         filename = _micronaut_source_file(self.path, source) or self.path
         data = None
         try:
-            data = loader.get_data(importlib.util.cache_from_source(self.path))
+            bytecode_path = importlib.util.cache_from_source(self.path)
+            data = loader.get_data(bytecode_path)
         except (OSError, NotImplementedError, ValueError):
             data = None
         if data is not None and len(data) >= 16 and data[:4] == importlib.util.MAGIC_NUMBER:
@@ -231,6 +233,16 @@ class _MicronautModulePatch:
                 # its code is the transformed one, which compiling the source would not reproduce
                 if (flags & 0x2) and data[8:16] != importlib.util.source_hash(source):
                     self.refuse("its bytecode was compiled from another version of the source")
+                if filename != self.path:
+                    # loaded as at the import, so that the code has the file-backed source a breakpoint on the
+                    # file binds to: deserialized here, it would only be named after the file
+                    try:
+                        stats = loader.path_stats(self.path) if hasattr(loader, "path_stats") else None
+                    except OSError:
+                        stats = None
+                    code = _micronaut_load_bytecode(bytecode_path, self.path, filename, stats)
+                    if code is not None:
+                        return code
                 code = marshal.loads(data[16:])
                 if filename != self.path:
                     import _imp

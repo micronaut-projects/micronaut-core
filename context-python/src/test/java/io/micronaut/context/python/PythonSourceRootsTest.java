@@ -30,13 +30,17 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
+import java.io.OutputStream;
 import java.net.URLClassLoader;
 import java.net.URL;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
 
 import static io.micronaut.context.python.PythonContextRuntime.PYTHON;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -135,6 +139,14 @@ final class PythonSourceRootsTest {
                 .execute(vfsPath, vfsSrc.toString(), vfsSrc.resolve(PACKAGE + "/compiled.py").toString(), COMPILED_BYTECODE, COMPILED)
                 .asString());
         }
+        // a ZIP archive under the source directory, which an application can put on sys.path
+        try (OutputStream out = Files.newOutputStream(vfsSrc.resolve("archive.zip"));
+             ZipOutputStream zip = new ZipOutputStream(out)) {
+            zip.putNextEntry(new ZipEntry("zipped_demo.py"));
+            zip.write("value = 'zipped'\n".getBytes(StandardCharsets.UTF_8));
+            zip.closeEntry();
+        }
+        files.add("archive.zip");
         StringBuilder filesList = new StringBuilder();
         for (String file : files) {
             filesList.append('/').append(VFS).append("src/").append(file).append('\n');
@@ -251,6 +263,59 @@ final class PythonSourceRootsTest {
         Path file = sources.resolve(PACKAGE).resolve("compiled.py");
 
         assertEquals(List.of(file + ":5"), suspensions(file, 5, () -> assertEquals("binary", module("compiled").getMember("marker").execute().asString())));
+    }
+
+    @Test
+    void aBreakpointOnTheSourceFileSuspendsAFunctionCapturedBeforeAHotPatch() throws IOException {
+        Path file = sources.resolve(PACKAGE).resolve("compiled.py");
+
+        assertEquals(List.of(file + ":5"), suspensions(file, 5, () -> {
+            Value marker = module("compiled").getMember("marker");
+            Value patched = PythonContextRuntime.helper(context, "__micronaut_hot_patch")
+                .execute((Object) new String[]{PACKAGE + "/compiled.py"});
+            assertTrue(patched.getArrayElement(1).isNull(), () -> "refused: " + patched.getArrayElement(1));
+            // the patched code still binds the breakpoint set on the file
+            assertEquals("binary", marker.execute().asString());
+        }));
+    }
+
+    @Test
+    void theBytecodeOfAModuleIsKeptWhenItsSourceFileNoLongerValidatesIt() throws IOException {
+        context = buildContext(sources.toString());
+        Path file = sources.resolve(PACKAGE).resolve("compiled.py");
+        // the file held the module's source when compared, and GraalPy refuses the bytecode against it, as when it
+        // is saved in between
+        context.eval(PYTHON, """
+            import __graalpython__
+            _load_bytecode_file = __graalpython__.load_bytecode_file
+            def _refuse_the_file(bytecode, source, stats):
+                return None if source == %s else _load_bytecode_file(bytecode, source, stats)
+            __graalpython__.load_bytecode_file = _refuse_the_file
+            """.formatted(pythonString(file.toString())));
+        Value compiled = module("compiled");
+
+        // the bytecode, checked against the module's source in the virtual file system, not a compilation of that source
+        assertEquals("binary", compiled.getMember("value").asString());
+        assertEquals(compiled.getMember("__file__").asString(),
+            compiled.getMember("marker").getMember("__code__").getMember("co_filename").asString());
+    }
+
+    @Test
+    void aZipArchiveUnderTheSourceDirectoryImportsThroughZipimport() throws IOException {
+        context = buildContext(sources.toString());
+
+        assertEquals("zipped zipimporter", context.eval(PYTHON, """
+            import importlib
+            import sys
+            import micronaut_runtime
+            sys.path.append(micronaut_runtime._micronaut_source_roots[0] + "archive.zip")
+            zipped = importlib.import_module("zipped_demo")
+            f"{zipped.value} {type(zipped.__spec__.loader).__name__}"
+            """).asString());
+    }
+
+    private static String pythonString(String value) {
+        return "'" + value.replace("\\", "\\\\").replace("'", "\\'") + "'";
     }
 
     /**

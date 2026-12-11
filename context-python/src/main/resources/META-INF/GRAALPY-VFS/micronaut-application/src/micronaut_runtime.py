@@ -1860,8 +1860,12 @@ def _micronaut_source_file(path, data):
 def _micronaut_source_root_hook(path):
     """The path hook of the virtual file system's source directories: a file finder with the loader that names a
     module after its source file on disk."""
+    import os
     if not _micronaut_in_source_root(path):
         raise ImportError("not a source directory of the virtual file system", path=path)
+    if not os.path.isdir(path):
+        # a ZIP archive under the source directory, put on sys.path by the application: zipimport's
+        raise ImportError("not a directory", path=path)
     machinery = importlib.machinery
     return machinery.FileFinder(
         path,
@@ -1876,9 +1880,7 @@ class _MicronautSourceRootLoader(importlib.machinery.SourceFileLoader):
     file on disk (see _micronaut_install_source_roots)."""
 
     def get_code(self, fullname):
-        import _imp
         import importlib.util
-        import types
         path = self.get_filename(fullname)
         try:
             data = self.get_data(path)
@@ -1887,19 +1889,40 @@ class _MicronautSourceRootLoader(importlib.machinery.SourceFileLoader):
         source_file = _micronaut_source_file(path, data)
         if source_file is None:
             return super().get_code(fullname)
-        code = None
         try:
-            # the bytecode the compiler wrote, checked against the source file: GraalPy names the code, and the
-            # source the debugger sees, after the file it is given as the source
-            import __graalpython__
-            code = __graalpython__.load_bytecode_file(
-                importlib.util.cache_from_source(path), source_file, self.path_stats(path))
-        except (ImportError, AttributeError, OSError, NotImplementedError, ValueError):
-            code = None
-        if not isinstance(code, types.CodeType):
+            stats = self.path_stats(path)
+        except OSError:
+            stats = None
+        code = _micronaut_load_bytecode(importlib.util.cache_from_source(path), path, source_file, stats)
+        if code is None:
             return self.source_to_code(data, source_file)
-        _imp._fix_co_filename(code, source_file)
         return code
+
+
+def _micronaut_load_bytecode(bytecode_path, path, source_file, stats):
+    """The bytecode the compiler wrote for the module of the virtual file system at path, checked against its source
+    file on disk (see _micronaut_source_file), or None when it is not valid.
+
+    GraalPy names the code, and the source a debugger binds breakpoints to, after the file it checks the bytecode
+    against. The file on disk can be saved after it was compared with the module's source and before GraalPy checks
+    it: the bytecode is then checked against the module's source in the virtual file system, and named after it,
+    rather than given up for a compilation of the source that would lose the compiler's transformations."""
+    import _imp
+    import types
+    try:
+        import __graalpython__
+        load_bytecode_file = __graalpython__.load_bytecode_file
+    except (ImportError, AttributeError):
+        return None
+    for source in (source_file, path):
+        try:
+            code = load_bytecode_file(bytecode_path, source, stats)
+        except (ImportError, OSError, NotImplementedError, ValueError, TypeError):
+            code = None
+        if isinstance(code, types.CodeType):
+            _imp._fix_co_filename(code, source)
+            return code
+    return None
 
 
 def _micronaut_import_from_source(name):
