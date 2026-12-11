@@ -571,15 +571,14 @@ public final class FormDemuxer implements BufferConsumer {
             return content;
         }
         // validated like the decoded content, e.g. the percent escapes the decoder refuses: the
-        // decoder does not split an escape between two contents
-        ByteBuf check = content.copy();
+        // decoder does not split an escape between two contents. The decoder reads the content
+        // without changing it and returns the decoded bytes in a buffer of their own; a duplicate
+        // keeps the reader index of the content
         try {
-            urlEncoded.decodeComponent(check, false);
+            urlEncoded.decodeComponent(content.duplicate(), false, true).release();
         } catch (RuntimeException e) {
             content.release();
             throw e;
-        } finally {
-            check.release();
         }
         return content;
     }
