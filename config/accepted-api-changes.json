@@ -1851,5 +1851,15 @@
     "type": "io.micronaut.python.processing.PythonProcessingEnvironment",
     "member": "Constructor io.micronaut.python.processing.PythonProcessingEnvironment(io.micronaut.python.processing.PythonEnvironment,io.micronaut.python.processing.annotation.PythonAnnotationMetadataBuilder,io.micronaut.python.processing.annotation.PythonElementAnnotationMetadataFactory,io.micronaut.annotation.processing.visitor.JavaVisitorContext,io.micronaut.python.processing.visitor.PythonVisitorContext,javax.lang.model.element.Element,java.util.concurrent.atomic.AtomicReference,java.util.concurrent.atomic.AtomicReference)",
     "reason": "Internal Python compiler type, changed by the static compilation of function bodies (#13290, #13405)"
+  },
+  {
+    "type": "io.micronaut.python.processing.PythonStubGenerator",
+    "member": "Class io.micronaut.python.processing.PythonStubGenerator",
+    "reason": "Internal Python compiler type: javaClassType moved to io.micronaut.polyglot.processing.JavaSignatures, shared by the guest languages"
+  },
+  {
+    "type": "io.micronaut.python.processing.PythonStubGenerator",
+    "member": "Method io.micronaut.python.processing.PythonStubGenerator.javaClassType(io.micronaut.inject.ast.ClassElement)",
+    "reason": "Internal Python compiler type: javaClassType moved to io.micronaut.polyglot.processing.JavaSignatures, shared by the guest languages"
   }
 ]
