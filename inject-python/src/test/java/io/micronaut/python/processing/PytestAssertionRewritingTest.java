@@ -174,6 +174,38 @@ class PytestAssertionRewritingTest {
     }
 
     @Test
+    void aReusedParserRewritesAfterTheCompilationStateIsReset() throws Exception {
+        Path pytest = fakePytest("""
+            import ast
+
+            def rewrite_asserts(mod, source, module_path=None, config=None):
+                mod.body.insert(0, ast.parse("REWRITTEN = True").body[0])
+            """);
+        PythonAstParser parser = new PythonAstParser();
+        try {
+            Path testModule = directory.resolve("test_sample.py");
+            Files.writeString(testModule, SOURCE);
+            parser.pytestRoots(List.of(pytest));
+
+            // two compilations of the test sources by one parser, as a processing session (a compiler daemon,
+            // a dev reload) runs them: the session releases the state of the first before the second
+            PythonAstParser.TransformResult first = parser.transform(
+                visitorContext(), Source.newBuilder(PythonAstParser.PYTHON, testModule.toFile()).build()).get(0);
+            assertTrue(parser.requiresRuntimeBytecode(first), first.validationErrors().toString());
+            parser.resetCompilationState();
+
+            PythonAstParser.TransformResult second = parser.transform(
+                visitorContext(), Source.newBuilder(PythonAstParser.PYTHON, testModule.toFile()).build()).get(0);
+            assertTrue(parser.requiresRuntimeBytecode(second), second.validationErrors().toString());
+            // pytest was imported once: the rewriter of the first compilation served the second
+            Value rewriters = parser.context().getBindings(PythonAstParser.PYTHON).getMember("_mn_pytest_rewriters");
+            assertEquals(1L, rewriters.getHashSize());
+        } finally {
+            parser.close();
+        }
+    }
+
+    @Test
     void theReaderReadsOnlyPythonSourcesWhoseRealPathIsUnderARoot() throws Exception {
         Path root = Files.createDirectories(directory.resolve("site-packages"));
         Path outside = Files.createDirectories(directory.resolve("outside"));
