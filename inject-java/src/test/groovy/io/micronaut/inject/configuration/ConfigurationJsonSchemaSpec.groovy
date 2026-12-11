@@ -333,6 +333,9 @@ class EngineProps {
         public Builder options(Map<String, String> options) { return this; }
         public Builder arguments(List<String> arguments) { return this; }
         public Builder name(String name) { return this; }
+        public Builder optionSets(Map<String, String>[] optionSets) { return this; }
+        public Builder tags(String[] tags) { return this; }
+        public Builder matrix(String[][] matrix) { return this; }
     }
 }
 ''')
@@ -342,6 +345,15 @@ class EngineProps {
         properties['options']['type'] == 'object'
         properties['arguments']['type'] == 'array'
         properties['name']['type'] == 'string'
+        // an array is an array whatever its component, a map included
+        properties['option-sets']['type'] == 'array'
+        properties['option-sets']['x-micronaut-javaType'] == 'java.util.Map[]'
+        properties['option-sets']['items']['type'] == 'object'
+        properties['tags']['type'] == 'array'
+        properties['tags']['items']['type'] == 'string'
+        properties['matrix']['type'] == 'array'
+        properties['matrix']['items']['type'] == 'array'
+        properties['matrix']['items']['items']['type'] == 'string'
     }
 
     void "test schema properties are written in a reproducible order"() {

@@ -457,9 +457,25 @@ public final class JsonSchemaConfigurationMetadataWriter implements Configuratio
             return;
         }
         // Fallback: no bean property describes it, as for a method of a @ConfigurationBuilder, so only the
-        // raw type is known. A map is an object and a collection an array, whatever their elements; anything
-        // else is mapped by name.
-        ClassElement rawType = fqcn.endsWith("[]") ? null : vc.resolve(fqcn);
+        // raw type is known.
+        writeRawTypeSchema(out, fqcn, vc);
+    }
+
+    /**
+     * The schema of a type known only by its raw name: an array ({@code []} per dimension) is an array of its
+     * component, a map an object and a collection an array, whatever their elements, and anything else is mapped
+     * by name.
+     */
+    private void writeRawTypeSchema(JsonWriter out, String fqcn, TypeResolver vc) {
+        if (fqcn.endsWith("[]")) {
+            out.name(ATTR_TYPE).value(ARRAY);
+            out.name("items");
+            out.beginObject();
+            writeRawTypeSchema(out, fqcn.substring(0, fqcn.length() - 2), vc);
+            out.endObject();
+            return;
+        }
+        ClassElement rawType = vc.resolve(fqcn);
         if (rawType != null && rawType.isAssignable(Map.class)) {
             out.name(ATTR_TYPE).value(OBJECT);
             return;

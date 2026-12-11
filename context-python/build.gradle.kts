@@ -46,6 +46,8 @@ dependencies {
     // captures the startup warnings of the pool
     testImplementation(libs.logback.classic)
     testImplementation("com.graphql-java:java-dataloader:6.0.0")
+    // reads the generated configuration schemas
+    testImplementation(libs.managed.jackson.databind)
 }
 
 val pyronautBytecodeCompiler = configurations.create("pyronautBytecodeCompiler")

@@ -16,13 +16,14 @@
 package io.micronaut.context.python;
 
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
 import java.io.InputStream;
-import java.nio.charset.StandardCharsets;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * The generated configuration schema must accept the GraalPy option tables that work at runtime.
@@ -32,16 +33,16 @@ final class GraalPyConfigurationSchemaTest {
     @Test
     void engineOptionsAreAnObjectLikeTheContextOptions() throws IOException {
         // graalpy.engine.options is set through Engine.Builder#options(Map), a @ConfigurationBuilder method
-        String engine = schema("io.micronaut.context.python.GraalPyEngineFactory$GraalPyEngineConfiguration");
+        JsonNode engine = schema("io.micronaut.context.python.GraalPyEngineFactory$GraalPyEngineConfiguration");
 
-        assertTrue(engine.contains("\"options\":{\"type\":\"object\""), engine);
+        assertEquals("object", engine.at("/properties/options/type").asString(), engine.toString());
     }
 
-    private static String schema(String configurationClass) throws IOException {
+    private static JsonNode schema(String configurationClass) throws IOException {
         String resource = "META-INF/micronaut-configuration-schemas/" + configurationClass + ".json";
         try (InputStream input = GraalPyConfigurationSchemaTest.class.getClassLoader().getResourceAsStream(resource)) {
             assertNotNull(input, resource);
-            return new String(input.readAllBytes(), StandardCharsets.UTF_8);
+            return JsonMapper.builder().build().readTree(input);
         }
     }
 }
