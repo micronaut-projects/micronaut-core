@@ -64,8 +64,10 @@ import os
 import select
 import socket
 import ssl as _micronaut_ssl
+import sys
 import threading
 import traceback
+import _thread
 import java
 
 from asyncio import events
@@ -154,7 +156,6 @@ def _report_loop_error(text):
     try:
         _AsyncioRuntime.reportLoopError(text)
     except BaseException:
-        import sys
         print(text, file=sys.stderr)
 
 
@@ -186,6 +187,11 @@ class MicronautJavaAddressError(socket.gaierror):
 
 # the longest timer delay a Java long of nanoseconds holds, with room for Netty's deadline arithmetic
 _MAX_DELAY_NANOS = 1 << 62
+
+# what a NotImplementedError of an unsupported executor or subprocess API tells the caller to use instead
+_USE_DEFAULT_EXECUTOR = "use loop.run_in_executor(None, ...), which runs the call on Micronaut's io executor"
+_USE_BLOCKING_SUBPROCESS = ("call the blocking subprocess API (subprocess.run, subprocess.check_output) "
+                            "through loop.run_in_executor(None, ...) instead")
 
 _TIMEOUT_FAILURES = (
     "io.netty.channel.ConnectTimeoutException",
@@ -751,8 +757,11 @@ class _MicronautAsyncioEventLoop(asyncio.AbstractEventLoop):
         if self._closed:
             raise RuntimeError("Event loop is closed")
 
-    def _unsupported(self, name):
-        raise NotImplementedError(f"asyncio event-loop API [{name}] is not supported by the Micronaut Netty event loop")
+    def _unsupported(self, name, instead=None):
+        message = f"asyncio event-loop API [{name}] is not supported by the Micronaut Netty event loop"
+        if instead is not None:
+            message += f": {instead}"
+        raise NotImplementedError(message)
 
     @staticmethod
     def _host_of(address):
@@ -851,7 +860,7 @@ class _MicronautAsyncioEventLoop(asyncio.AbstractEventLoop):
     def run_in_executor(self, executor, func, *args):
         self._check_closed()
         if executor is not None:
-            self._unsupported("run_in_executor with a custom executor")
+            self._unsupported("run_in_executor with a custom executor", _USE_DEFAULT_EXECUTOR)
         if self._executor_adapter is None:
             self._unsupported("run_in_executor")
         future = self.create_future()
@@ -1089,10 +1098,10 @@ class _MicronautAsyncioEventLoop(asyncio.AbstractEventLoop):
         return conn, address
 
     def subprocess_exec(self, *args, **kwargs):
-        self._unsupported("subprocess_exec")
+        self._unsupported("subprocess_exec", _USE_BLOCKING_SUBPROCESS)
 
     def subprocess_shell(self, *args, **kwargs):
-        self._unsupported("subprocess_shell")
+        self._unsupported("subprocess_shell", _USE_BLOCKING_SUBPROCESS)
 
 _micronaut_asyncio_loops = {}
 
@@ -1179,6 +1188,8 @@ class _MicronautFallbackLoop(asyncio.base_events.BaseEventLoop):
     asyncio's selector loop opens a socket pair for its self-pipe, which the emulated POSIX layer of
     an application context refuses; this loop waits on an event instead, so scheduled callbacks,
     timers, ``call_soon_threadsafe`` and executors work while asyncio's own networking does not.
+    Subprocess transports need a selector to read the pipes of the child process, which the emulated
+    POSIX layer refuses as well: they raise ``NotImplementedError`` saying what to use instead.
     """
 
     def __init__(self):
@@ -1195,30 +1206,138 @@ class _MicronautFallbackLoop(asyncio.base_events.BaseEventLoop):
         super().close()
         self._selector.close()
 
+    # whether run_in_executor(None, ...) works on this loop, set by _new_fallback_loop: the blocking API it advises
+    _default_executor_works = None
+
+    # coroutines, as asyncio's: the caller gets the refusal when it awaits, so gather(..., return_exceptions=True)
+    # receives it as a result
+    async def subprocess_exec(self, *args, **kwargs):
+        _fallback_unsupported("subprocess_exec", _NO_SUBPROCESS_SELECTOR, self._blocking_subprocess_advice())
+
+    async def subprocess_shell(self, *args, **kwargs):
+        _fallback_unsupported("subprocess_shell", _NO_SUBPROCESS_SELECTOR, self._blocking_subprocess_advice())
+
+    def _blocking_subprocess_advice(self):
+        works = self._default_executor_works
+        return _USE_BLOCKING_SUBPROCESS if works is not None and works() else None
+
+
+_NO_SUBPROCESS_SELECTOR = "the emulated POSIX layer of this GraalPy context cannot select on the pipes of a child process"
+
+
+def _fallback_unsupported(name, reason, instead=None):
+    message = f"asyncio event-loop API [{name}] is not supported without a Micronaut event loop: {reason}"
+    if instead is not None:
+        message += f"; {instead}"
+    raise NotImplementedError(message)
+
+
+# whether this context may start Python threads: None until a call that needs them asks
+_python_threads_allowed = None
+
+
+def _run_nothing():
+    pass
+
+
+def _start_thread_running_nothing():
+    _thread.start_new_thread(_run_nothing, ())
+
+
+def _can_start_python_threads():
+    """Whether this context may start Python threads (an application context may not).
+
+    A thread the context refuses fails with a Java exception that Python cannot catch and that skips the
+    ``finally`` blocks it unwinds: started by an executor, it leaves the executor's locks and the running
+    loop of the calling thread set, and every later coroutine on that thread hangs. Java asks once per
+    context, by starting a thread that does nothing from a frame that holds no lock.
+    """
+    global _python_threads_allowed
+    if _python_threads_allowed is None:
+        _python_threads_allowed = bool(_AsyncioRuntime.canStartThreads(_start_thread_running_nothing))
+    return _python_threads_allowed
+
+
+_THREAD_STARTING_EXECUTORS = (
+    ("concurrent.futures.thread", "ThreadPoolExecutor"),
+    ("concurrent.futures.process", "ProcessPoolExecutor"),
+)
+
+
+def _starts_python_threads(executor):
+    """Whether submitting to an executor starts Python threads, as the standard thread and process pools do.
+
+    Read from the modules already imported: an executor of a module nobody imported cannot exist, and
+    importing the process pool would import multiprocessing.
+    """
+    for module_name, class_name in _THREAD_STARTING_EXECUTORS:
+        executor_type = getattr(sys.modules.get(module_name), class_name, None)
+        if executor_type is not None and isinstance(executor, executor_type):
+            return True
+    return False
+
+
+def _can_use_pidfd():
+    """Whether asyncio watches a child process with a pidfd rather than with a thread (Linux)."""
+    can_use_pidfd = getattr(getattr(asyncio, "unix_events", None), "can_use_pidfd", None)
+    return can_use_pidfd is not None and can_use_pidfd()
+
 
 def _new_fallback_loop(executor_adapter=None):
+    """A Python loop for driving a coroutine on the calling thread, for a context without a Micronaut loop.
+
+    The executor and subprocess APIs that would start a Python thread the context refuses raise
+    ``NotImplementedError`` up front, as on the Micronaut loop, rather than fail uncatchably.
+    """
     try:
         loop = asyncio.new_event_loop()
     except OSError:
         # io.UnsupportedOperation ("socket was excluded"): no socket pair for the self-pipe
         loop = _MicronautFallbackLoop()
-    if executor_adapter is not None and executor_adapter.isAvailable():
-        # the default executor of an asyncio loop starts Python threads, which an application context
-        # refuses: run_in_executor(None, ...) uses Micronaut's blocking executor, as on the Micronaut loop
-        run_in_executor = loop.run_in_executor
+    # the default executor of an asyncio loop starts Python threads, which an application context
+    # refuses: run_in_executor(None, ...) uses Micronaut's blocking executor, as on the Micronaut loop
+    blocking_executor = executor_adapter is not None and executor_adapter.isAvailable()
+    run_in_executor = loop.run_in_executor
 
-        def micronaut_run_in_executor(executor, func, *args):
-            if executor is not None:
-                return run_in_executor(executor, func, *args)
+    def micronaut_run_in_executor(executor, func, *args):
+        if executor is None and blocking_executor:
             if loop.is_closed():
                 raise RuntimeError("Event loop is closed")
             future = loop.create_future()
             # no Java event loop: the worker completes the future through call_soon_threadsafe
             executor_adapter.run(future, lambda: func(*args), None)
             return future
+        if executor is None:
+            if not _can_start_python_threads():
+                _fallback_unsupported("run_in_executor", "this GraalPy context does not allow Python threads and no Micronaut blocking executor is available")
+        elif _starts_python_threads(executor) and not _can_start_python_threads():
+            instead = _USE_DEFAULT_EXECUTOR if blocking_executor else None
+            _fallback_unsupported(f"run_in_executor with a {type(executor).__name__}", "this GraalPy context does not allow the Python threads it starts", instead)
+        return run_in_executor(executor, func, *args)
 
-        loop.run_in_executor = micronaut_run_in_executor
+    loop.run_in_executor = micronaut_run_in_executor
+    if isinstance(loop, _MicronautFallbackLoop):
+        # without a blocking executor the default executor starts Python threads, which the context may refuse: the
+        # advice counts on them only once a probe has found them allowed, so that reporting an unsupported API never
+        # starts a thread itself
+        loop._default_executor_works = lambda: blocking_executor or _python_threads_allowed is True
+    else:
+        # a selector loop watches a child process from a Python thread, unless it can use a pidfd
+        for name in ("subprocess_exec", "subprocess_shell"):
+            setattr(loop, name, _thread_checked_subprocess(name, getattr(loop, name), blocking_executor))
     return loop
+
+
+def _thread_checked_subprocess(name, loop_method, blocking_executor):
+    # a coroutine, as the method it wraps: the refusal reaches the caller when it awaits
+    async def subprocess_api(*args, **kwargs):
+        # a pidfd watches the child without a thread, so the call needs no probe
+        if not _can_use_pidfd() and not _can_start_python_threads():
+            # no Python threads, so run_in_executor(None, ...) works only on the blocking executor
+            instead = _USE_BLOCKING_SUBPROCESS if blocking_executor else None
+            _fallback_unsupported(name, "this GraalPy context does not allow the Python thread that watches the child process", instead)
+        return await loop_method(*args, **kwargs)
+    return subprocess_api
 
 
 # The reactive context (``PythonReactiveContext``: the Reactor context and propagated context of the

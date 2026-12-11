@@ -1472,6 +1472,9 @@ final class PythonAsyncioRuntimeTest {
             )) {
                 assertTrue(message.contains(name), name);
             }
+            // the errors of the executor and subprocess APIs say what to use instead
+            assertTrue(message.contains("[run_in_executor with a custom executor] is not supported by the Micronaut Netty event loop: use loop.run_in_executor(None, ...)"), message);
+            assertTrue(message.contains("[subprocess_exec] is not supported by the Micronaut Netty event loop: call the blocking subprocess API"), message);
         } finally {
             PythonAsyncioRuntime.setEventLoopProviders(List.of());
         }
