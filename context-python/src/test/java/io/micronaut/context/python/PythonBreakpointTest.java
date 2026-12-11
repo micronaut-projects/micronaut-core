@@ -17,6 +17,7 @@ package io.micronaut.context.python;
 
 import org.graalvm.polyglot.Context;
 import org.graalvm.polyglot.PolyglotException;
+import org.graalvm.polyglot.Value;
 import org.junit.jupiter.api.Test;
 
 import static io.micronaut.context.python.PythonContextRuntime.PYTHON;
@@ -30,35 +31,103 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 final class PythonBreakpointTest {
 
-    // pdb reads "c" (continue) from stdin; its prompt goes to a buffer
-    private static final String CONTINUE_FROM_BREAKPOINT = """
+    // pdb reads its commands from stdin; what it prints goes to a buffer. The result is the return value of
+    // handle() and what pdb printed
+    private static final String BREAK_IN_HANDLE = """
         import io, sys
-        sys.stdin = io.StringIO("c\\n")
+        sys.stdin = io.StringIO(COMMANDS)
         sys.stdout = io.StringIO()
         def handle():
             value = 41
-            breakpoint()
+            BREAKPOINT
             return value + 1
         try:
             result = handle()
+            printed = sys.stdout.getvalue()
         finally:
             sys.stdout, sys.stdin = sys.__stdout__, sys.__stdin__
-        result
+        (result, printed)
         """;
+
+    // "p value" prints a local of the frame that called breakpoint(), then "c" continues
+    private static final String CONTINUE_FROM_BREAKPOINT = breakInHandle("breakpoint()");
+
+    private static String breakInHandle(String breakpoint) {
+        return BREAK_IN_HANDLE.replace("COMMANDS", "\"p value\\nc\\n\"").replace("BREAKPOINT", breakpoint);
+    }
+
+    /**
+     * A context whose {@code breakpoint()} goes to pdb whatever the environment of the developer running the test:
+     * an empty {@code PYTHONBREAKPOINT} is the default hook.
+     */
+    private static Context defaultPdbContext() {
+        return Context.newBuilder(PYTHON).allowAllAccess(true).environment("PYTHONBREAKPOINT", "").build();
+    }
 
     @Test
     void continuingFromBreakpointRunsTheRestOfTheCode() {
-        try (Context context = Context.newBuilder(PYTHON).allowAllAccess(true).build()) {
+        try (Context context = defaultPdbContext()) {
             PythonContextRuntime.helper(context, "__micronaut_import_module");
 
-            assertEquals(42, context.eval(PYTHON, CONTINUE_FROM_BREAKPOINT).asInt());
+            Value outcome = context.eval(PYTHON, CONTINUE_FROM_BREAKPOINT);
+
+            assertEquals(42, outcome.getArrayElement(0).asInt());
+            // pdb stopped in handle(): a hook that did nothing would return 42 too
+            assertTrue(outcome.getArrayElement(1).asString().contains("41"), outcome.getArrayElement(1).asString());
+        }
+    }
+
+    @Test
+    void theHeaderOfBreakpointIsPrinted() {
+        try (Context context = defaultPdbContext()) {
+            PythonContextRuntime.helper(context, "__micronaut_import_module");
+
+            Value outcome = context.eval(PYTHON, breakInHandle("breakpoint(header=\"before dispatch\")"));
+
+            assertEquals(42, outcome.getArrayElement(0).asInt());
+            String printed = outcome.getArrayElement(1).asString();
+            assertTrue(printed.contains("before dispatch"), printed);
+            assertTrue(printed.contains("41"), printed);
+        }
+    }
+
+    @Test
+    void anArgumentPdbDoesNotTakeIsATypeError() {
+        try (Context context = defaultPdbContext()) {
+            PythonContextRuntime.helper(context, "__micronaut_import_module");
+
+            PolyglotException failure = assertThrows(PolyglotException.class,
+                () -> context.eval(PYTHON, breakInHandle("breakpoint(\"before dispatch\")")));
+
+            assertTrue(failure.getMessage().contains("TypeError"), failure.getMessage());
+        }
+    }
+
+    @Test
+    void aHookNamedByPythonBreakpointIsCalledFromTheApplicationFrame() {
+        try (Context context = Context.newBuilder(PYTHON).allowAllAccess(true)
+            .environment("PYTHONBREAKPOINT", "breakpoint_recorder.hook")
+            .build()) {
+            PythonContextRuntime.helper(context, "__micronaut_import_module");
+
+            assertEquals("handle", context.eval(PYTHON, """
+                import sys, types
+                callers = []
+                recorder = types.ModuleType("breakpoint_recorder")
+                recorder.hook = lambda *args, **kwargs: callers.append(sys._getframe(1).f_code.co_name)
+                sys.modules["breakpoint_recorder"] = recorder
+                def handle():
+                    breakpoint()
+                handle()
+                callers[0]
+                """).asString());
         }
     }
 
     @Test
     void theDefaultHookFailsToContinueInAnEmbeddedContext() {
         // the failure the runtime's hook avoids, so that this test notices when GraalPy no longer has it
-        try (Context context = Context.newBuilder(PYTHON).allowAllAccess(true).build()) {
+        try (Context context = defaultPdbContext()) {
             PolyglotException failure = assertThrows(PolyglotException.class,
                 () -> context.eval(PYTHON, CONTINUE_FROM_BREAKPOINT));
 
@@ -68,7 +137,7 @@ final class PythonBreakpointTest {
 
     @Test
     void anApplicationHookIsKept() {
-        try (Context context = Context.newBuilder(PYTHON).allowAllAccess(true).build()) {
+        try (Context context = defaultPdbContext()) {
             context.eval(PYTHON, """
                 import sys
                 calls = []
