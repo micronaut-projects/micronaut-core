@@ -1815,3 +1815,24 @@ def _micronaut_forget_module(module):
                 delattr(parent, child)
             except AttributeError:
                 pass
+
+
+def _micronaut_breakpointhook(*args, **kwargs):
+    """Start pdb for breakpoint() without the SIGINT handler that pdb installs when it continues.
+
+    An embedded context cannot install signal handlers (python.AllowSignalHandlers is off), so the
+    default pdb fails a request with PermissionError when it is told to continue. PYTHONBREAKPOINT
+    keeps its meaning: any value other than the default pdb hook goes to Python's own hook. While a
+    debugger is attached, breakpoint() pauses in it and does not call this hook.
+    """
+    import os
+    hook_name = os.environ.get("PYTHONBREAKPOINT")
+    if hook_name and hook_name != "pdb.set_trace":
+        return sys.__breakpointhook__(*args, **kwargs)
+    import pdb
+    pdb.Pdb(nosigint=True).set_trace(sys._getframe(1))
+
+
+if sys.breakpointhook is sys.__breakpointhook__:
+    # an application that installed its own hook keeps it
+    sys.breakpointhook = _micronaut_breakpointhook

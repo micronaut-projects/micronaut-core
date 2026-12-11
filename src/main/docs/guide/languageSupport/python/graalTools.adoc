@@ -81,3 +81,9 @@ For example, use the following VS Code `launch.json` configuration to attach to 
 ----
 
 The exact options supported depend on the GraalVM version. Use `graalpy --help:tools` or consult the https://www.graalvm.org/latest/reference-manual/tools/[GraalVM tools documentation].
+
+== breakpoint() and pdb
+
+While a debugger such as the Chrome Inspector or a Debug Adapter Protocol client is attached, `breakpoint()` pauses in that debugger. Without one, it starts `pdb`, which reads its commands from the standard input of the application.
+
+An embedded GraalPy context cannot install signal handlers, so the standard `pdb` hook fails with `PermissionError` when it is told to continue. Micronaut installs a `sys.breakpointhook` that starts `pdb` without its `SIGINT` handler, so `c` (continue) runs the rest of the request. The hook is not installed when the application has set its own, and the `PYTHONBREAKPOINT` environment variable keeps its meaning: any value other than `pdb.set_trace`, including `0` to turn `breakpoint()` off, goes to Python's own hook.
