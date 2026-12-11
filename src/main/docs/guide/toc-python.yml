@@ -294,6 +294,7 @@ languageSupport:
     pythonThreading: Python Threading
     decorators: Annotations as Decorators
     sourceRoots: Main and Test Sources
+    pytestAssertions: Pytest Assertion Rewriting
     typeOrdering: Type Ordering and Forward References
     interfaces: Interfaces and Introduction Advice
     standardTypes: Standard Library Type Conversions

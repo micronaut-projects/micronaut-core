@@ -129,7 +129,6 @@ public class GraalPyContextFactory implements BeanDestroyedEventListener<org.gra
             import keyword
             import java
             from polyglot import register_interop_type
-            host_members = java.type('io.micronaut.context.python.PythonHostMembers')
 
             class MicronautJavaObject:
                 __slots__ = ()
@@ -141,15 +140,12 @@ public class GraalPyContextFactory implements BeanDestroyedEventListener<org.gra
                         except AttributeError:
                             pass  # report the spelling the caller used, not the stripped one
                     if not name.startswith('__'):
-                        member = host_members.inheritedMember(self, name)
-                        if member is not None:
-                            return member
-                        alias = instance_members.methodAlias(self, name)
-                        if alias is not None:
-                            return getattr(self, alias)
-                        getter = instance_members.propertyGetter(self, name)
-                        if getter is not None:
-                            return getattr(self, getter)()
+                        resolved = instance_members.lookupFallback(self, name)
+                        if resolved is not None:
+                            if isinstance(resolved, str):
+                                target = resolved[2:]
+                                return getattr(self, target)() if resolved[0] == 'P' else getattr(self, target)
+                            return resolved
                     raise AttributeError(f"foreign object has no attribute '{name}'")
 
             register_interop_type(java.type('java.lang.Object'), MicronautJavaObject)
@@ -732,6 +728,7 @@ public class GraalPyContextFactory implements BeanDestroyedEventListener<org.gra
             var ctx = event.getBean();
             if (ctx != null) {
                 PythonContextRegistry.forgetScopedProxies(ctx);
+                PythonContextRuntime.forgetPooledClassInstances(ctx);
             }
             return;
         }

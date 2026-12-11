@@ -15,10 +15,8 @@ on:
       - master
       - main
       - '[0-9]+.[0-9]+.x'
-      # stacked PRs target each other's branches
-      - 'python/**'
-      - 'python-*'
-      - 'stack/**'
+    # Only pull requests that target a release branch build. GitHub evaluates every pull request of a native stack as
+    # if it targeted the stack's base, so the build job also skips the ones in the middle of a stack (see below).
     types: [opened, synchronize, reopened, ready_for_review]
 # A new push to a pull request cancels its older run, freeing the shared runner
 # pool. Pushes to a branch share one group per branch and never cancel a run in
@@ -31,7 +29,15 @@ concurrency:
 jobs:
   build:
     name: "build"
-    if: github.repository != 'micronaut-projects/micronaut-project-template' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
+    # Pull requests build unless they are drafts or sit in the middle of a stack. In a stack only the lowest unmerged
+    # pull request (the one that targets the stack's base) and the top one (all the changes) build, so restacking 40
+    # pull requests builds two. The next one builds when GitHub retargets it to the base after the one below merges.
+    if: >-
+      github.repository != 'micronaut-projects/micronaut-project-template' &&
+      (github.event_name != 'pull_request' || (github.event.pull_request.draft == false &&
+        (github.event.pull_request.stack == null ||
+          github.event.pull_request.stack.base.ref == github.event.pull_request.base.ref ||
+          github.event.pull_request.stack.position == github.event.pull_request.stack.size)))
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -169,7 +175,14 @@ jobs:
   ci-passed:
     name: "Java CI passed"
     needs: [build, native, python]
-    if: always() && github.repository != 'micronaut-projects/micronaut-project-template'
+    # Skipped wherever the build job is (drafts, the middle of a stack), so those take no runner: a skipped check
+    # counts as passed, and the pull request builds for real once it is ready or at the bottom of its stack.
+    if: >-
+      always() && github.repository != 'micronaut-projects/micronaut-project-template' &&
+      (github.event_name != 'pull_request' || (github.event.pull_request.draft == false &&
+        (github.event.pull_request.stack == null ||
+          github.event.pull_request.stack.base.ref == github.event.pull_request.base.ref ||
+          github.event.pull_request.stack.position == github.event.pull_request.stack.size)))
     runs-on: ubuntu-latest
     steps:
       - name: Check the results of the Java CI jobs

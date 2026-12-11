@@ -93,6 +93,25 @@ public final class PythonAsyncioRuntime {
     }
 
     /**
+     * Let the coroutine of an {@code async def} implementing a {@code void} Java method run to its
+     * end without the caller, as a Java caller of a {@code void} method expects nothing back: the
+     * stage is started already ({@link #toCompletionStage(Value)} or the pooled runtime's async
+     * call), and a failure is logged, since no caller sees it. The caller does not wait for it:
+     * it may be the event loop the coroutine runs on.
+     *
+     * @param stage  The stage of the coroutine
+     * @param method The Java method, for the log
+     */
+    @UsedByGeneratedCode
+    public static void runDetached(CompletionStage<?> stage, String method) {
+        stage.whenComplete((ignored, failure) -> {
+            if (failure != null) {
+                LOG.error("The coroutine of the async def implementing the void method [{}] failed", method, failure);
+            }
+        });
+    }
+
+    /**
      * Convert a Python coroutine or awaitable value into a Java {@link CompletionStage}.
      *
      * @param value The Python result value.
@@ -121,14 +140,29 @@ public final class PythonAsyncioRuntime {
      * @return A publisher of the coroutine's result, empty when the coroutine returns {@code None}.
      */
     @UsedByGeneratedCode
-    @SuppressWarnings("unchecked")
     public static Publisher<Object> toPublisher(Value value) {
+        return toPublisher(value, UnaryOperator.identity());
+    }
+
+    /**
+     * As {@link #toPublisher(Value)}, with the operation of the coroutine passed through a function
+     * once, when the first subscription starts it: what the function attaches runs once for the
+     * computation every subscriber shares, and the subscribers receive the result of the future it
+     * returns, so an action that future waits for runs before any of them receives the result.
+     *
+     * @param value The Python coroutine or awaitable value.
+     * @param started Applied to the operation of the coroutine when it starts
+     * @return A publisher of the result of the future {@code started} returns, empty when it is {@code null}.
+     * @since 5.3.0
+     */
+    @SuppressWarnings("unchecked")
+    public static Publisher<Object> toPublisher(Value value, UnaryOperator<CompletableFuture<Object>> started) {
         if (value.isHostObject() && value.asHostObject() instanceof Publisher<?> publisher) {
             return (Publisher<Object>) publisher;
         }
         return PythonPublishers.deferred(reactiveContext -> {
             return reactiveContext.propagatedContext().propagate(
-                () -> toCompletionStage(value, reactiveContext).toCompletableFuture()
+                () -> started.apply(toCompletionStage(value, reactiveContext).toCompletableFuture())
             );
         });
     }
@@ -222,12 +256,16 @@ public final class PythonAsyncioRuntime {
             future.completeExceptionally(e);
             return true;
         }
+        // a caller that holds the context alone (a pooled lease kept until the coroutine completes) hands
+        // it to the worker, which goes on running the coroutine for it: host calls of the coroutine get
+        // the context, and the caller, which no longer runs in it, does not
+        Context leased = PythonContextRegistry.handOffLease(context);
         try {
             // the worker runs guest code of its own: host calls of the coroutine resolve this context
             Runnable tracked = () -> {
                 try {
                     if (!future.isDone()) {
-                        PythonContextRegistry.withTrackedExecutionFrame(context, () -> {
+                        PythonContextRegistry.withTrackedExecutionFrame(context, leased != null, () -> {
                             scheduler.run();
                             return null;
                         });
@@ -241,6 +279,9 @@ public final class PythonAsyncioRuntime {
             executor.execute(PropagatedContext.wrapCurrent(tracked));
             return true;
         } catch (RuntimeException e) {
+            if (leased != null) {
+                PythonContextRegistry.resumeLease(leased);
+            }
             PythonContextRegistry.exitExecution(context);
             LOG.debug("The blocking executor refused a Python coroutine; it runs on the calling thread", e);
             return false;

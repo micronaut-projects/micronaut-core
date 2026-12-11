@@ -755,24 +755,56 @@ public sealed class PythonClassElement extends AbstractPythonClassElement permit
         return false;
     }
 
+    /**
+     * Whether the interface comes from an {@code @Introduction} of the class alone: the class does not also
+     * declare it as a base, which makes it the class's own to implement.
+     *
+     * @param anInterface The interface
+     * @return Whether only the introduction contributes it
+     */
+    @Internal
+    public boolean isIntroducedOnly(ClassElement anInterface) {
+        if (!isIntroductionInterface(anInterface)) {
+            return false;
+        }
+        for (TypeRef base : getNativeType().bases()) {
+            ClassElement baseElement = findPythonClass(base);
+            if (baseElement == null) {
+                baseElement = toJavaType(base).orElse(null);
+            }
+            if (baseElement != null && baseElement.getName().equals(anInterface.getName())) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * The introduction interfaces of the class, then the interfaces it declares as bases, each listed once: a
+     * declared base replaces an introduction interface of the same name, as it carries the type arguments the
+     * class gives it ({@code Supplier[str]} rather than the raw {@code Supplier} an advice introduces).
+     */
     @Override
     public Collection<ClassElement> getInterfaces() {
         List<TypeRef> bases = getNativeType().bases();
-        Set<ClassElement> interfaces = new LinkedHashSet<>(introductionInterfaces);
+        Map<String, ClassElement> interfaces = new LinkedHashMap<>();
+        for (ClassElement introductionInterface : introductionInterfaces) {
+            interfaces.putIfAbsent(introductionInterface.getName(), introductionInterface);
+        }
         for (TypeRef basis : bases) {
             ClassElement baseElement = findPythonClass(basis);
             if (baseElement != null) {
                 if (baseElement.isInterface()) {
-                    interfaces.add(resolveTypeArguments(baseElement, basis));
+                    interfaces.put(baseElement.getName(), resolveTypeArguments(baseElement, basis));
                 }
             } else {
                 ClassElement javaInterface = toJavaType(basis).orElse(null);
                 if (javaInterface != null && javaInterface.isInterface()) {
-                    interfaces.add(javaInterface);
+                    interfaces.put(javaInterface.getName(), javaInterface);
                 }
             }
         }
-        return interfaces;
+        return interfaces.values();
     }
 
     /**
