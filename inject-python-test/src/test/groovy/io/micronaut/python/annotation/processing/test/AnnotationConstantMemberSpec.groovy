@@ -256,6 +256,108 @@ class PropertiesMapper:
         e.message.contains("not a compile-time constant")
     }
 
+    void "test a module-level call of a Python callable with computed arguments is left to the runtime"() {
+        given: "settings read from the environment at import time, positionally, by keyword and with an annotated target"
+        def context = buildContext('''
+import os
+from datetime import timedelta
+from pathlib import Path
+
+from jakarta.inject import Singleton
+
+STATE = Path(os.environ.get("MICRONAUT_PYTHON_TEST_UNSET_STATE", "/tmp/state"))
+TIMEOUT = timedelta(seconds=int(os.environ.get("MICRONAUT_PYTHON_TEST_UNSET_TIMEOUT", "5")))
+CACHE: Path = Path(os.environ.get("MICRONAUT_PYTHON_TEST_UNSET_CACHE", "/tmp/cache"))
+
+
+@Singleton
+class StateStore:
+    def state(self) -> str:
+        return str(STATE / "store")
+
+    def timeout(self) -> int:
+        return int(TIMEOUT.total_seconds())
+
+    def cache(self) -> str:
+        return str(CACHE)
+''')
+        def store = getBean(context, "python.StateStore").asPolyglotValue()
+
+        expect: "compilation succeeds and the module evaluates the calls when it loads"
+        store.invokeMember("state").asString() == "/tmp/state/store"
+        store.invokeMember("timeout").asInt() == 5
+        store.invokeMember("cache").asString() == "/tmp/cache"
+
+        cleanup:
+        context?.close()
+    }
+
+    void "test a decorator from a Python library with a computed argument is left to the runtime"() {
+        given:
+        def context = buildContext('''
+import os
+from functools import lru_cache
+
+from jakarta.inject import Singleton
+
+
+@Singleton
+class Squares:
+    @lru_cache(maxsize=int(os.environ.get("MICRONAUT_PYTHON_TEST_UNSET_SIZE", "8")))
+    def square(self, value: int) -> int:
+        return value * value
+''')
+
+        expect:
+        getBean(context, "python.Squares").asPolyglotValue().invokeMember("square", 3).asInt() == 9
+
+        cleanup:
+        context?.close()
+    }
+
+    void "test a computed argument of a Java annotation bound to a name is still reported"() {
+        when:
+        buildContext('''
+import os
+from jakarta.inject import Named, Singleton
+
+ALIAS = Named(os.environ.get("MICRONAUT_PYTHON_TEST_UNSET_NAME", "mapper"))
+
+
+@Singleton
+class PropertiesMapper:
+    pass
+''')
+
+        then: "the error says what to write instead"
+        def e = thrown(RuntimeException)
+        e.message.contains("os.environ.get(")
+        e.message.contains("Named")
+        e.message.contains("not a compile-time constant")
+        e.message.contains("bound to a literal")
+    }
+
+    void "test an annotation imported through a facade module and bound to a name is still reported"() {
+        when:
+        buildContext('''
+from typing import Annotated
+from facadetest import inject
+
+ALIAS = inject.Named("mapper")
+
+
+@inject.Singleton
+class PropertiesMapper:
+    def __init__(self, value: Annotated[str, ALIAS]):
+        self.value = value
+''')
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("ALIAS")
+        e.message.contains("Write the annotation inline")
+    }
+
     void "test an annotation bound to a name is reported rather than dropped"() {
         when: "an annotation factored out into a module-level name, which reads like de-duplication"
         buildContext('''

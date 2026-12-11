@@ -1261,8 +1261,14 @@ class MicronautAstVisitor(ast.NodeVisitor):
         the processor reads annotations from source and never evaluates the module, so the name resolves to
         nothing and the constraint would be dropped without a word. Recording it here lets
         ``_parse_annotated_metadata`` say so.
+
+        Any other call -- ``STATE = Path(os.environ.get("STATE", "/tmp/state"))`` -- is runtime code the
+        processor has no use for, and its arguments are not read: they need not be constants.
         """
         if self.current_class is not None or not isinstance(value_node, ast.Call):
+            return
+        callable_reference = extract_decorator_name(value_node.func)
+        if callable_reference is None or not _resolves_to_annotation_type(self, callable_reference):
             return
         if convert_ast_call_to_decorator(value_node, self) is None:
             return
@@ -3193,17 +3199,41 @@ def _names_a_real_annotation(visitor, annotation_name):
     Whether ``annotation_name`` is an annotation rather than any other call the walker passes through here.
 
     This path also sees ordinary calls in a module body -- ``print(f'...')`` arrives as a member of
-    ``@print`` -- and those are not annotations, carry no metadata and must not be diagnosed.
+    ``@print``, ``Path(os.environ.get(...))`` as a member of ``@pathlib.Path`` -- and those are not
+    annotations, carry no metadata and must not be diagnosed.
     """
     if not annotation_name:
         return False
-    simple_name = annotation_name.split(".")[-1]
-    return (
-        simple_name in visitor.known_decorators
-        or simple_name in visitor.imported_types
-        or annotation_name in visitor.imported_types
-        or find_known_decorator_by_annotation_name(visitor, annotation_name) is not None
-    )
+    return _resolves_to_annotation_type(visitor, annotation_name)
+
+
+def _resolves_to_annotation_type(visitor, reference):
+    """
+    Whether a callable reference -- ``Named``, ``inject.Named``, ``jakarta.inject.Named`` -- names an annotation:
+    a decorator the processor knows, a decorator defined in an imported Python module or a Java annotation type.
+
+    Being imported is not enough: ``from pathlib import Path`` is an import too, and ``Path(...)`` is runtime code
+    the processor neither reads nor evaluates. Without a visitor context nothing can be looked up, so an imported
+    name keeps counting as an annotation, as it always has.
+    """
+    parts = reference.split(".")
+    simple_name = parts[-1]
+    if simple_name in visitor.known_decorators:
+        return True
+    resolved = visitor._resolve_dotted_name(parts) if hasattr(visitor, "_resolve_dotted_name") else reference
+    if find_known_decorator_by_annotation_name(visitor, resolved) is not None:
+        return True
+    visitor_context = getattr(visitor, "visitor_context", None)
+    if visitor_context is None:
+        return simple_name in visitor.imported_types or reference in visitor.imported_types
+    cache = visitor._caches.setdefault("annotation_types", {}) if isinstance(getattr(visitor, "_caches", None), dict) else {}
+    if resolved not in cache:
+        class_element = _java_class_element(visitor_context, resolved)
+        cache[resolved] = class_element is not None and class_element_is_annotation_type(class_element)
+    if cache[resolved]:
+        return True
+    source_file = getattr(visitor, "imported_source_files", {}).get(simple_name)
+    return source_file is not None and resolved in local_annotation_definitions(visitor, source_file, resolved)
 
 
 def convert_ast_call_to_decorator(node, visitor=None):
@@ -3229,8 +3259,8 @@ def convert_annotation_member_value(annotation_name, member_name, node, visitor=
     try:
         value = convert_ast_value(node, visitor)
         if (visitor is not None
-                and _names_a_real_annotation(visitor, annotation_name)
-                and _is_ast_dump_fallback(node, value)):
+                and _is_ast_dump_fallback(node, value)
+                and _names_a_real_annotation(visitor, annotation_name)):
             # convert_ast_value could not make a constant of this expression and fell back to dumping the
             # AST. Left alone that dump becomes the member's value, so the annotation carries nonsense --
             # a computed `defaultValue` publishes the parameter as required, a computed constraint bound
@@ -3239,7 +3269,9 @@ def convert_annotation_member_value(annotation_name, member_name, node, visitor=
                 "annotation-member-constant",
                 f"The value [{ast.unparse(node)}] of member [{member_name}] of @{annotation_name} is not a "
                 "compile-time constant. Annotation arguments are read from source and never evaluated; "
-                "use a literal.",
+                "use a literal, a module or class attribute bound to a literal, or a Java constant. "
+                "A value only known at run time, such as an environment variable, belongs in configuration "
+                "(a ${...} placeholder where the member supports one).",
                 visitor._span(node) if hasattr(visitor, "_span") else None
             ))
             return ast.unparse(node)
