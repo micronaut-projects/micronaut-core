@@ -748,6 +748,7 @@ class MicronautAstVisitor(ast.NodeVisitor):
                     stmt.name for stmt in node.body if isinstance(stmt, ast.ClassDef)
                 )
                 result = super().visit(node)
+                self._report_dynamic_decorators(node)
                 if self.type_checker is not None:
                     self.type_checker.add_module(self.source_path, self.current_script_decorators)
 
@@ -1579,6 +1580,49 @@ class MicronautAstVisitor(ast.NodeVisitor):
                 self._span(node)
             ))
         return None
+
+    def _report_dynamic_decorators(self, module):
+        """
+        Warn where a known route or bean decorator is applied while the code runs: called as a function
+        (``http.get("/items")(handler)``), or on a function or class defined inside a loop or a function
+        body. The processor reads decorators from source and sees only those applied with ``@`` to a
+        definition at module level or in a class body, so such a registration is ignored, and a route
+        answers 404 with no message.
+        """
+        def report(node, decorator, how):
+            self.diagnostics.append(PythonDiagnostic.warning(
+                "dynamic-decorator",
+                f"The decorator [{ast.unparse(decorator)}] is {how}, so it is applied when the code runs and "
+                "the compiler does not see it: the registration is ignored. Apply it with @ to a function or "
+                "class defined at module level or in a class body",
+                self._span(node)
+            ))
+
+        def check_definition(definition, scope):
+            for decorator in definition.decorator_list:
+                target = decorator.func if isinstance(decorator, ast.Call) else decorator
+                if self._names_annotation(target):
+                    report(decorator, target, f"applied to [{definition.name}] {scope}")
+
+        def walk(node, scope):
+            for child in ast.iter_child_nodes(node):
+                if (isinstance(child, ast.Call) and isinstance(child.func, ast.Call)
+                        and self._names_annotation(child.func.func)):
+                    report(child, child.func.func, "called as a function")
+                if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    if scope is not None:
+                        check_definition(child, scope)
+                    walk(child, f"inside the function [{child.name}]")
+                elif isinstance(child, ast.ClassDef):
+                    if scope is not None:
+                        check_definition(child, scope)
+                    walk(child, scope)
+                elif isinstance(child, (ast.For, ast.AsyncFor, ast.While)):
+                    walk(child, scope or "inside a loop")
+                else:
+                    walk(child, scope)
+
+        walk(module, None)
 
     def _names_annotation(self, node):
         """Whether an expression names an annotation: a generated or Python-defined decorator, or a qualified one."""
