@@ -1956,13 +1956,14 @@ class Lowering:
         if return_type == VOID:
             self._refuse("unknown-type", "a value is returned where the hint says none is", node)
         value = self._expression(node.value)
-        if "<" not in return_type and value.type() == return_type and self._hints_type_arguments():
-            # the stub declares the type arguments of the hint (Mono[HttpResponse] as Mono<HttpResponse<Object>>),
-            # which the return type here does not carry, nor the raw result of a generic method whose type
-            # argument is a type variable (Mono.just(response)): javac would infer the variable from the hint and
-            # fail the build on a MutableByteBodyHttpResponse<?>, and a cast through the raw type would let a
-            # Mono.just("text") through unchecked, so the method is left to Python
-            self._refuse("unknown-type", f"a raw [{return_type}] is returned where the hint gives type arguments, which cannot be checked against it", node)
+        if "<" not in return_type and "<" not in value.type() and value.type() != NONE and self._hints_type_arguments():
+            # the stub declares the type arguments of the hint (Mono[HttpResponse] as Mono<HttpResponse<Object>>,
+            # Publisher[HttpResponse] as Publisher<HttpResponse<Object>>), which the return type here does not carry,
+            # nor a raw value, the result of a generic method whose type argument is a type variable
+            # (Mono.just(response)) among them: javac would infer the variable from the hint and fail the build on a
+            # MutableByteBodyHttpResponse<?>, and a cast through the raw type would let a Mono.just("text") through
+            # unchecked, so the method is left to Python
+            self._refuse("unknown-type", f"a raw [{value.type()}] is returned where the hint gives type arguments, which cannot be checked against it", node)
         return Return(self._coerce(value, return_type, node))
 
     def _hints_type_arguments(self):

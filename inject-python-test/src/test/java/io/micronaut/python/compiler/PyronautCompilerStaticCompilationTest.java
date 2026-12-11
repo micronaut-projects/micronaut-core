@@ -358,6 +358,7 @@ class PyronautCompilerStaticCompilationTest {
                 from micronaut.http.annotation import Controller, Get
 
                 Mono = java.type("reactor.core.publisher.Mono")
+                Publisher = java.type("org.reactivestreams.Publisher")
                 MutableByteBodyHttpResponse = java.type("io.micronaut.http.MutableByteBodyHttpResponse")
                 AvailableByteArrayBody = java.type("io.micronaut.http.body.stream.AvailableByteArrayBody")
                 ReadBufferFactory = java.type("io.micronaut.core.io.buffer.ReadBufferFactory")
@@ -373,6 +374,10 @@ class PyronautCompilerStaticCompilationTest {
                     @Get(value="/text", produces="text/plain")
                     def text(self) -> Mono[HttpResponse]:
                         return Mono.just("text")
+
+                    @Get(value="/published", produces="text/plain")
+                    def published(self) -> Publisher[HttpResponse]:
+                        return Mono.just("text")
                 """)
             .staticCompilation(StaticCompilationMode.ALL)
             .targetDir(output.toFile())
@@ -383,10 +388,44 @@ class PyronautCompilerStaticCompilationTest {
         try (var paths = Files.walk(output)) {
             generated = Files.readString(paths.filter(path -> path.getFileName().toString().equals("RawResults.java")).findFirst().orElseThrow());
         }
-        // the build passes, and neither body is compiled: both call the Python method
+        // the build passes, and no body is compiled: each calls the Python method, a Mono returned
+        // where the hint names its supertype among them
         assertFalse(generated.contains("Mono.just("), generated);
         assertTrue(generated.contains("public Mono<HttpResponse<Object>> mono()"), generated);
         assertTrue(generated.contains("public Mono<HttpResponse<Object>> text()"), generated);
+        assertTrue(generated.contains("public Publisher<HttpResponse<Object>> published()"), generated);
+    }
+
+    @Test
+    void aParameterWithTypeArgumentsIsReadAtItsJavaType(@TempDir Path directory) throws IOException {
+        Path output = Files.createDirectories(directory.resolve("output"));
+        PyronautCompiler.builder()
+            .pythonCode("""
+                import java
+                from jakarta.inject import Singleton
+
+                Mono = java.type("reactor.core.publisher.Mono")
+
+                @Singleton
+                class Forwarding:
+                    def forward(self, value: Mono[str]) -> Mono[str]:
+                        return value
+                """)
+            .staticCompilation(StaticCompilationMode.ALL)
+            .targetDir(output.toFile())
+            .build()
+            .compile();
+
+        String generated;
+        try (var paths = Files.walk(output)) {
+            generated = Files.readString(paths.filter(path -> path.getFileName().toString().equals("Forwarding.java")).findFirst().orElseThrow());
+        }
+        // compiled, and the Mono<String> parameter is returned as it is: not through Object and the raw type,
+        // which would let any Mono through unchecked
+        String compiled = generated.substring(generated.indexOf("Mono<String> forward("));
+        compiled = compiled.substring(0, compiled.indexOf("\n  }"));
+        assertTrue(compiled.contains("return value;"), generated);
+        assertFalse(compiled.contains("asObject("), generated);
     }
 
     @Test
