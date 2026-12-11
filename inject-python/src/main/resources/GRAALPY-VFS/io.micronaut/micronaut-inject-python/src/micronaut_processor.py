@@ -3240,7 +3240,9 @@ def _resolves_to_annotation_type(visitor, reference):
         cache[resolved] = class_element is not None and class_element_is_annotation_type(class_element)
     if cache[resolved]:
         return True
-    source_file = getattr(visitor, "imported_source_files", {}).get(simple_name)
+    # only an unqualified reference names a decorator imported by that name: with Path imported from a module of the
+    # application, pathlib.Path is still not that decorator
+    source_file = getattr(visitor, "imported_source_files", {}).get(simple_name) if len(parts) == 1 else None
     if source_file is None:
         return False
     # An imported Python decorator: a class named after its annotation, or a function such as nested_ann that
@@ -3260,15 +3262,16 @@ def convert_ast_call_to_decorator(node, visitor=None):
     resolved_reference = decorator_reference
     if "." in decorator_reference and hasattr(visitor, '_resolve_dotted_name'):
         resolved_reference = visitor._resolve_dotted_name(decorator_reference.split("."))
-    if (
-        # only an unqualified call names a decorator of this module: pathlib.Path(...) is not the module's Path
-        decorator_reference in visitor.known_decorators
-        or simple_name in visitor.imported_types
-        or decorator_reference in visitor.imported_types
-        or find_known_decorator_by_annotation_name(visitor, resolved_reference) is not None
-    ):
-        return decorator_to_function(visitor, node)
-    return None
+    if "." in decorator_reference:
+        # a qualified call is an annotation only by its full reference: pathlib.Path(...) is neither the module's own
+        # Path decorator nor a Path imported from elsewhere
+        is_annotation = (decorator_reference in visitor.imported_types
+                         or _resolves_to_annotation_type(visitor, decorator_reference))
+    else:
+        is_annotation = (simple_name in visitor.known_decorators
+                         or simple_name in visitor.imported_types
+                         or find_known_decorator_by_annotation_name(visitor, resolved_reference) is not None)
+    return decorator_to_function(visitor, node) if is_annotation else None
 
 def convert_annotation_member_value(annotation_name, member_name, node, visitor=None):
     try:

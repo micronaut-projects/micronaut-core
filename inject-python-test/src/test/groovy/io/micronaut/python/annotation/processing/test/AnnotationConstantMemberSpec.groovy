@@ -393,6 +393,54 @@ class StateStore:
         context?.close()
     }
 
+    void "test a qualified call whose last name is a decorator imported from another Python file is left to the runtime"() {
+        given: "a Path decorator in another file, imported by name, and pathlib.Path called with a computed argument"
+        def tempDir = File.createTempDir("python-qualified-call", "")
+        def annotationsDir = new File(tempDir, "annotations")
+        def beansDir = new File(tempDir, "beans")
+        annotationsDir.mkdirs()
+        beansDir.mkdirs()
+        new File(annotationsDir, "defaults.py").text = '''\
+from micronaut.core.bind.annotation import Bindable
+
+
+@Bindable
+def Path(value: str = ""):
+    def decorator(target):
+        return target
+    return decorator
+'''
+        new File(beansDir, "state.py").text = '''\
+import os
+import pathlib
+
+from jakarta.inject import Singleton
+from annotations.defaults import Path
+
+STATE = pathlib.Path(os.environ.get("MICRONAUT_PYTHON_TEST_UNSET_STATE", "/tmp/state"))
+
+
+@Singleton
+class StateStore:
+    def state(self) -> str:
+        return STATE.as_posix()
+'''
+
+        when:
+        PythonContextRuntime.resetContext()
+        def classLoader = PyronautCompiler.builder()
+            .pythonSrc(tempDir.absolutePath)
+            .build()
+            .buildClassLoader()
+
+        then: "compilation succeeds"
+        classLoader != null
+
+        cleanup:
+        tempDir?.deleteDir()
+        PythonContextRuntime.resetContext()
+    }
+
     void "test a nested Java annotation reached through its imported outer type and bound to a name is reported"() {
         when: "only CustomSerde is imported"
         buildContext('''
