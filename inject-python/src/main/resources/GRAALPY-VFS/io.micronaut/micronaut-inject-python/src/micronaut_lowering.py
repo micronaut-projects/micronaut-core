@@ -112,6 +112,10 @@ SYNTHESIZED_EXCEPTIONS = ("java.lang.ArithmeticException", "java.lang.ClassCastE
                           "java.lang.UnsupportedOperationException", "java.util.NoSuchElementException",
                           "java.util.ConcurrentModificationException")
 
+# the primitive types a compiled body holds numbers, booleans and characters in: boxed at a hint with type
+# arguments, a value of one is a raw Comparable that javac does not check against them
+PRIMITIVE_VALUES = frozenset((LONG, DOUBLE, BOOLEAN, "int", "short", "byte", "float", "char"))
+
 
 # how well a parameter type fits an argument type: lower is more specific, as Java ranks overloads
 _RANKS = {
@@ -187,10 +191,63 @@ def _declared(hint):
     return hint
 
 
+def _hinted_type_argument(argument):
+    """The Java type a type argument of a hint stands for in the stub, or None when it is not plain enough to compare."""
+    if argument is None or argument.args:
+        return None
+    if argument.kind == BUILTIN:
+        # the stub boxes the other builtins as a type argument, in a type this does not pin down
+        return STRING if argument.name == "str" else None
+    return stub_type_name(argument)
+
+
 def _erased(type_name):
     """A Java type name without the type arguments the lowering carries in it."""
     index = type_name.find("<")
     return type_name if index < 0 else type_name[:index]
+
+
+def python_implementer(checker, java_type):
+    """
+    The name of a Python class of the compilation whose generated class is a Java type (a Java interface or
+    class it implements or extends, directly or through a Python base) assignable to the Java type, or None.
+    A call through the Java type may dispatch to the object of that class, whose method runs Python. Object
+    is left out: every class is one, and what is rendered, compared or hashed is checked where it happens
+    (EventLoopSafety). A Python bean of another compilation or jar behind the type is not seen here.
+    """
+    classes = getattr(checker, "python_classes", None)
+    facts = getattr(checker, "facts", None)
+    erased = _erased(java_type)
+    if classes is None or facts is None or erased == "java.lang.Object":
+        return None
+    for model in classes.all():
+        for base in model.java_bases():
+            if facts.isAssignable(_erased(base.name()), erased):
+                return model.name
+    return None
+
+
+def python_implementer_mentioned(checker, java_type):
+    """
+    The name of a Python class of the compilation implementing the Java type, one of its type arguments or its
+    element type (a List<Greeting>, a Greeting[]), or None: Java code handed such a value may reach its object.
+    """
+    name = java_type.strip()
+    for prefix in ("? extends ", "? super "):
+        if name.startswith(prefix):
+            name = name[len(prefix):].strip()
+    while name.endswith("[]"):
+        name = name[:-2].strip()
+    if not name or name == "?":
+        return None
+    implementer = python_implementer(checker, name)
+    if implementer is not None:
+        return implementer
+    for argument in _arguments(name):
+        implementer = python_implementer_mentioned(checker, argument)
+        if implementer is not None:
+            return implementer
+    return None
 
 
 def _descriptor_parameter_types(signature):
@@ -1912,7 +1969,51 @@ class Lowering:
             return Return(None)
         if return_type == VOID:
             self._refuse("unknown-type", "a value is returned where the hint says none is", node)
-        return Return(self._coerce(self._expression(node.value), return_type, node))
+        value = self._expression(node.value)
+        if "<" not in return_type and "<" not in value.type() and value.type() != NONE and self._hints_type_arguments():
+            self._check_returned_type_arguments(value.type(), node.value, return_type, node)
+        return Return(self._coerce(value, return_type, node))
+
+    def _check_returned_type_arguments(self, value_type, value_node, return_type, node):
+        """
+        Refuses a value without type arguments returned where the stub declares those of the hint
+        (Mono[HttpResponse] as Mono<HttpResponse<Object>>, which the return type here does not carry), unless
+        javac checks it against them: the method is then left to Python.
+
+        A value of a generic type compiles when the checker knows its type arguments and they are the hint's (the
+        Page[Item] a repository method returns): the Java expression carries them and javac checks it. Otherwise
+        it is raw to the lowering, the result of a generic method whose type argument is a type variable
+        (Mono.just(response)) among them: javac would infer the variable from the hint and fail the build on a
+        MutableByteBodyHttpResponse<?>, and a cast through the raw type would let a Mono.just("text") through
+        unchecked. A value of a type that takes no type arguments compiles when the type gives the hinted type
+        the hint's own ones (a String is a Comparable<String>, which a Comparable[str] is), and javac would
+        refuse it under any other (a Comparable[int]).
+        """
+        if value_type in PRIMITIVE_VALUES:
+            self._refuse("unknown-type", f"a [{value_type}] is returned where the hint gives type arguments, which it is not checked against", node)
+        hint = _declared(self.function_def.returnType().typeAnnotation())
+        hinted = self.bindings.of_hint(hint)
+        declared = [_hinted_type_argument(argument) for argument in hinted.args] if hinted is not None else []
+        if not declared or None in declared:
+            self._refuse("unknown-type", f"the type arguments of the hint of the returned [{return_type}] are not plain enough to check a [{value_type}] against", node)
+        if self.checker.facts.isGeneric(value_type):
+            typed = self._typed(value_node)
+            given = [_hinted_type_argument(argument) for argument in typed.args] \
+                if typed is not None and typed.kind == JAVA and typed.name == value_type else []
+            if value_type != return_type or given != declared:
+                self._refuse("unknown-type", f"a raw [{value_type}] is returned where the hint gives type arguments, which cannot be checked against it", node)
+            return
+        given = self.checker.facts.supertypeArguments(value_type, return_type)
+        if given is None or list(given) != declared:
+            self._refuse("unknown-type", f"a [{value_type}] is returned where the hint gives type arguments it is not known to give [{return_type}]", node)
+
+    def _hints_type_arguments(self):
+        """Whether the return hint of a method the stub declares from its hint gives type arguments."""
+        if self.java_layout is not None:
+            return False
+        return_def = self.function_def.returnType()
+        hint = _declared(return_def.typeAnnotation()) if return_def is not None else None
+        return hint is not None and bool(list(hint.typeArguments()))
 
     def _assign(self, target, value, node, hinted=None):
         if isinstance(target, ast.Name):
@@ -2498,12 +2599,16 @@ class Lowering:
             return constant
         attribute = self._module_attribute(name)
         if attribute is not None:
-            # an injected bean of the module: a static field of the module's generated class
+            # an injected bean of the module: an instance field of the module's generated class, held by
+            # the bean Micronaut creates (two application contexts must not share it)
             if not any(decorator.annotationName().rsplit(".", 1)[-1] == "Inject" for decorator in attribute.decorators()):
                 self._refuse("unknown-type", f"the module attribute [{name}] is not an injected bean; only the injected beans of a module have a static lowering", node)
             if self.static and not self.module.decorators:
                 # a pooled module holds its injected beans in the instance Micronaut creates: a static method has none
                 self._refuse("pooled-module", f"the module is served by a context pool, whose instance holds the injected [{name}]; a plain function of the module is a static method without one", node)
+            if self.static:
+                # a plain function of the module is a static method of the generated class: it has no bean to read the field of
+                self._refuse("unknown-type", f"a plain function of the module is a static Java method; the injected [{name}] is held by the module's bean", node)
             hint = attribute.typeName()
             stub_type = self._stub_type(self.bindings.of_hint(hint) if hint is not None else None, hint, node)
             read = ModuleAttribute(self.module.script.qualifiedName(), name, stub_type)
@@ -2722,6 +2827,12 @@ class Lowering:
             self.calls_java = True
             if self.java_code:
                 self.java_code[-1].append(owner if kind == "constructor" else f"{owner}.{name}")
+            if self.python_entry is None and kind != "constructor" and not static:
+                # a Java interface or class a Python class of the compilation implements: the object behind
+                # the value may be that class's, whose method runs Python
+                implementer = python_implementer(self.checker, owner)
+                if implementer is not None:
+                    self.python_entry = f"calls [{owner}.{name}], which the Python class [{implementer}] implements"
         elif self.python_entry is None:
             # a member of a generated class the lowering does not resolve to a function of the compilation
             self.python_entry = f"calls [{owner}.{name}], which may run Python"
@@ -2729,6 +2840,15 @@ class Lowering:
         if node.keywords:
             self._refuse("kwargs-to-java", "keyword arguments to a Java method or constructor have no static lowering", node)
         lowered_arguments = [self._expression(argument) for argument in node.args]
+        if self.python_entry is None and not self._of_compilation(owner):
+            # Java code handed the object of a Python class of the compilation through a Java type the class
+            # implements (a static helper or a constructor taking the interface) may call its methods, which run Python
+            for argument in lowered_arguments:
+                implementer = python_implementer_mentioned(self.checker, argument.type())
+                if implementer is not None:
+                    callee = owner if kind == "constructor" else f"{owner}.{name}"
+                    self.python_entry = f"hands a [{_erased(argument.type())}] to [{callee}], which the Python class [{implementer}] implements"
+                    break
         signature = self._most_specific(list(matching), lowered_arguments, owner, name, node)
         parameter_types = list(signature.parameterTypes())
         if signature.varargs():

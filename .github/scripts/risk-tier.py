@@ -42,7 +42,7 @@ Actions provides: ``RISK_TIER_STATE`` names a directory whose ``state.json`` kee
 state directory's ``labels.json``, so that the same account's other labels count as a person's; labels the Actions
 bot set still count), and
 ``RISK_TIER_RESULT`` a file the subcommand writes its result to, as JSON with a check run ``conclusion``, ``title``
-and ``summary``.
+and ``summary``. The conclusion ``pending`` asks the caller to leave the check in progress instead of completing it.
 
 Some facts always make a pull request T2, whatever Jev answers: a changed file that matches a T2 path, a T2 label such
 as ``type: breaking``, or "API or behaviour change: yes" in the pull request body. The other path rules only give Jev a
@@ -52,8 +52,10 @@ The script also reads the "Review declaration" of the pull request template, and
 ``risk-tier: T0``, ``T1`` or ``T2`` and ``ai-use: none``, ``assisted`` or ``agent-generated``. When the declared tier
 is lower than the classified one, the check fails.
 
-The labels are the classification of record. To reclassify a pull request, the AI reviewer or a maintainer relabels
-it. The script keeps a ``risk-tier:`` or ``ai-use:`` label that anyone other than this workflow added, in either
+The tier from the rules and Jev is provisional. When the AI reviewer approves the head commit, its review can carry
+the tier it assessed (AI_TIER_MARKER), which becomes the tier, never below ai_tier_floor (see apply_ai_tier).
+
+The labels are the classification of record. To reclassify a pull request, a maintainer relabels it. The script keeps a ``risk-tier:`` or ``ai-use:`` label that anyone other than this workflow added, in either
 direction, and only replaces the labels it added itself.
 
 It runs from a ``pull_request_target`` workflow, so it never checks out or runs pull request code: it reads the
@@ -83,6 +85,7 @@ Only the Python standard library (3.11 or later, for tomllib) is used.
 """
 import argparse
 import calendar
+import fnmatch
 import hashlib
 import io
 import itertools
@@ -147,8 +150,8 @@ def remember_labels(names):
 
 def report(text, conclusion="success", title=None):
     """Prints a subcommand's summary, adds it to the Actions step summary, and, when RISK_TIER_RESULT names a file,
-    writes it there as JSON with its check run conclusion (success, failure or neutral) and title, for a caller that
-    reports the result as a check run itself, such as the Cliponaut app."""
+    writes it there as JSON with its check run conclusion (success, failure, neutral, or pending for a check left in
+    progress) and title, for a caller that reports the result as a check run itself, such as the Cliponaut app."""
     print(text)
     if os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary_file:
@@ -179,6 +182,14 @@ SUPPLY_CHAIN_PATHS = [".github/workflows/**", ".github/actions/**", ".github/scr
                       "buildSrc/**", "gradle/wrapper/**", "gradlew", "gradlew.bat", "settings.gradle",
                       "settings.gradle.kts"]
 PROTECTED_PATHS = CLASSIFIER_PATHS + SUPPLY_CHAIN_PATHS
+# What the AI reviewer can never take below T2 (see apply_ai_tier): the classifier and what CI and releases run. Build
+# logic (buildSrc, settings.gradle) is left out: the AI reviewer reads its diff, and T0 automerge still skips every
+# PROTECTED_PATHS file, so a person merges such a change whatever its tier.
+AI_FIXED_T2_PATHS = CLASSIFIER_PATHS + [path for path in SUPPLY_CHAIN_PATHS
+                                        if path not in ("buildSrc/**", "settings.gradle", "settings.gradle.kts")]
+# How an AI reviewer's approving review carries the tier it assessed: the Cliponaut app writes this marker from its
+# review tool's arguments. Only reviews by [review] ai_reviewers are read, so nobody else can set it.
+AI_TIER_MARKER = re.compile(r"<!--\s*ai-risk-tier:\s*(T[012])\b(?:\s*;\s*reason:\s*(.*?))?\s*-->", re.DOTALL)
 MERGE_METHODS = ("merge", "squash", "rebase")
 # Check run conclusions that let a T0 pull request merge itself.
 PASSING_CONCLUSIONS = {"success", "neutral", "skipped"}
@@ -774,6 +785,9 @@ def input_unchanged(event, rules):
     """Whether this pull request event leaves everything Jev reads as it was. An ``edited`` event that changes only
     the base branch does; one that changes the title or the description does not, and neither does adding or removing
     a T2 label such as ``type: breaking``, since the last tier may rest on it."""
+    if "review" in event:
+        # A review of the pull request, which changes nothing Jev reads: it only brings the AI reviewer's tier.
+        return True
     action = event.get("action")
     if action == "edited":
         return not {"title", "body"} & set(event.get("changes") or {})
@@ -797,7 +811,7 @@ def workflow_tier(events, labels):
 def apply_override(result, tier_override, paths, may_lower=True):
     """Applies a tier label that someone other than this workflow set. Anyone who can label may raise the tier; only
     people with write access (``may_lower``) may lower it, and never below T2 for a pull request that changes the
-    rules, the classifier, workflows or build logic (PROTECTED_PATHS). Nothing that treats lower tiers more lightly,
+    rules, the classifier, workflows or the Gradle wrapper (AI_FIXED_T2_PATHS, the same floor as the AI reviewer's). Nothing that treats lower tiers more lightly,
     such as auto-merge, can then be reached by relabelling."""
     if not tier_override or tier_override == result["tier"]:
         return result
@@ -806,7 +820,7 @@ def apply_override(result, tier_override, paths, may_lower=True):
         result["reasons"].append(f"relabelled {tier_override}, which is ignored: only people with write access may "
                                  f"lower the tier")
         return result
-    if tier_override != "T2" and any(matches_any(path, PROTECTED_PATHS) for path in paths):
+    if tier_override != "T2" and any(matches_any(path, AI_FIXED_T2_PATHS) for path in paths):
         result["reasons"].append(f"relabelled {tier_override}, which is ignored: changes to the risk tier rules, "
                                  f"workflows or build logic are always T2")
         return result
@@ -815,6 +829,73 @@ def apply_override(result, tier_override, paths, may_lower=True):
     result["tier"] = tier_override
     declared = result["declaration"]["risk_tier"]
     result["declared_too_low"] = declared is not None and TIERS.index(declared) < TIERS.index(tier_override)
+    return result
+
+
+def ai_tier_assessment(reviews, ai_reviewers, head, same_changes=lambda commit: False):
+    """The tier the AI reviewer assessed for the head commit, as a dict with ``tier``, ``reason`` and ``commit``, or
+    None. It counts only when the AI reviewer's last verdict approves the head (see ai_review_state) and carries an
+    AI_TIER_MARKER: a request for changes, a dismissal or a push with other changes takes it back, and the tier falls
+    back to the classification until the next approval."""
+    ai = ai_review_state(reviews, ai_reviewers, head, same_changes)
+    if ai["state"] != "APPROVED" or not ai["reviewed"]:
+        return None
+    review = None
+    for candidate in reviews:
+        if (((candidate.get("user") or {}).get("login") or "").lower() in ai_reviewers
+                and candidate.get("state") in ("APPROVED", "CHANGES_REQUESTED")):
+            review = candidate
+    match = AI_TIER_MARKER.search((review or {}).get("body") or "")
+    if not match:
+        return None
+    reason = " ".join((match.group(2) or "").split())[:300]
+    return {"tier": match.group(1), "reason": reason, "commit": review.get("commit_id")}
+
+
+def ai_tier_floor(paths, labels, declaration, rules, author_may_write):
+    """The lowest tier the AI reviewer may give a pull request, and why. T2 for the classifier, CI, release and wrapper
+    files (AI_FIXED_T2_PATHS), a T2 label and a declared API or behaviour change; T1 for the repository's T2 areas and
+    the paths of [[review.owners]], so that a maintainer still approves, and for authors without write access, whose
+    pull request text is the likeliest place for instructions to the reviewer; T0 otherwise."""
+    fixed = [path for path in paths if matches_any(path, AI_FIXED_T2_PATHS)]
+    if fixed:
+        return "T2", f"`{fixed[0]}` is always T2"
+    t2_labels = sorted(set(rules["tiers"]["T2"].get("labels", [])) & set(labels))
+    if t2_labels:
+        return "T2", f"labelled '{t2_labels[0]}'"
+    if declaration.get("api_change") == "yes":
+        return "T2", "the author declares an API or behaviour change"
+    owned = [entry["paths"] for entry in rules.get("review", {}).get("owners", []) if isinstance(entry, dict)]
+    areas = rules["tiers"]["T2"].get("paths", []) + [glob for globs in owned for glob in globs]
+    sensitive = [path for path in paths if matches_any(path, areas)]
+    if sensitive:
+        return "T1", f"`{sensitive[0]}` is in the repository's T2 areas"
+    if not author_may_write:
+        return "T1", "the author has no write access"
+    return "T0", None
+
+
+def apply_ai_tier(result, assessment, paths, labels, rules, author_may_write):
+    """Makes the AI reviewer's assessed tier the tier of the pull request, never below ai_tier_floor. The tier the
+    rules and Jev gave stays in ``provisional``, and the reasons say who changed it and why, as the audit trail. A
+    maintainer's relabel (apply_override, run after this) still wins."""
+    if not assessment:
+        return result
+    floor, why = ai_tier_floor(paths, labels, result["declaration"], rules, author_may_write)
+    tier = max(assessment["tier"], floor, key=TIERS.index)
+    commit = (assessment.get("commit") or "")[:7]
+    reason = f": {assessment['reason']}" if assessment.get("reason") else ""
+    clamped = f" (asked for {assessment['tier']}, but no lower than {floor}: {why})" if tier != assessment["tier"] else ""
+    result["ai_tier"] = tier
+    if tier == result["tier"]:
+        result["reasons"].append(f"the AI review of {commit} keeps {tier}{reason}{clamped}")
+        return result
+    verb = "lowered" if TIERS.index(tier) < TIERS.index(result["tier"]) else "raised"
+    result["provisional"] = result["tier"]
+    result["reasons"].append(f"{verb} from {result['tier']} to {tier} by the AI review of {commit}{reason}{clamped}")
+    result["tier"] = tier
+    declared = result["declaration"]["risk_tier"]
+    result["declared_too_low"] = declared is not None and TIERS.index(declared) < TIERS.index(tier)
     return result
 
 
@@ -883,11 +964,56 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+# GitHub rate limits: a request is retried this many times, and only when the limit lifts within GITHUB_MAX_WAIT
+# seconds. A longer wait fails the run with GitHubRateLimited, whose message gives the reset time so that the caller
+# (the Cliponaut app) can run it again then.
+GITHUB_RETRIES = 3
+GITHUB_MAX_WAIT = 60
+
+
+class GitHubRateLimited(RuntimeError):
+    """GitHub's rate limit stopped a request; ``reset`` is the epoch second when it lifts. It is not a URLError, so
+    the handlers that carry on without an answer (a permission, the required checks) never see it: the whole run stops
+    instead of deciding on part of the facts."""
+
+    def __init__(self, code, reset):
+        self.code = code
+        self.reset = reset
+        until = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(reset))
+        super().__init__(f"GitHub API rate limit reached (HTTP {code}); it resets at {until}")
+
+
+def rate_limit_wait(error, attempt, now=None):
+    """Seconds to wait before retrying a GitHub answer that is a rate limit, or None when it is not one.
+
+    GitHub answers a rate limit with 403 or 429. The primary limit sets x-ratelimit-remaining to 0 and
+    x-ratelimit-reset to the epoch second it lifts; a secondary limit sets retry-after, or nothing, and then GitHub
+    asks to wait at least a minute, longer on each retry. A 403 without these headers is a permission answer."""
+    if error.code not in (403, 429):
+        return None
+    headers = error.headers or {}
+    now = time.time() if now is None else now
+    retry_after = headers.get("retry-after")
+    if retry_after:
+        try:
+            return max(float(retry_after), 1.0)
+        except ValueError:
+            pass
+    reset = headers.get("x-ratelimit-reset")
+    if headers.get("x-ratelimit-remaining") == "0" and reset and reset.isdigit():
+        return max(int(reset) - now, 0) + 1
+    if error.code == 429:
+        return 60.0 * 2 ** attempt
+    return None
+
+
 class GitHub:
-    def __init__(self, token, repository, api_url="https://api.github.com"):
+    def __init__(self, token, repository, api_url="https://api.github.com", opener=None, sleep=None):
         self.token = token
         self.repository = repository
         self.api_url = api_url.rstrip("/")
+        self.opener = opener or urllib.request.urlopen
+        self.sleep = sleep or time.sleep
 
     def api_location(self, path):
         """The URL of a path in the repository, or of an absolute URL such as a Link header's next page. The URL must
@@ -908,10 +1034,23 @@ class GitHub:
         request.add_header("X-GitHub-Api-Version", "2022-11-28")
         if self.token:
             request.add_header("Authorization", f"Bearer {self.token}")
-        with urllib.request.urlopen(request) as response:
-            payload = response.read()
-            link = response.headers.get("Link", "")
-        return (json.loads(payload) if payload else None), link
+        for attempt in range(GITHUB_RETRIES + 1):
+            try:
+                with self.opener(request) as response:
+                    payload = response.read()
+                    link = response.headers.get("Link", "")
+                return (json.loads(payload) if payload else None), link
+            except urllib.error.HTTPError as error:
+                wait = rate_limit_wait(error, attempt)
+                if wait is None:
+                    raise
+                if attempt == GITHUB_RETRIES or wait > GITHUB_MAX_WAIT:
+                    limited = GitHubRateLimited(error.code, int(time.time() + wait))
+                    print(f"::error::{limited}", file=sys.stderr)
+                    raise limited from error
+                print(f"::warning::GitHub API rate limit on {method} {path}; retrying in {wait:.0f}s",
+                      file=sys.stderr)
+                self.sleep(wait)
 
     def paginate(self, path):
         separator = "&" if "?" in path else "?"
@@ -1121,6 +1260,10 @@ def run_event(args):
     state_dir = os.environ.get("RISK_TIER_STATE")
     state_path = os.path.join(state_dir, "state.json") if state_dir else None
     cache = cached_answer(github, number, state_path)
+    ai_state = (cache or {}).get("ai") or {}
+    if previous and previous == ai_state.get("tier"):
+        # Our own label carries the AI reviewer's tier, not the classification: start from the classification.
+        previous = ai_state.get("provisional")
     # A burst of pushes costs one call: the workflow cancels this run when another push arrives during the wait.
     wait = rules["jev"].get("debounce_seconds", 0) if event.get("action") == "synchronize" and not args.dry_run else 0
     files = github.changed_files(number)
@@ -1129,10 +1272,27 @@ def run_event(args):
     our_types, their_types = type_label_owners(events, labels)
     result = classify(pull_request, labels - our_types, files, rules, previous=previous, cache=cache, wait=wait,
                       ask_type=not their_types)
-    if state_path and result.get("cache"):
+    paths = changed_paths(files)
+    policy = review_rules(rules)
+    if not bot_author(pull_request.get("user"), rules) and policy["ai_reviewers"]:
+        head = (pull_request.get("head") or {}).get("sha")
+        base = (pull_request.get("base") or {}).get("ref")
+        assessment = ai_tier_assessment(github.paginate(f"pulls/{number}/reviews"), policy["ai_reviewers"], head,
+                                        lambda commit: bool(base) and github.same_changes(commit, head, base))
+        if assessment:
+            author = (pull_request.get("user") or {}).get("login")
+            author_may_write = TIERS.index(assessment["tier"]) >= TIERS.index("T1") or (
+                bool(author) and github.permission(author) in LOWERING_PERMISSIONS)
+            apply_ai_tier(result, assessment, paths, labels, rules, author_may_write)
+    new_state = dict(result.get("cache") or cache or {})
+    if result.get("ai_tier"):
+        new_state["ai"] = {"tier": result["tier"], "provisional": result.get("provisional", result["tier"])}
+    else:
+        new_state.pop("ai", None)
+    if state_path and new_state and new_state != (cache or {}):
         os.makedirs(state_dir, exist_ok=True)
         with open(state_path, "w", encoding="utf-8") as state_file:
-            json.dump(result["cache"], state_file)
+            json.dump(new_state, state_file)
         if os.environ.get("GITHUB_OUTPUT"):
             with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
                 output.write("save-state=true\n")
@@ -1140,7 +1300,7 @@ def run_event(args):
     may_lower = True
     if tier_override and TIERS.index(tier_override) < TIERS.index(result["tier"]):
         may_lower = github.permission(relabel_actor(events, labels, TIER_LABELS[tier_override])) in LOWERING_PERMISSIONS
-    apply_override(result, tier_override, changed_paths(files), may_lower)
+    apply_override(result, tier_override, paths, may_lower)
     wanted = {TIER_LABELS[result["tier"]]}
     ai_use = relabelled(events, labels, AI_LABELS) or result["declaration"]["ai_use"]
     if ai_use:
@@ -1378,7 +1538,8 @@ def review_rules(rules):
         raise ValueError("Invalid risk tier rules: [review] ai_checks must be a list of check names")
     skip_authors = review.get("skip_authors", [])
     if not isinstance(skip_authors, list) or not all(isinstance(login, str) for login in skip_authors):
-        raise ValueError("Invalid risk tier rules: [review] skip_authors must be a list of logins")
+        raise ValueError("Invalid risk tier rules: [review] skip_authors must be a list of logins, each optionally "
+                         "followed by :<head branch prefix>")
     skip_ai_labels = review.get("skip_ai_labels", [])
     if not isinstance(skip_ai_labels, list) or not all(isinstance(name, str) for name in skip_ai_labels):
         raise ValueError("Invalid risk tier rules: [review] skip_ai_labels must be a list of labels")
@@ -1399,10 +1560,37 @@ def review_rules(rules):
             "wait_for_checks": wait_for_checks,
             "ai_reviewers": [login.lower() for login in ai_reviewers],
             "require_ai_pass": review.get("require_ai_pass", False), "ai_checks": ai_checks,
-            "skip_authors": [login.lower() for login in skip_authors], "team": team,
+            "skip_authors": [skip_author(entry) for entry in skip_authors], "team": team,
             "skip_ai_labels": [name.lower() for name in skip_ai_labels],
             "owners": [(path, [login.lstrip("@").lower() for login in entry["owners"]])
                        for entry in owners for path in entry["paths"]]}
+
+
+def skip_author(entry):
+    """A (login, head branch prefix) pair from a `[review] skip_authors` entry, `login` or `login:prefix`. A bare login
+    matches every branch; the prefix lets an author whose other pull requests do need review, such as the Cliponaut
+    App, skip review only on its files sync branches."""
+    login, colon, prefix = entry.partition(":")
+    if not login or (colon and not prefix):
+        raise ValueError(f"Invalid risk tier rules: [review] skip_authors entry {entry!r} needs a login and, after a "
+                         "colon, a head branch prefix")
+    return login.lower(), prefix or None
+
+
+def skipped_author(policy, author, head_ref, head_commit=lambda: None):
+    """Whether `[review] skip_authors` exempts a pull request by this author from its branch. A branch-scoped entry
+    also needs the head commit to be the author's own, signed by GitHub: anyone with write access can push to the
+    branch, and their commit must not ride on the author's exemption."""
+    for login, prefix in policy["skip_authors"]:
+        if author != login:
+            continue
+        if prefix is None:
+            return True
+        if (head_ref or "").startswith(prefix):
+            commit = head_commit() or {}
+            return (((commit.get("author") or {}).get("login") or "").lower() == author
+                    and bool(((commit.get("commit") or {}).get("verification") or {}).get("verified")))
+    return False
 
 
 def owner_entries(policy, codeowners):
@@ -1558,6 +1746,27 @@ def review_requests(policy, tier, author, paths, codeowners, approvers, asked, t
     return [], None
 
 
+def early_requests(github, pull_request, ai, requested, teams, reviewed, head):
+    """The review requests to take back from a pull request that is not ready for people, as (users, teams). It is not
+    ready while the AI reviewer has not given any verdict on it yet or asked for changes, or while a check on its head
+    commit failed. A pass still waiting on the newest push, or checks still running, take nothing back, so that a review
+    in progress is not interrupted. Only people who have not reviewed it yet lose their request, as GitHub asks a
+    reviewer again when the author re-requests them; a team only while no person has reviewed the pull request."""
+    users = [login for login in requested if login.lower() not in reviewed]
+    team_slugs = list(teams) if not reviewed else []
+    if not users and not team_slugs:
+        return [], []
+    if pull_request.get("draft"):
+        return users, team_slugs
+    if ai is not None and (ai.get("blocking") or ai["state"] == "CHANGES_REQUESTED"
+                           or (not ai["reviewed"] and ai["state"] is None)):
+        return users, team_slugs
+    ci, _ = ci_verdict(github, head, [])
+    if ci == "failed":
+        return users, team_slugs
+    return [], []
+
+
 def review_pull_request(github, rules, number, request):
     """The review-policy check of one pull request: whether it has the reviews its risk tier needs, and, when the
     policy is enforced and ``request`` is set, review requests once it is ready for people. Returns (passed, reasons,
@@ -1583,7 +1792,8 @@ def review_pull_request(github, rules, number, request):
     states = latest_reviews(reviews, author)
     approvers = {login for login, state in states.items() if state == "APPROVED" and may_approve(login)}
     blockers = {login for login, state in states.items() if state == "CHANGES_REQUESTED" and may_approve(login)}
-    skipped = author in policy["skip_authors"]
+    skipped = skipped_author(policy, author, (pull_request.get("head") or {}).get("ref"),
+                             lambda: github.request("GET", f"commits/{head}")[0] if head else None)
     labels = {(label.get("name") or "").lower() for label in pull_request.get("labels", [])}
     ai = None
     if skipped:
@@ -1618,6 +1828,20 @@ def review_pull_request(github, rules, number, request):
     # A review by someone who cannot approve, such as a passing contributor, asks nobody.
     asked = ({login.lower() for login in requested} | {login for login in reviewed - {"", author}
                                                        if login in approvers | blockers or may_approve(login)})
+    if policy["enforce"] and request and not skipped and not passed and head:
+        removed, removed_teams = early_requests(github, pull_request, ai, requested, teams, reviewed - {author}, head)
+        if removed or removed_teams:
+            who = ", ".join(removed + [f"the {team} team" for team in removed_teams])
+            try:
+                github.request("DELETE", f"pulls/{number}/requested_reviewers",
+                               {"reviewers": removed, "team_reviewers": removed_teams})
+                requested = [login for login in requested if login not in removed]
+                teams = [team for team in teams if team not in removed_teams]
+                asked -= {login.lower() for login in removed}
+                notes.append(f"Took back the review request for {who}: people are asked once every check has passed "
+                             f"and the AI review is in, and this pull request is not there yet.")
+            except urllib.error.URLError as error:
+                print(f"::warning::Could not take back the review request for {who}: {error}")
     # People are asked last: once every check on the head commit has passed (Sonar's quality gate included) and the AI
     # reviewer has had its say on it without asking for changes (or no AI review is required). T2 files with owners
     # ask those owners, anything else the team, whose auto-assignment picks one member, never the author.
@@ -1674,8 +1898,10 @@ def run_review(args):
     rules = load_rules(args.rules, args.repository_rules)
     passed, reasons, text = review_pull_request(github, rules, event["pull_request"]["number"], args.request)
     enforced = review_rules(rules)["enforce"]
-    report(text, "failure" if not passed and enforced else "success",
-           "Review policy " + ("met" if passed else "not met yet"))
+    # An unmet policy is a wait, not a failure: the app leaves the check in progress, which blocks the merge as a
+    # required check without reading as broken CI. The exit code still fails, for callers that only read it.
+    report(text, "pending" if not passed and enforced else "success",
+           "Review policy " + ("met" if passed else "not met yet") + (f": {reasons[0]}" if reasons and not passed else ""))
     if not passed and enforced:
         print(f"::error title=Review policy not met::{'; '.join(reasons)}")
         return 1
@@ -1944,6 +2170,15 @@ def required_checks(github, branch):
     return required
 
 
+GLOB_CHARACTERS = set("*?[")
+
+
+def automerge_repository(name, patterns):
+    """Whether ``[automerge] repositories`` lists a repository: by name, or by a shell-style pattern such as ``*``,
+    which lists every repository of the organisation."""
+    return any(fnmatch.fnmatchcase(name, pattern) for pattern in patterns)
+
+
 def run_automerge(args):
     """Merges the T0 pull requests of the [automerge] repositories that t0_merge_verdict lets through. Only the
     global rules count, so a repository cannot add itself."""
@@ -1957,12 +2192,20 @@ def run_automerge(args):
     rows, failed = [], 0
     if bool(args.repository) != bool(args.number):
         raise SystemExit("--repository and --number go together")
-    repositories = config["repositories"]
+    patterns = config["repositories"]
     if args.repository:
         # One pull request, as the Cliponaut app asks when its checks finish. Only listed repositories still count.
-        repositories = [name for name in repositories if name == args.repository]
+        repositories = [args.repository] if automerge_repository(args.repository, patterns) else []
         if not repositories:
             rows.append((f"{args.repository}#{args.number}", "skipped: the repository is not in [automerge]"))
+    elif any(GLOB_CHARACTERS & set(pattern) for pattern in patterns):
+        # Every public, active repository of the organisation that a pattern matches.
+        listing = GitHub(token, f"{args.owner}/.github", api_url)
+        found = listing.paginate(f"{api_url}/orgs/{urllib.parse.quote(args.owner)}/repos?type=public")
+        repositories = sorted(repo["name"] for repo in found
+                              if not repo.get("archived") and automerge_repository(repo["name"], patterns))
+    else:
+        repositories = list(patterns)
     for name in repositories:
         github = GitHub(token, f"{args.owner}/{name}", api_url)
         try:
@@ -2020,6 +2263,8 @@ def run_automerge(args):
                 reason = f"left open: GitHub answered {error.code} ({error.reason})"
                 if error.code not in (405, 409, 422):
                     failed = 1
+            except GitHubRateLimited:
+                raise
             except Exception as error:  # one odd pull request must not stop the others
                 reason = f"could not read: {error}"
                 failed = 1
@@ -2195,6 +2440,8 @@ def run_kpi2(args):
                             result["finding"] = result["probability"] >= threshold
                         elif conversation["human"]:
                             result["comments_after_ai"] = len(conversation["human"])
+                except GitHubRateLimited:
+                    raise
                 except Exception as error:  # one unreadable pull request must not lose the week's report
                     print(f"::warning::Could not measure {item['html_url']}: {error}")
                     result["error"] = str(error)

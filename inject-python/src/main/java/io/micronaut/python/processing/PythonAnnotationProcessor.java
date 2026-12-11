@@ -131,6 +131,15 @@ public class PythonAnnotationProcessor extends AbstractInjectAnnotationProcessor
      * @since 5.3.0
      */
     public static final String BYTECODE_OPTION = "micronaut.python.bytecode";
+    /**
+     * The compiler option naming the directories pytest is installed in (path separated), set when processing test
+     * sources: the asserts of {@code test_*.py}, {@code *_test.py} and {@code conftest.py} are then rewritten as pytest
+     * rewrites them, in their runtime bytecode, which keeps the runtime transformations. Pytest runs with
+     * {@code --assert=plain}. Unset, or when pytest does not import from the directories, asserts are left alone, as
+     * are those of modules matched only by a custom {@code python_files} setting.
+     * @since 5.3.0
+     */
+    public static final String PYTEST_PATH_OPTION = PytestAssertionRewriting.OPTION;
     public static final String APPLICATION_LAUNCHER_PATH = APPLICATION_SRC_PATH + "__main__.py";
     /**
      * The prefix of the modules through which a compilation contributes members to a package (or, at
@@ -368,6 +377,7 @@ public class PythonAnnotationProcessor extends AbstractInjectAnnotationProcessor
         Set<String> options = new HashSet<>(super.getSupportedOptions());
         options.add(SOURCE_ROOT_OPTION);
         options.add(BYTECODE_OPTION);
+        options.add(PYTEST_PATH_OPTION);
         options.add(TypeCheckMode.OPTION);
         options.add(TypeCheckMode.ANNOTATIONS_OPTION);
         options.add(StaticCompilationMode.OPTION);
@@ -582,6 +592,7 @@ public class PythonAnnotationProcessor extends AbstractInjectAnnotationProcessor
                     : processingSession.parser(classLoader, incrementalSources != null);
             }
         }
+        parser.pytestRoots(PytestAssertionRewriting.roots(processingEnv.getOptions().get(PYTEST_PATH_OPTION)));
     }
 
     private void processAnnotation(TypeElement element, PythonApplicationValues values) {
@@ -598,10 +609,8 @@ public class PythonAnnotationProcessor extends AbstractInjectAnnotationProcessor
         pendingBytecode.clear();
         markedPackages.clear();
         try {
-            ClassElement originatingElement = javaVisitorContext.getRequiredClassElement(
-                element.getQualifiedName().toString(),
-                javaVisitorContext.getElementAnnotationMetadataFactory()
-            );
+            ClassElement originatingElement = javaVisitorContext.getRequiredClassElement(element.getQualifiedName().toString(),
+                javaVisitorContext.getElementAnnotationMetadataFactory());
             PythonEnvironment environment = null;
             // Transform the code for processing (to detect Micronaut annotations)
             List<PythonAstParser.TransformResult> transformedList;
@@ -911,10 +920,7 @@ public class PythonAnnotationProcessor extends AbstractInjectAnnotationProcessor
                 staticCompilationConfiguration()
             );
             PythonEnvironment environment = model.environment();
-            Map<String, ClassDef> retained = PythonClassExclusions.retain(
-                environment.classes(),
-                processingEnv.getOptions().get(PythonClassExclusions.OPTION)
-            );
+            Map<String, ClassDef> retained = PythonClassExclusions.retain(environment.classes(), processingEnv.getOptions().get(PythonClassExclusions.OPTION));
             Set<String> excludedTypes = new HashSet<>(environment.classes().keySet());
             excludedTypes.removeAll(retained.keySet());
             generatedTypeSources.putAll(generatedTypeSources(transformedList, model.typeSources(), excludedTypes));
@@ -1190,11 +1196,7 @@ public class PythonAnnotationProcessor extends AbstractInjectAnnotationProcessor
             } else {
                 throw new ProcessingException(originatingElement, "Source directories are not set.");
             }
-            return parser.transform(
-                javaVisitorContext,
-                Arrays.asList(srcDirs),
-                selectTransformSources(sources).toArray(new Source[0])
-            );
+            return parser.transform(javaVisitorContext, Arrays.asList(srcDirs), selectTransformSources(sources).toArray(new Source[0]));
         }
     }
 
@@ -1356,10 +1358,7 @@ public class PythonAnnotationProcessor extends AbstractInjectAnnotationProcessor
                 continue;
             }
             try (var _ = CompilationProfiler.span(profiler, "python.bytecode")) {
-                PythonBytecodeCompiler.Result result = parser.compileRuntimeBytecode(
-                    pending.transformResult(),
-                    runtimeFilename(pending.filePath())
-                );
+                PythonBytecodeCompiler.Result result = parser.compileRuntimeBytecode(pending.transformResult(), runtimeFilename(pending.filePath()));
                 writePythonBytecodeToVfs(pending.filesList(), pending.filePath(), result, originatingElement);
             } catch (ProcessingException e) {
                 throw e;

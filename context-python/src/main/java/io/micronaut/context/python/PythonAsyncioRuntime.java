@@ -93,6 +93,25 @@ public final class PythonAsyncioRuntime {
     }
 
     /**
+     * Let the coroutine of an {@code async def} implementing a {@code void} Java method run to its
+     * end without the caller, as a Java caller of a {@code void} method expects nothing back: the
+     * stage is started already ({@link #toCompletionStage(Value)} or the pooled runtime's async
+     * call), and a failure is logged, since no caller sees it. The caller does not wait for it:
+     * it may be the event loop the coroutine runs on.
+     *
+     * @param stage  The stage of the coroutine
+     * @param method The Java method, for the log
+     */
+    @UsedByGeneratedCode
+    public static void runDetached(CompletionStage<?> stage, String method) {
+        stage.whenComplete((ignored, failure) -> {
+            if (failure != null) {
+                LOG.error("The coroutine of the async def implementing the void method [{}] failed", method, failure);
+            }
+        });
+    }
+
+    /**
      * Convert a Python coroutine or awaitable value into a Java {@link CompletionStage}.
      *
      * @param value The Python result value.
@@ -237,12 +256,16 @@ public final class PythonAsyncioRuntime {
             future.completeExceptionally(e);
             return true;
         }
+        // a caller that holds the context alone (a pooled lease kept until the coroutine completes) hands
+        // it to the worker, which goes on running the coroutine for it: host calls of the coroutine get
+        // the context, and the caller, which no longer runs in it, does not
+        Context leased = PythonContextRegistry.handOffLease(context);
         try {
             // the worker runs guest code of its own: host calls of the coroutine resolve this context
             Runnable tracked = () -> {
                 try {
                     if (!future.isDone()) {
-                        PythonContextRegistry.withTrackedExecutionFrame(context, () -> {
+                        PythonContextRegistry.withTrackedExecutionFrame(context, leased != null, () -> {
                             scheduler.run();
                             return null;
                         });
@@ -256,6 +279,9 @@ public final class PythonAsyncioRuntime {
             executor.execute(PropagatedContext.wrapCurrent(tracked));
             return true;
         } catch (RuntimeException e) {
+            if (leased != null) {
+                PythonContextRegistry.resumeLease(leased);
+            }
             PythonContextRegistry.exitExecution(context);
             LOG.debug("The blocking executor refused a Python coroutine; it runs on the calling thread", e);
             return false;

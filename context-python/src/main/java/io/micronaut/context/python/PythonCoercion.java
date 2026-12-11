@@ -238,8 +238,18 @@ public final class PythonCoercion {
                 // Java byte[] parameters and overloads unchanged
                 return value;
             }
+            // one copy per array within a conversion: an array passed as two arguments, or nested twice, reaches
+            // Python as one object, as it is one object in Java, so a write through either is seen through both
+            ContextConversion conversion = CURRENT_CONTEXT_CONVERSION.isBound() ? CURRENT_CONTEXT_CONVERSION.get() : null;
+            @Nullable Object[] copied = conversion == null ? null : conversion.copyOf(value);
+            if (copied != null) {
+                return copied;
+            }
             int length = Array.getLength(value);
             @Nullable Object[] result = new @Nullable Object[length];
+            if (conversion != null) {
+                conversion.rememberCopy(value, result);
+            }
             for (int i = 0; i < length; i++) {
                 result[i] = coerceNestedToContext(Array.get(value, i), context);
             }
@@ -1578,9 +1588,21 @@ public final class PythonCoercion {
         private final Context context;
         private @Nullable IdentityHashMap<PooledValueCoercible, Value> values;
         private @Nullable IdentityHashMap<PooledValueCoercible, Boolean> inProgress;
+        private @Nullable IdentityHashMap<Object, @Nullable Object[]> arrayCopies;
 
         private ContextConversion(Context context) {
             this.context = context;
+        }
+
+        private @Nullable Object @Nullable [] copyOf(Object array) {
+            return arrayCopies == null ? null : arrayCopies.get(array);
+        }
+
+        private void rememberCopy(Object array, @Nullable Object[] copy) {
+            if (arrayCopies == null) {
+                arrayCopies = new IdentityHashMap<>();
+            }
+            arrayCopies.put(array, copy);
         }
 
         private @Nullable Value get(PooledValueCoercible value) {

@@ -80,3 +80,25 @@ tasks.withType<Checkstyle>().configureEach {
     // a worker of its own: in a shared Checkstyle worker the large stub generator exhausts the default heap
     maxHeapSize = "1g"
 }
+// pytest for the tests of pytest's assertion rewriting: -Ppytest-path names the site-packages of an environment that has
+// it, and otherwise the Python CI installs it into the build directory with the python3 of the runner (pytest and its
+// dependencies are pure Python, which the processor's GraalPy context imports)
+val pytestVersion = libs.versions.pytest.get()
+val pytestPath = providers.gradleProperty("pytest-path")
+val installedPytest = layout.buildDirectory.dir("pytest/$pytestVersion")
+val installPytest = tasks.register<Exec>("installPytest") {
+    group = "verification"
+    description = "Installs pytest for the tests of pytest's assertion rewriting"
+    inputs.property("pytestVersion", pytestVersion)
+    outputs.dir(installedPytest)
+    commandLine("python3", "-m", "pip", "install", "--quiet", "--disable-pip-version-check", "--no-compile",
+        "--target", installedPytest.get().asFile.absolutePath, "pytest==$pytestVersion")
+}
+tasks.withType<Test>().configureEach {
+    if (pytestPath.isPresent) {
+        systemProperty("micronaut.test.pytest.path", pytestPath.get())
+    } else if (providers.gradleProperty("python-ci").isPresent) {
+        dependsOn(installPytest)
+        systemProperty("micronaut.test.pytest.path", installedPytest.get().asFile.absolutePath)
+    }
+}

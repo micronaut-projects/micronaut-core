@@ -55,6 +55,11 @@ public final class GuestConversions {
 
     private static final ClassTypeDef VALUE = ClassTypeDef.of("org.graalvm.polyglot.Value");
     private static final String CONVERT = "convert";
+    /**
+     * The parameter of a converter lambda, named so that it clashes with no parameter of the enclosing method, which a
+     * guest language names as written.
+     */
+    private static final String CONVERTED_PARAMETER = "$$mnValue";
     private static final String INTEGER = "java.lang.Integer";
     private static final String BOOLEAN = "java.lang.Boolean";
     private static final String DOUBLE = "java.lang.Double";
@@ -180,7 +185,7 @@ public final class GuestConversions {
     public static ExpressionDef fromPolyglotValueConverter(ClassTypeDef converterInterface, ClassTypeDef generatedType) {
         MethodDef convertMethod = MethodDef.builder(CONVERT)
             .addModifiers(Modifier.PUBLIC, Modifier.ABSTRACT)
-            .addParameter(ParameterDef.of("element", VALUE))
+            .addParameter(ParameterDef.of(CONVERTED_PARAMETER, VALUE))
             .returns(TypeDef.OBJECT)
             .build();
         MethodDef implementation = MethodDef.override(convertMethod)

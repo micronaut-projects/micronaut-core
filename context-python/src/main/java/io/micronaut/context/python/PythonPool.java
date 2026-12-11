@@ -121,6 +121,7 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
     private final ApplicationContext applicationContext;
     private final GraalPyContextConfiguration contextConfiguration;
     private final @Nullable Duration warnThreshold;
+    private final @Nullable Duration maxWait;
 
     private final Context primaryContext;
     private final PythonApplicationRuntime runtime;
@@ -135,6 +136,12 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
      * additions, so a snapshot sees a context either here or in {@link #eventLoopContexts}.
      */
     private final java.util.Set<Context> retiringContexts = ConcurrentHashMap.newKeySet();
+    /**
+     * The contexts created beyond the target size for a thread that must not wait for one (see
+     * {@link #borrowWithoutWaiting()}), closed once released. Guarded by this for additions, so a
+     * snapshot of the pool sees each of them.
+     */
+    private final java.util.Set<Context> overflowContexts = ConcurrentHashMap.newKeySet();
     /**
      * The handles that detach the termination listeners of the event-loop contexts, by context: a loop
      * that outlives the application (a shared loop, kept across dev-mode restarts) must not keep the
@@ -155,6 +162,8 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
     private final AtomicLong waits = new AtomicLong();
     private final AtomicLong totalWaitNanos = new AtomicLong();
     private final AtomicLong maxWaitNanos = new AtomicLong();
+    private int activeContexts;
+    private int waitingThreads;
     private final AtomicBoolean gracefulShutdownStarted = new AtomicBoolean();
     private final CompletableFuture<Void> gracefulShutdown = new CompletableFuture<>();
     private final int targetSize;
@@ -193,6 +202,7 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
         this.contextConfiguration = contextConfiguration;
         int configuredPoolSize = configuration.size();
         this.warnThreshold = configuration.warnWait();
+        this.maxWait = configuration.maxWait();
         this.targetSize = configuration.enabled() ? (configuredPoolSize > 0 ? configuredPoolSize : computeDefaultSize()) : 0;
         this.prestart = prestartCount(configuration.prestart(), targetSize,
             applicationContext.getEnvironment().getActiveNames().contains(Environment.TEST));
@@ -488,7 +498,8 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
         }
         Context created = null;
         try {
-            created = createBorrowedPooledContext(true);
+            // idle until borrowed: not counted as active
+            created = createBorrowedPooledContext(true, false, false);
             if (created != null) {
                 warmUp(created);
             }
@@ -543,7 +554,21 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
      * @return A pooled context ready for exclusive use by the caller
      */
     Context borrow() {
-        return borrow0(true);
+        return borrow0(true, true);
+    }
+
+    /**
+     * Borrow a pooled context without waiting for one to be released: an idle context, or a new one,
+     * beyond the target size when the pool is full. For a thread that executes Python of a context
+     * another thread holds alone, such as a worker of {@code asyncio.run_in_executor}: the holder may be
+     * awaiting that very worker, so waiting for a release could wait for the holder, which waits for
+     * the worker. A context beyond the target size is closed by {@link #release(Context)} rather than
+     * kept. The borrow waits only for a context another thread is creating, which no lease holds up.
+     *
+     * @return A context ready for exclusive use by the caller
+     */
+    private Context borrowWithoutWaiting() {
+        return borrow0(true, false);
     }
 
     /**
@@ -552,8 +577,15 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
      * @param c The context previously obtained from {@link #borrow()}
      */
     void release(Context c) {
+        if (!overflowContexts.isEmpty() && overflowContexts.contains(c)) {
+            closeOverflowContext(c);
+            return;
+        }
         boolean closeNow;
         synchronized (this) {
+            if (activeContexts > 0) {
+                activeContexts--;
+            }
             if (closed) {
                 // The pool is closing or closed. A context still tracked in pooledContexts is closed by
                 // closePool once idle; one that was already removed would otherwise leak.
@@ -573,6 +605,15 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
         return size.get();
     }
 
+    /**
+     * The contexts created beyond the target size that are not closed yet.
+     *
+     * @return The number of such contexts
+     */
+    int overflowContextCount() {
+        return overflowContexts.size();
+    }
+
     int availableContextCount() {
         synchronized (this) {
             return pooledQueue.size();
@@ -580,6 +621,9 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
     }
 
     @Override
+    // resource: the pool owns its contexts and closes them, not a caller holding one;
+    // DataFlowIssue: T may be nullable, and the callback's null is the result
+    @SuppressWarnings({"resource", "DataFlowIssue"})
     public <T extends @Nullable Object> T withContext(Function<Context, T> callback) {
         Objects.requireNonNull(callback, "callback");
         if (PythonContextRuntime.isReuseContext() || targetSize <= 0) {
@@ -592,12 +636,39 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
             // A tracked frame: a closing event-loop context refuses the call instead of being revived.
             return PythonContextRegistry.withTrackedExecutionFrame(eventLoopContext, () -> callback.apply(eventLoopContext));
         }
-        Context borrowed = borrow();
+        // a callback reached from guest code of a context the thread holds alone gets it; borrowing a
+        // second one would wait forever once every context is held by such a caller. That holds for a
+        // held context of any frame of the thread, also below a frame of the primary context (a
+        // withContext callback that called a static method). The primary context itself is not the
+        // caller's alone: a caller in frames of it only borrows one
+        Context held = PythonContextRegistry.leasedContext(this::isPoolContext);
+        if (held != null && held == PythonContextRegistry.currentContext()) {
+            return callback.apply(held);
+        }
+        if (held != null) {
+            // below another frame, the held context is entered again so the callback sees it as current
+            return PythonContextRegistry.withExecutionFrame(held, () -> callback.apply(held));
+        }
+        // a thread executing in a pooled context it does not hold, such as a worker of run_in_executor,
+        // shares it with the holder and the holder's other workers: it takes a context of its own, and
+        // without waiting for a release, since the holder may be awaiting it
+        boolean holdsNone = PythonContextRegistry.innermostContext(this::isPoolContext) == null;
+        Context borrowed = holdsNone ? borrow() : borrowWithoutWaiting();
         try {
-            return PythonContextRegistry.withExecutionFrame(borrowed, () -> callback.apply(borrowed));
+            return PythonContextRegistry.withLeasedExecutionFrame(borrowed, () -> callback.apply(borrowed));
         } finally {
             release(borrowed);
         }
+    }
+
+    /**
+     * Whether a context is one the pool lends for exclusive use: a pooled context or one beyond the target size.
+     *
+     * @param context A context, or a view of it
+     * @return Whether the context is one of the pool's contexts that a caller holds alone when borrowed
+     */
+    private boolean isPoolContext(Context context) {
+        return pooledContexts.contains(context) || (!overflowContexts.isEmpty() && overflowContexts.contains(context));
     }
 
     /**
@@ -646,7 +717,7 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
         }
         Context c = borrow();
         try {
-            return PythonContextRegistry.withExecutionFrame(c, () -> fn.apply(c));
+            return PythonContextRegistry.withLeasedExecutionFrame(c, () -> fn.apply(c));
         } finally {
             release(c);
         }
@@ -737,7 +808,7 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
         Context c = borrow();
         CompletionStage<?> stage = null;
         try {
-            stage = Objects.requireNonNull(PythonContextRegistry.withExecutionFrame(c, () -> fn.apply(c)), "stage");
+            stage = Objects.requireNonNull(PythonContextRegistry.withLeasedExecutionFrame(c, () -> fn.apply(c)), "stage");
         } finally {
             if (stage == null) {
                 // the coroutine was never produced: the lease ends with the failure
@@ -928,7 +999,7 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
         if (existing != null) {
             return existing;
         }
-        Context created = borrow0(false);
+        Context created = borrow0(false, true);
         Context result;
         boolean poolClosed;
         synchronized (this) {
@@ -1007,60 +1078,124 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
     }
 
     /**
+     * Close a context created beyond the target size once nothing executes in it any longer: it is
+     * released, and the pool keeps no more contexts than its target. Guest code it started that still
+     * runs completes first.
+     *
+     * @param context The released context
+     */
+    private void closeOverflowContext(Context context) {
+        PythonContextRegistry.closeWhenIdle(context, () -> {
+            try {
+                GraalPyContextFactory.closeContext(context);
+            } catch (RuntimeException e) {
+                // reported by closeContext; the release that closes the context must not fail for it
+                LOG.debug("Closing a Python context beyond the pool target failed", e);
+            } finally {
+                cache.remove(context);
+                appliedInjections.remove(context);
+                overflowContexts.remove(context);
+            }
+        });
+    }
+
+    /**
      * @param pooled When {@code true}, this context should be counted towards {@link #size} and
      *               included in {@link #pooledContexts}.
+     * @param waitForRelease When {@code false}, a full pool creates a context beyond its target size
+     *               instead of waiting for a release; see {@link #borrowWithoutWaiting()}
      */
-    private Context borrow0(boolean pooled) {
+    private Context borrow0(boolean pooled, boolean waitForRelease) {
         long start = System.nanoTime();
         long lastWarned = start;
         borrows.incrementAndGet();
+        long maxWaitNanosLimit = maxWait != null && maxWait.isPositive() ? maxWait.toNanos() : 0L;
         boolean waited = false;
+        boolean overflow;
         synchronized (this) {
-            while (true) {
-                if (closed) {
-                    throw new IllegalStateException("Pool closed");
-                }
-                Context polled = pooledQueue.poll();
-                if (polled != null) {
-                    if (!pooled) {
-                        size.decrementAndGet();
-                        pooledContexts.remove(polled);
+            boolean countingWait = false;
+            try {
+                while (true) {
+                    if (closed) {
+                        throw new IllegalStateException("Pool closed");
                     }
-                    recordWait(start, waited);
-                    return polled;
-                }
-                if (creatingContext == null && (!pooled || size.get() < targetSize)) {
-                    // Serialize creation to bound the transient CPU and memory cost of GraalPy startup.
-                    creatingContext = Thread.currentThread();
-                    break;
-                }
-                waited = true;
-                try {
-                    // Another thread is creating a context; wait for it or for a release.
-                    if (warnThreshold == null || !warnThreshold.isPositive() || !LOG.isWarnEnabled()) {
-                        wait();
-                    } else {
-                        long now = System.nanoTime();
-                        Duration timeUntilWarn = Duration.ofNanos(lastWarned + warnThreshold.toNanos() - now);
-                        if (!timeUntilWarn.isPositive()) {
-                            LOG.warn("No available Python contexts; waiting {} so far (pool target: {}, current: {}, queue: {})", Duration.ofNanos(now - start), targetSize, size.get(), pooledQueue.size());
-                            lastWarned = now;
-                            timeUntilWarn = warnThreshold;
+                    Context polled = pooledQueue.poll();
+                    if (polled != null) {
+                        if (!pooled) {
+                            size.decrementAndGet();
+                            pooledContexts.remove(polled);
+                        } else {
+                            activeContexts++;
                         }
-                        // Object.wait expects whole milliseconds plus the remaining nanoseconds.
-                        wait(timeUntilWarn.toMillis(), timeUntilWarn.toNanosPart() % 1_000_000);
+                        recordWait(start, waited);
+                        return polled;
                     }
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    throw new IllegalStateException("Interrupted while waiting for a Python context", e);
+                    if (creatingContext == null && (!pooled || !waitForRelease || size.get() < targetSize)) {
+                        // Serialize creation to bound the transient CPU and memory cost of GraalPy startup.
+                        creatingContext = Thread.currentThread();
+                        overflow = pooled && size.get() >= targetSize;
+                        break;
+                    }
+                    long waitNanos = 0L;
+                    // max-wait bounds how long a borrow blocks without a context, as BlockingQueue.poll(timeout)
+                    // does: a context released or a creation slot freed by the time a timed-out waiter has
+                    // re-entered the monitor is granted above, rather than failing next to it
+                    if (maxWaitNanosLimit > 0L) {
+                        long remainingNanos = maxWaitNanosLimit - (System.nanoTime() - start);
+                        if (remainingNanos <= 0L) {
+                            recordWait(start, waited);
+                            throw new IllegalStateException("Timed out after " + maxWait + " waiting for a Python context (pool target: "
+                                + targetSize + ", current: " + size.get() + ", queue: " + pooledQueue.size() + ")");
+                        }
+                        waitNanos = remainingNanos;
+                    }
+                    waited = true;
+                    if (!countingWait) {
+                        waitingThreads++;
+                        countingWait = true;
+                    }
+                    try {
+                        // Another thread is creating a context; wait for it or for a release.
+                        if (warnThreshold != null && warnThreshold.isPositive() && LOG.isWarnEnabled()) {
+                            long now = System.nanoTime();
+                            long warnNanos = lastWarned + warnThreshold.toNanos() - now;
+                            if (warnNanos <= 0L) {
+                                LOG.warn("No available Python contexts; waiting {} so far (pool target: {}, current: {}, queue: {})", Duration.ofNanos(now - start), targetSize, size.get(), pooledQueue.size());
+                                lastWarned = now;
+                                warnNanos = warnThreshold.toNanos();
+                            }
+                            waitNanos = waitNanos > 0L ? Math.min(waitNanos, warnNanos) : warnNanos;
+                        }
+                        if (waitNanos > 0L) {
+                            // Object.wait(0, 0) means wait forever; ensure at least 1ns when a bounded wait is requested.
+                            long millis = waitNanos / 1_000_000L;
+                            int nanosPart = (int) (waitNanos % 1_000_000L);
+                            if (millis == 0L && nanosPart == 0) {
+                                nanosPart = 1;
+                            }
+                            wait(millis, nanosPart);
+                        } else {
+                            wait();
+                        }
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        throw new IllegalStateException("Interrupted while waiting for a Python context", e);
+                    }
+                    // We were notified, retry polling after checking the closed state.
                 }
-                // We were notified, retry polling after checking the closed state.
+            } finally {
+                if (countingWait) {
+                    waitingThreads--;
+                }
             }
         }
         recordWait(start, waited);
         assert creatingContext == Thread.currentThread();
         try {
-            Context created = createBorrowedPooledContext(pooled);
+            if (overflow) {
+                LOG.debug("Creating a Python context beyond the pool target of {} for a thread that must not wait for one", targetSize);
+            }
+            Context created = createBorrowedPooledContext(pooled && !overflow, pooled && !overflow, overflow);
             if (created == null) {
                 throw new IllegalStateException("Pool closed");
             }
@@ -1086,16 +1221,28 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
     @Override
     public PythonPoolStatistics statistics() {
         int idle;
+        int active;
+        int waiting;
         boolean poolClosed;
         synchronized (this) {
             idle = pooledQueue.size();
+            active = activeContexts;
+            waiting = waitingThreads;
             poolClosed = closed;
         }
         return new PythonPoolStatistics(targetSize > 0, targetSize, size.get(), idle, eventLoopContexts.size(),
-            borrows.get(), waits.get(), totalWaitNanos.get() / 1_000_000, maxWaitNanos.get() / 1_000_000, poolClosed);
+            borrows.get(), waits.get(), totalWaitNanos.get() / 1_000_000, maxWaitNanos.get() / 1_000_000, poolClosed,
+            active, waiting);
     }
 
-    private @Nullable Context createBorrowedPooledContext(boolean pooled) {
+    /**
+     * @param pooled When {@code true}, the context is counted towards {@link #size} and included in {@link #pooledContexts}
+     * @param borrowed When {@code true}, the context goes straight to a borrower and is counted as active;
+     *                 a pre-started context goes to the idle queue instead
+     * @param overflow When {@code true}, the context is beyond the target size and closed once released
+     * @return The created context, or {@code null} if the pool closed meanwhile
+     */
+    private @Nullable Context createBorrowedPooledContext(boolean pooled, boolean borrowed, boolean overflow) {
         assert Thread.currentThread() == creatingContext;
 
         if (closed) {
@@ -1113,6 +1260,11 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
                 if (pooled) {
                     pooledContexts.add(c);
                     size.incrementAndGet();
+                    if (borrowed) {
+                        activeContexts++;
+                    }
+                } else if (overflow) {
+                    overflowContexts.add(c);
                 }
                 return c;
             }
@@ -1188,12 +1340,15 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
     }
 
     private List<Context> snapshotIncludingPrimary() {
-        List<Context> contexts = new ArrayList<>(pooledContexts.size() + eventLoopContexts.size() + retiringContexts.size() + 1);
+        List<Context> contexts = new ArrayList<>(pooledContexts.size() + eventLoopContexts.size() + retiringContexts.size()
+            + overflowContexts.size() + 1);
         contexts.add(primaryContext);
         contexts.addAll(pooledContexts);
         contexts.addAll(eventLoopContexts.values());
-        // a retiring context closes by itself once idle, but it is the pool's until then
+        // a retiring context closes by itself once idle, but it is the pool's until then, as is one
+        // beyond the target size, which its release closes
         contexts.addAll(retiringContexts);
+        contexts.addAll(overflowContexts);
         return contexts;
     }
 

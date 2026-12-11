@@ -55,6 +55,7 @@ import java.io.IOException;
 import java.io.PrintWriter;
 import java.io.StringWriter;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -172,6 +173,8 @@ public final class PythonAstParser {
     private final Context context;
     private final Value runtimeAstCompiler;
     private PythonImportMappings importMappings;
+    private List<Path> pytestRoots = List.of();
+    private boolean pytestRewriteDefined;
     // The trees of the last transform(), kept so the model and the runtime bytecode come from them
     // without a second parse. They hold one AST per source until the next transform() or close().
     private final IdentityHashMap<TransformResult, TransformArtifacts> transformArtifacts = new IdentityHashMap<>();
@@ -238,6 +241,18 @@ public final class PythonAstParser {
      */
     public void importMappings(PythonImportMappings importMappings) {
         this.importMappings = importMappings;
+    }
+
+    /**
+     * Sets the directories pytest is imported from to rewrite the {@code assert} statements of the
+     * test modules in their runtime bytecode, none to leave them as they are (see
+     * {@link PytestAssertionRewriting}).
+     *
+     * @param roots The directories pytest is installed in
+     * @since 5.3.0
+     */
+    public void pytestRoots(List<Path> roots) {
+        this.pytestRoots = List.copyOf(roots);
     }
 
     /**
@@ -1148,8 +1163,19 @@ public final class PythonAstParser {
                 return e.getMessage();
             }
         });
+        boolean rewriteAsserts = !pytestRoots.isEmpty();
+        if (rewriteAsserts) {
+            if (!pytestRewriteDefined) {
+                context.eval(PytestAssertionRewriting.SOURCE);
+                pytestRewriteDefined = true;
+            }
+            bindings.putMember("pytest_roots", pytestRoots.stream().map(Path::toString).toArray(String[]::new));
+            bindings.putMember("pytest_environment", PytestAssertionRewriting.environment(pytestRoots));
+            bindings.putMember("callback_read_pytest_source", PytestAssertionRewriting.reader(pytestRoots));
+        }
         List<TransformResult> results = new ArrayList<>();
         for (Source source : pythonSource) {
+            bindings.putMember("pytest_rewrite", rewriteAsserts && PytestAssertionRewriting.isTestModule(source));
             bindings.putMember("src", source.getCharacters());
             bindings.putMember("source_path", sourcePathOf(source));
             String sourceRoot = sourceRootOf(srcDirs, source);
@@ -1316,6 +1342,7 @@ public final class PythonAstParser {
     private static @Language("python") String getTransformSource() {
         return """
             import ast
+            import copy
             from micronaut_transformer import MicronautRuntimeTransformer, MicronautTransformer, _Diagnostic, unparse
             from micronaut_facades import FacadeImportRewriter, FacadeRegistry
 
@@ -1362,19 +1389,36 @@ public final class PythonAstParser {
                 python_source_dirs=python_source_dirs
             )
             transformed_runtime_tree = runtime_transformer.visit(executable_runtime_tree)
-            if runtime_transformer.modified:
+            runtime_required = runtime_transformer.modified
+            if runtime_required:
                 ast.fix_missing_locations(transformed_runtime_tree)
+            # pytest's import hook would compile the test module again, without the runtime transforms, so its
+            # assertion rewriting is applied here and the bytecode carries both (see PytestAssertionRewriting)
+            pytest_diagnostics = []
+            if pytest_rewrite and any(isinstance(node, ast.Assert) for node in ast.walk(transformed_runtime_tree)):
+                rewrite_asserts = _mn_pytest_rewrite_asserts(pytest_environment, pytest_roots, callback_read_pytest_source)
+                if rewrite_asserts is not None:
+                    # the rewriter edits the tree in place: on a failure a copy is discarded and the asserts stay plain
+                    rewritten_tree = copy.deepcopy(transformed_runtime_tree)
+                    try:
+                        rewrite_asserts(rewritten_tree, str(src).encode('utf-8'), source_path, None)
+                        transformed_runtime_tree = rewritten_tree
+                        runtime_required = True
+                    except Exception as error:
+                        pytest_diagnostics.append(_Diagnostic.warning("pytest-assertion-rewrite",
+                            "The assertions of this test module were left plain: pytest's assertion rewriting failed with "
+                            + type(error).__name__ + ": " + str(error), None))
             {
                 "tree": transformed_tree,
                 "code": lambda tree=transformed_tree, render=unparse: render(tree),
                 "runtimeCode": diagnostic_runtime_code,
                 "runtimeTree": transformed_runtime_tree,
-                "runtimeRequired": runtime_transformer.modified,
+                "runtimeRequired": runtime_required,
                 "decorators": transformer.get_generated_decorator_code(),
                 "javaClassImports": transformer.get_java_class_imports(),
                 "exportedTypes": transformer.get_exported_types(),
                 "allClassNames": transformer.all_class_names,
-                "validationErrors": transformer.validation_errors + ([_Diagnostic.error("facade-import", message, transformer._span_of(error_node) if error_node is not None else None) for message, error_node in zip(facade_rewriter.validation_errors, facade_rewriter.validation_error_nodes)] if facade_rewriter is not None else []),
+                "validationErrors": transformer.validation_errors + pytest_diagnostics + ([_Diagnostic.error("facade-import", message, transformer._span_of(error_node) if error_node is not None else None) for message, error_node in zip(facade_rewriter.validation_errors, facade_rewriter.validation_error_nodes)] if facade_rewriter is not None else []),
                 "facades": facade_rewriter.imported_facades if facade_rewriter is not None else []
             }
             """;

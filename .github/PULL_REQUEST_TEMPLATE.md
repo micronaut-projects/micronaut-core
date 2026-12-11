@@ -2,6 +2,7 @@
 Keep the description short and scannable: a few sentences or bullets per section, no walls of text, no logs (link
 to them). Delete the sections that do not apply. No tool footers or banners ("Generated with ...", badges): the
 review declaration below already records AI use.
+Do not request reviewers: the Cliponaut app asks the right people once CI is green and the AI review approved.
 -->
 
 Fixes #

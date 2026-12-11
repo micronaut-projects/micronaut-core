@@ -12,7 +12,9 @@
 # by a ruleset, contributor pull requests stay blocked forever.
 #
 # This workflow lets someone with write access run the analysis on demand, either
-# from the Actions tab or by commenting "/sonar" on the pull request. The build
+# from the Actions tab or by commenting "/sonar" on the pull request. The Cliponaut
+# app reads the comment from its webhook and dispatches this workflow for commenters
+# with write access, so no workflow run starts for every other comment. The build
 # scripts of the pull request are executed with SONAR_TOKEN in the environment, so
 # the diff MUST be reviewed first: the human trigger IS the security boundary.
 #
@@ -32,38 +34,25 @@ on:
         description: 'The full 40 character SHA of the commit you reviewed. Optional; if given, the run is refused unless it is still the head.'
         required: false
         type: string
-  issue_comment:
-    types: [created]
+      requested_by:
+        description: 'Who asked for the run with a /sonar comment. Set by the Cliponaut app.'
+        required: false
+        type: string
 
 permissions:
   contents: read
 
 jobs:
-  # Authorisation, command parsing and pull request resolution are kept in their
-  # own job so that a refusal stops the run outright: a step cannot skip the rest
-  # of its job, so gating inline would let a rejected trigger fall through to the
-  # analysis. This job never checks out or executes pull request code, which is
-  # why it is also the only one holding a write-capable GH_TOKEN.
+  # Validation and pull request resolution are kept in their own job so that a
+  # refusal stops the run outright: a step cannot skip the rest of its job, so
+  # gating inline would let a rejected trigger fall through to the analysis.
   authorize:
     name: "authorize"
-    # `startsWith(comment.body, '/sonar')` is deliberately coarse: a false
-    # negative here is a silent no-op that looks like a broken workflow, whereas
-    # a false positive only starts this cheap job, which then rejects the exact
-    # command below. Anything stricter risks missing trailing whitespace or a
-    # line ending in the comment body.
-    if: >-
-      github.repository != 'micronaut-projects/micronaut-project-template' &&
-      (github.event_name == 'workflow_dispatch' ||
-        (github.event.issue.pull_request != null &&
-          startsWith(github.event.comment.body, '/sonar')))
+    if: github.repository != 'micronaut-projects/micronaut-project-template'
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      # `gh pr view` needs pull request read; the acknowledgement needs write.
-      # A comment on a pull request is an issue comment, so the reaction
-      # endpoint needs `issues: write` rather than `pull-requests: write`.
-      issues: write
-      pull-requests: write
+      pull-requests: read
     outputs:
       proceed: ${{ steps.command.outputs.proceed }}
       head_sha: ${{ steps.pr.outputs.head_sha }}
@@ -72,40 +61,32 @@ jobs:
     env:
       SONAR_TOKEN_AVAILABLE: ${{ secrets.SONAR_TOKEN != '' }}
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      PR_NUMBER: ${{ github.event_name == 'workflow_dispatch' && inputs.pr || github.event.issue.number }}
+      PR_NUMBER: ${{ inputs.pr }}
+      REQUESTED_BY: ${{ inputs.requested_by }}
     steps:
-      - name: "❓ Parse the /sonar command"
+      - name: "❓ Check the inputs"
         id: command
         env:
-          COMMENT_BODY: ${{ github.event.comment.body }}
           INPUT_SHA: ${{ inputs.sha }}
         run: |
-          proceed=true
           requested_sha="$INPUT_SHA"
-
-          if [ "$GITHUB_EVENT_NAME" = "issue_comment" ]; then
-            line=$(printf '%s' "$COMMENT_BODY" | head -n 1 | tr -d '\r')
-            # Word splitting does the trimming. `xargs` is avoided because it
-            # aborts on an unbalanced quote in the comment, and `set -f` stops a
-            # `*` in the comment being expanded against the workspace.
-            set -f
-            # shellcheck disable=SC2086
-            set -- $line
-            set +f
-            if [ "${1:-}" != "/sonar" ]; then
-              echo "Ignoring comment: '${1:-}' is not the '/sonar' command."
-              proceed=false
-            else
-              requested_sha="${2:-}"
-            fi
+          if [ "$SONAR_TOKEN_AVAILABLE" != "true" ]; then
+            echo "::error::SONAR_TOKEN is not configured for this repository."
+            exit 1
           fi
+          case "$PR_NUMBER" in
+            ''|*[!0-9]*)
+              echo "::error::'${PR_NUMBER}' is not a pull request number."
+              exit 1
+              ;;
+          esac
 
           # The full 40 characters, not a prefix. A short prefix is cheap to
           # grind, so a contributor could push an unreviewed commit that still
           # matched it and the run would report itself as pinned.
-          if [ "$proceed" = "true" ] && [ -n "$requested_sha" ]; then
+          if [ -n "$requested_sha" ]; then
             case "$requested_sha" in
-              *[!0-9a-fA-F]*|"")
+              *[!0-9a-fA-F]*)
                 echo "::error::'${requested_sha}' is not a commit SHA."
                 exit 1
                 ;;
@@ -117,35 +98,38 @@ jobs:
             requested_sha=$(printf '%s' "$requested_sha" | tr 'A-F' 'a-f')
           fi
 
-          echo "proceed=${proceed}" >> "$GITHUB_OUTPUT"
+          echo "proceed=true" >> "$GITHUB_OUTPUT"
           echo "requested_sha=${requested_sha}" >> "$GITHUB_OUTPUT"
 
+      # Whoever dispatches needs write access. When the Cliponaut app dispatches for a
+      # /sonar comment, the commenter it names needs it instead; any other dispatcher
+      # is checked itself, whatever requested_by says. A non-collaborator makes this
+      # endpoint answer 404, so the exit code is inspected before the value.
       - name: "🔐 Verify the requester has write access"
-        if: steps.command.outputs.proceed == 'true'
         run: |
-          if [ "$SONAR_TOKEN_AVAILABLE" != "true" ]; then
-            echo "::error::SONAR_TOKEN is not configured for this repository."
+          requester="$GITHUB_ACTOR"
+          if [ "$GITHUB_ACTOR" = "cliponaut[bot]" ]; then
+            if [ -z "$REQUESTED_BY" ]; then
+              echo "::error::The Cliponaut app dispatched this run without naming who asked for it."
+              exit 1
+            fi
+            requester="$REQUESTED_BY"
+          fi
+          if ! permission=$(gh api "repos/${GITHUB_REPOSITORY}/collaborators/${requester}/permission" -q '.permission' 2>"${RUNNER_TEMP}/perm.err"); then
+            echo "::error::Unable to determine ${requester}'s permission on ${GITHUB_REPOSITORY}; they are most likely not a collaborator. $(cat "${RUNNER_TEMP}/perm.err")"
             exit 1
           fi
-          # A non-collaborator makes this endpoint answer 404, so the exit code
-          # has to be inspected before the permission value: otherwise the step
-          # dies on gh's own error and never reports why the run was refused.
-          if ! permission=$(gh api "repos/${GITHUB_REPOSITORY}/collaborators/${GITHUB_ACTOR}/permission" -q '.permission' 2>"${RUNNER_TEMP}/perm.err"); then
-            echo "::error::Unable to determine ${GITHUB_ACTOR}'s permission on ${GITHUB_REPOSITORY}; they are most likely not a collaborator. $(cat "${RUNNER_TEMP}/perm.err")"
-            exit 1
-          fi
-          echo "${GITHUB_ACTOR} has '${permission}' permission"
+          echo "${requester} has '${permission}' permission"
           case "$permission" in
             admin|write) ;;
             *)
-              echo "::error::${GITHUB_ACTOR} has '${permission}' permission on ${GITHUB_REPOSITORY}; running Sonar requires write access."
+              echo "::error::${requester} has '${permission}' permission on ${GITHUB_REPOSITORY}; running Sonar requires write access."
               exit 1
               ;;
           esac
 
       - name: "🔎 Resolve the pull request"
         id: pr
-        if: steps.command.outputs.proceed == 'true'
         env:
           REQUESTED_SHA: ${{ steps.command.outputs.requested_sha }}
         run: |
@@ -180,23 +164,11 @@ jobs:
             echo "| Head branch | \`$(jq -r '.headRefName' "${RUNNER_TEMP}/pr.json")\` |"
             echo "| Base branch | \`$(jq -r '.baseRefName' "${RUNNER_TEMP}/pr.json")\` |"
             echo "| From a fork | $(jq -r '.isCrossRepository' "${RUNNER_TEMP}/pr.json") |"
-            echo "| Triggered by | @${GITHUB_ACTOR} |"
+            echo "| Dispatched by | @${GITHUB_ACTOR} |"
+            if [ "$GITHUB_ACTOR" = "cliponaut[bot]" ]; then
+              echo "| Requested by | @${REQUESTED_BY} (/sonar comment) |"
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
-
-      # Acknowledged from this job, not from `sonar`, so that the write-capable
-      # GH_TOKEN is never present in an environment that runs pull request code.
-      - name: "💬 Acknowledge the comment"
-        if: steps.command.outputs.proceed == 'true' && github.event_name == 'issue_comment'
-        continue-on-error: true
-        env:
-          HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
-          COMMENT_ID: ${{ github.event.comment.id }}
-        run: |
-          gh api --method POST \
-            "repos/${GITHUB_REPOSITORY}/issues/comments/${COMMENT_ID}/reactions" \
-            -f content='eyes'
-          gh pr comment "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --body \
-            "Running Sonar analysis on \`${HEAD_SHA}\`: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
 
   sonar:
     name: "sonar"
@@ -207,7 +179,7 @@ jobs:
     # level, every unrelated comment on the pull request would join the group and
     # cancel an analysis that is already running.
     concurrency:
-      group: sonar-pr-${{ github.event_name == 'workflow_dispatch' && inputs.pr || github.event.issue.number }}
+      group: sonar-pr-${{ inputs.pr }}
       cancel-in-progress: true
     # This job checks out and executes contributor-controlled build scripts, so it
     # holds no write permission and no GH_TOKEN. SONAR_TOKEN is the only secret it
@@ -216,7 +188,7 @@ jobs:
       contents: read
     env:
       TESTCONTAINERS_RYUK_DISABLED: true
-      PR_NUMBER: ${{ github.event_name == 'workflow_dispatch' && inputs.pr || github.event.issue.number }}
+      PR_NUMBER: ${{ inputs.pr }}
     steps:
       # https://github.com/actions/virtual-environments/issues/709
       - name: Remove system JDKs
