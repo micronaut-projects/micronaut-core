@@ -1754,8 +1754,10 @@ class _MicronautSourceFinder:
             spec = finder.find_spec(fullname, path, target)
             if spec is None:
                 continue
-            if type(spec.loader) is importlib.machinery.SourceFileLoader:
+            loader_type = type(spec.loader)
+            if loader_type is importlib.machinery.SourceFileLoader or loader_type is _MicronautSourceRootLoader:
                 spec.loader = _MicronautSourceLoader(spec.loader.name, spec.loader.path)
+                spec.loader.restored_type = loader_type
             return spec
         return None
 
@@ -1764,6 +1766,9 @@ class _MicronautSourceLoader(importlib.machinery.SourceFileLoader):
     """A source file loader that compiles the current source and removes the bytecode cache of the module: the
     cache may stand for an earlier version, which a later import would read again. A module it executes gets
     the source file loader the path finder gives it."""
+
+    # the loader the path finder gave the module, which it gets back once executed
+    restored_type = importlib.machinery.SourceFileLoader
 
     def get_code(self, fullname):
         import importlib.util
@@ -1775,12 +1780,13 @@ class _MicronautSourceLoader(importlib.machinery.SourceFileLoader):
             # no cache, or one that cannot be removed, such as one in a read-only directory: a module that
             # failed to reload stays on the source-only path until it executes (_micronaut_import_from_source)
             pass
-        return self.source_to_code(self.get_data(path), path)
+        data = self.get_data(path)
+        return self.source_to_code(data, _micronaut_source_file(path, data) or path)
 
     def exec_module(self, module):
         super().exec_module(module)
         _micronaut_source_only_names.discard(self.name)
-        restored = importlib.machinery.SourceFileLoader(self.name, self.path)
+        restored = self.restored_type(self.name, self.path)
         spec = getattr(module, "__spec__", None)
         if spec is not None and spec.loader is self:
             spec.loader = restored
@@ -1791,6 +1797,138 @@ class _MicronautSourceLoader(importlib.machinery.SourceFileLoader):
 # the modules that failed to reload, which the next imports compile from their source until one executes them
 _micronaut_source_only_names = set()
 _micronaut_source_only_finder = _MicronautSourceFinder(_micronaut_source_only_names)
+
+# the source directory of the virtual file system, with a trailing slash, and the directories holding the same
+# sources on disk (see _micronaut_install_source_roots); None until installed
+_micronaut_source_roots = None
+
+
+def _micronaut_install_source_roots(vfs_root, *roots):
+    """Has the application modules named after their source files on disk.
+
+    The compiler copies the application sources into the virtual file system, under vfs_root, and the modules
+    import from there: by default their code is named after the virtual path, which no editor can open, and a
+    debugger does not bind a breakpoint set on the source file to it. A module whose source file lies at the same
+    relative path under one of the roots, with the same content, is loaded under the path of that file instead:
+    its tracebacks name it, and so does the source a debugger sees. The module still reads its source and its
+    bytecode from the virtual file system, and its __file__ remains the virtual path the runtime knows
+    application modules by. A module without such a file, or whose file differs, such as one edited since it was
+    compiled, keeps the virtual path.
+
+    Returns the loader class of the modules of the virtual file system."""
+    import os
+    global _micronaut_source_roots
+    _micronaut_source_roots = (
+        _micronaut_slash_path(vfs_root).rstrip("/") + "/",
+        tuple(os.path.abspath(root) for root in roots),
+    )
+    if _micronaut_source_root_hook not in sys.path_hooks:
+        sys.path_hooks.insert(0, _micronaut_source_root_hook)
+    # the finders the path finder cached for the virtual file system use the source file loader
+    for entry in list(sys.path_importer_cache):
+        if _micronaut_in_source_root(entry):
+            del sys.path_importer_cache[entry]
+    return _MicronautSourceRootLoader
+
+
+def _micronaut_slash_path(path):
+    return path.replace("\\", "/")
+
+
+def _micronaut_in_source_root(path):
+    """Whether a path is the source directory of the virtual file system or lies in it."""
+    roots = _micronaut_source_roots
+    return roots is not None and isinstance(path, str) and (_micronaut_slash_path(path).rstrip("/") + "/").startswith(roots[0])
+
+
+def _micronaut_source_file(path, data):
+    """The file on disk an application module of the virtual file system is named after: the file at the same
+    relative path under a source root, when it holds the source the module was compiled from (data), or None."""
+    import os
+    roots = _micronaut_source_roots
+    if roots is None or not isinstance(path, str) or not isinstance(data, (bytes, bytearray)):
+        return None
+    normalized = _micronaut_slash_path(path)
+    if not normalized.startswith(roots[0]):
+        return None
+    relative = normalized[len(roots[0]):].split("/")
+    for root in roots[1]:
+        candidate = os.path.join(root, *relative)
+        try:
+            with open(candidate, "rb") as file:
+                if file.read() == data:
+                    return candidate
+        except OSError:
+            continue
+    return None
+
+
+def _micronaut_source_root_hook(path):
+    """The path hook of the virtual file system's source directories: a file finder with the loader that names a
+    module after its source file on disk."""
+    import os
+    if not _micronaut_in_source_root(path):
+        raise ImportError("not a source directory of the virtual file system", path=path)
+    if not os.path.isdir(path):
+        # a ZIP archive under the source directory, put on sys.path by the application: zipimport's
+        raise ImportError("not a directory", path=path)
+    machinery = importlib.machinery
+    return machinery.FileFinder(
+        path,
+        (machinery.ExtensionFileLoader, machinery.EXTENSION_SUFFIXES),
+        (_MicronautSourceRootLoader, machinery.SOURCE_SUFFIXES),
+        (machinery.SourcelessFileLoader, machinery.BYTECODE_SUFFIXES),
+    )
+
+
+class _MicronautSourceRootLoader(importlib.machinery.SourceFileLoader):
+    """The source file loader of a module of the virtual file system, which names the module's code after its source
+    file on disk (see _micronaut_install_source_roots)."""
+
+    def get_code(self, fullname):
+        import importlib.util
+        path = self.get_filename(fullname)
+        try:
+            data = self.get_data(path)
+        except OSError:
+            data = None
+        source_file = _micronaut_source_file(path, data)
+        if source_file is None:
+            return super().get_code(fullname)
+        try:
+            stats = self.path_stats(path)
+        except OSError:
+            stats = None
+        code = _micronaut_load_bytecode(importlib.util.cache_from_source(path), path, source_file, stats)
+        if code is None:
+            return self.source_to_code(data, source_file)
+        return code
+
+
+def _micronaut_load_bytecode(bytecode_path, path, source_file, stats):
+    """The bytecode the compiler wrote for the module of the virtual file system at path, checked against its source
+    file on disk (see _micronaut_source_file), or None when it is not valid.
+
+    GraalPy names the code, and the source a debugger binds breakpoints to, after the file it checks the bytecode
+    against. The file on disk can be saved after it was compared with the module's source and before GraalPy checks
+    it: the bytecode is then checked against the module's source in the virtual file system, and named after it,
+    rather than given up for a compilation of the source that would lose the compiler's transformations."""
+    import _imp
+    import types
+    try:
+        import __graalpython__
+        load_bytecode_file = __graalpython__.load_bytecode_file
+    except (ImportError, AttributeError):
+        return None
+    for source in (source_file, path):
+        try:
+            code = load_bytecode_file(bytecode_path, source, stats)
+        except (ImportError, OSError, NotImplementedError, ValueError, TypeError):
+            code = None
+        if isinstance(code, types.CodeType):
+            _imp._fix_co_filename(code, source)
+            return code
+    return None
 
 
 def _micronaut_import_from_source(name):
