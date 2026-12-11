@@ -522,8 +522,8 @@ class MicronautAstVisitor(ast.NodeVisitor):
                 self.in_function = True
                 try:
                     is_async = isinstance(node, ast.AsyncFunctionDef)
-                    # Handle property decorators
-                    if self.current_class is not None:
+                    # Handle property decorators (a function defined inside a method is not a member)
+                    if self.current_class is not None and not was_in_function:
                         property_info = self._parse_property_decorators(node)
                         if property_info:
                             if is_async:
@@ -602,7 +602,7 @@ class MicronautAstVisitor(ast.NodeVisitor):
                         # only an async generator changes the bridge (a Publisher); a plain generator keeps its declared type
                         is_generator = is_async and has_yield(node)
                         func_def = JavaFuncDef(node.name, arguments, decorators, return_type, "", func_type_params, func_doc, is_abstract, is_static, is_async, has_return_value(node), is_placeholder, is_generator).withSpan(self._span(node))
-                        if self.current_class is not None:
+                        if self.current_class is not None and not was_in_function:
                             if node.name == "__init__":
                                 if is_async:
                                     raise ValueError("Async constructors are not supported")
@@ -1584,10 +1584,11 @@ class MicronautAstVisitor(ast.NodeVisitor):
     def _report_dynamic_decorators(self, module):
         """
         Warn where a known route or bean decorator is applied while the code runs: called as a function
-        (``http.get("/items")(handler)``), or on a function or class defined inside a loop or a function
-        body. The processor reads decorators from source and sees only those applied with ``@`` to a
-        definition at module level or in a class body, so such a registration is ignored, and a route
-        answers 404 with no message.
+        (``http.get("/items")(handler)``), or on a function or class defined inside a loop, a function body,
+        or a conditional, ``try`` or ``with`` block. The processor reads decorators from source and sees only
+        those applied with ``@`` to a definition at module level or in a class body, so such a registration is
+        ignored, and a route answers 404 with no message. A name bound in an enclosing function, such as a
+        parameter that shadows an imported decorator, is not the decorator and is not reported.
         """
         def report(node, decorator, how):
             self.diagnostics.append(PythonDiagnostic.warning(
@@ -1598,31 +1599,54 @@ class MicronautAstVisitor(ast.NodeVisitor):
                 self._span(node)
             ))
 
-        def check_definition(definition, scope):
+        def names_annotation(expression, local_names):
+            root = expression
+            while isinstance(root, ast.Attribute):
+                root = root.value
+            if isinstance(root, ast.Name) and root.id in local_names:
+                return False
+            return self._names_annotation(expression)
+
+        def check_definition(definition, scope, local_names):
             for decorator in definition.decorator_list:
                 target = decorator.func if isinstance(decorator, ast.Call) else decorator
-                if self._names_annotation(target):
+                if names_annotation(target, local_names):
                     report(decorator, target, f"applied to [{definition.name}] {scope}")
 
-        def walk(node, scope):
-            for child in ast.iter_child_nodes(node):
-                if (isinstance(child, ast.Call) and isinstance(child.func, ast.Call)
-                        and self._names_annotation(child.func.func)):
-                    report(child, child.func.func, "called as a function")
-                if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    if scope is not None:
-                        check_definition(child, scope)
-                    walk(child, f"inside the function [{child.name}]")
-                elif isinstance(child, ast.ClassDef):
-                    if scope is not None:
-                        check_definition(child, scope)
-                    walk(child, scope)
-                elif isinstance(child, (ast.For, ast.AsyncFor, ast.While)):
-                    walk(child, scope or "inside a loop")
-                else:
-                    walk(child, scope)
+        def visit(child, scope, local_names):
+            if (isinstance(child, ast.Call) and isinstance(child.func, ast.Call)
+                    and names_annotation(child.func.func, local_names)):
+                report(child, child.func.func, "called as a function")
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                if scope is not None:
+                    check_definition(child, scope, local_names)
+                walk(child, f"inside the function [{child.name}]", local_names | _function_local_names(child))
+            elif isinstance(child, ast.Lambda):
+                walk(child, scope, local_names | _function_local_names(child))
+            elif isinstance(child, ast.ClassDef):
+                if scope is not None:
+                    check_definition(child, scope, local_names)
+                walk(child, scope, local_names)
+            elif isinstance(child, (ast.For, ast.AsyncFor, ast.While)):
+                walk(child, scope or "inside a loop", local_names)
+            elif isinstance(child, ast.If) and self._is_type_checking_guard(child.test):
+                # the guarded body never runs; its else branch does
+                for statement in child.orelse:
+                    visit(statement, scope or "inside a conditional block", local_names)
+            elif isinstance(child, (ast.If, ast.Match)):
+                walk(child, scope or "inside a conditional block", local_names)
+            elif isinstance(child, (ast.Try, ast.TryStar)):
+                walk(child, scope or "inside a try block", local_names)
+            elif isinstance(child, (ast.With, ast.AsyncWith)):
+                walk(child, scope or "inside a with block", local_names)
+            else:
+                walk(child, scope, local_names)
 
-        walk(module, None)
+        def walk(node, scope, local_names):
+            for child in ast.iter_child_nodes(node):
+                visit(child, scope, local_names)
+
+        walk(module, None, frozenset())
 
     def _names_annotation(self, node):
         """Whether an expression names an annotation: a generated or Python-defined decorator, or a qualified one."""
@@ -3876,3 +3900,37 @@ def extract_parameter_documentation(func_node):
         param_docs[param_name] = ' '.join(param_description).strip()
 
     return param_docs
+
+
+def _function_local_names(function):
+    """
+    The names a function or lambda binds in its own scope: its parameters, and for a function the names its
+    body assigns, imports or defines, less those it declares global or nonlocal.
+    """
+    arguments = function.args
+    names = {argument.arg for argument in (*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs)}
+    names.update(argument.arg for argument in (arguments.vararg, arguments.kwarg) if argument is not None)
+    if isinstance(function, ast.Lambda):
+        return frozenset(names)
+    declared = set()
+    pending = list(function.body)
+    while pending:
+        node = pending.pop()
+        if isinstance(node, (ast.Global, ast.Nonlocal)):
+            declared.update(node.names)
+            continue
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            names.add(node.name)
+            continue
+        if isinstance(node, ast.Lambda):
+            continue
+        if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
+            names.add(node.id)
+        elif isinstance(node, ast.alias):
+            names.add((node.asname or node.name).split('.')[0])
+        elif isinstance(node, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)) and node.name:
+            names.add(node.name)
+        elif isinstance(node, ast.MatchMapping) and node.rest:
+            names.add(node.rest)
+        pending.extend(ast.iter_child_nodes(node))
+    return frozenset(names - declared)

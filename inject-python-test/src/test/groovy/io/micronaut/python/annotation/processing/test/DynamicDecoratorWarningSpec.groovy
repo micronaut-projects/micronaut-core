@@ -2,13 +2,12 @@ package io.micronaut.python.annotation.processing.test
 
 import io.micronaut.python.compiler.PyronautCompiler
 import io.micronaut.python.processing.diagnostic.PythonDiagnostic
-import spock.lang.Specification
 
 /**
  * A route or bean decorator applied while the code runs is never seen by the compiler, so its registration is
  * ignored; the compiler says so rather than leaving a route that answers 404.
  */
-class DynamicDecoratorWarningSpec extends Specification {
+class DynamicDecoratorWarningSpec extends AbstractPythonTypeElementSpec {
 
     private static List<PythonDiagnostic> warnings(String source) {
         List<PythonDiagnostic> diagnostics = []
@@ -65,6 +64,103 @@ for index in range(2):
             'The decorator [Controller] is applied to [LaterController] inside the function [register]',
             'The decorator [Get] is applied to [index] inside the function [register]',
             'The decorator [Singleton] is applied to [Service] inside a loop',
+        ] as Set
+    }
+
+    void "a name bound in an enclosing function is not the imported decorator"() {
+        expect:
+        warnings('''
+from micronaut.http.annotation import Get
+
+def apply(Get, handler):
+    return Get()(handler)
+
+def rebind(handler):
+    Get = lambda: (lambda h: h)
+    return Get()(handler)
+
+apply_lambda = lambda Get, handler: Get()(handler)
+''').isEmpty()
+    }
+
+    void "a decorated function inside a controller method is reported and is not a route of the controller"() {
+        given:
+        def source = '''
+from micronaut.http.annotation import Controller, Get
+
+@Controller("/items")
+class ItemController:
+    @Get("/")
+    def index(self) -> str:
+        @Get("/nested")
+        def nested() -> str:
+            return "nested"
+        return "index"
+'''
+
+        when:
+        def found = warnings(source)
+        def context = buildContext(source)
+        def definition = getBeanDefinition(context, "python.ItemController")
+
+        then:
+        found*.message().collect { it.substring(0, it.indexOf(', so')) } == [
+            'The decorator [Get] is applied to [nested] inside the function [index]',
+        ]
+        definition.findMethod("index").isPresent()
+        !definition.findMethod("nested").isPresent()
+        !context.classLoader.loadClass("python.ItemController").declaredMethods*.name.contains("nested")
+
+        cleanup:
+        context?.close()
+    }
+
+    void "a decorated definition inside a conditional, try or with block is reported"() {
+        when:
+        def found = warnings('''
+import contextlib
+from typing import TYPE_CHECKING
+from micronaut.http.annotation import Controller, Get
+from jakarta.inject import Singleton
+
+enabled = True
+
+if enabled:
+    @Controller("/maybe")
+    class MaybeController:
+        @Get("/")
+        def index(self) -> str:
+            return "x"
+
+try:
+    @Singleton
+    class Guarded:
+        pass
+except ImportError:
+    pass
+
+with contextlib.nullcontext():
+    @Singleton
+    class Managed:
+        pass
+
+if TYPE_CHECKING:
+    @Singleton
+    class OnlyChecked:
+        pass
+else:
+    @Singleton
+    class AtRunTime:
+        pass
+''')
+
+        then:
+        found*.message().collect { it.substring(0, it.indexOf(', so')) } as Set == [
+            'The decorator [Controller] is applied to [MaybeController] inside a conditional block',
+            'The decorator [Get] is applied to [index] inside a conditional block',
+            'The decorator [Singleton] is applied to [Guarded] inside a try block',
+            'The decorator [Singleton] is applied to [Managed] inside a with block',
+            'The decorator [Singleton] is applied to [AtRunTime] inside a conditional block',
         ] as Set
     }
 
