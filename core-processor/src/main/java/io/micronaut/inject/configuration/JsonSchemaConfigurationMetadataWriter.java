@@ -43,6 +43,7 @@ import java.io.Writer;
 import java.lang.annotation.Annotation;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -455,7 +456,18 @@ public final class JsonSchemaConfigurationMetadataWriter implements Configuratio
             writeSimpleTypeSchema(out, t, allowed);
             return;
         }
-        // Fallback: map simple by name
+        // Fallback: no bean property describes it, as for a method of a @ConfigurationBuilder, so only the
+        // raw type is known. A map is an object and a collection an array, whatever their elements; anything
+        // else is mapped by name.
+        ClassElement rawType = fqcn.endsWith("[]") ? null : vc.resolve(fqcn);
+        if (rawType != null && rawType.isAssignable(Map.class)) {
+            out.name(ATTR_TYPE).value(OBJECT);
+            return;
+        }
+        if (rawType != null && rawType.isAssignable(Collection.class)) {
+            out.name(ATTR_TYPE).value(ARRAY);
+            return;
+        }
         writeSimpleTypeName(out, fqcn, null);
     }
 

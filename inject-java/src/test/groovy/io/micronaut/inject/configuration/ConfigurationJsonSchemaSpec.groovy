@@ -314,6 +314,36 @@ class Types {
         properties['color']['enum'] == ['RED', 'GREEN', 'BLUE']
     }
 
+    void "test map and list properties of a configuration builder are an object and an array"() {
+        when:
+        // like graalpy.engine.options, set through Engine.Builder#options(Map) by a @ConfigurationBuilder
+        String schema = readSchemaFile(this, 'test.EngineProps', '''
+package test;
+
+import io.micronaut.context.annotation.*;
+import java.util.List;
+import java.util.Map;
+
+@ConfigurationProperties("engine")
+class EngineProps {
+    @ConfigurationBuilder(prefixes = "")
+    Builder builder = new Builder();
+
+    public static final class Builder {
+        public Builder options(Map<String, String> options) { return this; }
+        public Builder arguments(List<String> arguments) { return this; }
+        public Builder name(String name) { return this; }
+    }
+}
+''')
+
+        then:
+        def properties = readSchema('test.EngineProps', schema).get('properties')
+        properties['options']['type'] == 'object'
+        properties['arguments']['type'] == 'array'
+        properties['name']['type'] == 'string'
+    }
+
     void "test schema properties are written in a reproducible order"() {
         given:
         String template = '''
