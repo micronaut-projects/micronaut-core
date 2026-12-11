@@ -32,6 +32,7 @@ import static io.micronaut.context.python.PythonContextRuntime.PYTHON;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -43,7 +44,9 @@ final class PythonPoolWarmUpTest {
     private static final String PRESTART = PythonPoolConfiguration.PREFIX + ".prestart";
     private static final String SIZE = PythonPoolConfiguration.PREFIX + ".size";
     private static final String NATIVE_ACCESS = GraalPyContextConfiguration.PREFIX + ".allow-native-access";
+    private static final String CONTEXT_ISOLATE = GraalPyContextConfiguration.PREFIX + ".options." + PythonPool.ISOLATE_NATIVE_MODULES_OPTION;
     private static final PythonContextRuntime.PythonClassReference GREETER = PythonContextRuntime.pythonClassReference(GreeterBean.class);
+    private static final PythonContextRuntime.PythonClassReference BROKEN = PythonContextRuntime.pythonClassReference(BrokenBean.class);
 
     @Test
     void prestartedContextImportsTheApplicationClassesBeforeItsFirstBorrow() throws Exception {
@@ -84,12 +87,25 @@ final class PythonPoolWarmUpTest {
             Context borrowed = pool.borrow();
             try {
                 PythonContextRegistry.withLeasedExecutionFrame(borrowed, () -> {
+                    // the warm-up tried to import it once, and the import failed
+                    assertEquals(1, brokenImportAttempts(borrowed));
                     assertFalse(isImported(borrowed, "WarmUpBroken"));
                     assertTrue(isImported(borrowed, "WarmUpGreeter"));
                     return null;
                 });
             } finally {
                 pool.release(borrowed);
+            }
+            // the first use imports it again, on the same context, and its caller gets the failure
+            RuntimeException failure = assertThrows(RuntimeException.class,
+                () -> pool.withClass(BROKEN, broken -> broken));
+            assertTrue(messages(failure).contains("WarmUpBroken refuses to load"), messages(failure));
+            assertEquals(1, pool.pooledContextCount());
+            Context again = pool.borrow();
+            try {
+                assertEquals(2, (int) PythonContextRegistry.withLeasedExecutionFrame(again, () -> brokenImportAttempts(again)));
+            } finally {
+                pool.release(again);
             }
         }
     }
@@ -113,6 +129,36 @@ final class PythonPoolWarmUpTest {
                 pool.release(borrowed);
             }
         }
+    }
+
+    @Test
+    void noApplicationClassIsImportedWhenNativeModuleIsolationIsTurnedOff() throws Exception {
+        // set to false, isolation is a choice the pool does not warn about, but C extensions still load in one
+        // context only
+        try (ApplicationContext context = start(Map.of(SIZE, 2, PRESTART, 1, NATIVE_ACCESS, true, CONTEXT_ISOLATE, "false"))) {
+            PythonPool pool = awaitPrestart(context);
+            assertEquals(1, pool.availableContextCount());
+            Context borrowed = pool.borrow();
+            try {
+                PythonContextRegistry.withLeasedExecutionFrame(borrowed, () -> {
+                    assertFalse(isImported(borrowed, "WarmUpGreeter"));
+                    assertFalse(isImported(borrowed, "WarmUpAttempts"));
+                    return null;
+                });
+            } finally {
+                pool.release(borrowed);
+            }
+        }
+    }
+
+    @Test
+    void onlyIsolationSetToTrueWhereGraalPySupportsItLetsEveryContextLoadCExtensions() {
+        assertTrue(PythonPool.isolatesNativeModules("true", "Linux"));
+        assertTrue(PythonPool.isolatesNativeModules("TRUE", "Windows 11"));
+        assertFalse(PythonPool.isolatesNativeModules("false", "Linux"));
+        assertFalse(PythonPool.isolatesNativeModules("", "Linux"));
+        // GraalPy cannot isolate native modules on macOS
+        assertFalse(PythonPool.isolatesNativeModules("true", "Mac OS X"));
     }
 
     /**
@@ -162,6 +208,18 @@ final class PythonPoolWarmUpTest {
         prestart.join(Duration.ofSeconds(120));
         assertFalse(prestart.isAlive());
         return pool;
+    }
+
+    private static int brokenImportAttempts(Context context) {
+        return context.eval(PYTHON, "__import__('WarmUpAttempts').broken").asInt();
+    }
+
+    private static String messages(Throwable failure) {
+        StringBuilder messages = new StringBuilder();
+        for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
+            messages.append(cause.getMessage()).append('\n');
+        }
+        return messages.toString();
     }
 
     private static boolean isImported(Context context, String module) {

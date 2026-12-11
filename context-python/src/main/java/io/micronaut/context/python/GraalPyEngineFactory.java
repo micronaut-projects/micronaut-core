@@ -34,10 +34,9 @@ import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.util.HashSet;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
-import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -139,7 +138,7 @@ final class GraalPyEngineFactory implements BeanDestroyedEventListener<Engine> {
     static Map<String, String> optionalOptionsToApply(GraalPyEngineConfiguration engineConfiguration) {
         Map<String, String> supported = new LinkedHashMap<>();
         for (Map.Entry<String, String> option : engineConfiguration.optionalOptions.entrySet()) {
-            if (engineConfiguration.configuredOptions.contains(option.getKey())) {
+            if (engineConfiguration.configuredOptions.containsKey(option.getKey())) {
                 LOG.debug("Engine option {} is configured explicitly, not applying the default {}", option.getKey(), option.getValue());
             } else if (isEngineOptionSupported(option.getKey())) {
                 supported.put(option.getKey(), option.getValue());
@@ -245,9 +244,9 @@ final class GraalPyEngineFactory implements BeanDestroyedEventListener<Engine> {
         final Map<String, String> optionalOptions = new LinkedHashMap<>();
 
         /**
-         * Option names configured explicitly through {@code graalpy.engine.options}.
+         * Options configured explicitly through {@code graalpy.engine.options}, by name.
          */
-        final Set<String> configuredOptions = new HashSet<>();
+        final Map<String, String> configuredOptions = new HashMap<>();
 
         @ConfigurationBuilder(prefixes = "", excludes = {"out", "in", "err", "exceptionHandler", "messageTransport"})
         Engine.Builder builder = Engine.newBuilder(
@@ -271,7 +270,7 @@ final class GraalPyEngineFactory implements BeanDestroyedEventListener<Engine> {
         void setOptions(@MapFormat(keyFormat = StringConvention.RAW, transformation = MapFormat.MapTransformation.FLAT) @Nullable Map<String, String> options) {
             if (options != null) {
                 GraalPyEngineFactory.LOG.debug("Using GraalPy engine options {}", options);
-                configuredOptions.addAll(options.keySet());
+                configuredOptions.putAll(options);
                 builder.options(options);
             }
         }

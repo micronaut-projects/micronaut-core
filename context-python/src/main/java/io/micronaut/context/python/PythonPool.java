@@ -48,6 +48,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Queue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
@@ -350,12 +351,15 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
      * {@link GraalPyContextCustomizer}. A {@link org.graalvm.polyglot.Context.Builder} cannot be read back and
      * GraalPy does not expose its options to Python, so {@value #ISOLATE_NATIVE_MODULES_OPTION} is recognised
      * only where it can be configured outside the builder: the context and engine options and the
-     * {@code polyglot.} system property.
+     * {@code polyglot.} system property. Set to any value there, the choice was made and is not warned about;
+     * only {@code true}, on a platform where GraalPy can isolate native modules, lets every context load them.
      *
      * @return Whether only one context may be able to load C extension modules, also when that could not be determined
      */
     private boolean warnIfNativeModulesShareOneContext() {
-        if (isolateNativeModulesConfigured()) {
+        Optional<String> isolation = isolateNativeModulesValue();
+        String osName = System.getProperty("os.name", "");
+        if (isolation.isPresent() && isolatesNativeModules(isolation.get(), osName)) {
             return false;
         }
         boolean nativeAccess;
@@ -366,28 +370,45 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
             LOG.debug("Could not determine whether the Python contexts may access native code", e);
             return true;
         }
-        String warning = nativeModulesWarning(nativeAccess, false, System.getProperty("os.name", ""));
+        String warning = nativeModulesWarning(nativeAccess, isolation.isPresent(), osName);
         if (warning != null) {
             LOG.warn(warning);
-            return true;
         }
-        return false;
+        // with the option set to false (or unsupported), no warning, but still one context only
+        return nativeAccess;
     }
 
     /**
-     * Whether {@value #ISOLATE_NATIVE_MODULES_OPTION} is configured, to any value, where it can be read.
+     * Whether a configured value of {@value #ISOLATE_NATIVE_MODULES_OPTION} isolates native modules: it is {@code true}
+     * and GraalPy can isolate them on this platform, which it cannot on macOS.
      *
-     * @return Whether the option is set in the context or engine options, or as a system property the engine reads
+     * @param value  The configured value
+     * @param osName The name of the operating system
+     * @return Whether every context can load C extension modules
      */
-    private boolean isolateNativeModulesConfigured() {
-        return contextConfiguration.getOptions().containsKey(ISOLATE_NATIVE_MODULES_OPTION)
-            || applicationContext.findBean(GraalPyEngineFactory.GraalPyEngineConfiguration.class)
-                .map(engineConfiguration -> engineConfiguration.configuredOptions.contains(ISOLATE_NATIVE_MODULES_OPTION))
-                .orElse(false)
-            // the engine reads polyglot.* system properties only while graalpy.engine.use-system-properties is on
-            || applicationContext.getProperty(GraalPyEngineFactory.GraalPyEngineConfiguration.PREFIX + ".use-system-properties", Boolean.class)
-                .orElse(true)
-                && System.getProperty("polyglot." + ISOLATE_NATIVE_MODULES_OPTION) != null;
+    static boolean isolatesNativeModules(String value, String osName) {
+        return Boolean.parseBoolean(value.trim()) && !osName.toLowerCase(Locale.ROOT).startsWith("mac");
+    }
+
+    /**
+     * The value of {@value #ISOLATE_NATIVE_MODULES_OPTION} where it can be read.
+     *
+     * @return The value set in the context options, the engine options, or as a system property the engine reads
+     */
+    private Optional<String> isolateNativeModulesValue() {
+        String contextValue = contextConfiguration.getOptions().get(ISOLATE_NATIVE_MODULES_OPTION);
+        if (contextValue != null) {
+            return Optional.of(contextValue);
+        }
+        Optional<String> engineValue = applicationContext.findBean(GraalPyEngineFactory.GraalPyEngineConfiguration.class)
+            .map(engineConfiguration -> engineConfiguration.configuredOptions.get(ISOLATE_NATIVE_MODULES_OPTION));
+        if (engineValue.isPresent()) {
+            return engineValue;
+        }
+        // the engine reads polyglot.* system properties only while graalpy.engine.use-system-properties is on
+        boolean useSystemProperties = applicationContext.getProperty(
+            GraalPyEngineFactory.GraalPyEngineConfiguration.PREFIX + ".use-system-properties", Boolean.class).orElse(true);
+        return useSystemProperties ? Optional.ofNullable(System.getProperty("polyglot." + ISOLATE_NATIVE_MODULES_OPTION)) : Optional.empty();
     }
 
     /**
