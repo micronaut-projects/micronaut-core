@@ -40,18 +40,36 @@ final class PythonVirtualIoExecutorTest {
 
     @Test
     void anApplicationWhoseIoExecutorIsVirtualFailsToStart() {
-        RuntimeException failure = assertThrows(RuntimeException.class, () -> ApplicationContext.run(Map.of(
+        String message = startupFailure(Map.of(
             "micronaut.executors.io.virtual", true
-        )).close());
-
-        Throwable cause = failure;
-        while (cause != null && !(cause instanceof ConfigurationException)) {
-            cause = cause.getCause();
-        }
-        assertNotNull(cause, () -> "the startup failure must come from the configuration: " + failure);
-        String message = cause.getMessage();
+        ));
         assertTrue(message.contains("micronaut.executors.io.virtual to false"), message);
         assertTrue(message.contains("MICRONAUT_EXECUTORS_IO_VIRTUAL=false"), message);
+    }
+
+    @Test
+    void anIoExecutorWhoseThreadFactoryClassCreatesVirtualThreadsFailsToStart() {
+        // the workers are the threads of the named factory, whether or not virtual is set
+        for (boolean virtual : new boolean[] {true, false}) {
+            String message = startupFailure(Map.of(
+                "micronaut.executors.io.type", "cached",
+                "micronaut.executors.io.virtual", virtual,
+                "micronaut.executors.io.thread-factory-class", VirtualThreadFactory.class.getName()
+            ));
+            assertTrue(message.contains("thread-factory-class " + VirtualThreadFactory.class.getName()), message);
+        }
+    }
+
+    @Test
+    void aVirtualIoExecutorWhoseThreadFactoryClassCannotBeCreatedFailsToStart() {
+        // the executor falls back to the virtual thread factory of its configuration
+        String message = startupFailure(Map.of(
+            "micronaut.executors.io.type", "cached",
+            "micronaut.executors.io.virtual", true,
+            "micronaut.executors.io.thread-factory-class", UninstantiableThreadFactory.class.getName()
+        ));
+        assertTrue(message.contains("micronaut.executors.io.virtual to false"), message);
+        assertTrue(message.contains(UninstantiableThreadFactory.class.getName() + " can be created"), message);
     }
 
     @Test
@@ -125,6 +143,40 @@ final class PythonVirtualIoExecutorTest {
         @Override
         public Thread newThread(Runnable runnable) {
             return Thread.ofPlatform().daemon().unstarted(runnable);
+        }
+    }
+
+    private static String startupFailure(Map<String, Object> properties) {
+        RuntimeException failure = assertThrows(RuntimeException.class, () -> ApplicationContext.run(properties).close());
+        Throwable cause = failure;
+        while (cause != null && !(cause instanceof ConfigurationException)) {
+            cause = cause.getCause();
+        }
+        assertNotNull(cause, () -> "the startup failure must come from the configuration: " + failure);
+        return cause.getMessage();
+    }
+
+    /**
+     * A thread factory class that creates virtual threads.
+     */
+    public static final class VirtualThreadFactory implements ThreadFactory {
+        @Override
+        public Thread newThread(Runnable runnable) {
+            return Thread.ofVirtual().unstarted(runnable);
+        }
+    }
+
+    /**
+     * A thread factory class without a constructor that can be called without arguments.
+     */
+    public static final class UninstantiableThreadFactory implements ThreadFactory {
+        public UninstantiableThreadFactory(String name) {
+            // never called
+        }
+
+        @Override
+        public Thread newThread(Runnable runnable) {
+            return Thread.ofPlatform().unstarted(runnable);
         }
     }
 }
