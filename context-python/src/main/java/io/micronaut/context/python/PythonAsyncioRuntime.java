@@ -57,6 +57,8 @@ import java.util.function.UnaryOperator;
 @Experimental
 public final class PythonAsyncioRuntime {
     private static final Logger LOG = LoggerFactory.getLogger(PythonAsyncioRuntime.class);
+    // the message of the IllegalStateException with which a context refuses a thread
+    private static final String THREAD_CREATION_REFUSAL = "Creating threads is not allowed";
     private static final String SCHEDULER_NAME = "__micronaut_asyncio_to_completion_stage";
     private static final String AWAITABLE_FACTORY_NAME = "__micronaut_completion_stage_awaitable";
     private static final String AWAITABLE_COMPLETER_NAME = "__micronaut_complete_completion_stage_awaitable";
@@ -658,8 +660,11 @@ public final class PythonAsyncioRuntime {
      * of the caller set. The asyncio module asks here before it hands a call to an executor that starts
      * threads: the attempt fails within the callable, which holds no lock.
      *
+     * Only that refusal answers {@code false}, which the module keeps for the context. Any other failure, a
+     * transient one included, is thrown, so the next call asks again.
+     *
      * @param startThread A Python callable that starts a thread running nothing
-     * @return {@code true} when the thread started
+     * @return {@code true} when the thread started, {@code false} when the context refused it
      */
     @Internal
     public static boolean canStartThreads(Value startThread) {
@@ -667,12 +672,21 @@ public final class PythonAsyncioRuntime {
             startThread.executeVoid();
             return true;
         } catch (PolyglotException e) {
-            if (e.isCancelled() || e.isExit()) {
+            if (!isThreadCreationRefusal(e)) {
                 throw e;
             }
             LOG.debug("The GraalPy context does not allow Python threads", e);
             return false;
         }
+    }
+
+    /**
+     * Whether a failure is the refusal of a context built without {@code allowCreateThread}: Truffle's
+     * {@link IllegalStateException}, which reaches the host as an internal error.
+     */
+    private static boolean isThreadCreationRefusal(PolyglotException e) {
+        String message = e.getMessage();
+        return e.isInternalError() && message != null && message.contains(THREAD_CREATION_REFUSAL);
     }
 
     /**

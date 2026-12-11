@@ -20,6 +20,7 @@ import io.micronaut.inject.qualifiers.Qualifiers;
 import io.micronaut.scheduling.TaskExecutors;
 import org.graalvm.polyglot.Context;
 import org.graalvm.polyglot.HostAccess;
+import org.graalvm.polyglot.PolyglotException;
 import org.graalvm.polyglot.Value;
 import org.graalvm.polyglot.io.IOAccess;
 import org.junit.jupiter.api.Test;
@@ -40,6 +41,7 @@ import static io.micronaut.context.python.PythonContextRuntime.PYTHON;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -161,6 +163,13 @@ final class PythonAsyncioFallbackLoopTest {
                             await asyncio.wait_for(create(), 10)
                         except NotImplementedError as error:
                             messages.append(str(error))
+                    # called directly, the API is a coroutine: gather receives the refusal as its result
+                    loop = asyncio.get_running_loop()
+                    gathered = await asyncio.gather(
+                        loop.subprocess_exec(asyncio.SubprocessProtocol, "echo", "hello"),
+                        loop.subprocess_shell(asyncio.SubprocessProtocol, "echo hello"),
+                        return_exceptions=True)
+                    messages.extend(type(result).__name__ for result in gathered)
                     # the advice of the error: the blocking API on Micronaut's io executor
                     output = await asyncio.get_running_loop().run_in_executor(
                         None, lambda: subprocess.run(["echo", "hello"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True).stdout)
@@ -171,13 +180,15 @@ final class PythonAsyncioFallbackLoopTest {
             String[] result = PythonAsyncioRuntime.toCompletionStage(coroutine).toCompletableFuture()
                 .get(30, TimeUnit.SECONDS).toString().split("\\|");
 
-            assertEquals(3, result.length, String.join("|", result));
+            assertEquals(5, result.length, String.join("|", result));
             assertTrue(result[0].contains("[subprocess_exec]"), result[0]);
             assertTrue(result[1].contains("[subprocess_shell]"), result[1]);
             for (int i = 0; i < 2; i++) {
                 assertTrue(result[i].contains("subprocess.run") && result[i].contains("loop.run_in_executor(None, ...)"), result[i]);
             }
-            assertEquals("hello", result[2]);
+            assertEquals("NotImplementedError", result[2]);
+            assertEquals("NotImplementedError", result[3]);
+            assertEquals("hello", result[4]);
             assertTheThreadRunsAnotherCoroutine(context);
         }
     }
@@ -205,8 +216,10 @@ final class PythonAsyncioFallbackLoopTest {
                     except NotImplementedError as error:
                         executor_error = str(error)
                     if unix_events.can_use_pidfd():
-                        # asyncio watches the child process without a thread
-                        subprocess_error = "pidfd"
+                        # asyncio watches the child process without a thread: the supported path runs it
+                        child = await asyncio.create_subprocess_exec("echo", "hello", stdout=asyncio.subprocess.PIPE)
+                        output, _ = await child.communicate()
+                        subprocess_error = f"pidfd:{child.returncode}:{output.decode().strip()}"
                     else:
                         try:
                             await asyncio.create_subprocess_exec("echo", "hello", stdout=asyncio.subprocess.PIPE)
@@ -221,11 +234,62 @@ final class PythonAsyncioFallbackLoopTest {
 
             assertNotEquals("_MicronautFallbackLoop", result[0]);
             assertTrue(result[1].contains("run_in_executor with a ThreadPoolExecutor"), result[1]);
-            assertTrue(result[2].equals("pidfd") || result[2].contains("the Python thread that watches the child process"), result[2]);
+            assertTrue(result[2].equals("pidfd:0:hello") || result[2].contains("the Python thread that watches the child process"), result[2]);
             assertTheThreadRunsAnotherCoroutine(context);
         } finally {
             PythonContextRegistry.unregisterContext(context);
             context.close(true);
+        }
+    }
+
+    @Test
+    void withoutAWorkingDefaultExecutorTheSubprocessErrorGivesNoAdvice() throws Exception {
+        try (ApplicationContext applicationContext = ApplicationContext.run(Map.of(
+            "micronaut.python.pool.enabled", true,
+            "micronaut.python.pool.size", 1
+        ))) {
+            Context context = applicationContext.getBean(Context.class);
+            // no sockets and no threads, and no Micronaut blocking executor: run_in_executor(None, ...) cannot work
+            String message = context.eval(PYTHON, """
+                import asyncio
+                import micronaut_asyncio
+                loop = micronaut_asyncio._new_fallback_loop(None)
+                try:
+                    loop.run_until_complete(loop.subprocess_exec(asyncio.SubprocessProtocol, "echo", "hello"))
+                    message = "started"
+                except NotImplementedError as error:
+                    message = type(loop).__name__ + "|" + str(error)
+                finally:
+                    loop.close()
+                message
+                """).asString();
+
+            assertTrue(message.startsWith("_MicronautFallbackLoop|"), message);
+            assertTrue(message.contains("[subprocess_exec]"), message);
+            assertFalse(message.contains("run_in_executor"), message);
+        }
+    }
+
+    @Test
+    void aFailureOtherThanTheRefusalOfAThreadIsNotTakenForIt() {
+        try (Context context = Context.newBuilder(PYTHON).build()) {
+            Value failing = context.eval(PYTHON, """
+                def start():
+                    raise RuntimeError("transient")
+                start
+                """);
+
+            // thrown, not a denial the module would keep for the context
+            PolyglotException e = assertThrows(PolyglotException.class, () -> PythonAsyncioRuntime.canStartThreads(failing));
+            assertTrue(e.getMessage().contains("transient"), e.getMessage());
+
+            Value refused = context.eval(PYTHON, """
+                import _thread
+                def start():
+                    _thread.start_new_thread(lambda: None, ())
+                start
+                """);
+            assertFalse(PythonAsyncioRuntime.canStartThreads(refused));
         }
     }
 
