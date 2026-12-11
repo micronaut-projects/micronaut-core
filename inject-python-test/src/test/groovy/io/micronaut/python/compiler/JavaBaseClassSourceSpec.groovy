@@ -61,7 +61,10 @@ class NamedGreeter(GreetingBase):
         javaCode.contains('public NamedGreeter(String name, int count) {\n    this(PythonContextRuntime.newInstance(NamedGreeter.__PYTHON_CLASS_REFERENCE, (Object) name, (Object) count));')
 
         and: 'a Python object already bound to a Java instance keeps it'
-        javaCode.contains('NamedGreeter bound = PythonJavaBases.bound(arg1, NamedGreeter.class);')
+        javaCode.contains('NamedGreeter bound = PythonJavaBases.bound(content, NamedGreeter.class);')
+
+        and: 'a Java Optional passed where the class is expected is its content, or None when it is empty'
+        javaCode.contains('Value content = PythonConversion.optionalContent(arg1);')
 
         and: 'the Python override is bridged and the base implementation reachable non-virtually'
         javaCode.contains('public String greet() {')

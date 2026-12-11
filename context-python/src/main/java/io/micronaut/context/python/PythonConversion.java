@@ -218,6 +218,30 @@ public final class PythonConversion {
     }
 
     /**
+     * The value a single Java object is converted from: a Java {@link Optional} that Python passes where its
+     * content is expected (a route hinted {@code -> Book | None} that returns a repository's
+     * {@code findById(...)}) is its value, or {@code null} (None) when it is empty, as Micronaut reads an
+     * Optional a Java route returns. Any other value is itself. Without this, the generated wrapper of a
+     * Python class would read its attributes from the Optional, which has none of them, and stand for an
+     * empty instance. Called by the generated {@code fromPolyglotValue} factory.
+     *
+     * @param value The value Python passed
+     * @return The content of a Java Optional, {@code null} for an empty one, or the value itself
+     */
+    @UsedByGeneratedCode
+    public static @Nullable Value optionalContent(@Nullable Value value) {
+        Value content = value;
+        while (content != null && content.isHostObject() && content.asHostObject() instanceof Optional<?> optional) {
+            if (optional.isEmpty()) {
+                return null;
+            }
+            Context context = content.getContext();
+            content = context == null ? Value.asValue(optional.get()) : context.asValue(optional.get());
+        }
+        return content;
+    }
+
+    /**
      * Converts a finite Python {@code decimal.Decimal} through its exact decimal representation,
      * retaining precision and scale without a binary floating-point intermediate.
      *
@@ -1206,6 +1230,12 @@ public final class PythonConversion {
             }
             if (targetType.isInstance(hostObject)) {
                 return targetType.cast(hostObject);
+            }
+            if (hostObject instanceof Optional<?>) {
+                // a Java Optional where its content is expected (a route hinted -> Book | None that returns
+                // findById(...)) is its value, or null when it is empty, as Micronaut reads one a Java route returns
+                Value content = optionalContent(value);
+                return content == null ? null : convertValue(content, targetType);
             }
         }
         if (targetType == String.class) {

@@ -1,13 +1,19 @@
+import json
 from typing import Annotated
 
+import java
 from jakarta.inject import Inject
 from micronaut.context.annotation import Property
+from micronaut.http import HttpRequest
 from micronaut.http.client import HttpClient
 from micronaut.http.client.annotation import Client
+from micronaut.http.client.exceptions import HttpClientResponseException
 from micronaut.test.extensions.junit5.annotation import MicronautTest
 from org.junit.jupiter.api import Test
 
 from .HandedOverEntityRepository import ShelfStatus, ShelvedBook, ShelvedBookRepository
+
+HttpStatus = java.type("io.micronaut.http.HttpStatus")
 
 
 # The entities of a Java collection that Python iterates or indexes, the content of a Java Optional, and the
@@ -98,6 +104,44 @@ class HandedOverEntitySpec:
         book = self.books.findAll()[0]
         described = self.client.toBlocking().retrieve(f"{path}/optional/{book.id}")
         assert described == f"ShelvedBook|{book.pages + 100}|{book.title}?|True|True|empty", described
+
+    def _status(self, uri):
+        try:
+            return self.client.toBlocking().exchange(HttpRequest.GET(uri)).getStatus()
+        except HttpClientResponseException as e:
+            return e.getResponse().getStatus()
+
+    def _check_returned_optional(self, path):
+        self._seed()
+        book = self.books.findByTitle("A")
+        missing = book.id + 1000
+        # a route that returns the Java Optional of a repository method answers as a Java route does: the value
+        # of a present Optional, and a 404 for an empty one, never an empty entity
+        answered = []
+        for route in ("found", "found-optional", "found-unhinted"):
+            found = json.loads(self.client.toBlocking().retrieve(f"{path}/{route}/{book.id}"))
+            answered.append((route, found.get("id"), found.get("title"), found.get("pages")))
+            answered.append((route, self._status(f"{path}/{route}/{missing}").getCode()))
+        # an attribute of a Python object a Java Optional is assigned to holds its value, or None
+        loan = json.loads(self.client.toBlocking().retrieve(f"{path}/loan/{book.id}"))
+        loaned = loan.get("book") or {}
+        answered.append(("loan", loan.get("reader"), loaned.get("id"), loaned.get("title"), loaned.get("pages")))
+        answered.append(("loan", json.loads(self.client.toBlocking().retrieve(f"{path}/loan/{missing}"))))
+        expected = []
+        for route in ("found", "found-optional", "found-unhinted"):
+            expected.append((route, book.id, "A", 10))
+            expected.append((route, 404))
+        expected.append(("loan", "R", book.id, "A", 10))
+        expected.append(("loan", {"reader": "R"}))
+        assert answered == expected, answered
+
+    @Test
+    def aReturnedOptionalIsItsValueOrNotFound(self) -> None:
+        self._check_returned_optional("/handed-over")
+
+    @Test
+    def aReturnedOptionalIsItsValueOrNotFoundInAPooledContext(self) -> None:
+        self._check_returned_optional("/handed-over-pooled")
 
     @Test
     def optionalEntityIsAPythonObject(self) -> None:
