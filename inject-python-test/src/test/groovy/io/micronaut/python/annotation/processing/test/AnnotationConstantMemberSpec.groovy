@@ -521,6 +521,63 @@ class PropertiesMapper:
         PythonContextRuntime.resetContext()
     }
 
+    void "test an annotation function called through its imported Python module and bound to a name is reported"() {
+        given: "nested_ann called as defs.nested_ann, beside a pathlib.Path call with a computed argument"
+        def tempDir = File.createTempDir("python-annotation-module-alias", "")
+        def annotationsDir = new File(tempDir, "annotations")
+        def beansDir = new File(tempDir, "beans")
+        annotationsDir.mkdirs()
+        beansDir.mkdirs()
+        new File(annotationsDir, "defaults.py").text = '''\
+def micronaut_annotation(name, repeated=None, annotationTypeTarget=False):
+    def decorator(func):
+        return func
+    return decorator
+
+
+@micronaut_annotation("defaults.Nested")
+def nested_ann(name: str = "nested"):
+    def decorator(target):
+        return target
+    return decorator
+'''
+        new File(beansDir, "mappers.py").text = '''\
+import os
+import pathlib
+from typing import Annotated
+from jakarta.inject import Singleton
+from annotations.defaults import nested_ann
+import annotations.defaults as defs
+
+STATE = pathlib.Path(os.environ.get("MICRONAUT_PYTHON_TEST_UNSET_STATE", "/tmp/state"))
+ALIAS = defs.nested_ann("mapper")
+
+
+@Singleton
+class PropertiesMapper:
+    def __init__(self, value: Annotated[str, ALIAS]):
+        self.value = value
+'''
+
+        when:
+        PythonContextRuntime.resetContext()
+        PyronautCompiler.builder()
+            .pythonSrc(tempDir.absolutePath)
+            .build()
+            .buildClassLoader()
+
+        then: "the alias is reported, and the pathlib.Path call is left to the runtime"
+        def e = thrown(RuntimeException)
+        e.message.contains("ALIAS")
+        e.message.contains("defs.nested_ann(\'mapper\')")
+        e.message.contains("Write the annotation inline")
+        !e.message.contains("compile-time constant")
+
+        cleanup:
+        tempDir?.deleteDir()
+        PythonContextRuntime.resetContext()
+    }
+
     void "test an annotation bound to a name is reported rather than dropped"() {
         when: "an annotation factored out into a module-level name, which reads like de-duplication"
         buildContext('''

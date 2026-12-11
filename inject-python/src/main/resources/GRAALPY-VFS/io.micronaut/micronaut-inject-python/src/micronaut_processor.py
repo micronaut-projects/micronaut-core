@@ -314,6 +314,7 @@ class MicronautAstVisitor(ast.NodeVisitor):
         self.imported_types = {}  # Track imported types: simple_name -> full_qualified_name
         self.annotated_aliases = {}  # Module-level aliases of Annotated[...]: alias name -> the Annotated subscript
         self.imported_source_files = {}  # Track local Python imports: simple_name -> source file
+        self.imported_source_modules = {}  # Track local Python module imports: bound name -> source file
         self.local_annotation_definition_cache = {}
         self.local_annotation_source_loading = set()
         self.local_classes = set()  # Track class names defined in this file
@@ -716,6 +717,10 @@ class MicronautAstVisitor(ast.NodeVisitor):
                     else:
                         # For 'import module', the module name becomes available
                         self.imported_types[alias.name] = mod_name
+                    # a module of the application: its decorators are called through the name it is bound to
+                    module_source_file = self._source_file_for_import(0, alias.name)
+                    if module_source_file is not None:
+                        self.imported_source_modules[alias.asname or alias.name] = module_source_file
                     # Also expose the last segment of a dotted module for attribute-style usage:
                     # e.g., `import micronaut.context.annotation` allows `annotation.Executable`
                     if '.' in alias.name:
@@ -3240,16 +3245,22 @@ def _resolves_to_annotation_type(visitor, reference):
         cache[resolved] = class_element is not None and class_element_is_annotation_type(class_element)
     if cache[resolved]:
         return True
-    # only an unqualified reference names a decorator imported by that name: with Path imported from a module of the
-    # application, pathlib.Path is still not that decorator
-    source_file = getattr(visitor, "imported_source_files", {}).get(simple_name) if len(parts) == 1 else None
+    if len(parts) == 1:
+        # An imported Python decorator: a class named after its annotation, or a function such as nested_ann that
+        # declares one with @micronaut_annotation("defaults.Nested"). The binding names the function, which the
+        # import resolved as package.function, whatever the name it is bound to here.
+        source_file = getattr(visitor, "imported_source_files", {}).get(simple_name)
+        if source_file is None:
+            return False
+        decorators = local_annotation_decorators(visitor, source_file, resolved)
+        return resolved in decorators.values() or resolved.rsplit(".", 1)[-1] in decorators
+    # A qualified reference names a Python decorator only through the module of the application that defines it
+    # (defs.nested_ann with annotations.defaults imported as defs), never by its last name: with Path imported from
+    # a module of the application, pathlib.Path is still not that decorator.
+    source_file = getattr(visitor, "imported_source_modules", {}).get(".".join(parts[:-1]))
     if source_file is None:
         return False
-    # An imported Python decorator: a class named after its annotation, or a function such as nested_ann that
-    # declares one with @micronaut_annotation("defaults.Nested"). The binding names the function, which the
-    # import resolved as package.function, whatever the name it is bound to here.
-    decorators = local_annotation_decorators(visitor, source_file, resolved)
-    return resolved in decorators.values() or resolved.rsplit(".", 1)[-1] in decorators
+    return simple_name in local_annotation_decorators(visitor, source_file, resolved)
 
 
 def convert_ast_call_to_decorator(node, visitor=None):
