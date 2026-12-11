@@ -397,6 +397,29 @@ class PyronautCompilerStaticCompilationTest {
     }
 
     @Test
+    void aValueOfATypeTakingNoTypeArgumentsIsReturnedAtAHintWithTypeArgumentsInStrictMode() {
+        // a String is a Comparable<String>: javac checks it against Comparable<String>, so the explicit
+        // switch is honoured and strict mode passes, while a raw Mono would be left to Python
+        PyronautCompiler compiler = PyronautCompiler.builder()
+            .pythonCode("""
+                from jakarta.inject import Singleton
+                from java.lang import Comparable
+                from micronaut.context.python.annotation import CompileStatic
+
+                @Singleton
+                class Labels:
+                    @CompileStatic
+                    def label(self) -> Comparable[str]:
+                        return "text"
+                """)
+            .staticCompilation(StaticCompilationMode.ANNOTATED)
+            .options(List.of("-A" + StaticCompilationMode.STRICT_OPTION + "=true"))
+            .build();
+
+        assertNotNull(compiler.buildClassLoader());
+    }
+
+    @Test
     void aParameterWithTypeArgumentsIsReadAtItsJavaType(@TempDir Path directory) throws IOException {
         Path output = Files.createDirectories(directory.resolve("output"));
         PyronautCompiler.builder()

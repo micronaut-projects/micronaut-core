@@ -112,6 +112,9 @@ SYNTHESIZED_EXCEPTIONS = ("java.lang.ArithmeticException", "java.lang.ClassCastE
                           "java.lang.UnsupportedOperationException", "java.util.NoSuchElementException",
                           "java.util.ConcurrentModificationException")
 
+# the types of values a return gives as themselves, which take no type arguments for javac to infer or check
+UNPARAMETERIZED_VALUES = frozenset((LONG, DOUBLE, BOOLEAN, STRING, NONE, "int", "short", "byte", "float", "char"))
+
 
 # how well a parameter type fits an argument type: lower is more specific, as Java ranks overloads
 _RANKS = {
@@ -1956,13 +1959,15 @@ class Lowering:
         if return_type == VOID:
             self._refuse("unknown-type", "a value is returned where the hint says none is", node)
         value = self._expression(node.value)
-        if "<" not in return_type and "<" not in value.type() and value.type() != NONE and self._hints_type_arguments():
+        if "<" not in return_type and "<" not in value.type() and value.type() not in UNPARAMETERIZED_VALUES \
+                and self._hints_type_arguments() and self.checker.facts.isGeneric(value.type()):
             # the stub declares the type arguments of the hint (Mono[HttpResponse] as Mono<HttpResponse<Object>>,
             # Publisher[HttpResponse] as Publisher<HttpResponse<Object>>), which the return type here does not carry,
-            # nor a raw value, the result of a generic method whose type argument is a type variable
+            # nor a raw value of a generic type, the result of a generic method whose type argument is a type variable
             # (Mono.just(response)) among them: javac would infer the variable from the hint and fail the build on a
             # MutableByteBodyHttpResponse<?>, and a cast through the raw type would let a Mono.just("text") through
-            # unchecked, so the method is left to Python
+            # unchecked, so the method is left to Python. A value of a type taking no type arguments (a String
+            # under Comparable[str]) is returned as it is, and javac checks it
             self._refuse("unknown-type", f"a raw [{value.type()}] is returned where the hint gives type arguments, which cannot be checked against it", node)
         return Return(self._coerce(value, return_type, node))
 

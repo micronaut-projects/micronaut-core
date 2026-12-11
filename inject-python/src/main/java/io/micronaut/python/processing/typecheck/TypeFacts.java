@@ -95,6 +95,7 @@ public final class TypeFacts {
     private final Map<String, Boolean> introspectedTypes = new HashMap<>();
     private final Map<String, Boolean> assignable = new HashMap<>();
     private final Map<String, Boolean> interfaces = new HashMap<>();
+    private final Map<String, Boolean> generics = new HashMap<>();
 
     /**
      * @param visitorContext The context resolving the Java and Python classes of the compilation
@@ -158,6 +159,24 @@ public final class TypeFacts {
                 return element != null && element.isInterface();
             });
             return result != null && result;
+        });
+    }
+
+    /**
+     * Whether a type declares type parameters, so that a value of its raw type hides the type
+     * arguments it has from javac: a {@code Mono} does, a {@code String} implementing
+     * {@code Comparable<String>} does not.
+     *
+     * @param qualifiedName The type
+     * @return Whether it declares type parameters; {@code true} for an unknown or incomplete type
+     */
+    public boolean isGeneric(String qualifiedName) {
+        return generics.computeIfAbsent(qualifiedName, name -> {
+            Boolean result = complete(() -> {
+                ClassElement element = resolveClass(name);
+                return element == null || !element.getDeclaredGenericPlaceholders().isEmpty();
+            });
+            return result == null || result;
         });
     }
 
