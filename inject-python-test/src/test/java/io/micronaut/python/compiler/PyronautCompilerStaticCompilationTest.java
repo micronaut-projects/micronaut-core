@@ -420,6 +420,33 @@ class PyronautCompilerStaticCompilationTest {
     }
 
     @Test
+    void aValueWhoseTypeGivesTheHintedTypeOtherTypeArgumentsIsLeftToPython(@TempDir Path directory) throws IOException {
+        Path output = Files.createDirectories(directory.resolve("output"));
+        // a String is a Comparable<String>, which javac refuses where the stub declares a Comparable[int]
+        PyronautCompiler.builder()
+            .pythonCode("""
+                from jakarta.inject import Singleton
+                from java.lang import Comparable
+
+                @Singleton
+                class Numbers:
+                    def label(self) -> Comparable[int]:
+                        return "text"
+                """)
+            .staticCompilation(StaticCompilationMode.ALL)
+            .targetDir(output.toFile())
+            .build()
+            .compile();
+
+        String generated;
+        try (var paths = Files.walk(output)) {
+            generated = Files.readString(paths.filter(path -> path.getFileName().toString().equals("Numbers.java")).findFirst().orElseThrow());
+        }
+        // the build passes, and the body is not compiled: it calls the Python method
+        assertFalse(generated.contains("return \"text\";"), generated);
+    }
+
+    @Test
     void aParameterWithTypeArgumentsIsReadAtItsJavaType(@TempDir Path directory) throws IOException {
         Path output = Files.createDirectories(directory.resolve("output"));
         PyronautCompiler.builder()

@@ -18,6 +18,7 @@ package io.micronaut.python.processing.typecheck;
 import io.micronaut.annotation.processing.PostponeToNextRoundException;
 import io.micronaut.core.annotation.AnnotationUtil;
 import io.micronaut.core.annotation.Experimental;
+import io.micronaut.core.annotation.Internal;
 import io.micronaut.inject.ast.AnnotationElement;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.ConstructorElement;
@@ -170,6 +171,7 @@ public final class TypeFacts {
      * @param qualifiedName The type
      * @return Whether it declares type parameters; {@code true} for an unknown or incomplete type
      */
+    @Internal
     public boolean isGeneric(String qualifiedName) {
         return generics.computeIfAbsent(qualifiedName, name -> {
             Boolean result = complete(() -> {
@@ -177,6 +179,35 @@ public final class TypeFacts {
                 return element == null || !element.getDeclaredGenericPlaceholders().isEmpty();
             });
             return result == null || result;
+        });
+    }
+
+    /**
+     * The type arguments a type gives one of its supertypes: {@code [java.lang.String]} for
+     * {@code String} and {@code Comparable}.
+     *
+     * @param qualifiedName The type
+     * @param supertype The qualified name of the supertype
+     * @return The qualified names of the type arguments, in declaration order; {@code null} when the
+     * type is unknown or incomplete, does not have the supertype, or gives it a type variable or a
+     * type argument that has type arguments of its own
+     */
+    @Internal
+    public @Nullable List<String> supertypeArguments(String qualifiedName, String supertype) {
+        return complete(() -> {
+            ClassElement element = resolveClass(qualifiedName);
+            Map<String, ClassElement> arguments = element == null ? null : element.getAllTypeArguments().get(supertype);
+            if (arguments == null || arguments.isEmpty()) {
+                return null;
+            }
+            List<String> names = new ArrayList<>(arguments.size());
+            for (ClassElement argument : arguments.values()) {
+                if (argument instanceof GenericPlaceholderElement || !argument.getTypeArguments().isEmpty()) {
+                    return null;
+                }
+                names.add(argument.getName());
+            }
+            return names;
         });
     }
 

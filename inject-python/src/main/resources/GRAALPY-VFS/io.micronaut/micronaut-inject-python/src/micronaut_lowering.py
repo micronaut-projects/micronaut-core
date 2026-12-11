@@ -112,8 +112,9 @@ SYNTHESIZED_EXCEPTIONS = ("java.lang.ArithmeticException", "java.lang.ClassCastE
                           "java.lang.UnsupportedOperationException", "java.util.NoSuchElementException",
                           "java.util.ConcurrentModificationException")
 
-# the types of values a return gives as themselves, which take no type arguments for javac to infer or check
-UNPARAMETERIZED_VALUES = frozenset((LONG, DOUBLE, BOOLEAN, STRING, NONE, "int", "short", "byte", "float", "char"))
+# the primitive types a compiled body holds numbers, booleans and characters in: boxed at a hint with type
+# arguments, a value of one is a raw Comparable that javac does not check against them
+PRIMITIVE_VALUES = frozenset((LONG, DOUBLE, BOOLEAN, "int", "short", "byte", "float", "char"))
 
 
 # how well a parameter type fits an argument type: lower is more specific, as Java ranks overloads
@@ -188,6 +189,16 @@ def _declared(hint):
         members = list(hint.nonNoneMembers())
         return members[0] if len(members) == 1 else hint
     return hint
+
+
+def _hinted_type_argument(argument):
+    """The Java type a type argument of a hint stands for in the stub, or None when it is not plain enough to compare."""
+    if argument is None or argument.args:
+        return None
+    if argument.kind == BUILTIN:
+        # the stub boxes the other builtins as a type argument, in a type this does not pin down
+        return STRING if argument.name == "str" else None
+    return stub_type_name(argument)
 
 
 def _erased(type_name):
@@ -1959,17 +1970,42 @@ class Lowering:
         if return_type == VOID:
             self._refuse("unknown-type", "a value is returned where the hint says none is", node)
         value = self._expression(node.value)
-        if "<" not in return_type and "<" not in value.type() and value.type() not in UNPARAMETERIZED_VALUES \
-                and self._hints_type_arguments() and self.checker.facts.isGeneric(value.type()):
-            # the stub declares the type arguments of the hint (Mono[HttpResponse] as Mono<HttpResponse<Object>>,
-            # Publisher[HttpResponse] as Publisher<HttpResponse<Object>>), which the return type here does not carry,
-            # nor a raw value of a generic type, the result of a generic method whose type argument is a type variable
-            # (Mono.just(response)) among them: javac would infer the variable from the hint and fail the build on a
-            # MutableByteBodyHttpResponse<?>, and a cast through the raw type would let a Mono.just("text") through
-            # unchecked, so the method is left to Python. A value of a type taking no type arguments (a String
-            # under Comparable[str]) is returned as it is, and javac checks it
-            self._refuse("unknown-type", f"a raw [{value.type()}] is returned where the hint gives type arguments, which cannot be checked against it", node)
+        if "<" not in return_type and "<" not in value.type() and value.type() != NONE and self._hints_type_arguments():
+            self._check_returned_type_arguments(value.type(), node.value, return_type, node)
         return Return(self._coerce(value, return_type, node))
+
+    def _check_returned_type_arguments(self, value_type, value_node, return_type, node):
+        """
+        Refuses a value without type arguments returned where the stub declares those of the hint
+        (Mono[HttpResponse] as Mono<HttpResponse<Object>>, which the return type here does not carry), unless
+        javac checks it against them: the method is then left to Python.
+
+        A value of a generic type compiles when the checker knows its type arguments and they are the hint's (the
+        Page[Item] a repository method returns): the Java expression carries them and javac checks it. Otherwise
+        it is raw to the lowering, the result of a generic method whose type argument is a type variable
+        (Mono.just(response)) among them: javac would infer the variable from the hint and fail the build on a
+        MutableByteBodyHttpResponse<?>, and a cast through the raw type would let a Mono.just("text") through
+        unchecked. A value of a type that takes no type arguments compiles when the type gives the hinted type
+        the hint's own ones (a String is a Comparable<String>, which a Comparable[str] is), and javac would
+        refuse it under any other (a Comparable[int]).
+        """
+        if value_type in PRIMITIVE_VALUES:
+            self._refuse("unknown-type", f"a [{value_type}] is returned where the hint gives type arguments, which it is not checked against", node)
+        hint = _declared(self.function_def.returnType().typeAnnotation())
+        hinted = self.bindings.of_hint(hint)
+        declared = [_hinted_type_argument(argument) for argument in hinted.args] if hinted is not None else []
+        if not declared or None in declared:
+            self._refuse("unknown-type", f"the type arguments of the hint of the returned [{return_type}] are not plain enough to check a [{value_type}] against", node)
+        if self.checker.facts.isGeneric(value_type):
+            typed = self._typed(value_node)
+            given = [_hinted_type_argument(argument) for argument in typed.args] \
+                if typed is not None and typed.kind == JAVA and typed.name == value_type else []
+            if value_type != return_type or given != declared:
+                self._refuse("unknown-type", f"a raw [{value_type}] is returned where the hint gives type arguments, which cannot be checked against it", node)
+            return
+        given = self.checker.facts.supertypeArguments(value_type, return_type)
+        if given is None or list(given) != declared:
+            self._refuse("unknown-type", f"a [{value_type}] is returned where the hint gives type arguments it is not known to give [{return_type}]", node)
 
     def _hints_type_arguments(self):
         """Whether the return hint of a method the stub declares from its hint gives type arguments."""
