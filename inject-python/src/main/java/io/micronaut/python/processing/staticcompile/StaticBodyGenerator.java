@@ -859,11 +859,10 @@ public final class StaticBodyGenerator {
         from = erased(from);
         to = erased(to);
         if (from.equals(to)) {
-            if (!declared.equals(source) && declared.indexOf('<') >= 0) {
-                // Java generics are invariant: a value of the erased type with other type arguments, or
-                // a raw one a generic method returns, reaches the declared type through Object and the
-                // raw type, as an unchecked assignment (a cast to the expression's own erased type would
-                // be elided, and a generic call javac would type from the declared type could fail)
+            if (!declared.equals(source) && declared.indexOf('<') >= 0 && source.indexOf('<') >= 0) {
+                // Java generics are invariant: a value of the erased type with other type arguments
+                // reaches the declared type through Object and the raw type, as an unchecked
+                // assignment (a cast to the expression's own erased type would be elided)
                 return PYTHON_CONVERSION.invokeStatic("asObject", List.of(TypeDef.OBJECT), TypeDef.OBJECT, value).cast(type(to));
             }
             return value;
