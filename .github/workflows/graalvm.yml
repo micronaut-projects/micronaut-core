@@ -35,11 +35,10 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-gradle-
       - name: Setup GraalVM CE
-        uses: graalvm/setup-graalvm@v1.0.12
+        uses: graalvm/setup-graalvm@v1
         with:
-          version: ${{ matrix.graalvm }}
           java-version: ${{ matrix.java }}
-          components: 'native-image'
+          distribution: 'graalvm-community'
           github-token: ${{ secrets.GITHUB_TOKEN }}
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v5
