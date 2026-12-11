@@ -54,3 +54,8 @@ __pycache__/
 
 # npm packages of the TypeScript tests
 .github/typescript/node_modules/
+
+# written by the Qodana container of ./gradlew qodanaScan, which uses the checkout as its home directory
+/.java/
+/.jdks/
+/.local/
