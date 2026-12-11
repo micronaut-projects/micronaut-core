@@ -18,10 +18,14 @@ package io.micronaut.context.python;
 import io.micronaut.context.ApplicationContext;
 import io.micronaut.context.exceptions.ConfigurationException;
 import io.micronaut.inject.qualifiers.Qualifiers;
+import io.micronaut.scheduling.TaskExecutors;
 import org.graalvm.polyglot.Context;
 import org.junit.jupiter.api.Test;
 
 import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.TimeUnit;
 
 import static io.micronaut.context.python.PythonContextRuntime.PYTHON;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -61,6 +65,31 @@ final class PythonVirtualIoExecutorTest {
     }
 
     @Test
+    void aVirtualWorkStealingIoExecutorStarts() {
+        // a work-stealing pool ignores the virtual thread factory and runs on platform threads
+        try (ApplicationContext context = ApplicationContext.run(Map.of(
+            "micronaut.executors.io.type", "work-stealing",
+            "micronaut.executors.io.virtual", true
+        ))) {
+            assertTrue(context.containsBean(Context.class, Qualifiers.byName(PYTHON)));
+            assertFalse(runsOnVirtualThread(context.getBean(ExecutorService.class, Qualifiers.byName(TaskExecutors.IO))));
+        }
+    }
+
+    @Test
+    void aVirtualIoExecutorWithAThreadFactoryClassStarts() {
+        // a configured thread factory class replaces the virtual thread factory
+        try (ApplicationContext context = ApplicationContext.run(Map.of(
+            "micronaut.executors.io.type", "cached",
+            "micronaut.executors.io.virtual", true,
+            "micronaut.executors.io.thread-factory-class", PlatformThreadFactory.class.getName()
+        ))) {
+            assertTrue(context.containsBean(Context.class, Qualifiers.byName(PYTHON)));
+            assertFalse(runsOnVirtualThread(context.getBean(ExecutorService.class, Qualifiers.byName(TaskExecutors.IO))));
+        }
+    }
+
+    @Test
     void aVirtualBlockingExecutorDoesNotStopTheApplication() {
         // a Python call started on a virtual thread of the blocking executor moves to the io executor
         try (ApplicationContext context = ApplicationContext.run(Map.of(
@@ -78,6 +107,24 @@ final class PythonVirtualIoExecutorTest {
             "micronaut.executors.io.virtual", true
         ))) {
             assertFalse(context.containsBean(Context.class, Qualifiers.byName(PYTHON)));
+        }
+    }
+
+    private static boolean runsOnVirtualThread(ExecutorService executor) {
+        try {
+            return executor.submit(() -> Thread.currentThread().isVirtual()).get(10, TimeUnit.SECONDS);
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /**
+     * A thread factory class an executor configuration names.
+     */
+    public static final class PlatformThreadFactory implements ThreadFactory {
+        @Override
+        public Thread newThread(Runnable runnable) {
+            return Thread.ofPlatform().daemon().unstarted(runnable);
         }
     }
 }

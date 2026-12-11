@@ -29,6 +29,7 @@ import io.micronaut.runtime.exceptions.ApplicationStartupException;
 import io.micronaut.runtime.graceful.GracefulShutdownCapable;
 import io.micronaut.scheduling.TaskExecutors;
 import io.micronaut.scheduling.executor.ExecutorConfiguration;
+import io.micronaut.scheduling.executor.ExecutorType;
 import jakarta.inject.Named;
 import jakarta.inject.Singleton;
 import org.graalvm.polyglot.Context;
@@ -440,16 +441,32 @@ public class GraalPyContextFactory implements BeanDestroyedEventListener<org.gra
      * Python routes, and the pooled calls that start on a virtual thread, run on the {@code io} executor; a
      * GraalPy context entered on virtual threads pins their carriers and requests hang instead of failing.
      * The {@code blocking} executor may use virtual threads: a Python call started there moves to {@code io}.
+     * The {@code virtual} setting only takes effect where the executor uses the thread factory of its configuration:
+     * a {@code work-stealing} pool, or one that names a thread factory class, runs on platform threads regardless.
      *
      * @param applicationContext The application context
      */
     private static void checkIoExecutorUsesPlatformThreads(ApplicationContext applicationContext) {
         Optional<ExecutorConfiguration> io = applicationContext.findBean(ExecutorConfiguration.class, Qualifiers.byName(TaskExecutors.IO));
-        if (io.isPresent() && io.get().isVirtual()) {
+        if (io.isPresent() && usesVirtualThreads(io.get())) {
             throw new ConfigurationException("Python code cannot run on virtual threads, but the '" + TaskExecutors.IO
                 + "' executor, which runs Python routes and calls, is configured to use them. Set "
                 + IO_VIRTUAL_PROPERTY + " to false (environment variable MICRONAUT_EXECUTORS_IO_VIRTUAL=false) or remove it.");
         }
+    }
+
+    /**
+     * Whether an executor of this configuration runs its tasks on virtual threads: {@code ExecutorFactory} builds a
+     * {@code work-stealing} pool without a thread factory, and uses a configured thread factory class instead of the
+     * virtual one.
+     *
+     * @param configuration The executor configuration
+     * @return Whether its tasks run on virtual threads
+     */
+    private static boolean usesVirtualThreads(ExecutorConfiguration configuration) {
+        return configuration.isVirtual()
+            && configuration.getType() != ExecutorType.WORK_STEALING
+            && configuration.getThreadFactoryClass().isEmpty();
     }
 
     /**
