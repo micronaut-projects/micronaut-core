@@ -1317,8 +1317,10 @@ def _new_fallback_loop(executor_adapter=None):
 
     loop.run_in_executor = micronaut_run_in_executor
     if isinstance(loop, _MicronautFallbackLoop):
-        # without a blocking executor the default executor starts Python threads, which the context may refuse
-        loop._default_executor_works = lambda: blocking_executor or _can_start_python_threads()
+        # without a blocking executor the default executor starts Python threads, which the context may refuse: the
+        # advice counts on them only once a probe has found them allowed, so that reporting an unsupported API never
+        # starts a thread itself
+        loop._default_executor_works = lambda: blocking_executor or _python_threads_allowed is True
     else:
         # a selector loop watches a child process from a Python thread, unless it can use a pidfd
         for name in ("subprocess_exec", "subprocess_shell"):
@@ -1329,7 +1331,8 @@ def _new_fallback_loop(executor_adapter=None):
 def _thread_checked_subprocess(name, loop_method, blocking_executor):
     # a coroutine, as the method it wraps: the refusal reaches the caller when it awaits
     async def subprocess_api(*args, **kwargs):
-        if not _can_start_python_threads() and not _can_use_pidfd():
+        # a pidfd watches the child without a thread, so the call needs no probe
+        if not _can_use_pidfd() and not _can_start_python_threads():
             # no Python threads, so run_in_executor(None, ...) works only on the blocking executor
             instead = _USE_BLOCKING_SUBPROCESS if blocking_executor else None
             _fallback_unsupported(name, "this GraalPy context does not allow the Python thread that watches the child process", instead)

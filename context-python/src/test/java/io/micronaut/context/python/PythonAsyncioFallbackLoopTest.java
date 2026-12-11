@@ -253,6 +253,10 @@ final class PythonAsyncioFallbackLoopTest {
             String message = context.eval(PYTHON, """
                 import asyncio
                 import micronaut_asyncio
+                def _probe_fails():
+                    raise RuntimeError("the thread probe was started")
+                # reporting the unsupported API never probes for threads
+                micronaut_asyncio._can_start_python_threads = _probe_fails
                 loop = micronaut_asyncio._new_fallback_loop(None)
                 try:
                     loop.run_until_complete(loop.subprocess_exec(asyncio.SubprocessProtocol, "echo", "hello"))
@@ -267,6 +271,31 @@ final class PythonAsyncioFallbackLoopTest {
             assertTrue(message.startsWith("_MicronautFallbackLoop|"), message);
             assertTrue(message.contains("[subprocess_exec]"), message);
             assertFalse(message.contains("run_in_executor"), message);
+        }
+    }
+
+    @Test
+    void aSubprocessWatchedWithAPidfdNeedsNoThreadProbe() {
+        Context context = Context.newBuilder(PYTHON).allowAllAccess(true).build();
+        try {
+            PythonAsyncioRuntime.asyncioHelper(context, "as_publisher");
+            String result = context.eval(PYTHON, """
+                import asyncio
+                import micronaut_asyncio
+                def _probe_fails():
+                    raise RuntimeError("the thread probe was started")
+                micronaut_asyncio._can_start_python_threads = _probe_fails
+                micronaut_asyncio._can_use_pidfd = lambda: True
+                async def started(*args, **kwargs):
+                    return "started " + " ".join(args)
+                subprocess_exec = micronaut_asyncio._thread_checked_subprocess("subprocess_exec", started, False)
+                asyncio.run(subprocess_exec("echo", "hello"))
+                """).asString();
+
+            assertEquals("started echo hello", result);
+        } finally {
+            PythonContextRegistry.unregisterContext(context);
+            context.close(true);
         }
     }
 
