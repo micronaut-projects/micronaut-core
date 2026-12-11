@@ -1,12 +1,12 @@
 The following APIs are not implemented by the current Micronaut asyncio bridge and fail deterministically:
 
 * `loop.run_forever()` and `loop.run_until_complete(...)` on Micronaut-managed loops
-* Custom executors in `loop.run_in_executor(executor, ...)`
+* Custom executors in `loop.run_in_executor(executor, ...)`: use `loop.run_in_executor(None, ...)`, which runs the call on Micronaut's `io` executor
 * Eager task execution with `loop.create_task(..., eager_start=...)` or `asyncio.TaskGroup.create_task(..., eager_start=...)`
 * Python `ssl.SSLContext` objects
 * `sendfile` and `start_tls`
 * Selector registration APIs: `add_reader`, `remove_reader`, `add_writer`, and `remove_writer`
-* Subprocess APIs: `subprocess_exec` and `subprocess_shell`
+* Subprocess APIs: `subprocess_exec` and `subprocess_shell`, which `asyncio.create_subprocess_exec` and `asyncio.create_subprocess_shell` use: call the blocking `subprocess` API (`subprocess.run`, `subprocess.check_output`) through `loop.run_in_executor(None, ...)` instead
 * Caller-supplied Python sockets: `sock=...` on `create_connection`, `create_server`, `create_unix_connection`, `create_unix_server`, and `create_datagram_endpoint`, and a Python socket passed to `connect_accepted_socket`
 * `keep_alive` on `create_server`
 * `happy_eyeballs_delay` and `interleave` on `create_connection`

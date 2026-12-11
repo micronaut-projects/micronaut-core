@@ -19,7 +19,9 @@ import io.micronaut.context.ApplicationContext;
 import io.micronaut.inject.qualifiers.Qualifiers;
 import io.micronaut.scheduling.TaskExecutors;
 import org.graalvm.polyglot.Context;
+import org.graalvm.polyglot.HostAccess;
 import org.graalvm.polyglot.Value;
+import org.graalvm.polyglot.io.IOAccess;
 import org.junit.jupiter.api.Test;
 import reactor.core.scheduler.NonBlocking;
 
@@ -77,6 +79,193 @@ final class PythonAsyncioFallbackLoopTest {
             assertTrue(result[1].startsWith("io-executor-thread"), result[1]);
             assertEquals("3", result[2]);
         }
+    }
+
+    @Test
+    void aThreadPoolExecutorIsRefusedWithAnErrorTheCoroutineCanHandle() throws Exception {
+        try (ApplicationContext applicationContext = ApplicationContext.run(Map.of(
+            "micronaut.python.pool.enabled", true,
+            "micronaut.python.pool.size", 1
+        ))) {
+            Context context = applicationContext.getBean(Context.class);
+            Value coroutine = context.eval(PYTHON, """
+                import asyncio
+                from concurrent.futures import ThreadPoolExecutor
+                async def offload():
+                    loop = asyncio.get_running_loop()
+                    with ThreadPoolExecutor() as executor:
+                        try:
+                            await loop.run_in_executor(executor, lambda: "ignored")
+                        except NotImplementedError as error:
+                            # handled as the documented error, and the advice it gives works
+                            return str(error) + "|" + await loop.run_in_executor(None, lambda: "io")
+                offload
+                """).execute();
+
+            String[] result = PythonAsyncioRuntime.toCompletionStage(coroutine).toCompletableFuture()
+                .get(30, TimeUnit.SECONDS).toString().split("\\|");
+
+            // the context refuses Python threads: the executor is refused before it starts one, which
+            // would fail with a Java exception no Python handler catches
+            assertTrue(result[0].contains("run_in_executor with a ThreadPoolExecutor"), result[0]);
+            assertTrue(result[0].contains("does not allow the Python threads it starts"), result[0]);
+            assertTrue(result[0].contains("loop.run_in_executor(None, ...)"), result[0]);
+            assertEquals("io", result[1]);
+            assertTheThreadRunsAnotherCoroutine(context);
+        }
+    }
+
+    @Test
+    void anExecutorThatStartsNoThreadsRunsTheCall() throws Exception {
+        try (ApplicationContext applicationContext = ApplicationContext.run(Map.of(
+            "micronaut.python.pool.enabled", true,
+            "micronaut.python.pool.size", 1
+        ))) {
+            Context context = applicationContext.getBean(Context.class);
+            Value coroutine = context.eval(PYTHON, """
+                import asyncio
+                import concurrent.futures
+                class InlineExecutor(concurrent.futures.Executor):
+                    def submit(self, fn, /, *args, **kwargs):
+                        future = concurrent.futures.Future()
+                        future.set_result(fn(*args, **kwargs))
+                        return future
+                async def offload():
+                    return await asyncio.get_running_loop().run_in_executor(InlineExecutor(), lambda x: x * 2, 21)
+                offload
+                """).execute();
+
+            Object result = PythonAsyncioRuntime.toCompletionStage(coroutine).toCompletableFuture().get(30, TimeUnit.SECONDS);
+
+            assertEquals(42, ((Number) result).intValue());
+        }
+    }
+
+    @Test
+    void subprocessTransportsAreRefusedWithAnErrorThatNamesTheBlockingApi() throws Exception {
+        try (ApplicationContext applicationContext = ApplicationContext.run(Map.of(
+            "micronaut.python.pool.enabled", true,
+            "micronaut.python.pool.size", 1
+        ))) {
+            Context context = applicationContext.getBean(Context.class);
+            Value coroutine = context.eval(PYTHON, """
+                import asyncio
+                import subprocess
+                async def spawn():
+                    messages = []
+                    for create in (
+                        lambda: asyncio.create_subprocess_exec("echo", "hello", stdout=asyncio.subprocess.PIPE),
+                        lambda: asyncio.create_subprocess_shell("echo hello", stdout=asyncio.subprocess.PIPE),
+                    ):
+                        try:
+                            await asyncio.wait_for(create(), 10)
+                        except NotImplementedError as error:
+                            messages.append(str(error))
+                    # the advice of the error: the blocking API on Micronaut's io executor
+                    output = await asyncio.get_running_loop().run_in_executor(
+                        None, lambda: subprocess.run(["echo", "hello"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True).stdout)
+                    return "|".join(messages) + "|" + output.strip()
+                spawn
+                """).execute();
+
+            String[] result = PythonAsyncioRuntime.toCompletionStage(coroutine).toCompletableFuture()
+                .get(30, TimeUnit.SECONDS).toString().split("\\|");
+
+            assertEquals(3, result.length, String.join("|", result));
+            assertTrue(result[0].contains("[subprocess_exec]"), result[0]);
+            assertTrue(result[1].contains("[subprocess_shell]"), result[1]);
+            for (int i = 0; i < 2; i++) {
+                assertTrue(result[i].contains("subprocess.run") && result[i].contains("loop.run_in_executor(None, ...)"), result[i]);
+            }
+            assertEquals("hello", result[2]);
+            assertTheThreadRunsAnotherCoroutine(context);
+        }
+    }
+
+    @Test
+    void aContextWithoutThreadsRefusesThreadPoolsAndSubprocessesOnTheStandardLoopToo() throws Exception {
+        // sockets, so asyncio's own selector loop drives the coroutine, but no threads
+        Context context = Context.newBuilder(PYTHON)
+            .allowHostAccess(HostAccess.ALL)
+            .allowHostClassLookup(name -> true)
+            .allowIO(IOAccess.ALL)
+            .allowNativeAccess(true)
+            .allowCreateProcess(true)
+            .build();
+        try {
+            PythonAsyncioRuntime.asyncioHelper(context, "as_publisher");
+            Value coroutine = context.eval(PYTHON, """
+                import asyncio
+                from asyncio import unix_events
+                from concurrent.futures import ThreadPoolExecutor
+                async def offload():
+                    loop = asyncio.get_running_loop()
+                    try:
+                        await loop.run_in_executor(ThreadPoolExecutor(), lambda: "ignored")
+                    except NotImplementedError as error:
+                        executor_error = str(error)
+                    if unix_events.can_use_pidfd():
+                        # asyncio watches the child process without a thread
+                        subprocess_error = "pidfd"
+                    else:
+                        try:
+                            await asyncio.create_subprocess_exec("echo", "hello", stdout=asyncio.subprocess.PIPE)
+                        except NotImplementedError as error:
+                            subprocess_error = str(error)
+                    return type(loop).__name__ + "|" + executor_error + "|" + subprocess_error
+                offload
+                """).execute();
+
+            String[] result = PythonAsyncioRuntime.toCompletionStage(coroutine).toCompletableFuture()
+                .get(30, TimeUnit.SECONDS).toString().split("\\|");
+
+            assertNotEquals("_MicronautFallbackLoop", result[0]);
+            assertTrue(result[1].contains("run_in_executor with a ThreadPoolExecutor"), result[1]);
+            assertTrue(result[2].equals("pidfd") || result[2].contains("the Python thread that watches the child process"), result[2]);
+            assertTheThreadRunsAnotherCoroutine(context);
+        } finally {
+            PythonContextRegistry.unregisterContext(context);
+            context.close(true);
+        }
+    }
+
+    @Test
+    void aContextThatAllowsThreadsKeepsThreadPools() throws Exception {
+        Context context = Context.newBuilder(PYTHON).allowAllAccess(true).build();
+        try {
+            PythonAsyncioRuntime.asyncioHelper(context, "as_publisher");
+            Value coroutine = context.eval(PYTHON, """
+                import asyncio
+                import threading
+                from concurrent.futures import ThreadPoolExecutor
+                async def offload():
+                    with ThreadPoolExecutor(thread_name_prefix="custom-pool") as executor:
+                        return await asyncio.get_running_loop().run_in_executor(executor, lambda: threading.current_thread().name)
+                offload
+                """).execute();
+
+            Object result = PythonAsyncioRuntime.toCompletionStage(coroutine).toCompletableFuture().get(30, TimeUnit.SECONDS);
+
+            assertTrue(result.toString().startsWith("custom-pool"), result.toString());
+        } finally {
+            PythonContextRegistry.unregisterContext(context);
+            context.close(true);
+        }
+    }
+
+    /**
+     * A thread the context refused used to leave the running loop of the calling thread set, so the next
+     * coroutine started on it waited for a loop nobody drives.
+     */
+    private static void assertTheThreadRunsAnotherCoroutine(Context context) throws Exception {
+        Value coroutine = context.eval(PYTHON, """
+            import asyncio
+            async def next_one():
+                await asyncio.sleep(0)
+                return "next"
+            next_one
+            """).execute();
+        assertEquals("next", PythonAsyncioRuntime.toCompletionStage(coroutine).toCompletableFuture().get(30, TimeUnit.SECONDS));
     }
 
     @Test

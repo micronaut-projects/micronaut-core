@@ -649,6 +649,33 @@ public final class PythonAsyncioRuntime {
     }
 
     /**
+     * Whether the context of a Python callable may start Python threads, asked by starting one that
+     * does nothing.
+     * <p>
+     * A context built without {@code allowCreateThread} refuses a thread with a Java
+     * {@link IllegalStateException}. Python code cannot catch it, and it unwinds the Python frames it
+     * passes without running their {@code finally} blocks, leaving the locks and the running event loop
+     * of the caller set. The asyncio module asks here before it hands a call to an executor that starts
+     * threads: the attempt fails within the callable, which holds no lock.
+     *
+     * @param startThread A Python callable that starts a thread running nothing
+     * @return {@code true} when the thread started
+     */
+    @Internal
+    public static boolean canStartThreads(Value startThread) {
+        try {
+            startThread.executeVoid();
+            return true;
+        } catch (PolyglotException e) {
+            if (e.isCancelled() || e.isExit()) {
+                throw e;
+            }
+            LOG.debug("The GraalPy context does not allow Python threads", e);
+            return false;
+        }
+    }
+
+    /**
      * Resolve a Java entry point of the {@code micronaut_asyncio} module, cached per context.
      *
      * @param context The context
