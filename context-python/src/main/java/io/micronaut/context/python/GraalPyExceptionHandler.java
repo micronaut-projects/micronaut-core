@@ -82,10 +82,8 @@ final class GraalPyExceptionHandler {
      * @param hostException The Java exception rethrown to the caller
      */
     static void addPythonCallSite(PolyglotException exception, Throwable hostException) {
-        for (Throwable suppressed : hostException.getSuppressed()) {
-            if (suppressed instanceof PythonCallSite) {
-                return;
-            }
+        if (hasPythonCallSite(hostException)) {
+            return;
         }
         List<StackTraceElement> pythonFrames = new ArrayList<>();
         for (PolyglotException.StackFrame frame : exception.getPolyglotStackTrace()) {
@@ -93,11 +91,27 @@ final class GraalPyExceptionHandler {
                 pythonFrames.add(frame.toHostFrame());
             }
         }
-        if (!pythonFrames.isEmpty()) {
-            PythonCallSite callSite = new PythonCallSite();
-            callSite.setStackTrace(pythonFrames.toArray(StackTraceElement[]::new));
-            hostException.addSuppressed(callSite);
+        if (pythonFrames.isEmpty()) {
+            return;
         }
+        PythonCallSite callSite = new PythonCallSite();
+        callSite.setStackTrace(pythonFrames.toArray(StackTraceElement[]::new));
+        // the same exception may cross from two contexts at once: Throwable guards its suppressed list with its own
+        // monitor, so the check and the addition hold it together and only one call site is added
+        synchronized (hostException) {
+            if (!hasPythonCallSite(hostException)) {
+                hostException.addSuppressed(callSite);
+            }
+        }
+    }
+
+    private static boolean hasPythonCallSite(Throwable hostException) {
+        for (Throwable suppressed : hostException.getSuppressed()) {
+            if (suppressed instanceof PythonCallSite) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**

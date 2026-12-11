@@ -29,8 +29,8 @@ import static io.micronaut.context.python.PythonContextRuntime.PYTHON;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
-import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -149,9 +149,13 @@ class GraalPyExceptionHandlerTest {
             assertEquals("routes.py", top.getFileName());
             assertEquals(4, top.getLineNumber());
             assertEquals("handle", top.getMethodName());
-            // the frames are not added a second time when the exception passes through another Python call
+            // the frames are not added a second time when the same exception passes through another Python call
             Value again = context.eval(PYTHON, "lambda f: f()");
-            IndexOutOfBoundsException rethrown = assertThrows(IndexOutOfBoundsException.class, () -> again.execute(handler));
+            ProxyExecutable throwsItAgain = arguments -> {
+                throw exception;
+            };
+            IndexOutOfBoundsException rethrown = assertThrows(IndexOutOfBoundsException.class, () -> again.execute(throwsItAgain));
+            assertSame(exception, rethrown);
             assertEquals(1, Arrays.stream(rethrown.getSuppressed()).filter(GraalPyExceptionHandler.PythonCallSite.class::isInstance).count());
             // it is not reported as an exception the application suppressed
             assertEquals(0, PythonExceptions.suppressed(rethrown).length);

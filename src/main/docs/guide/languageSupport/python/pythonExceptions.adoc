@@ -68,3 +68,30 @@ try:
 except NotEligibleException as rejected:
     print(rejected.getMessage())
 ----
+
+== Java exceptions thrown from Python code
+
+A Java exception thrown by Java code that Python called, such as an `IndexOutOfBoundsException` from a `java.util.ArrayList`, keeps its own stack trace, which ends in the GraalPy and Truffle classes the call went through. Micronaut adds the Python frames of the call to it as a suppressed exception named `Python call site`, so a log of the exception shows which Python code made the call:
+
+[source,python]
+.routes.py
+----
+from java.util import ArrayList
+
+def handle():
+    return ArrayList().get(5)
+----
+
+[source]
+----
+java.lang.IndexOutOfBoundsException: Index 5 out of bounds for length 0
+	at java.base/java.util.Objects.checkIndex(Objects.java:365)
+	at java.base/java.util.ArrayList.get(ArrayList.java:428)
+	at com.oracle.truffle.host.HostMethodDesc$SingleMethod$MHBase.invokeHandle(HostMethodDesc.java:394)
+	...
+	Suppressed: io.micronaut.context.python.GraalPyExceptionHandler$PythonCallSite: Python call site <1>
+		at <python>.handle(routes.py:4) <2>
+----
+
+<1> The entry is added once, however many Python calls the exception passes through, and is not an exception the application suppressed
+<2> The Python frames, innermost first: the function `handle` of `routes.py` called `ArrayList.get` at line 4
