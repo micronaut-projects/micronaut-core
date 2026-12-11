@@ -274,6 +274,13 @@ final class PythonSourceRootsTest {
             Value patched = PythonContextRuntime.helper(context, "__micronaut_hot_patch")
                 .execute((Object) new String[]{PACKAGE + "/compiled.py"});
             assertTrue(patched.getArrayElement(1).isNull(), () -> "refused: " + patched.getArrayElement(1));
+            // the module was patched, not skipped: its original code would hit the breakpoint too
+            Value names = patched.getArrayElement(0);
+            List<String> patchedNames = new ArrayList<>();
+            for (long i = 0; i < names.getArraySize(); i++) {
+                patchedNames.add(names.getArrayElement(i).asString());
+            }
+            assertEquals(List.of(PACKAGE + ".compiled"), patchedNames);
             // the patched code still binds the breakpoint set on the file
             assertEquals("binary", marker.execute().asString());
         }));
