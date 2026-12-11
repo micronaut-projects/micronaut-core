@@ -23,6 +23,7 @@ import io.micronaut.context.event.BeanDestroyedEventListener;
 import io.micronaut.context.event.StartupEvent;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.order.Ordered;
+import io.micronaut.inject.BeanDefinition;
 import io.micronaut.runtime.exceptions.ApplicationStartupException;
 import io.micronaut.runtime.graceful.GracefulShutdownCapable;
 import jakarta.annotation.PostConstruct;
@@ -172,6 +173,12 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
     /** Set once the application stops: no context is pre-started after it; guarded by this. */
     private boolean prestartStopped;
     private final AtomicReference<@Nullable Thread> prestartThread = new AtomicReference<>();
+    /**
+     * Whether C extension modules may load in one context only (see {@link #nativeModulesWarning}): a pre-started
+     * context then imports no application module, which could take the C API from the context that would
+     * otherwise have loaded the extension first. Written by {@link #init()}, before the application starts.
+     */
+    private volatile boolean nativeModulesShareOneContext = true;
 
     /**
      * Create the pool coordinator around the primary context and shared engine.
@@ -332,7 +339,7 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
         cache.put(primaryContext, new ConcurrentHashMap<>());
         // reported before the first request rather than left to fail the requests that happen to reach a
         // context other than the one that loaded a C extension first
-        warnIfNativeModulesShareOneContext();
+        nativeModulesShareOneContext = warnIfNativeModulesShareOneContext();
     }
 
     /**
@@ -344,10 +351,12 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
      * GraalPy does not expose its options to Python, so {@value #ISOLATE_NATIVE_MODULES_OPTION} is recognised
      * only where it can be configured outside the builder: the context and engine options and the
      * {@code polyglot.} system property.
+     *
+     * @return Whether only one context may be able to load C extension modules, also when that could not be determined
      */
-    private void warnIfNativeModulesShareOneContext() {
+    private boolean warnIfNativeModulesShareOneContext() {
         if (isolateNativeModulesConfigured()) {
-            return;
+            return false;
         }
         boolean nativeAccess;
         try {
@@ -355,12 +364,14 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
         } catch (RuntimeException e) {
             // the warning is advice only: never fail startup over it
             LOG.debug("Could not determine whether the Python contexts may access native code", e);
-            return;
+            return true;
         }
         String warning = nativeModulesWarning(nativeAccess, false, System.getProperty("os.name", ""));
         if (warning != null) {
             LOG.warn(warning);
+            return true;
         }
+        return false;
     }
 
     /**
@@ -451,8 +462,9 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
         long start = System.nanoTime();
         int created = 0;
         try {
+            List<PythonContextRuntime.PythonClassReference> applicationClasses = applicationClassesToWarmUp();
             // bounded: an event loop that takes a pooled context lowers the count again
-            while (created < prestart && prestartContext()) {
+            while (created < prestart && prestartContext(applicationClasses)) {
                 created++;
             }
             if (LOG.isDebugEnabled()) {
@@ -474,10 +486,16 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
      * <p>
      * The context is created through the same single creation slot as a borrow, so a request that
      * arrives while it is being created waits for it and then borrows it, rather than creating another.
+     * <p>
+     * The application classes are imported after the slot is freed, with the context held as a borrow
+     * holds it: an import that calls back into the pool (a module that runs Python of another bean when
+     * it loads) resolves in the context it runs in rather than waiting for a creation slot this thread
+     * holds. A request that arrives meanwhile finds the context busy, as it would find a borrowed one.
      *
+     * @param applicationClasses The application classes to import into the context before it is borrowed
      * @return Whether a context was created
      */
-    private boolean prestartContext() {
+    private boolean prestartContext(List<PythonContextRuntime.PythonClassReference> applicationClasses) {
         synchronized (this) {
             while (true) {
                 if (prestartStopped || closed || gracefulShutdownStarted.get() || size.get() >= prestart) {
@@ -497,6 +515,7 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
             }
         }
         Context created = null;
+        Context held = null;
         try {
             // idle until borrowed: not counted as active
             created = createBorrowedPooledContext(true, false, false);
@@ -508,12 +527,96 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
                 creatingContext = null;
                 // a closing pool has the context in its snapshot and closes it
                 if (created != null && !closed) {
-                    pooledQueue.add(created);
+                    if (applicationClasses.isEmpty()) {
+                        pooledQueue.add(created);
+                    } else {
+                        // held as a borrow holds it until the application classes are imported
+                        activeContexts++;
+                        held = created;
+                    }
                 }
                 notifyAll();
             }
         }
+        if (held != null) {
+            try {
+                importApplicationClasses(held, applicationClasses);
+            } finally {
+                release(held);
+            }
+        }
         return created != null;
+    }
+
+    /**
+     * The Python classes of the application's beans, which a pre-started context imports before its first
+     * borrow (see {@link #importApplicationClasses}).
+     * <p>
+     * Empty when C extension modules may load in one context only: importing the module of a bean that uses
+     * one could take the C API from the context that would otherwise have loaded it, and fail that context
+     * instead. Read from the bean definitions whose generated type carries {@link io.micronaut.context.python.annotation.PythonClass}, so the list
+     * holds only the classes of beans whose requirements are met, each once.
+     *
+     * @return The class references, in the order of the bean definitions
+     */
+    private List<PythonContextRuntime.PythonClassReference> applicationClassesToWarmUp() {
+        if (nativeModulesShareOneContext) {
+            LOG.debug("Pre-started Python contexts do not import the application's modules: C extension modules may load in one context only");
+            return List.of();
+        }
+        java.util.Set<PythonContextRuntime.PythonClassReference> classes = new java.util.LinkedHashSet<>();
+        try {
+            for (BeanDefinition<?> definition : applicationContext.getBeanDefinitions(ValueCoercible.class)) {
+                PythonContextRuntime.PythonClassReference classReference = PythonContextRuntime.pythonClassReference(definition.getBeanType());
+                if (classReference != null) {
+                    classes.add(classReference);
+                }
+            }
+        } catch (RuntimeException e) {
+            // advisory: the first borrow of each context imports what it needs, as without warming up
+            LOG.debug("Could not list the Python classes of the application's beans; pre-started contexts import them on first use", e);
+            return List.of();
+        }
+        return List.copyOf(classes);
+    }
+
+    /**
+     * Import the modules of the application's classes into a pre-started context and resolve the classes, as
+     * the first borrow that uses each of them would: the import of the application is what a first request
+     * on a warm context still paid for. Only imports run, the way a first use imports a module; no instance
+     * is created and no method is called. A class that fails to import is left to its first use, which
+     * imports it again and reports the failure where it did before; the others are imported regardless.
+     *
+     * @param context The pre-started context, held by the calling thread and not available to borrowers
+     * @param applicationClasses The classes to import
+     */
+    private void importApplicationClasses(Context context, List<PythonContextRuntime.PythonClassReference> applicationClasses) {
+        long start = System.nanoTime();
+        int imported = 0;
+        int failed = 0;
+        for (PythonContextRuntime.PythonClassReference classReference : applicationClasses) {
+            if (isPrestartStopped()) {
+                LOG.debug("Importing the application's classes into a pre-started Python context stopped by shutdown");
+                return;
+            }
+            try {
+                // a frame per class: a closing pool waits for the import running, not for the whole list
+                PythonContextRegistry.withTrackedExecutionFrame(context, true, () -> PythonContextRuntime.findClass(classReference, context));
+                imported++;
+            } catch (RuntimeException e) {
+                failed++;
+                if (isPrestartStopped()) {
+                    LOG.debug("Importing the application's classes into a pre-started Python context stopped by shutdown", e);
+                    return;
+                }
+                LOG.debug("Could not import the Python class [{}] into a pre-started context; its first use imports it instead",
+                    classReference.displayName(), e);
+            }
+        }
+        if (LOG.isDebugEnabled()) {
+            LOG.debug("Imported {} application class(es) into a pre-started Python context in {}ms ({} failed)",
+                imported, Duration.ofNanos(System.nanoTime() - start).toMillis(), failed);
+        }
     }
 
     /**
@@ -521,6 +624,7 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
      * bridge calls go through, which imports {@code asyncio} and other modules that are slow to load.
      * Measured on a small application this was most of the first request, far more than building the
      * context. A failure leaves the context as a borrow would find it, so the borrow imports it again.
+     * The application's own classes are imported afterwards, by {@link #importApplicationClasses}.
      *
      * @param context The pre-started context, not yet available to borrowers
      */

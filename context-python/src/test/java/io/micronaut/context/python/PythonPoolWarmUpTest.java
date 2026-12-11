@@ -1,0 +1,192 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.context.python;
+
+import io.micronaut.context.ApplicationContext;
+import io.micronaut.context.RuntimeBeanDefinition;
+import io.micronaut.context.python.annotation.PythonClass;
+import org.graalvm.polyglot.Context;
+import org.graalvm.polyglot.Value;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+
+import static io.micronaut.context.python.PythonContextRuntime.PYTHON;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * A pre-started pooled context imports the Python classes of the application's beans before its first borrow, so
+ * that the first request it serves does not pay for importing the application.
+ */
+final class PythonPoolWarmUpTest {
+
+    private static final String PRESTART = PythonPoolConfiguration.PREFIX + ".prestart";
+    private static final String SIZE = PythonPoolConfiguration.PREFIX + ".size";
+    private static final String NATIVE_ACCESS = GraalPyContextConfiguration.PREFIX + ".allow-native-access";
+    private static final PythonContextRuntime.PythonClassReference GREETER = PythonContextRuntime.pythonClassReference(GreeterBean.class);
+
+    @Test
+    void prestartedContextImportsTheApplicationClassesBeforeItsFirstBorrow() throws Exception {
+        try (ApplicationContext context = start(Map.of(SIZE, 2, PRESTART, 1))) {
+            PythonPool pool = awaitPrestart(context);
+            assertEquals(1, pool.availableContextCount());
+            assertEquals(0, pool.statistics().activeContexts(), "the context is idle once its classes are imported");
+
+            Context borrowed = pool.borrow();
+            try {
+                PythonContextRegistry.withLeasedExecutionFrame(borrowed, () -> {
+                    assertTrue(isImported(borrowed, "WarmUpGreeter"), "the module of the bean's class is imported before the first borrow");
+                    // resolved as a first use resolves it: the class is cached in the context
+                    assertTrue(PythonContextRegistry.state(borrowed).classes.containsKey(PythonContextRuntime.classCacheKey(GREETER)));
+                    // only imported: no instance is created and no method runs
+                    assertEquals(0, borrowed.eval(PYTHON, "__import__('WarmUpGreeter').WarmUpGreeter.created").asInt());
+                    return null;
+                });
+            } finally {
+                pool.release(borrowed);
+            }
+            // the primary context is left alone
+            Context primary = context.getBean(PythonApplicationRuntime.class).context();
+            assertFalse(PythonContextRegistry.withExecutionFrame(primary, () -> isImported(primary, "WarmUpGreeter")));
+            // the bridge call works on the warmed context, and creates the instance the first use creates
+            assertEquals("Hello warm", pool.withClass(GREETER, greeter -> greeter.invokeMember("greet", "warm").asString()));
+            assertEquals(1, pool.pooledContextCount(), "the call borrowed the pre-started context");
+        }
+    }
+
+    @Test
+    void aClassThatCannotBeImportedIsLeftToItsFirstUse() throws Exception {
+        try (ApplicationContext context = start(Map.of(SIZE, 2, PRESTART, 1))) {
+            PythonPool pool = awaitPrestart(context);
+            // the failure neither stops the pre-start nor the import of the classes after it
+            assertEquals(1, pool.availableContextCount());
+            assertEquals(1, pool.pooledContextCount());
+            Context borrowed = pool.borrow();
+            try {
+                PythonContextRegistry.withLeasedExecutionFrame(borrowed, () -> {
+                    assertFalse(isImported(borrowed, "WarmUpBroken"));
+                    assertTrue(isImported(borrowed, "WarmUpGreeter"));
+                    return null;
+                });
+            } finally {
+                pool.release(borrowed);
+            }
+        }
+    }
+
+    @Test
+    void noApplicationClassIsImportedWhenCExtensionsMayLoadInOneContextOnly() throws Exception {
+        // without native module isolation, the context that imports a C extension first is the only one that can: a
+        // warm-up importing the application's modules could take it from the context that would have loaded it
+        try (ApplicationContext context = start(Map.of(SIZE, 2, PRESTART, 1, NATIVE_ACCESS, true))) {
+            PythonPool pool = awaitPrestart(context);
+            assertEquals(1, pool.availableContextCount());
+            Context borrowed = pool.borrow();
+            try {
+                PythonContextRegistry.withLeasedExecutionFrame(borrowed, () -> {
+                    assertFalse(isImported(borrowed, "WarmUpGreeter"));
+                    // the runtime module is still imported ahead of the first borrow
+                    assertNotNull(PythonContextRegistry.state(borrowed).runtimeModule.get());
+                    return null;
+                });
+            } finally {
+                pool.release(borrowed);
+            }
+        }
+    }
+
+    /**
+     * The time of the first call on a pre-started context, which is not the primary one, and of the second call on
+     * it. Run with {@code MICRONAUT_PYTHON_BENCHMARK=true}.
+     */
+    @Test
+    @EnabledIfEnvironmentVariable(named = "MICRONAUT_PYTHON_BENCHMARK", matches = "true")
+    void measureFirstCallOnAPrestartedContext() throws Exception {
+        int runs = Integer.parseInt(System.getenv().getOrDefault("MICRONAUT_PYTHON_BENCHMARK_RUNS", "5"));
+        List<String> rows = new ArrayList<>();
+        for (int run = 1; run <= runs; run++) {
+            long startup = System.nanoTime();
+            try (ApplicationContext context = start(Map.of(SIZE, 2, PRESTART, 1))) {
+                PythonPool pool = awaitPrestart(context);
+                long prestartMillis = Duration.ofNanos(System.nanoTime() - startup).toMillis();
+                long first = System.nanoTime();
+                pool.withClass(GREETER, greeter -> greeter.invokeMember("greet", "first").asString());
+                long firstMicros = (System.nanoTime() - first) / 1_000;
+                long second = System.nanoTime();
+                pool.withClass(GREETER, greeter -> greeter.invokeMember("greet", "second").asString());
+                long secondMicros = (System.nanoTime() - second) / 1_000;
+                assertEquals(1, pool.pooledContextCount(), "both calls ran on the pre-started context");
+                String row = String.format("{\"run\": %d, \"startupAndPrestartMillis\": %d, \"firstCallMicros\": %d, \"secondCallMicros\": %d}",
+                    run, prestartMillis, firstMicros, secondMicros);
+                System.out.println("PYTHON_POOL_WARM_UP_BENCHMARK " + row);
+                rows.add(row);
+            }
+        }
+        assertEquals(runs, rows.size());
+    }
+
+    private static ApplicationContext start(Map<String, Object> properties) {
+        return ApplicationContext.builder()
+            .properties(properties)
+            // listed first: its failure must not keep the greeter from being imported
+            .beanDefinitions(
+                RuntimeBeanDefinition.of(BrokenBean.class, BrokenBean::new),
+                RuntimeBeanDefinition.of(GreeterBean.class, GreeterBean::new))
+            .start();
+    }
+
+    private static PythonPool awaitPrestart(ApplicationContext context) throws InterruptedException {
+        PythonPool pool = context.getBean(PythonPool.class);
+        Thread prestart = pool.prestartThread();
+        assertNotNull(prestart);
+        prestart.join(Duration.ofSeconds(120));
+        assertFalse(prestart.isAlive());
+        return pool;
+    }
+
+    private static boolean isImported(Context context, String module) {
+        return context.eval(PYTHON, "__import__('sys').modules.get('" + module + "') is not None").asBoolean();
+    }
+
+    /**
+     * A bean generated from a Python class, as the compiler generates one; never created by the tests.
+     */
+    @PythonClass(packageName = PYTHON, rootName = "WarmUpGreeter", displayName = "WarmUpGreeter", cacheKey = "WarmUpGreeter")
+    static final class GreeterBean implements ValueCoercible {
+        @Override
+        public Value asPolyglotValue() {
+            throw new UnsupportedOperationException();
+        }
+    }
+
+    /**
+     * A bean generated from a Python class whose module fails to import.
+     */
+    @PythonClass(packageName = PYTHON, rootName = "WarmUpBroken", displayName = "WarmUpBroken", cacheKey = "WarmUpBroken")
+    static final class BrokenBean implements ValueCoercible {
+        @Override
+        public Value asPolyglotValue() {
+            throw new UnsupportedOperationException();
+        }
+    }
+}

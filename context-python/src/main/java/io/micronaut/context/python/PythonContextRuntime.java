@@ -403,11 +403,22 @@ public final class PythonContextRuntime {
         if (PythonConversion.isNone(source) || !targetContext.equals(source.getContext())) {
             return null;
         }
-        PythonClassReference classReference = PYTHON_CLASS_REFERENCES.get(bean.getClass()).orElse(null);
+        PythonClassReference classReference = pythonClassReference(bean.getClass());
         if (classReference == null) {
             return null;
         }
         return isPlainBeanInstance(source, classReference) ? source : null;
+    }
+
+    /**
+     * The Python class a generated type stands for: the {@link PythonClass} annotation of the type, or of the
+     * generated class it extends.
+     *
+     * @param type The type
+     * @return The class reference, or {@code null} when the type is not generated from a Python class
+     */
+    static @Nullable PythonClassReference pythonClassReference(Class<?> type) {
+        return PYTHON_CLASS_REFERENCES.get(type).orElse(null);
     }
 
     /**
