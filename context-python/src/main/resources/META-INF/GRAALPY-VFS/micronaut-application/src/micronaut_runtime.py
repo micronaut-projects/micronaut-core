@@ -1415,8 +1415,9 @@ def __micronaut_reload_application_modules():
     after the application modules its current source names in ``import`` and ``from ... import`` statements, so
     that ``from greeting import MESSAGE`` binds the edited value. The order follows those statements only: a
     module imported another way, such as ``importlib.import_module('greeting')``, may reload after its importer,
-    which then keeps what it read from the earlier version. An import a module-level ``if TYPE_CHECKING:`` guards
-    does not order it.
+    which then keeps what it read from the earlier version. Modules that import each other in a cycle are
+    reloaded in an order that breaks it, so one of them reads what the other bound in its earlier version. An
+    import a module-level ``if TYPE_CHECKING:`` guards does not order it.
 
     A module is compiled from its current source and its bytecode cache is removed: a cache written for an
     earlier version of the same size and modification time is read neither by the reload nor by a later import.
