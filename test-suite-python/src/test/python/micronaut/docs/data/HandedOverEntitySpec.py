@@ -44,6 +44,18 @@ class HandedOverEntitySpec:
             description = self.client.toBlocking().retrieve(f"{path}/describe")
             assert description == "ShelvedBook|True|['A', 'B', 'C']|2|2", description
 
+    def _check_async_describe(self, path):
+        self._seed()
+        for _ in range(3):
+            description = self.client.toBlocking().retrieve(f"{path}/async-describe")
+            assert description == "ShelvedBook|True|['A', 'B', 'C']|2|2", description
+
+    def _check_projection(self, path, route):
+        self._seed()
+        for _ in range(3):
+            projected = self.client.toBlocking().retrieve(f"{path}/{route}")
+            assert projected == "ShelvedBookSummary|True|['A', 'B', 'C']|60", projected
+
     def _check_edit_all(self, path):
         self._seed()
         edited = self.client.toBlocking().retrieve(f"{path}/edit-all")
@@ -158,6 +170,30 @@ class HandedOverEntitySpec:
     @Test
     def iteratedEntitiesArePythonObjectsInAPooledContext(self) -> None:
         self._check_describe("/handed-over-pooled")
+
+    @Test
+    def entitiesIteratedInAnAsyncRouteArePythonObjects(self) -> None:
+        self._check_async_describe("/handed-over")
+
+    @Test
+    def entitiesIteratedInAnAsyncRouteArePythonObjectsInAPooledContext(self) -> None:
+        self._check_async_describe("/handed-over-pooled")
+
+    @Test
+    def projectedDtosArePythonObjects(self) -> None:
+        self._check_projection("/handed-over", "projection")
+
+    @Test
+    def projectedDtosArePythonObjectsInAPooledContext(self) -> None:
+        self._check_projection("/handed-over-pooled", "projection")
+
+    @Test
+    def projectedDtosArePythonObjectsInAnAsyncRoute(self) -> None:
+        self._check_projection("/handed-over", "async-projection")
+
+    @Test
+    def projectedDtosArePythonObjectsInAnAsyncRouteInAPooledContext(self) -> None:
+        self._check_projection("/handed-over-pooled", "async-projection")
 
     @Test
     def writesToIteratedEntitiesAreSaved(self) -> None:
