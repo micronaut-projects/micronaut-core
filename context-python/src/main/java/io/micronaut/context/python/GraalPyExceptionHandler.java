@@ -44,6 +44,8 @@ import java.util.function.Consumer;
 final class GraalPyExceptionHandler {
     static final Consumer<PolyglotException> RETHROW_HOST_RUNTIME_EXCEPTION = GraalPyExceptionHandler::rethrowHostRuntimeException;
     private static final int MAX_CACHED_CLASS_NAMES = 256;
+    /** Held while a {@link PythonCallSite} is checked for and added, so that an exception gets one. */
+    private static final Object CALL_SITE_LOCK = new Object();
     // the generated exception classes by class loader, which are weak keys: an application's loader is collected once it is discarded
     private static final Map<ClassLoader, ExceptionClasses> EXCEPTION_CLASSES = new WeakHashMap<>();
     private static final ClassLoader BOOTSTRAP_CLASS_LOADER_KEY = new ClassLoader(null) { };
@@ -96,9 +98,9 @@ final class GraalPyExceptionHandler {
         }
         PythonCallSite callSite = new PythonCallSite();
         callSite.setStackTrace(pythonFrames.toArray(StackTraceElement[]::new));
-        // the same exception may cross from two contexts at once: Throwable guards its suppressed list with its own
-        // monitor, so the check and the addition hold it together and only one call site is added
-        synchronized (hostException) {
+        // the same exception may cross from two contexts at once: call sites are added only here, so holding one lock
+        // over the check and the addition adds one call site; it is held for nothing else
+        synchronized (CALL_SITE_LOCK) {
             if (!hasPythonCallSite(hostException)) {
                 hostException.addSuppressed(callSite);
             }
