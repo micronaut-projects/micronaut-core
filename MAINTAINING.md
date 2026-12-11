@@ -177,16 +177,30 @@ A row that still lists several options, or is missing, counts as not declared.
 
   Jev can raise the tier the path rules give, but not lower it: main sources stay at least T1 whatever it answers.
   Anyone who can label may relabel a pull request to a higher tier. Only people with write access may relabel it
-  lower, and never below T2 when it touches the paths above.
+  lower, and never below the T2 floor of the AI reviewer's tier (below) when it touches those paths.
 
   Prefer `src/main` globs over whole module directories, since a test change under a T2 path also becomes T2.
   `python3 .github/scripts/risk-tier.py replay <owner/repo> --since <date>` classifies past pull requests without
   labelling them (pass `--repository-rules` for a rules file that is not checked out), and `--rules-only` uses the
   path rules instead of Jev, to compare.
 
-  The labels are the classification of record, and Jev's tier is only a first guess. The AI reviewer double-checks
-  it, and to reclassify a pull request the reviewer or a maintainer just relabels it, up or down. The workflow keeps
-  any `risk-tier:` or `ai-use:` label that someone else added and only replaces its own.
+  The path rules and Jev only give a provisional tier. The AI reviewer, which reads the whole diff, sets the final
+  one: when it approves a commit, its review carries the tier it assessed (an `<!-- ai-risk-tier: T0; reason: ... -->`
+  marker the Cliponaut app writes), and the app reclassifies the pull request with it, up or down, before the review
+  policy asks anyone. It never goes below a floor:
+
+  * T2 for the tier rules and classifier, `.github/workflows/**`, `.github/actions/**`, `.github/scripts/**`,
+    `CODEOWNERS`, `.github/renovate-global.json`, `gradle/wrapper/**` and `gradlew*`, for a T2 label such as
+    `type: breaking`, and for "API or behaviour change: yes";
+  * T1 for the repository's own T2 `paths` and the paths of `[[review.owners]]`, so a maintainer still approves, and
+    for authors without write access;
+  * T0 otherwise, `buildSrc/**` and `settings.gradle*` included. T0 auto-merge still skips those files, so a person
+    merges such a pull request.
+
+  The assessment holds only while the AI reviewer's last verdict approves the head commit: a change request, a dismissed
+  approval or a push with new changes brings back the provisional tier until the next approval. The risk-tier check
+  says who changed the tier, from what, and why. A maintainer's relabel still wins over the AI reviewer's tier. The
+  workflow keeps any `risk-tier:` or `ai-use:` label that someone else added and only replaces its own.
 
   The same Jev request also picks the pull request's `type:` label, so typing costs no extra call. Jev chooses
   among the `[types.criteria]` of the global rules (`bug`, `improvement`, `enhancement`, `docs`,
@@ -205,7 +219,8 @@ T0 (see below); T1 and T2 still need a maintainer.
 ### Review policy
 
 The `review-policy` check says whether a pull request has the reviews its tier needs. The Cliponaut app reports it after
-the labels are set, and again on every review, push and finished check:
+the labels are set, and again on every review, push and finished check. While the policy is not met the check stays in
+progress, with what it is waiting for as its title, so it blocks the merge without showing as failed CI:
 
 * T0: no person's review. The AI reviewer's approval is enough, and in the repos of the T0 auto-merge pilot the pull
   request merges itself (see below). When the AI reviewer only comments or asks for changes, a maintainer's approval
@@ -231,8 +246,10 @@ pull request shares its head commit, a maintainer's approval stands in for it. T
 comment-only review with its findings after the check finishes, and that review re-runs `review-policy`, which then
 reads the verdict.
 
-Pull requests by the accounts in `[review] skip_authors` (micronaut-build) need no review at all: the files sync pull
-requests it opens carry changes that were reviewed in the template. The check passes for them and requests nobody,
+Pull requests by the accounts in `[review] skip_authors` (micronaut-build, and the Cliponaut App on its `sync-files-`
+branches, written `cliponaut[bot]:sync-files-`, while the head commit is its own and signed by GitHub) need no review
+at all: the files sync pull requests they open carry
+changes that were reviewed in the template. The check passes for them and requests nobody,
 whatever their tier, unless a maintainer has requested changes. Their tier label is still set.
 
 Pull requests labelled with one of `[review] skip_ai_labels` (`type: merge-up`) skip the AI review: Cliponaut's routes
@@ -243,7 +260,8 @@ A maintainer is anyone with write access to the repo, as GitHub reports it; when
 not count. A change
 request from a maintainer blocks every tier until it is dismissed or followed by an approval.
 
-People are asked last, so that nobody is notified about a pull request that is not ready for them. The review-policy
+People are asked last, so that nobody is notified about a pull request that is not ready for them. Nobody requests
+reviewers by hand, maintainers included: a manual request skips this wait, and the check then asks nobody else. The review-policy
 check asks once every check on the head commit has passed (CI, Sonar's quality gate and the CLA included; the
 `review-policy` check aside), the checks the branch requires have reported, and, on pull requests from branches of the
 repo, the checks in `[review] wait_for_checks` (Sonar, which reports after CI) have too, and the AI review of that
@@ -270,8 +288,14 @@ the AI review. A repo with no `[[review.owners]]` still reads its `CODEOWNERS`, 
 so that the team spreads the rest, and owners are people, not teams. On a T2 pull request, the check notes changed
 files under the repo's T2 paths that have no owner.
 
-A repo enforces the policy by setting `enforce = true` under `[review]` in its `.github/risk-tiers.toml`. Until then the
-check only reports what it would need, passes, and requests no one. Setting it in the global rules enforces it everywhere.
+The global rules set `enforce = true` under `[review]`, so every repo enforces the policy. A repo that sets
+`enforce = false` in its `.github/risk-tiers.toml` gets a check that only reports what it would need, passes, and
+requests no one.
+
+Where the policy is enforced, the check also takes back review requests that came too early: from people who have not
+reviewed the pull request yet (and team requests while nobody has), as long as the AI reviewer has given no verdict yet
+or asked for changes, a check on the head commit failed, or the pull request is a draft. It asks again once the pull
+request is ready for people. Checks still running, or an AI pass still to come on a newer push, take nothing back.
 
 An approval stays valid after later pushes, as with GitHub's own review rules. The rulesets require the check from the
 Cliponaut app, so a workflow job of the same name in a pull request does not count. Pull requests opened before the
@@ -282,9 +306,9 @@ tier itself, and the pull request is not blocked on the AI use field.
 
 #### T0 auto-merge
 
-When a pull request's checks finish, the Cliponaut app merges it if it is a T0 pull request of the repos listed under
-`[automerge] repositories` in `.github/risk-tiers.global.toml`: core, data, security and serialization for now. Only
-the template's list counts, so a repo cannot add itself. A pull request merges, squashed, when:
+When a pull request's checks finish, the Cliponaut app merges it if it is a T0 pull request of a repo that
+`[automerge] repositories` in `.github/risk-tiers.global.toml` lists, by name or shell-style pattern: `"*"`, every
+repo of the organisation. Only the template's list counts, so a repo cannot change it. A pull request merges, squashed, when:
 
 * its only tier label is `risk-tier: T0`, added by the risk-tier check or by a maintainer other than the author, and
   it is not a draft;
@@ -365,11 +389,13 @@ Renovate and our workflow will keep sending PRs. You should also create an issue
 
 We have a [template repo](https://github.com/micronaut-projects/micronaut-project-template) that we use as the single
 source of truth for certain files. It is used as a template to create new repos, and changes to certain files in the
-template repo will get propagated automatically to every repository listed in `files-sync.yml`. Add a repository
-created from the template to that list, by its name without `micronaut-`, or under `other_repos` when its name does
-not start with `micronaut-`. The files propagated are:
+template repo will get propagated automatically to every repository listed in `.github/files-sync.json`, the only list
+of the repositories, files and removals. Every night the Cliponaut app compares each repository's default branch with
+the template and, where files differ, opens or updates one "Update common files" pull request from a `sync-files-`
+branch (and closes it once nothing differs). The app merges it once its required checks pass; it needs no review. Add
+a repository created from the template to the manifest's `repositories` by its full name. The files propagated are:
 
-* Workflow files (`.github/workflows/*`). They are copied using rsync:
+* Workflow files (`.github/workflows/*`), except those in the manifest's `workflows.exclude`:
   * `central-sync.yml`.
   * `graalvm-dev.yml`.
   * `graalvm-latest.yml`. Java CI (`gradle.yml`) calls it after its build job passes, so a repository that keeps its own
@@ -415,7 +441,7 @@ Note that it is perfectly possible to have new workflows that aren't part of the
 
 #### Org sync
 
-Files are only synced to the modules listed in `files-sync.yml`, which share the template's Gradle build. Settings are
+Files are only synced to the modules listed in `files-sync.json`, which share the template's Gradle build. Settings are
 synced to every repository of the organisation that is not archived: every night, `org-sync.yml` in the template repo
 applies the shared rulesets and labels to each one, changing them directly rather than through a pull request. Run it
 by hand for one repository, or with "dry run" to see what it would change. A repository opts out with the topic
