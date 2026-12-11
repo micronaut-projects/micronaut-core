@@ -15,6 +15,7 @@
  */
 package io.micronaut.python.annotation.processing.test
 
+import io.micronaut.context.python.PythonContextRuntime
 import io.micronaut.http.annotation.Post
 import io.micronaut.http.client.HttpClient
 import io.micronaut.inject.ast.ClassElement
@@ -22,6 +23,7 @@ import io.micronaut.inject.ast.ElementQuery
 import io.micronaut.inject.qualifiers.Qualifiers
 import io.micronaut.python.annotation.processing.test.constants.CustomSerde
 import io.micronaut.python.annotation.processing.test.constants.CustomSerializer
+import io.micronaut.python.compiler.PyronautCompiler
 import io.micronaut.runtime.server.EmbeddedServer
 import jakarta.inject.Named
 
@@ -273,13 +275,13 @@ CACHE: Path = Path(os.environ.get("MICRONAUT_PYTHON_TEST_UNSET_CACHE", "/tmp/cac
 @Singleton
 class StateStore:
     def state(self) -> str:
-        return str(STATE / "store")
+        return (STATE / "store").as_posix()
 
     def timeout(self) -> int:
         return int(TIMEOUT.total_seconds())
 
     def cache(self) -> str:
-        return str(CACHE)
+        return CACHE.as_posix()
 ''')
         def store = getBean(context, "python.StateStore").asPolyglotValue()
 
@@ -356,6 +358,119 @@ class PropertiesMapper:
         def e = thrown(RuntimeException)
         e.message.contains("ALIAS")
         e.message.contains("Write the annotation inline")
+    }
+
+    void "test a qualified call whose last name is also a decorator of the module is left to the runtime"() {
+        given: "a decorator named Path, and pathlib.Path called with a computed argument"
+        def context = buildContext('''
+import os
+import pathlib
+
+from jakarta.inject import Singleton
+from micronaut.core.bind.annotation import Bindable
+
+
+@Bindable
+def Path(value: str = ""):
+    def decorator(target):
+        return target
+    return decorator
+
+
+STATE = pathlib.Path(os.environ.get("MICRONAUT_PYTHON_TEST_UNSET_STATE", "/tmp/state"))
+
+
+@Singleton
+class StateStore:
+    def state(self) -> str:
+        return STATE.as_posix()
+''')
+
+        expect:
+        getBean(context, "python.StateStore").asPolyglotValue().invokeMember("state").asString() == "/tmp/state"
+
+        cleanup:
+        context?.close()
+    }
+
+    void "test a nested Java annotation reached through its imported outer type and bound to a name is reported"() {
+        when: "only CustomSerde is imported"
+        buildContext('''
+from typing import Annotated
+from jakarta.inject import Singleton
+from io.micronaut.python.annotation.processing.test.constants import CustomSerde
+
+
+class ReversePointSerde:
+    pass
+
+
+ALIAS = CustomSerde.Serializable(using=ReversePointSerde)
+
+
+@Singleton
+class PropertiesMapper:
+    def __init__(self, value: Annotated[str, ALIAS]):
+        self.value = value
+''')
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("ALIAS")
+        e.message.contains("CustomSerde.Serializable(")
+        e.message.contains("Write the annotation inline")
+    }
+
+    void "test an annotation function imported from another Python file and bound to a name is reported"() {
+        given: "nested_ann declares the annotation defaults.Nested in another file"
+        def tempDir = File.createTempDir("python-annotation-alias", "")
+        def annotationsDir = new File(tempDir, "annotations")
+        def beansDir = new File(tempDir, "beans")
+        annotationsDir.mkdirs()
+        beansDir.mkdirs()
+        new File(annotationsDir, "defaults.py").text = '''\
+def micronaut_annotation(name, repeated=None, annotationTypeTarget=False):
+    def decorator(func):
+        return func
+    return decorator
+
+
+@micronaut_annotation("defaults.Nested")
+def nested_ann(name: str = "nested"):
+    def decorator(target):
+        return target
+    return decorator
+'''
+        new File(beansDir, "mappers.py").text = '''\
+from typing import Annotated
+from jakarta.inject import Singleton
+from annotations.defaults import nested_ann
+
+ALIAS = nested_ann("mapper")
+
+
+@Singleton
+class PropertiesMapper:
+    def __init__(self, value: Annotated[str, ALIAS]):
+        self.value = value
+'''
+
+        when:
+        PythonContextRuntime.resetContext()
+        PyronautCompiler.builder()
+            .pythonSrc(tempDir.absolutePath)
+            .build()
+            .buildClassLoader()
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains("ALIAS")
+        e.message.contains("nested_ann(\'mapper\')")
+        e.message.contains("Write the annotation inline")
+
+        cleanup:
+        tempDir?.deleteDir()
+        PythonContextRuntime.resetContext()
     }
 
     void "test an annotation bound to a name is reported rather than dropped"() {

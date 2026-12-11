@@ -5,6 +5,7 @@ import keyword
 import sys
 import os
 import re
+import types
 import java
 from collections import OrderedDict
 
@@ -1270,7 +1271,9 @@ class MicronautAstVisitor(ast.NodeVisitor):
         callable_reference = extract_decorator_name(value_node.func)
         if callable_reference is None or not _resolves_to_annotation_type(self, callable_reference):
             return
-        if convert_ast_call_to_decorator(value_node, self) is None:
+        # The reference names an annotation, so convert the call as one: convert_ast_call_to_decorator looks only at
+        # imported and known names, and would miss CustomSerde.Serializable(...) when only CustomSerde is imported.
+        if decorator_to_function(self, value_node) is None:
             return
         for target in targets:
             if isinstance(target, ast.Name):
@@ -2139,7 +2142,9 @@ class MicronautAstVisitor(ast.NodeVisitor):
         if len(tail) == 1:
             nested_type = self.java_type_assignments.get(tail[0])
             if nested_type and (
-                base == root
+                # a root that is not a known name; an imported module (import pathlib) maps to itself too, and
+                # pathlib.Path is not the Path this module defines
+                (base == root and root not in self.imported_types)
                 or nested_type.startswith(f"{base}.")
                 or nested_type.startswith(f"{base}$")
             ):
@@ -3215,10 +3220,13 @@ def _resolves_to_annotation_type(visitor, reference):
     Being imported is not enough: ``from pathlib import Path`` is an import too, and ``Path(...)`` is runtime code
     the processor neither reads nor evaluates. Without a visitor context nothing can be looked up, so an imported
     name keeps counting as an annotation, as it always has.
+
+    Only an unqualified reference names a decorator of this module by its simple name: ``pathlib.Path`` is not the
+    module's own ``Path`` decorator.
     """
     parts = reference.split(".")
     simple_name = parts[-1]
-    if simple_name in visitor.known_decorators:
+    if len(parts) == 1 and simple_name in visitor.known_decorators:
         return True
     resolved = visitor._resolve_dotted_name(parts) if hasattr(visitor, "_resolve_dotted_name") else reference
     if find_known_decorator_by_annotation_name(visitor, resolved) is not None:
@@ -3233,7 +3241,13 @@ def _resolves_to_annotation_type(visitor, reference):
     if cache[resolved]:
         return True
     source_file = getattr(visitor, "imported_source_files", {}).get(simple_name)
-    return source_file is not None and resolved in local_annotation_definitions(visitor, source_file, resolved)
+    if source_file is None:
+        return False
+    # An imported Python decorator: a class named after its annotation, or a function such as nested_ann that
+    # declares one with @micronaut_annotation("defaults.Nested"). The binding names the function, which the
+    # import resolved as package.function, whatever the name it is bound to here.
+    decorators = local_annotation_decorators(visitor, source_file, resolved)
+    return resolved in decorators.values() or resolved.rsplit(".", 1)[-1] in decorators
 
 
 def convert_ast_call_to_decorator(node, visitor=None):
@@ -3247,7 +3261,8 @@ def convert_ast_call_to_decorator(node, visitor=None):
     if "." in decorator_reference and hasattr(visitor, '_resolve_dotted_name'):
         resolved_reference = visitor._resolve_dotted_name(decorator_reference.split("."))
     if (
-        simple_name in visitor.known_decorators
+        # only an unqualified call names a decorator of this module: pathlib.Path(...) is not the module's Path
+        decorator_reference in visitor.known_decorators
         or simple_name in visitor.imported_types
         or decorator_reference in visitor.imported_types
         or find_known_decorator_by_annotation_name(visitor, resolved_reference) is not None
@@ -3686,6 +3701,17 @@ def local_annotation_definitions(visitor, source_file, annotation_name):
     imported from a module belongs to that module's package, so any one of their names gives the package the
     nested visitor qualifies the definitions it finds with.
     """
+    return frozenset(local_annotation_decorators(visitor, source_file, annotation_name).values())
+
+
+_NO_LOCAL_DECORATORS = types.MappingProxyType({})
+
+
+def local_annotation_decorators(visitor, source_file, annotation_name):
+    """
+    The decorators an imported module defines, by the name of the function or class that defines each, with the
+    annotation name it declares; parsed once per module, as for local_annotation_definitions.
+    """
     caches = getattr(visitor, "_caches", None)
     cache = caches.setdefault("local_annotation_definitions", {}) if isinstance(caches, dict) else getattr(visitor, "local_annotation_definition_cache", {})
     key = os.path.realpath(source_file)
@@ -3695,7 +3721,7 @@ def local_annotation_definitions(visitor, source_file, annotation_name):
 
     loading = getattr(visitor, "local_annotation_source_loading", set())
     if key in loading:
-        return frozenset()
+        return _NO_LOCAL_DECORATORS
     loading.add(key)
     try:
         tree = _parsed_module_ast(visitor, source_file)
@@ -3716,16 +3742,16 @@ def local_annotation_definitions(visitor, source_file, annotation_name):
         nested_visitor.local_annotation_definition_cache = cache
         nested_visitor.local_annotation_source_loading = loading
         nested_visitor.visit(tree)
-        definitions = frozenset(
-            definition.annotationName()
-            for definition in nested_visitor.known_decorators.values()
-        )
-        cache[key] = definitions
-        return definitions
+        decorators = types.MappingProxyType({
+            name: definition.annotationName()
+            for name, definition in nested_visitor.known_decorators.items()
+        })
+        cache[key] = decorators
+        return decorators
     except (OSError, SyntaxError, ValueError):
         # The imported module cannot be read or parsed: it defines no decorators the compiler can see.
-        cache[key] = frozenset()
-        return frozenset()
+        cache[key] = _NO_LOCAL_DECORATORS
+        return _NO_LOCAL_DECORATORS
     finally:
         loading.discard(key)
 
