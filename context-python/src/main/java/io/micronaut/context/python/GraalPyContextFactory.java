@@ -20,11 +20,15 @@ import io.micronaut.context.ApplicationContext;
 import io.micronaut.context.annotation.Factory;
 import io.micronaut.context.event.BeanDestroyedEvent;
 import io.micronaut.context.event.BeanDestroyedEventListener;
+import io.micronaut.context.exceptions.ConfigurationException;
 import io.micronaut.core.annotation.Order;
 import io.micronaut.core.io.service.SoftServiceLoader;
 import io.micronaut.core.order.Ordered;
+import io.micronaut.inject.qualifiers.Qualifiers;
 import io.micronaut.runtime.exceptions.ApplicationStartupException;
 import io.micronaut.runtime.graceful.GracefulShutdownCapable;
+import io.micronaut.scheduling.TaskExecutors;
+import io.micronaut.scheduling.executor.ExecutorConfiguration;
 import jakarta.inject.Named;
 import jakarta.inject.Singleton;
 import org.graalvm.polyglot.Context;
@@ -75,6 +79,8 @@ public class GraalPyContextFactory implements BeanDestroyedEventListener<org.gra
     /** Enables the per-context Python builtin used by context-reuse tests. */
     public static final String CONTEXT_ID_PROPERTY = "micronaut.python.context-id.enabled";
     private static final Logger LOG = LoggerFactory.getLogger(GraalPyContextFactory.class);
+    /** The property that makes the {@code io} executor use virtual threads, which Python code cannot run on. */
+    private static final String IO_VIRTUAL_PROPERTY = ExecutorConfiguration.PREFIX_IO + ".virtual";
     private static final Source LOAD_VFS_MODULE_SOURCE = Source.newBuilder(PYTHON, """
         import importlib.util as __micronaut_importlib_util
         import sys as __micronaut_sys
@@ -405,6 +411,7 @@ public class GraalPyContextFactory implements BeanDestroyedEventListener<org.gra
         @Named(PYTHON) HostAccess hostAccess,
         @Named(PYTHON) Engine engine,
         GraalPyContextConfiguration contextConfiguration) {
+        checkIoExecutorUsesPlatformThreads(applicationContext);
         if (PythonContextRuntime.isInitialized() && PythonContextRuntime.isReuseContext()) {
             providedContext = true;
             // Reuse context: this is an optimization for reloading
@@ -425,6 +432,23 @@ public class GraalPyContextFactory implements BeanDestroyedEventListener<org.gra
         } catch (Exception e) {
             throw new ApplicationStartupException(
                 "Failed to initialize GraalPy context: " + e.getMessage(), e);
+        }
+    }
+
+    /**
+     * Fail the startup of an application whose {@code io} executor is configured to use virtual threads.
+     * Python routes, and the pooled calls that start on a virtual thread, run on the {@code io} executor; a
+     * GraalPy context entered on virtual threads pins their carriers and requests hang instead of failing.
+     * The {@code blocking} executor may use virtual threads: a Python call started there moves to {@code io}.
+     *
+     * @param applicationContext The application context
+     */
+    private static void checkIoExecutorUsesPlatformThreads(ApplicationContext applicationContext) {
+        Optional<ExecutorConfiguration> io = applicationContext.findBean(ExecutorConfiguration.class, Qualifiers.byName(TaskExecutors.IO));
+        if (io.isPresent() && io.get().isVirtual()) {
+            throw new ConfigurationException("Python code cannot run on virtual threads, but the '" + TaskExecutors.IO
+                + "' executor, which runs Python routes and calls, is configured to use them. Set "
+                + IO_VIRTUAL_PROPERTY + " to false (environment variable MICRONAUT_EXECUTORS_IO_VIRTUAL=false) or remove it.");
         }
     }
 

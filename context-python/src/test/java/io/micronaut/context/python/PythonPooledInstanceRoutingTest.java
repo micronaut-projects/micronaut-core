@@ -1,12 +1,15 @@
 package io.micronaut.context.python;
 
 import io.micronaut.context.ApplicationContext;
+import io.micronaut.context.BeanProvider;
 import org.graalvm.polyglot.Context;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -82,10 +85,24 @@ final class PythonPooledInstanceRoutingTest {
     void anAsyncCallFromAVirtualThreadCompletesWhenTheIoExecutorIsVirtual() throws Exception {
         try (ApplicationContext applicationContext = ApplicationContext.run(Map.of(
             "micronaut.python.pool.enabled", true,
-            "micronaut.python.pool.size", 1,
-            "micronaut.executors.io.virtual", true
-        ))) {
+            "micronaut.python.pool.size", 1
+        ));
+             ExecutorService virtualIo = Executors.newVirtualThreadPerTaskExecutor()) {
             applicationContext.getBean(PythonPool.class);
+            // an application that configures micronaut.executors.io.virtual fails to start; one that replaces
+            // the io executor bean with a virtual one does not, and its calls must still complete
+            PythonApplicationRuntime runtime = applicationContext.getBean(PythonApplicationRuntime.class);
+            runtime.pooledExecutorServiceProvider(new BeanProvider<>() {
+                @Override
+                public ExecutorService get() {
+                    return virtualIo;
+                }
+
+                @Override
+                public boolean isResolvable() {
+                    return true;
+                }
+            });
             PythonPooledInstance holder = PythonPooledInstance.producedBy("Test", context -> context.eval(PYTHON, """
                 class Probe:
                     async def answer(self):
