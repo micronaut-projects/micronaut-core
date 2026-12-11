@@ -1817,63 +1817,74 @@ def _micronaut_forget_module(module):
                 pass
 
 
-_micronaut_pdb_set_trace = None
+
+def _micronaut_pdb_without_sigint(pdb_module):
+    """Makes nosigint=True the default of pdb.Pdb, so that pdb continues without the SIGINT handler it installs.
+
+    An embedded context cannot install signal handlers (python.AllowSignalHandlers is off): signal.signal fails
+    with PermissionError, which pdb does not catch, so continuing from breakpoint() failed the request. Only the
+    default changes: breakpoint(), sys.breakpointhook and PYTHONBREAKPOINT stay Python's own, and a Pdb created
+    with nosigint=False still installs the handler.
+    """
+    init = pdb_module.Pdb.__init__
+    code = init.__code__
+    keyword_only = code.co_varnames[code.co_argcount:code.co_argcount + code.co_kwonlyargcount]
+    if "nosigint" in keyword_only:
+        init.__kwdefaults__ = dict(init.__kwdefaults__ or {}, nosigint=True)
+        return
+    names = code.co_varnames[:code.co_argcount]
+    defaults = init.__defaults__ or ()
+    if "nosigint" not in names:
+        return
+    index = names.index("nosigint") - (len(names) - len(defaults))
+    if index >= 0:
+        init.__defaults__ = defaults[:index] + (True,) + defaults[index + 1:]
 
 
-class _MicronautCallerSys:
-    """The ``sys`` that the runtime's copy of ``pdb.set_trace`` sees: frames are counted from the caller of
-    the runtime's hook, so pdb opens at the frame that called ``breakpoint()``."""
+class _MicronautPdbLoader:
+    """Executes pdb with the loader that found it, then changes the default of pdb.Pdb."""
+
+    def __init__(self, loader):
+        self.loader = loader
+
+    def create_module(self, spec):
+        return self.loader.create_module(spec)
+
+    def exec_module(self, module):
+        # the module keeps the loader that found it
+        spec = getattr(module, "__spec__", None)
+        if spec is not None and spec.loader is self:
+            spec.loader = self.loader
+        if getattr(module, "__loader__", None) is self:
+            module.__loader__ = self.loader
+        self.loader.exec_module(module)
+        _micronaut_pdb_without_sigint(module)
 
     def __getattr__(self, name):
-        return getattr(sys, name)
-
-    @staticmethod
-    def _getframe(depth=0):
-        # skip this function and _micronaut_breakpointhook; pdb.set_trace then takes f_back of the hook
-        return sys._getframe(depth + 2)
+        return getattr(self.loader, name)
 
 
-def _micronaut_breakpointhook(*args, **kwargs):
-    """Start pdb for breakpoint() without the SIGINT handler that pdb installs when it continues.
+class _MicronautPdbFinder:
+    """Finds pdb as the other finders of sys.meta_path do, and has it loaded by a _MicronautPdbLoader."""
 
-    An embedded context cannot install signal handlers (python.AllowSignalHandlers is off), so the
-    default pdb fails a request with PermissionError when it is told to continue. The hook runs pdb's
-    own set_trace, so its arguments (header=...) and their errors are pdb's, with a Pdb created with
-    nosigint=True. PYTHONBREAKPOINT keeps its meaning: any value other than the default pdb hook goes
-    to Python's own hook. While a debugger is attached, breakpoint() pauses in it and does not call
-    this hook.
-    """
-    global _micronaut_pdb_set_trace
-    if not _micronaut_pdb_is_the_breakpoint_hook():
-        # PYTHONBREAKPOINT changed after the runtime was imported
-        return sys.__breakpointhook__(*args, **kwargs)
-    if _micronaut_pdb_set_trace is None:
-        import pdb
-        import types
-
-        class _MicronautPdb(pdb.Pdb):
-            def __init__(self, *pdb_args, **pdb_kwargs):
-                pdb_kwargs["nosigint"] = True
-                super().__init__(*pdb_args, **pdb_kwargs)
-
-        original = pdb.set_trace
-        namespace = dict(original.__globals__, Pdb=_MicronautPdb, sys=_MicronautCallerSys())
-        copy = types.FunctionType(original.__code__, namespace, original.__name__,
-                                  original.__defaults__, original.__closure__)
-        copy.__kwdefaults__ = original.__kwdefaults__
-        copy.__qualname__ = original.__qualname__
-        _micronaut_pdb_set_trace = copy
-    return _micronaut_pdb_set_trace(*args, **kwargs)
+    @classmethod
+    def find_spec(cls, fullname, path=None, target=None):
+        if fullname != "pdb":
+            return None
+        for finder in list(sys.meta_path):
+            if getattr(finder, "__qualname__", None) == cls.__qualname__ or not hasattr(finder, "find_spec"):
+                continue
+            spec = finder.find_spec(fullname, path, target)
+            if spec is None:
+                continue
+            if spec.loader is not None:
+                spec.loader = _MicronautPdbLoader(spec.loader)
+            return spec
+        return None
 
 
-def _micronaut_pdb_is_the_breakpoint_hook():
-    """Whether PYTHONBREAKPOINT leaves breakpoint() to pdb: a configured hook is called by Python's own
-    hook, so that it sees the frame that called breakpoint() as its caller."""
-    import os
-    hook_name = os.environ.get("PYTHONBREAKPOINT")
-    return not hook_name or hook_name == "pdb.set_trace"
-
-
-if sys.breakpointhook is sys.__breakpointhook__ and _micronaut_pdb_is_the_breakpoint_hook():
-    # an application that installed its own hook keeps it
-    sys.breakpointhook = _micronaut_breakpointhook
+if "pdb" in sys.modules:
+    _micronaut_pdb_without_sigint(sys.modules["pdb"])
+if not any(getattr(finder, "__qualname__", None) == _MicronautPdbFinder.__qualname__ for finder in sys.meta_path):
+    # pdb is imported when breakpoint() first calls it, so the runtime does not import it ahead of time
+    sys.meta_path.insert(0, _MicronautPdbFinder)

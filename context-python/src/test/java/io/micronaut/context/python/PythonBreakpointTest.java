@@ -27,7 +27,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * {@code breakpoint()} starts pdb, and continuing from it lets the code run on: an embedded context cannot
- * install the SIGINT handler that pdb installs by default when it continues.
+ * install the SIGINT handler that pdb installs by default when it continues, so the runtime makes pdb not install
+ * it. {@code breakpoint()} and {@code PYTHONBREAKPOINT} are otherwise Python's own.
  */
 final class PythonBreakpointTest {
 
@@ -125,8 +126,53 @@ final class PythonBreakpointTest {
     }
 
     @Test
+    void aHookNamedByPythonBreakpointAfterTheRuntimeLoadsIsCalledFromTheApplicationFrame() {
+        try (Context context = defaultPdbContext()) {
+            PythonContextRuntime.helper(context, "__micronaut_import_module");
+
+            assertEquals("handle", context.eval(PYTHON, """
+                import os, sys, types
+                callers = []
+                recorder = types.ModuleType("breakpoint_recorder")
+                recorder.hook = lambda *args, **kwargs: callers.append(sys._getframe(1).f_code.co_name)
+                sys.modules["breakpoint_recorder"] = recorder
+                os.environ["PYTHONBREAKPOINT"] = "breakpoint_recorder.hook"
+                def handle():
+                    breakpoint()
+                handle()
+                callers[0]
+                """).asString());
+        }
+    }
+
+    @Test
+    void continuingWorksOnceADisabledBreakpointIsEnabledAgain() {
+        try (Context context = Context.newBuilder(PYTHON).allowAllAccess(true).environment("PYTHONBREAKPOINT", "0").build()) {
+            PythonContextRuntime.helper(context, "__micronaut_import_module");
+            // turned off, breakpoint() does nothing
+            assertEquals(42, context.eval(PYTHON, breakInHandle("breakpoint()")).getArrayElement(0).asInt());
+            context.eval(PYTHON, "import os; os.environ['PYTHONBREAKPOINT'] = ''");
+
+            Value outcome = context.eval(PYTHON, CONTINUE_FROM_BREAKPOINT);
+
+            assertEquals(42, outcome.getArrayElement(0).asInt());
+            assertTrue(outcome.getArrayElement(1).asString().contains("41"), outcome.getArrayElement(1).asString());
+        }
+    }
+
+    @Test
+    void continuingWorksWhenPdbWasImportedBeforeTheRuntime() {
+        try (Context context = defaultPdbContext()) {
+            context.eval(PYTHON, "import pdb");
+            PythonContextRuntime.helper(context, "__micronaut_import_module");
+
+            assertEquals(42, context.eval(PYTHON, CONTINUE_FROM_BREAKPOINT).getArrayElement(0).asInt());
+        }
+    }
+
+    @Test
     void theDefaultHookFailsToContinueInAnEmbeddedContext() {
-        // the failure the runtime's hook avoids, so that this test notices when GraalPy no longer has it
+        // the failure the runtime avoids, so that this test notices when GraalPy no longer has it
         try (Context context = defaultPdbContext()) {
             PolyglotException failure = assertThrows(PolyglotException.class,
                 () -> context.eval(PYTHON, CONTINUE_FROM_BREAKPOINT));
