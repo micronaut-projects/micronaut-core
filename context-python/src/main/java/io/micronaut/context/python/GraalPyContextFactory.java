@@ -35,6 +35,7 @@ import org.graalvm.polyglot.PolyglotAccess;
 import org.graalvm.polyglot.PolyglotException;
 import org.graalvm.polyglot.Source;
 import org.graalvm.polyglot.Value;
+import org.graalvm.polyglot.io.IOAccess;
 import org.graalvm.python.embedding.GraalPyResources;
 import org.graalvm.python.embedding.VirtualFileSystem;
 import org.jspecify.annotations.Nullable;
@@ -579,6 +580,10 @@ public class GraalPyContextFactory implements BeanDestroyedEventListener<org.gra
         try {
             Context.Builder builder = contextConfiguration.getBuilder()
                 .apply(GraalPyResources.forVirtualFileSystem(fileSystem))
+                // the virtual file system sets IOAccess without host sockets, which GraalPy's emulated POSIX
+                // backend then reports as excluded: socket, select and getaddrinfo fail, and with them
+                // Python HTTP clients and database drivers
+                .extendIO(IOAccess.NONE, io -> io.allowHostSocketAccess(contextConfiguration.isAllowHostSocketAccess()))
                 .logHandler(new GraalPySlf4jLogHandler())
                 .allowExperimentalOptions(true)
                 .allowCreateProcess(true)

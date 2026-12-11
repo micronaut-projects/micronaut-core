@@ -36,7 +36,28 @@ graalpy:
 
 == Context settings
 
-Settings of the GraalPy context builder are configured under `graalpy.context`, for example `graalpy.context.allow-create-thread` or `graalpy.context.allow-io`. The framework sets some of them on every context because the Python runtime depends on them, and refuses them at startup rather than ignoring them: `allow-experimental-options`, `allow-create-process`, `allow-environment-access`, `allow-value-sharing`, `allow-polyglot-access`, `allow-host-class-lookup`, `engine` and `log-handler`. Narrow the classes Python can look up with `graalpy.context.host-class-lookup`, described below. To change the builder in another way, implement `io.micronaut.context.python.GraalPyContextCustomizer` and register it in `META-INF/services/io.micronaut.context.python.GraalPyContextCustomizer`; customizers run after the framework's settings, each time a context is built.
+Settings of the GraalPy context builder are configured under `graalpy.context`, for example `graalpy.context.allow-create-thread` or `graalpy.context.allow-native-access`. The framework sets some of them on every context because the Python runtime depends on them, and refuses them at startup rather than ignoring them: `allow-experimental-options`, `allow-create-process`, `allow-environment-access`, `allow-value-sharing`, `allow-polyglot-access`, `allow-host-class-lookup`, `engine` and `log-handler`. Narrow the classes Python can look up with `graalpy.context.host-class-lookup`, described below. To change the builder in another way, implement `io.micronaut.context.python.GraalPyContextCustomizer` and register it in `META-INF/services/io.micronaut.context.python.GraalPyContextCustomizer`; customizers run after the framework's settings, each time a context is built.
+
+== Sockets and processes
+
+Python code in the application can open TCP and UDP sockets over IPv4 and IPv6, resolve host names, wait on sockets with `select` and `selectors`, use `ssl`, and start processes with `subprocess`, as on standalone GraalPy. HTTP clients and database drivers written in Python, such as httpx, redis-py or pg8000, depend on this.
+
+Host socket access is on by default. Turn it off when the application's Python code has no need for the network:
+
+[configuration]
+----
+graalpy:
+  context:
+    allow-host-socket-access: false
+----
+
+Python then fails with `UnsupportedOperation: socket was excluded` (or `getaddrinfo`, `select`) when it opens a socket. `subprocess.run` with `capture_output=True` or `communicate()` also needs it, since it waits on the child's pipes with `select`.
+
+Some features are not available:
+
+* UNIX domain sockets: the `socket` module has no `AF_UNIX`. Connect over TCP instead, for example to `127.0.0.1` rather than a database's socket file.
+* `sys.executable` names the interpreter inside the application's virtual file system, so `subprocess.run([sys.executable, ...])` fails with `FileNotFoundError`. Run a host executable by its path.
+* `asyncio` resolves host names in its default executor, a thread pool, as CPython does, so `asyncio.open_connection` and other asyncio networking need `graalpy.context.allow-create-thread: true`.
 
 == Host class lookup
 
