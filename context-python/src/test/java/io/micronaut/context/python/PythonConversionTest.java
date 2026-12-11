@@ -882,6 +882,29 @@ class PythonConversionTest {
     }
 
     @Test
+    void aHostOptionalWhereItsContentIsExpectedIsItsValueOrNull() {
+        // a route hinted -> Book | None that returns a repository's findById(...): the Optional reaches the
+        // conversion of a single value, which reads it as Micronaut reads one a Java route returns
+        context.getBindings("python").putMember("present", Optional.of(LocalDate.of(2026, 12, 11)));
+        context.getBindings("python").putMember("empty", Optional.empty());
+        context.getBindings("python").putMember("nested", Optional.of(Optional.of("value")));
+
+        assertEquals(LocalDate.of(2026, 12, 11), PythonConversion.convertValue(context.eval("python", "present"), LocalDate.class));
+        assertNull(PythonConversion.convertValue(context.eval("python", "empty"), LocalDate.class));
+        assertEquals("value", PythonConversion.convertValue(context.eval("python", "nested"), String.class));
+        // where an Optional is expected, or any object, the Optional stays itself
+        assertEquals(Optional.of(LocalDate.of(2026, 12, 11)), PythonConversion.convertValue(context.eval("python", "present"), Optional.class));
+        assertEquals(Optional.empty(), PythonConversion.convertValue(context.eval("python", "empty"), Object.class));
+
+        Value content = PythonConversion.optionalContent(context.eval("python", "present"));
+        assertNotNull(content);
+        assertEquals(LocalDate.of(2026, 12, 11), content.asHostObject());
+        assertNull(PythonConversion.optionalContent(context.eval("python", "empty")));
+        Value plain = context.eval("python", "'plain'");
+        assertSame(plain, PythonConversion.optionalContent(plain));
+    }
+
+    @Test
     void testConvertHttpResponseUnwrapsValueCoercibleProxyBody() {
         TestBody body = new TestBody("DevOps");
         ProxyObject proxyBody = new ProxyObject() {

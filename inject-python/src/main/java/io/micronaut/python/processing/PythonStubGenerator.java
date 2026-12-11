@@ -203,6 +203,8 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
     private static final String NEW_INSTANCE_OMITTING_DEFAULTED_NULLS = "newInstanceOmittingDefaultedNulls";
     private static final String IS_NONE = "isNone";
     private static final String SUBCLASS_WRAPPER = "subclassWrapper";
+    /** The local of {@code fromPolyglotValue} that holds the value it wraps, see {@code optionalContent}. */
+    private static final String CONTENT_LOCAL = "content";
     private static final Set<String> IMMUTABLE_PROPERTY_TYPES = Set.of(
         String.class.getName(), Boolean.class.getName(), Byte.class.getName(), Short.class.getName(),
         Integer.class.getName(), Long.class.getName(), Float.class.getName(), Double.class.getName(),
@@ -7904,15 +7906,25 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
      * object is already bound to is reused, so the object keeps one instance of the base; otherwise
      * the value is wrapped as in {@link #fromPolyglotValueBody}.
      */
-    private static StatementDef boundOrNewFromPolyglotValueBody(ClassTypeDef thisType, VariableDef.MethodParameter value) {
-        return StatementDef.multi(
+    private static StatementDef boundOrNewFromPolyglotValueBody(ClassTypeDef thisType, VariableDef.MethodParameter parameter) {
+        return optionalContent(parameter).newLocal(CONTENT_LOCAL, value -> StatementDef.multi(
             PYTHON_CONVERSION.invokeStatic(IS_NONE, TypeDef.Primitive.BOOLEAN, value)
                 .isTrue()
                 .doIf(ExpressionDef.nullValue().returning()),
             PYTHON_JAVA_BASES.invokeStatic("bound", thisType, value, thisType.getStaticField(CLASS_FIELD, TypeDef.CLASS))
                 .newLocal("bound", bound -> bound.isNonNull().doIf(bound.returning())),
             convertedOrNew(thisType, value)
-        );
+        ));
+    }
+
+    /**
+     * The value the {@code fromPolyglotValue} factory wraps: the content of a Java Optional Python passes
+     * where an instance of the class is expected (a route hinted {@code -> Book | None} that returns
+     * {@code findById(...)}), None for an empty one, else the value itself, see
+     * {@code PythonConversion.optionalContent}. Wrapping the Optional itself would stand for an empty instance.
+     */
+    private static ExpressionDef optionalContent(VariableDef.MethodParameter value) {
+        return PYTHON_CONVERSION.invokeStatic("optionalContent", POLYGLOT_VALUE, value);
     }
 
     /**
@@ -7920,7 +7932,7 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
      * the value, the wrapper of a generated Python subclass, or a new wrapper of this type built within the
      * running conversion.
      */
-    private static StatementDef convertedOrNew(ClassTypeDef thisType, VariableDef.MethodParameter value) {
+    private static StatementDef convertedOrNew(ClassTypeDef thisType, VariableDef value) {
         return StatementDef.multi(
             PYTHON_CONVERSION.invokeStatic("converted", TypeDef.OBJECT, value, thisType.getStaticField(CLASS_FIELD, TypeDef.CLASS))
                 .newLocal("converted", converted -> converted.isNonNull()
@@ -7940,8 +7952,8 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
      * value is wrapped by this type. A Python object the running conversion already wrapped (one reached
      * through two attributes of the converted graph, or through a cycle) is the wrapper built for it.
      */
-    private static StatementDef fromPolyglotValueBody(ClassTypeDef thisType, VariableDef.MethodParameter value) {
-        return StatementDef.multi(
+    private static StatementDef fromPolyglotValueBody(ClassTypeDef thisType, VariableDef.MethodParameter parameter) {
+        return optionalContent(parameter).newLocal(CONTENT_LOCAL, value -> StatementDef.multi(
             PYTHON_CONVERSION.invokeStatic(IS_NONE, TypeDef.Primitive.BOOLEAN, value)
                 .isTrue()
                 .doIf(ExpressionDef.nullValue().returning()),
@@ -7952,7 +7964,7 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
                 .newLocal("hostObject", hostObject -> hostObject.isNonNull()
                     .doIf(hostObject.cast(thisType).returning())),
             convertedOrNew(thisType, value)
-        );
+        ));
     }
 
     /**
