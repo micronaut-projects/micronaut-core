@@ -121,6 +121,7 @@ final class PythonSourceRootsTest {
             PACKAGE + "/__init__.py", "",
             PACKAGE + "/frames.py", FRAMES,
             PACKAGE + "/edited.py", FRAMES,
+            PACKAGE + "/extended.py", FRAMES,
             PACKAGE + "/generated.py", FRAMES,
             PACKAGE + "/compiled.py", COMPILED,
             "source_roots_main.py", MAIN
@@ -130,7 +131,7 @@ final class PythonSourceRootsTest {
             files.add(module.getKey());
             if (!module.getKey().endsWith("generated.py")) {
                 // the copy on disk the compiler read: only the generated module has none
-                write(sources.resolve(module.getKey()), module.getKey().endsWith("edited.py") ? "# edited\n" + FRAMES : module.getValue());
+                write(sources.resolve(module.getKey()), onDisk(module.getKey(), module.getValue()));
             }
         }
         try (Context compiler = Context.newBuilder(PYTHON).allowAllAccess(true).build()) {
@@ -218,7 +219,7 @@ final class PythonSourceRootsTest {
     void aModuleWithoutTheSameSourceFileKeepsItsVirtualPath() throws IOException {
         context = buildContext(sources.toString());
 
-        for (String name : List.of("edited", "generated")) {
+        for (String name : List.of("edited", "extended", "generated")) {
             Value module = module(name);
             assertEquals(module.getMember("__file__").asString(),
                 module.getMember("fail").getMember("__code__").getMember("co_filename").asString(), name);
@@ -388,6 +389,16 @@ final class PythonSourceRootsTest {
         Value module = context.eval(PYTHON, "import importlib; importlib.import_module('" + PACKAGE + "." + name + "')");
         assertNotNull(module);
         return module;
+    }
+
+    /**
+     * The copy on disk of a module: edited since it was compiled, with lines put before or after its source.
+     */
+    private static String onDisk(String module, String source) {
+        if (module.endsWith("edited.py")) {
+            return "# edited\n" + source;
+        }
+        return module.endsWith("extended.py") ? source + "# edited\n" : source;
     }
 
     private static void write(Path file, String content) throws IOException {

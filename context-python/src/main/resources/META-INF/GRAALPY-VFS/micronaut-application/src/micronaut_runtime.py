@@ -1856,7 +1856,8 @@ def _micronaut_source_file(path, data):
         candidate = os.path.join(root, *relative)
         try:
             with open(candidate, "rb") as file:
-                if file.read() == data:
+                # one byte past the module's source tells an edited, longer file apart without reading all of it
+                if file.read(len(data) + 1) == data:
                     return candidate
         except OSError:
             continue
