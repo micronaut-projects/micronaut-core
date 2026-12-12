@@ -68,7 +68,8 @@ public final class PytestAssertionRewriting {
     /**
      * Defines {@code _mn_pytest_rewrite_asserts(environment, roots, read)}, which returns pytest's
      * {@code rewrite_asserts}, or {@code None} when pytest does not import from the roots, once per
-     * {@link #environment(List) environment}. Modules of the standard library are never taken from the
+     * {@link #environment(List) environment}. Only the rewriter of the latest environment is kept, so
+     * that a parser reused across compilations holds the modules of one pytest. Modules of the standard library are never taken from the
      * roots, and a submodule is only when its package was. The finder is on {@code sys.meta_path}, and
      * the modules imported from the roots are in {@code sys.modules}, only while pytest is imported or
      * rewrites a module: another environment imports its own, and no other import gets them.
@@ -136,6 +137,8 @@ public final class PytestAssertionRewriting {
 
         def _mn_pytest_rewrite_asserts(environment, roots, read):
             if environment not in _mn_pytest_rewriters:
+                # the modules of an earlier environment are released: it changed, or the roots did
+                _mn_pytest_rewriters.clear()
                 imported = _MnPytestEnvironment(read, tuple(str(root) for root in roots))
                 with imported:
                     try:

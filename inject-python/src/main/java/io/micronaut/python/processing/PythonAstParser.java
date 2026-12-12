@@ -59,6 +59,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -174,7 +175,9 @@ public final class PythonAstParser {
     private final Value runtimeAstCompiler;
     private PythonImportMappings importMappings;
     private List<Path> pytestRoots = List.of();
-    private boolean pytestRewriteDefined;
+    // The globals the pytest assertion rewriting defines, once a compilation needs them. They stay through
+    // resetCompilationState(), with the pytest each environment imported.
+    private Set<String> pytestRewriteGlobals = Set.of();
     // The trees of the last transform(), kept so the model and the runtime bytecode come from them
     // without a second parse. They hold one AST per source until the next transform() or close().
     private final IdentityHashMap<TransformResult, TransformArtifacts> transformArtifacts = new IdentityHashMap<>();
@@ -1165,9 +1168,12 @@ public final class PythonAstParser {
         });
         boolean rewriteAsserts = !pytestRoots.isEmpty();
         if (rewriteAsserts) {
-            if (!pytestRewriteDefined) {
+            if (pytestRewriteGlobals.isEmpty()) {
+                Set<String> before = Set.copyOf(bindings.getMemberKeys());
                 context.eval(PytestAssertionRewriting.SOURCE);
-                pytestRewriteDefined = true;
+                Set<String> defined = new HashSet<>(bindings.getMemberKeys());
+                defined.removeAll(before);
+                pytestRewriteGlobals = Set.copyOf(defined);
             }
             bindings.putMember("pytest_roots", pytestRoots.stream().map(Path::toString).toArray(String[]::new));
             bindings.putMember("pytest_environment", PytestAssertionRewriting.environment(pytestRoots));
@@ -1452,14 +1458,14 @@ public final class PythonAstParser {
      * Releases what the last compilation left in the context: the trees of its sources and every global the
      * drivers bound for it, among them the callbacks, the visitor context, the transformers and the visitor,
      * which hold the class elements of a javac task that has ended. The globals the parser defines when it is
-     * created stay. A {@link TransformResult} of the compilation still renders its code afterwards, since the
+     * created stay, and so do those of pytest's assertion rewriting, with the pytest it imported. A {@link TransformResult} of the compilation still renders its code afterwards, since the
      * functions it renders with keep what they need.
      */
     void resetCompilationState() {
         transformArtifacts.clear();
         Value bindings = context.getBindings(PYTHON);
         for (String name : Set.copyOf(bindings.getMemberKeys())) {
-            if (!parserGlobals.contains(name)) {
+            if (!parserGlobals.contains(name) && !pytestRewriteGlobals.contains(name)) {
                 bindings.removeMember(name);
             }
         }
