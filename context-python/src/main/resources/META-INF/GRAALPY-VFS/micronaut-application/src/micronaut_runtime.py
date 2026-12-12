@@ -1815,3 +1815,79 @@ def _micronaut_forget_module(module):
                 delattr(parent, child)
             except AttributeError:
                 pass
+
+
+
+def _micronaut_pdb_without_sigint(pdb_module):
+    """Makes nosigint=True the default of pdb.Pdb, so that pdb continues without the SIGINT handler it installs.
+
+    An embedded context cannot install signal handlers (python.AllowSignalHandlers is off): signal.signal fails
+    with PermissionError, which pdb does not catch, so continuing from breakpoint() failed the request. Only the
+    default changes: breakpoint(), sys.breakpointhook and PYTHONBREAKPOINT stay Python's own, and a Pdb created
+    with nosigint=False still installs the handler.
+    """
+    # sys.modules["pdb"] = None disables the import: there is then nothing to change
+    init = getattr(getattr(pdb_module, "Pdb", None), "__init__", None)
+    code = getattr(init, "__code__", None)
+    if code is None:
+        return
+    keyword_only = code.co_varnames[code.co_argcount:code.co_argcount + code.co_kwonlyargcount]
+    if "nosigint" in keyword_only:
+        init.__kwdefaults__ = dict(init.__kwdefaults__ or {}, nosigint=True)
+        return
+    names = code.co_varnames[:code.co_argcount]
+    defaults = init.__defaults__ or ()
+    if "nosigint" not in names:
+        return
+    index = names.index("nosigint") - (len(names) - len(defaults))
+    if index >= 0:
+        init.__defaults__ = defaults[:index] + (True,) + defaults[index + 1:]
+
+
+class _MicronautPdbLoader:
+    """Executes pdb with the loader that found it, then changes the default of pdb.Pdb."""
+
+    def __init__(self, loader):
+        self.loader = loader
+
+    def create_module(self, spec):
+        return self.loader.create_module(spec)
+
+    def exec_module(self, module):
+        # the module keeps the loader that found it
+        spec = getattr(module, "__spec__", None)
+        if spec is not None and spec.loader is self:
+            spec.loader = self.loader
+        if getattr(module, "__loader__", None) is self:
+            module.__loader__ = self.loader
+        self.loader.exec_module(module)
+        _micronaut_pdb_without_sigint(module)
+
+    def __getattr__(self, name):
+        return getattr(self.loader, name)
+
+
+class _MicronautPdbFinder:
+    """Finds pdb as the other finders of sys.meta_path do, and has it loaded by a _MicronautPdbLoader."""
+
+    @classmethod
+    def find_spec(cls, fullname, path=None, target=None):
+        if fullname != "pdb":
+            return None
+        for finder in list(sys.meta_path):
+            if getattr(finder, "__qualname__", None) == cls.__qualname__ or not hasattr(finder, "find_spec"):
+                continue
+            spec = finder.find_spec(fullname, path, target)
+            if spec is None:
+                continue
+            if spec.loader is not None:
+                spec.loader = _MicronautPdbLoader(spec.loader)
+            return spec
+        return None
+
+
+if "pdb" in sys.modules:
+    _micronaut_pdb_without_sigint(sys.modules["pdb"])
+if not any(getattr(finder, "__qualname__", None) == _MicronautPdbFinder.__qualname__ for finder in sys.meta_path):
+    # pdb is imported when breakpoint() first calls it, so the runtime does not import it ahead of time
+    sys.meta_path.insert(0, _MicronautPdbFinder)
