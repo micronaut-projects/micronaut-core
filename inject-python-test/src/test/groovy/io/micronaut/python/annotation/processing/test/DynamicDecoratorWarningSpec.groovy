@@ -83,6 +83,42 @@ apply_lambda = lambda Get, handler: Get()(handler)
 ''').isEmpty()
     }
 
+    void "the imported decorator is reported where only a comprehension, a default, a nested global or a local import names it"() {
+        when:
+        def found = warnings('''
+from micronaut.http.annotation import Get
+
+def handler():
+    return "x"
+
+def local_import(handler):
+    from micronaut.http.annotation import Get
+    Get("/local")(handler)
+
+def local_import_alias(handler):
+    from micronaut.http.annotation import Get as LocalGet
+    LocalGet("/alias")(handler)
+
+def after_comprehension(handlers):
+    names = [Get for Get in handlers]
+    Get("/comprehension")(handler)
+
+def default_value(route=Get("/default")(handler)):
+    return route
+
+def outer(Get):
+    def inner():
+        global Get
+        Get("/global")(handler)
+    return inner
+''')
+
+        then:
+        found.size() == 5
+        found.every { it.message().startsWith('The decorator [') && it.message().contains('] is called as a function') }
+        found*.message().collect { it.substring(it.indexOf('[') + 1, it.indexOf(']')) } as Set == ['LocalGet', 'Get'] as Set
+    }
+
     void "a decorated function inside a controller method is reported and is not a route of the controller"() {
         given:
         def source = '''

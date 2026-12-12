@@ -1600,11 +1600,18 @@ class MicronautAstVisitor(ast.NodeVisitor):
             ))
 
         def names_annotation(expression, local_names):
+            parts = []
             root = expression
             while isinstance(root, ast.Attribute):
+                parts.insert(0, root.attr)
                 root = root.value
             if isinstance(root, ast.Name) and root.id in local_names:
-                return False
+                # bound in an enclosing function: an import of the decorator there is still the decorator
+                imported = local_names[root.id]
+                if imported is None:
+                    return False
+                full_name = self._resolve_dotted_name(imported.split('.') + parts)
+                return find_known_decorator_by_annotation_name(self, full_name) is not None
             return self._names_annotation(expression)
 
         def check_definition(definition, scope, local_names):
@@ -1613,6 +1620,42 @@ class MicronautAstVisitor(ast.NodeVisitor):
                 if names_annotation(target, local_names):
                     report(decorator, target, f"applied to [{definition.name}] {scope}")
 
+        def visit_function(function, scope, local_names, body_scope):
+            # decorators, defaults and annotations are evaluated where the function is defined, the body in its scope
+            arguments = function.args
+            outer = [*arguments.defaults, *(d for d in arguments.kw_defaults if d is not None)]
+            if not isinstance(function, ast.Lambda):
+                outer += function.decorator_list
+                outer += [a.annotation for a in (*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs,
+                                                 arguments.vararg, arguments.kwarg)
+                          if a is not None and a.annotation is not None]
+                if function.returns is not None:
+                    outer.append(function.returns)
+            for expression in outer:
+                visit(expression, scope, local_names)
+            inner = _function_scope(function, local_names)
+            for statement in (function.body if isinstance(function.body, list) else [function.body]):
+                visit(statement, body_scope, inner)
+
+        def visit_comprehension(comprehension, scope, local_names):
+            # the first iterable is evaluated in the enclosing scope, the rest in the comprehension's own scope
+            generators = comprehension.generators
+            visit(generators[0].iter, scope, local_names)
+            inner = dict(local_names)
+            for generator in generators:
+                for node in ast.walk(generator.target):
+                    if isinstance(node, ast.Name):
+                        inner[node.id] = None
+            for index, generator in enumerate(generators):
+                if index > 0:
+                    visit(generator.iter, scope, inner)
+                for condition in generator.ifs:
+                    visit(condition, scope, inner)
+            elements = [comprehension.key, comprehension.value] if isinstance(comprehension, ast.DictComp) \
+                else [comprehension.elt]
+            for element in elements:
+                visit(element, scope, inner)
+
         def visit(child, scope, local_names):
             if (isinstance(child, ast.Call) and isinstance(child.func, ast.Call)
                     and names_annotation(child.func.func, local_names)):
@@ -1620,9 +1663,11 @@ class MicronautAstVisitor(ast.NodeVisitor):
             if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 if scope is not None:
                     check_definition(child, scope, local_names)
-                walk(child, f"inside the function [{child.name}]", local_names | _function_local_names(child))
+                visit_function(child, scope, local_names, f"inside the function [{child.name}]")
             elif isinstance(child, ast.Lambda):
-                walk(child, scope, local_names | _function_local_names(child))
+                visit_function(child, scope, local_names, scope)
+            elif isinstance(child, (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)):
+                visit_comprehension(child, scope, local_names)
             elif isinstance(child, ast.ClassDef):
                 if scope is not None:
                     check_definition(child, scope, local_names)
@@ -1646,7 +1691,7 @@ class MicronautAstVisitor(ast.NodeVisitor):
             for child in ast.iter_child_nodes(node):
                 visit(child, scope, local_names)
 
-        walk(module, None, frozenset())
+        walk(module, None, {})
 
     def _names_annotation(self, node):
         """Whether an expression names an annotation: a generated or Python-defined decorator, or a qualified one."""
@@ -3902,35 +3947,59 @@ def extract_parameter_documentation(func_node):
     return param_docs
 
 
-def _function_local_names(function):
+def _function_scope(function, enclosing):
     """
-    The names a function or lambda binds in its own scope: its parameters, and for a function the names its
-    body assigns, imports or defines, less those it declares global or nonlocal.
+    The names visible in the body of a function or lambda that it or an enclosing function binds, each mapped to
+    the dotted name it imports, or to ``None`` for any other value. Names the function declares ``global`` are
+    left out, since they name the module's binding; names it declares ``nonlocal`` keep the enclosing binding.
+    A comprehension's own variables are left out: they are bound in its own scope.
     """
     arguments = function.args
-    names = {argument.arg for argument in (*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs)}
-    names.update(argument.arg for argument in (arguments.vararg, arguments.kwarg) if argument is not None)
+    bound = {argument.arg: None for argument in (*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs)}
+    bound.update((argument.arg, None) for argument in (arguments.vararg, arguments.kwarg) if argument is not None)
     if isinstance(function, ast.Lambda):
-        return frozenset(names)
+        return {**enclosing, **bound}
+    imported = {}
+    declared_global = set()
     declared = set()
     pending = list(function.body)
     while pending:
         node = pending.pop()
         if isinstance(node, (ast.Global, ast.Nonlocal)):
             declared.update(node.names)
+            if isinstance(node, ast.Global):
+                declared_global.update(node.names)
             continue
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            names.add(node.name)
+            bound[node.name] = None
             continue
         if isinstance(node, ast.Lambda):
             continue
+        if isinstance(node, (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)):
+            # only an assignment expression inside binds in the function
+            bound.update((n.target.id, None) for n in ast.walk(node)
+                         if isinstance(n, ast.NamedExpr) and isinstance(n.target, ast.Name))
+            continue
         if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
-            names.add(node.id)
-        elif isinstance(node, ast.alias):
-            names.add((node.asname or node.name).split('.')[0])
+            bound[node.id] = None
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                name = alias.asname or alias.name.split('.')[0]
+                imported.setdefault(name, alias.name if alias.asname else name)
+        elif isinstance(node, ast.ImportFrom):
+            for alias in node.names:
+                if node.level == 0 and node.module and alias.name != '*':
+                    imported.setdefault(alias.asname or alias.name, f"{node.module}.{alias.name}")
+                elif alias.name != '*':
+                    bound[alias.asname or alias.name] = None
         elif isinstance(node, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)) and node.name:
-            names.add(node.name)
+            bound[node.name] = None
         elif isinstance(node, ast.MatchMapping) and node.rest:
-            names.add(node.rest)
+            bound[node.rest] = None
         pending.extend(ast.iter_child_nodes(node))
-    return frozenset(names - declared)
+    # a name both imported and assigned may hold either value: it is not taken for the decorator
+    for name, dotted in imported.items():
+        bound.setdefault(name, dotted)
+    scope = {name: value for name, value in enclosing.items() if name not in declared_global}
+    scope.update((name, value) for name, value in bound.items() if name not in declared)
+    return scope
