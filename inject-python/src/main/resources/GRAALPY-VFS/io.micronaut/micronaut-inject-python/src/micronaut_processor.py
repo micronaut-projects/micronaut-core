@@ -1590,11 +1590,13 @@ class MicronautAstVisitor(ast.NodeVisitor):
         ignored, and a route answers 404 with no message. A name bound in an enclosing function, such as a
         parameter that shadows an imported decorator, is not the decorator and is not reported.
         """
-        silenced = [0]
+        # what a statement binds, by node, for loops; the breaks and continues of the loops being read, and the
+        # bindings at each point an exception may leave the try bodies being read, in the function being read
+        summaries = {}
+        loops = []
+        tries = []
 
         def report(node, decorator, how):
-            if silenced[0]:
-                return
             self.diagnostics.append(PythonDiagnostic.warning(
                 "dynamic-decorator",
                 f"The decorator [{ast.unparse(decorator)}] is {how}, so it is applied when the code runs and "
@@ -1624,6 +1626,66 @@ class MicronautAstVisitor(ast.NodeVisitor):
                 if names_annotation(target, local_names):
                     report(decorator, target, f"applied to [{definition.name}] {scope}")
 
+        def fork(local_names):
+            # the bindings of one path through the code
+            branch = _FunctionScope(local_names)
+            branch.own = getattr(local_names, "own", frozenset())
+            branch.closure = getattr(local_names, "closure", {})
+            branch.dead = getattr(local_names, "dead", False)
+            return branch
+
+        def merge(local_names, branches):
+            # where paths join, a name holds the value every path that gets there gives it, or one that is not known;
+            # a path that returned, raised, broke or continued does not get there
+            live = [branch for branch in branches if not branch.dead]
+            local_names.dead = not live
+            for name in local_names.own:
+                values = {branch.get(name) for branch in live}
+                local_names[name] = values.pop() if len(values) == 1 else None
+
+        def bound_values(node):
+            # the values a statement or expression may bind to each name of the scope it runs in, once per node
+            key = id(node)
+            summary = summaries.get(key)
+            if summary is not None:
+                return summary
+            summary = {}
+
+            def bind(name, value):
+                summary.setdefault(name, set()).add(value)
+
+            nested = ()
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                bind(node.name, None)
+            elif isinstance(node, (ast.Lambda, ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)):
+                # only an assignment expression in a comprehension binds outside it
+                for named in ast.walk(node):
+                    if isinstance(named, ast.NamedExpr) and isinstance(named.target, ast.Name):
+                        bind(named.target.id, None)
+            elif isinstance(node, ast.AnnAssign) and node.value is None:
+                pass
+            else:
+                nested = ast.iter_child_nodes(node)
+                if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
+                    bind(node.id, None)
+                elif isinstance(node, ast.Import):
+                    for alias in node.names:
+                        bind(alias.asname or alias.name.split('.')[0], alias.name if alias.asname else alias.name.split('.')[0])
+                elif isinstance(node, ast.ImportFrom):
+                    for alias in node.names:
+                        if alias.name != '*':
+                            bind(alias.asname or alias.name,
+                                 f"{node.module}.{alias.name}" if node.level == 0 and node.module else None)
+                elif isinstance(node, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)) and node.name:
+                    bind(node.name, None)
+                elif isinstance(node, ast.MatchMapping) and node.rest:
+                    bind(node.rest, None)
+            for child in nested:
+                for name, values in bound_values(child).items():
+                    summary.setdefault(name, set()).update(values)
+            summaries[key] = summary
+            return summary
+
         def visit_function(function, scope, local_names, body_scope):
             # decorators, defaults and annotations are evaluated where the function is defined, the body in its scope
             arguments = function.args
@@ -1638,14 +1700,22 @@ class MicronautAstVisitor(ast.NodeVisitor):
             for expression in outer:
                 visit(expression, scope, local_names)
             inner = _function_scope(function, local_names)
-            for statement in (function.body if isinstance(function.body, list) else [function.body]):
-                visit(statement, body_scope, inner)
+            # the loops and try blocks of the enclosing code do not reach into the body
+            enclosing_loops, enclosing_tries = loops[:], tries[:]
+            loops.clear()
+            tries.clear()
+            try:
+                for statement in (function.body if isinstance(function.body, list) else [function.body]):
+                    visit(statement, body_scope, inner)
+            finally:
+                loops[:] = enclosing_loops
+                tries[:] = enclosing_tries
 
         def visit_comprehension(comprehension, scope, local_names):
             # the first iterable is evaluated in the enclosing scope, the rest in the comprehension's own scope
             generators = comprehension.generators
             visit(generators[0].iter, scope, local_names)
-            inner = dict(local_names)
+            inner = fork(local_names)
             for generator in generators:
                 for node in ast.walk(generator.target):
                     if isinstance(node, ast.Name):
@@ -1662,7 +1732,7 @@ class MicronautAstVisitor(ast.NodeVisitor):
 
         def rebind(child, local_names):
             # a function body is read in order: an import or assignment changes the name from that statement on
-            own = getattr(local_names, "own", frozenset())
+            own = local_names.own
             if isinstance(child, ast.Import):
                 for alias in child.names:
                     name = alias.asname or alias.name.split('.')[0]
@@ -1679,10 +1749,94 @@ class MicronautAstVisitor(ast.NodeVisitor):
 
         def bind_definition(definition, local_names):
             # a def or class binds its name once its decorators have run
-            if definition.name in getattr(local_names, "own", frozenset()):
+            if definition.name in local_names.own:
                 local_names[definition.name] = None
 
+        def visit_loop(loop, scope, local_names):
+            is_while = isinstance(loop, ast.While)
+            visit(loop.test if is_while else loop.iter, scope, local_names)
+            start = fork(local_names)
+            # an iteration starts with what the loop had before it, or with what an earlier iteration bound
+            entry = fork(local_names)
+            for part in ([] if is_while else [loop.target]) + loop.body:
+                for name, values in bound_values(part).items():
+                    if name in entry.own:
+                        possible = set(values) | {start.get(name)}
+                        entry[name] = possible.pop() if len(possible) == 1 else None
+            loops.append({"break": [], "continue": []})
+            try:
+                if not is_while:
+                    visit(loop.target, scope, entry)
+                visit_all(loop.body, scope, entry)
+            finally:
+                exits = loops.pop()
+            # the loop ends when its test fails, before the first iteration or after any other, and runs its else
+            # block then; a break leaves it without the else block
+            normal = fork(local_names)
+            merge(normal, [start, entry] + exits["continue"])
+            if is_while and isinstance(loop.test, ast.Constant) and loop.test.value:
+                normal.dead = True
+            visit_all(loop.orelse, scope, normal)
+            merge(local_names, [normal] + exits["break"])
+
+        def irrefutable(pattern):
+            if isinstance(pattern, ast.MatchAs):
+                return pattern.pattern is None or irrefutable(pattern.pattern)
+            return isinstance(pattern, ast.MatchOr) and any(irrefutable(option) for option in pattern.patterns)
+
+        def visit_match(match, scope, local_names):
+            visit(match.subject, scope, local_names)
+            branches = []
+            exhaustive = False
+            for case in match.cases:
+                branch = fork(local_names)
+                # the names the pattern captures are bound before the guard and the body run
+                for node in ast.walk(case.pattern):
+                    name = node.rest if isinstance(node, ast.MatchMapping) \
+                        else node.name if isinstance(node, (ast.MatchAs, ast.MatchStar)) else None
+                    if name and name in branch.own:
+                        branch[name] = None
+                visit(case.pattern, scope, branch)
+                if case.guard is not None:
+                    visit(case.guard, scope, branch)
+                visit_all(case.body, scope, branch)
+                branches.append(branch)
+                exhaustive = exhaustive or (case.guard is None and irrefutable(case.pattern))
+            if not exhaustive:
+                # no case may match
+                branches.append(fork(local_names))
+            merge(local_names, branches)
+
+        def visit_try(statement, scope, local_names):
+            # an exception may leave the body before any of its statements, so a handler starts with the bindings
+            # of any of those points
+            exits = [fork(local_names)]
+            tries.append(exits)
+            body = fork(local_names)
+            try:
+                visit_all(statement.body, scope, body)
+            finally:
+                tries.pop()
+            exits.append(fork(body))
+            handler_entry = fork(local_names)
+            merge(handler_entry, exits)
+            branches = []
+            for handler in statement.handlers:
+                branch = fork(handler_entry)
+                if handler.type is not None:
+                    visit(handler.type, scope, branch)
+                if handler.name and handler.name in branch.own:
+                    branch[handler.name] = None
+                visit_all(handler.body, scope, branch)
+                branches.append(branch)
+            visit_all(statement.orelse, scope, body)
+            merge(local_names, [body] + branches)
+            visit_all(statement.finalbody, scope, local_names)
+
         def visit(child, scope, local_names):
+            if isinstance(child, ast.stmt):
+                for exits in tries:
+                    exits.append(fork(local_names))
             rebind(child, local_names)
             if (isinstance(child, ast.Call) and isinstance(child.func, ast.Call)
                     and names_annotation(child.func.func, local_names)):
@@ -1708,14 +1862,13 @@ class MicronautAstVisitor(ast.NodeVisitor):
             elif isinstance(child, ast.ClassDef):
                 if scope is not None:
                     check_definition(child, scope, local_names)
-                walk(child, scope, dict(local_names))
+                walk(child, scope, fork(local_names))
                 bind_definition(child, local_names)
             elif isinstance(child, (ast.For, ast.AsyncFor, ast.While)):
                 visit_loop(child, scope or "inside a loop", local_names)
             elif isinstance(child, ast.If) and self._is_type_checking_guard(child.test):
                 # the guarded body never runs; its else branch does
-                for statement in child.orelse:
-                    visit(statement, scope or "inside a conditional block", local_names)
+                visit_all(child.orelse, scope or "inside a conditional block", local_names)
             elif isinstance(child, ast.If):
                 inner = scope or "inside a conditional block"
                 visit(child.test, inner, local_names)
@@ -1725,22 +1878,18 @@ class MicronautAstVisitor(ast.NodeVisitor):
                 visit_all(child.orelse, inner, orelse)
                 merge(local_names, [body, orelse])
             elif isinstance(child, ast.Match):
-                inner = scope or "inside a conditional block"
-                visit(child.subject, inner, local_names)
-                # no case may match
-                branches = [fork(local_names)]
-                for case in child.cases:
-                    branch = fork(local_names)
-                    visit(case.pattern, inner, branch)
-                    if case.guard is not None:
-                        visit(case.guard, inner, branch)
-                    visit_all(case.body, inner, branch)
-                    branches.append(branch)
-                merge(local_names, branches)
+                visit_match(child, scope or "inside a conditional block", local_names)
             elif isinstance(child, (ast.Try, ast.TryStar)):
                 visit_try(child, scope or "inside a try block", local_names)
             elif isinstance(child, (ast.With, ast.AsyncWith)):
                 walk(child, scope or "inside a with block", local_names)
+            elif isinstance(child, (ast.Return, ast.Raise)):
+                walk(child, scope, local_names)
+                local_names.dead = True
+            elif isinstance(child, (ast.Break, ast.Continue)):
+                if loops:
+                    loops[-1]["break" if isinstance(child, ast.Break) else "continue"].append(fork(local_names))
+                local_names.dead = True
             else:
                 walk(child, scope, local_names)
 
@@ -1752,68 +1901,7 @@ class MicronautAstVisitor(ast.NodeVisitor):
             for node in nodes:
                 visit(node, scope, local_names)
 
-        def fork(local_names):
-            # the bindings of one path through a branch
-            if not isinstance(local_names, _FunctionScope):
-                return dict(local_names)
-            branch = _FunctionScope(local_names)
-            branch.own = local_names.own
-            branch.closure = local_names.closure
-            return branch
-
-        def merge(local_names, branches):
-            # after a branch a name holds the value every path gives it, or one that is not known
-            for name in getattr(local_names, "own", frozenset()):
-                values = {branch.get(name) for branch in branches}
-                local_names[name] = values.pop() if len(values) == 1 else None
-
-        def visit_loop(loop, scope, local_names):
-            if isinstance(loop, ast.While):
-                visit(loop.test, scope, local_names)
-            else:
-                visit(loop.iter, scope, local_names)
-
-            def read_body(bindings):
-                if not isinstance(loop, ast.While):
-                    visit(loop.target, scope, bindings)
-                visit_all(loop.body, scope, bindings)
-
-            # a later iteration starts with what the one before bound: read the body once, without reporting,
-            # to learn that, then read it from either start
-            start = fork(local_names)
-            first = fork(local_names)
-            silenced[0] += 1
-            try:
-                read_body(first)
-            finally:
-                silenced[0] -= 1
-            entry = fork(local_names)
-            merge(entry, [start, first])
-            read_body(entry)
-            merge(local_names, [start, entry])
-            visit_all(loop.orelse, scope, local_names)
-
-        def visit_try(statement, scope, local_names):
-            start = fork(local_names)
-            body = fork(local_names)
-            visit_all(statement.body, scope, body)
-            # a handler may run after any statement of the body
-            handler_entry = fork(local_names)
-            merge(handler_entry, [start, body])
-            branches = []
-            for handler in statement.handlers:
-                branch = fork(handler_entry)
-                if handler.type is not None:
-                    visit(handler.type, scope, branch)
-                if handler.name and handler.name in getattr(branch, "own", frozenset()):
-                    branch[handler.name] = None
-                visit_all(handler.body, scope, branch)
-                branches.append(branch)
-            visit_all(statement.orelse, scope, body)
-            merge(local_names, [body] + branches)
-            visit_all(statement.finalbody, scope, local_names)
-
-        walk(module, None, {})
+        walk(module, None, _FunctionScope())
 
     def _names_annotation(self, node):
         """Whether an expression names an annotation: a generated or Python-defined decorator, or a qualified one."""
@@ -4085,7 +4173,7 @@ def _function_scope(function, enclosing):
     values = {argument.arg: {None} for argument in (*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs)}
     values.update((argument.arg, {None}) for argument in (arguments.vararg, arguments.kwarg) if argument is not None)
     if isinstance(function, ast.Lambda):
-        return {**inherited, **{name: None for name in values}}
+        return _FunctionScope({**inherited, **{name: None for name in values}})
 
     def bind(name, value):
         values.setdefault(name, set()).add(value)
@@ -4143,7 +4231,8 @@ class _FunctionScope(dict):
     """
     The names visible in a function body, as _function_scope gives them; ``own`` are those the function binds
     itself, whose value changes as the body is read in order, and ``closure`` the value each of them holds for the
-    functions defined in the body.
+    functions defined in the body. ``dead`` marks a path that returned, raised, broke or continued.
     """
     own = frozenset()
     closure = {}
+    dead = False

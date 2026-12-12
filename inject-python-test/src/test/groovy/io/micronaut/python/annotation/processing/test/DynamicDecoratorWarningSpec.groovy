@@ -2,6 +2,7 @@ package io.micronaut.python.annotation.processing.test
 
 import io.micronaut.python.compiler.PyronautCompiler
 import io.micronaut.python.processing.diagnostic.PythonDiagnostic
+import spock.lang.Timeout
 
 /**
  * A route or bean decorator applied while the code runs is never seen by the compiler, so its registration is
@@ -185,6 +186,73 @@ def annotated():
             lineOf(source, 'route("/annotated")'),
         ] as Set
         found.size() == 3
+    }
+
+    void "a path that leaves a block does not give a name its value after the block"() {
+        given:
+        def source = '''
+def handler():
+    return "x"
+
+def returned(route, enabled):
+    if enabled:
+        from micronaut.http.annotation import Get as route
+    else:
+        return None
+    route("/if-returned")(handler)
+
+def exhaustive(route, value):
+    match value:
+        case 1:
+            from micronaut.http.annotation import Get as route
+        case _:
+            from micronaut.http.annotation import Get as route
+    route("/exhaustive")(handler)
+
+def captured(value):
+    from micronaut.http.annotation import Get as route
+    match value:
+        case route:
+            route(print)(handler)
+
+def broken(route, items):
+    for item in items:
+        break
+    else:
+        from micronaut.http.annotation import Get as route
+    route(print)(handler)
+
+def raised(factory, check):
+    from micronaut.http.annotation import Get as route
+    try:
+        route = factory
+        check()
+        from micronaut.http.annotation import Get as route
+    except ValueError:
+        route(print)(handler)
+'''
+
+        when:
+        def found = warnings(source)
+
+        then:
+        found*.span()*.line() as Set == [
+            lineOf(source, 'route("/if-returned")'),
+            lineOf(source, 'route("/exhaustive")'),
+        ] as Set
+        found.size() == 2
+    }
+
+    @Timeout(60)
+    void "nested loops are read once each"() {
+        given:
+        def depth = 40
+        def source = new StringBuilder('def handler():\n    return "x"\n\ndef nested(items):\n')
+        depth.times { level -> source << '    ' * (level + 1) << "for item${level} in items:\n" }
+        source << '    ' * (depth + 1) << 'handler()\n'
+
+        expect:
+        warnings(source.toString()).isEmpty()
     }
 
     private static int lineOf(String source, String text) {
