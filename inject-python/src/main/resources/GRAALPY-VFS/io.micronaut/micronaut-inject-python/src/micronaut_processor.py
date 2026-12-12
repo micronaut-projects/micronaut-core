@@ -1693,31 +1693,57 @@ class MicronautAstVisitor(ast.NodeVisitor):
             summaries[key] = summary
             return summary
 
-        def joined(*effects):
+        # how a statement leaves ("normal", "break", "continue", "return" or "raise") and, for each way, what each
+        # name it may bind may hold then: the values, and whether every path that leaves that way binds it
+        def effect(node, definite=True):
+            if node is None:
+                return {}
+            # an assignment expression may be skipped by a short-circuit or a conditional expression
+            definite = definite and not any(isinstance(inner, ast.NamedExpr) for inner in ast.walk(node))
+            return {name: (values, definite) for name, values in bound_values(node).items()}
+
+        def maybe(first):
+            return {name: (values, False) for name, (values, _) in first.items()}
+
+        def compose(first, second):
+            # what the names hold after the first, then the second
+            result = dict(first)
+            for name, (values, definite) in second.items():
+                if definite or name not in first:
+                    result[name] = (values, definite)
+                else:
+                    result[name] = (first[name][0] | values, first[name][1])
+            return result
+
+        def alternative(first, second):
+            # what the names hold after one or the other
             result = {}
-            for effect in effects:
-                for name, values in effect.items():
-                    result.setdefault(name, set()).update(values)
+            for name in first.keys() | second.keys():
+                if name in first and name in second:
+                    result[name] = (first[name][0] | second[name][0], first[name][1] and second[name][1])
+                else:
+                    result[name] = ((first.get(name) or second.get(name))[0], False)
             return result
 
         def then(first, second):
-            # how a statement list leaves, with the values it may bind on the way: "normal", "break", "continue",
-            # "return" or "raise"
-            result = {kind: effect for kind, effect in first.items() if kind != "normal"}
+            result = {kind: value for kind, value in first.items() if kind != "normal"}
             if "normal" in first:
-                for kind, effect in second.items():
-                    result[kind] = joined(result.get(kind, {}), first["normal"], effect)
+                for kind, value in second.items():
+                    composed = compose(first["normal"], value)
+                    result[kind] = alternative(result[kind], composed) if kind in result else composed
             return result
 
-        def either(*alternatives):
+        def either(*flows):
             result = {}
-            for alternative in alternatives:
-                for kind, effect in alternative.items():
-                    result[kind] = joined(result.get(kind, {}), effect)
+            for flow in flows:
+                for kind, value in flow.items():
+                    result[kind] = alternative(result[kind], value) if kind in result else value
             return result
 
-        def anywhere(flow):
-            return joined(*flow.values())
+        def may_raise(statement):
+            return not (isinstance(statement, (ast.Pass, ast.Break, ast.Continue, ast.Global, ast.Nonlocal))
+                        or isinstance(statement, ast.Return)
+                        and (statement.value is None or isinstance(statement.value, ast.Constant)))
 
         def flow_of(statements):
             result = {"normal": {}}
@@ -1730,14 +1756,26 @@ class MicronautAstVisitor(ast.NodeVisitor):
             result = flows.get(key)
             if result is None:
                 result = compute_flow(statement)
+                if may_raise(statement):
+                    result = either(result, {"raise": {}})
                 flows[key] = result
             return result
 
+        def iteration(loop):
+            # what the names hold when an iteration goes on to the next one: at the end of the body or a continue
+            is_while = isinstance(loop, ast.While)
+            body = flow_of(loop.body) if is_while else then({"normal": effect(loop.target)}, flow_of(loop.body))
+            went_on = either(*({kind: body[kind]} for kind in ("normal", "continue") if kind in body))
+            if is_while and "normal" in went_on:
+                # the test runs again before the next iteration
+                went_on = then(went_on, {"normal": effect(loop.test, False)})
+            return body, went_on.get("normal")
+
         def compute_flow(statement):
             if isinstance(statement, ast.Return):
-                return {"return": bound_values(statement)}
+                return {"return": effect(statement.value)}
             if isinstance(statement, ast.Raise):
-                return {"raise": bound_values(statement)}
+                return {"raise": maybe(effect(statement))}
             if isinstance(statement, ast.Break):
                 return {"break": {}}
             if isinstance(statement, ast.Continue):
@@ -1745,55 +1783,66 @@ class MicronautAstVisitor(ast.NodeVisitor):
             if isinstance(statement, ast.If):
                 if self._is_type_checking_guard(statement.test):
                     return flow_of(statement.orelse)
-                return then({"normal": bound_values(statement.test)},
+                return then({"normal": effect(statement.test, False)},
                             either(flow_of(statement.body), flow_of(statement.orelse)))
             if isinstance(statement, (ast.For, ast.AsyncFor, ast.While)):
                 is_while = isinstance(statement, ast.While)
-                head = bound_values(statement.test if is_while else statement.iter)
-                body = flow_of(statement.body) if is_while \
-                    else then({"normal": bound_values(statement.target)}, flow_of(statement.body))
-                repeated = joined(head, body.get("normal", {}), body.get("continue", {}))
+                body, went_on = iteration(statement)
+                # before the loop runs its else block or breaks, it has run any number of iterations
+                ran = compose(effect(statement.test if is_while else statement.iter, not is_while),
+                              maybe(went_on or {}))
                 result = {}
                 if not (is_while and isinstance(statement.test, ast.Constant) and statement.test.value):
-                    result = then({"normal": repeated}, flow_of(statement.orelse))
+                    result = then({"normal": ran}, flow_of(statement.orelse))
                 if "break" in body:
-                    result = either(result, {"normal": joined(repeated, body["break"])})
+                    result = either(result, {"normal": compose(ran, body["break"])})
                 for kind in ("return", "raise"):
                     if kind in body:
-                        result = either(result, {kind: joined(repeated, body[kind])})
+                        result = either(result, {kind: compose(ran, body[kind])})
                 return result
             if isinstance(statement, ast.Match):
-                tested = joined(bound_values(statement.subject),
-                                *(bound_values(case.pattern) for case in statement.cases),
-                                *(bound_values(case.guard) for case in statement.cases if case.guard is not None))
+                tested = {}
+                for node in [statement.subject] + [case.pattern for case in statement.cases] \
+                        + [case.guard for case in statement.cases if case.guard is not None]:
+                    tested = compose(tested, maybe(effect(node)))
                 return then({"normal": tested},
                             either({"normal": {}}, *(flow_of(case.body) for case in statement.cases)))
             if isinstance(statement, (ast.Try, ast.TryStar)):
                 body = flow_of(statement.body)
-                raised = anywhere(body)
-                handlers = [then({"normal": joined(raised,
-                                                   bound_values(handler.type) if handler.type is not None else {},
-                                                   {handler.name: {None}} if handler.name else {})},
-                                 flow_of(handler.body))
-                            for handler in statement.handlers]
-                result = either(then(body, flow_of(statement.orelse)), *handlers, {"raise": raised})
+                result = then(body, flow_of(statement.orelse))
+                if "raise" in body:
+                    for handler in statement.handlers:
+                        caught = compose(body["raise"], effect(handler.type, False))
+                        if handler.name:
+                            caught = compose(caught, {handler.name: ({None}, True)})
+                        result = either(result, then({"normal": caught}, flow_of(handler.body)))
                 if not statement.finalbody:
                     return result
                 final = flow_of(statement.finalbody)
                 resumed = {}
-                for kind, effect in result.items():
-                    for final_kind, final_effect in then({"normal": effect}, final).items():
+                for kind, value in result.items():
+                    for final_kind, final_value in then({"normal": value}, final).items():
                         exit_kind = kind if final_kind == "normal" else final_kind
-                        resumed[exit_kind] = joined(resumed.get(exit_kind, {}), final_effect)
+                        resumed = either(resumed, {exit_kind: final_value})
                 return resumed
             if isinstance(statement, (ast.With, ast.AsyncWith)):
-                items = joined(*(bound_values(item) for item in statement.items))
+                items = {}
+                for item in statement.items:
+                    items = compose(items, effect(item))
                 body = flow_of(statement.body)
                 result = then({"normal": items}, body)
-                # the context manager may suppress an exception raised anywhere in the body
-                result["normal"] = joined(result.get("normal", {}), items, anywhere(body))
+                if "raise" in body:
+                    # the context manager may suppress an exception raised in the body
+                    result = either(result, {"normal": compose(items, body["raise"])})
                 return result
-            return {"normal": bound_values(statement)}
+            return {"normal": effect(statement)}
+
+        def resume(value, local_names):
+            # the names after a statement that leaves as value says, from what they held before it
+            for name, (values, definite) in value.items():
+                if name in local_names.own:
+                    local_names[name] = single(set(values) | (set() if definite else {local_names.get(name)}))
+            return local_names
 
         def leave(kind, local_names):
             # a return, break or continue runs the finally blocks it leaves first
@@ -1878,14 +1927,11 @@ class MicronautAstVisitor(ast.NodeVisitor):
             start = fork(local_names)
             # an iteration starts with what the loop had before it, or with what an earlier iteration that went on
             # to the next one bound: one that ran to the end of the body or continued, not one that broke
-            body = flow_of(loop.body) if is_while \
-                else then({"normal": bound_values(loop.target)}, flow_of(loop.body))
-            earlier = joined(bound_values(loop.test) if is_while else {},
-                             body.get("normal", {}), body.get("continue", {}))
+            _, went_on = iteration(loop)
             entry = fork(local_names)
-            for name, values in earlier.items():
-                if name in entry.own:
-                    entry[name] = single(set(values) | {start.get(name)})
+            if went_on is not None:
+                later = resume(went_on, fork(start))
+                merge(entry, [start, later])
             frames.append({"kind": "loop", "break": [], "continue": []})
             try:
                 if not is_while:
@@ -1975,19 +2021,15 @@ class MicronautAstVisitor(ast.NodeVisitor):
             entry = fork(local_names)
             merge(entry, [fork(local_names)] + final["raised"] + [state for _, state in final["exits"]])
             visit_all(statement.finalbody, scope, entry)
-            # each path goes on from the finally block with the values the block gives the names it binds
-            rebound = [name for name in anywhere(flow_of(statement.finalbody)) if name in local_names.own]
-
-            def resume(state):
-                for name in rebound:
-                    state[name] = entry.get(name)
-                state.dead = state.dead or entry.dead
-                return state
-
+            # each path goes on from the finally block with what the block leaves it, if the block ends normally
+            final_flow = flow_of(statement.finalbody)
             for kind, state in final["exits"]:
-                if not state.dead:
-                    leave(kind, resume(state))
-            resume(local_names)
+                if not state.dead and "normal" in final_flow:
+                    leave(kind, resume(final_flow["normal"], state))
+            if "normal" in final_flow:
+                resume(final_flow["normal"], local_names)
+            else:
+                local_names.dead = True
 
         def visit_with(statement, scope, local_names):
             for item in statement.items:
@@ -2004,7 +2046,7 @@ class MicronautAstVisitor(ast.NodeVisitor):
             merge(local_names, [fork(local_names)] + suppressed)
 
         def visit(child, scope, local_names):
-            if isinstance(child, ast.stmt):
+            if isinstance(child, ast.stmt) and may_raise(child):
                 for exits in tries:
                     exits.append(fork(local_names))
             rebind(child, local_names)

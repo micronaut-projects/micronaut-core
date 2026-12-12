@@ -295,6 +295,50 @@ def suppressed(enabled):
         found.size() == 3
     }
 
+    void "a path goes on with the last value it gives a name"() {
+        given:
+        def source = '''
+def handler():
+    return "x"
+
+def relooped(items, factory):
+    from micronaut.http.annotation import Get as route
+    for item in items:
+        route("/relooped")(handler)
+        route = factory
+        from micronaut.http.annotation import Get as route
+
+def finished(route, enabled, again):
+    try:
+        if enabled:
+            return None
+        from micronaut.http.annotation import Get as route
+    finally:
+        if again:
+            from micronaut.http.annotation import Get as route
+    route("/after-finally")(handler)
+
+def managed(route, enabled, manager):
+    if enabled:
+        with manager():
+            return
+    else:
+        from micronaut.http.annotation import Get as route
+    route("/after-with")(handler)
+'''
+
+        when:
+        def found = warnings(source)
+
+        then:
+        found*.span()*.line() as Set == [
+            lineOf(source, 'route("/relooped")'),
+            lineOf(source, 'route("/after-finally")'),
+            lineOf(source, 'route("/after-with")'),
+        ] as Set
+        found.size() == 3
+    }
+
     @Timeout(60)
     void "nested loops are read once each"() {
         given:
