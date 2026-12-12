@@ -26,7 +26,9 @@ import java.lang.ref.WeakReference;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Set;
@@ -42,6 +44,8 @@ import java.util.function.Consumer;
 final class GraalPyExceptionHandler {
     static final Consumer<PolyglotException> RETHROW_HOST_RUNTIME_EXCEPTION = GraalPyExceptionHandler::rethrowHostRuntimeException;
     private static final int MAX_CACHED_CLASS_NAMES = 256;
+    /** Held while a {@link PythonCallSite} is checked for and added, so that an exception gets one. */
+    private static final Object CALL_SITE_LOCK = new Object();
     // the generated exception classes by class loader, which are weak keys: an application's loader is collected once it is discarded
     private static final Map<ClassLoader, ExceptionClasses> EXCEPTION_CLASSES = new WeakHashMap<>();
     private static final ClassLoader BOOTSTRAP_CLASS_LOADER_KEY = new ClassLoader(null) { };
@@ -60,12 +64,56 @@ final class GraalPyExceptionHandler {
         if (exception.isHostException()) {
             Throwable hostException = exception.asHostException();
             if (hostException instanceof RuntimeException runtimeException) {
+                addPythonCallSite(exception, runtimeException);
                 throw runtimeException;
             }
             if (hostException instanceof Error error) {
                 throw error;
             }
         }
+    }
+
+    /**
+     * Records the Python frames that led to a Java exception, which its own stack trace does not have:
+     * it was thrown by Java code that Python called, and its trace ends at the generated or host
+     * classes the call went through. The frames are added as a suppressed {@link PythonCallSite}, so
+     * a log of the exception names the Python file and line. An exception that already has them, as one
+     * rethrown through more than one Python call, is left as it is.
+     *
+     * @param exception     The polyglot exception that carries the guest frames
+     * @param hostException The Java exception rethrown to the caller
+     */
+    static void addPythonCallSite(PolyglotException exception, Throwable hostException) {
+        if (hasPythonCallSite(hostException)) {
+            return;
+        }
+        List<StackTraceElement> pythonFrames = new ArrayList<>();
+        for (PolyglotException.StackFrame frame : exception.getPolyglotStackTrace()) {
+            if (frame.isGuestFrame()) {
+                pythonFrames.add(frame.toHostFrame());
+            }
+        }
+        if (pythonFrames.isEmpty()) {
+            return;
+        }
+        PythonCallSite callSite = new PythonCallSite();
+        callSite.setStackTrace(pythonFrames.toArray(StackTraceElement[]::new));
+        // the same exception may cross from two contexts at once: call sites are added only here, so holding one lock
+        // over the check and the addition adds one call site; it is held for nothing else
+        synchronized (CALL_SITE_LOCK) {
+            if (!hasPythonCallSite(hostException)) {
+                hostException.addSuppressed(callSite);
+            }
+        }
+    }
+
+    private static boolean hasPythonCallSite(Throwable hostException) {
+        for (Throwable suppressed : hostException.getSuppressed()) {
+            if (suppressed instanceof PythonCallSite) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -414,6 +462,24 @@ final class GraalPyExceptionHandler {
 
         synchronized void put(String className, WeakReference<Class<?>> exceptionClass) {
             classes.put(className, exceptionClass);
+        }
+    }
+
+    /**
+     * The Python frames from which Java code that threw an exception was called. Its stack trace holds only those frames.
+     */
+    static final class PythonCallSite extends RuntimeException {
+        @Serial
+        private static final long serialVersionUID = 1L;
+
+        PythonCallSite() {
+            super("Python call site", null, false, true);
+        }
+
+        @Override
+        public synchronized Throwable fillInStackTrace() {
+            // the stack trace is set to the Python frames
+            return this;
         }
     }
 }
