@@ -22,9 +22,12 @@ import io.micronaut.core.convert.ArgumentConversionContext;
 import io.micronaut.core.convert.ConversionContext;
 import io.micronaut.core.convert.ConversionService;
 import io.micronaut.core.convert.exceptions.ConversionErrorException;
+import io.micronaut.core.reflect.ReflectionUtils;
 import io.micronaut.core.type.Argument;
 import io.micronaut.core.type.ArgumentCoercible;
 import io.micronaut.core.util.ArgumentUtils;
+
+import java.util.Map;
 
 /**
  * Represents a write property of a bean.
@@ -90,6 +93,13 @@ public interface BeanWriteProperty<B, T> extends AnnotatedElement, AnnotationMet
     default void convertAndSet(B bean, @Nullable Object value) {
         ArgumentUtils.requireNonNull("bean", bean);
         if (value != null) {
+            final Class<T> type = getType();
+            final Class<?> targetType = type.isPrimitive() ? ReflectionUtils.getWrapperType(type) : type;
+            if (targetType == Object.class || (targetType.isInstance(value) && !(value instanceof Iterable) && !(value instanceof Map))) {
+                //noinspection unchecked
+                set(bean, (T) value);
+                return;
+            }
             final Argument<T> argument = asArgument();
             final ArgumentConversionContext<T> context = ConversionContext.of(argument);
             final T converted = ConversionService.SHARED.convert(value, context).orElseThrow(() ->

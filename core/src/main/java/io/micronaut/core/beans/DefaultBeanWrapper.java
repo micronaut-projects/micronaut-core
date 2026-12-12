@@ -16,10 +16,18 @@
 package io.micronaut.core.beans;
 
 import io.micronaut.core.annotation.Internal;
+import io.micronaut.core.beans.exceptions.IntrospectionException;
+import io.micronaut.core.convert.ArgumentConversionContext;
+import io.micronaut.core.convert.ConversionContext;
+import io.micronaut.core.convert.ConversionError;
+import io.micronaut.core.convert.exceptions.ConversionErrorException;
+import io.micronaut.core.type.Argument;
 import io.micronaut.core.util.ArgumentUtils;
 import io.micronaut.core.util.ObjectUtils;
+import org.jspecify.annotations.Nullable;
 
 import java.util.Objects;
+import java.util.Optional;
 
 /**
  * Default implementation of the {@link BeanWrapper} interface.
@@ -54,6 +62,61 @@ final class DefaultBeanWrapper<T> implements BeanWrapper<T> {
     @Override
     public T getBean() {
         return bean;
+    }
+
+    @Override
+    public <P> Optional<P> getProperty(String name, Class<P> type) {
+        ArgumentUtils.requireNonNull("name", name);
+        ArgumentUtils.requireNonNull("type", type);
+        BeanProperty<T, Object> property = introspection.getProperty(name).orElse(null);
+        return property != null ? property.get(bean, ConversionContext.of(Argument.of(type))) : Optional.empty();
+    }
+
+    @Override
+    public <P> Optional<P> getProperty(String name, Argument<P> type) {
+        ArgumentUtils.requireNonNull("name", name);
+        ArgumentUtils.requireNonNull("type", type);
+        BeanProperty<T, Object> property = introspection.getProperty(name).orElse(null);
+        return property != null ? property.get(bean, type) : Optional.empty();
+    }
+
+    @Override
+    public <P> Optional<P> getProperty(String name, ArgumentConversionContext<P> context) {
+        ArgumentUtils.requireNonNull("name", name);
+        ArgumentUtils.requireNonNull("context", context);
+        BeanProperty<T, Object> property = introspection.getProperty(name).orElse(null);
+        return property != null ? property.get(bean, context) : Optional.empty();
+    }
+
+    @Override
+    public <P> P getRequiredProperty(String name, Class<P> type) {
+        ArgumentUtils.requireNonNull("name", name);
+        ArgumentUtils.requireNonNull("type", type);
+        BeanProperty<T, Object> property = introspection.getProperty(name)
+            .orElseThrow(() -> new IntrospectionException("No property found for name: " + name));
+        Argument<P> argument = Argument.of(type);
+        ArgumentConversionContext<P> context = ConversionContext.of(argument);
+        return property.get(bean, context).orElseThrow(() -> {
+            ConversionError conversionError = context.getLastError().orElseGet(() -> new ConversionError() {
+                @Override
+                public Exception getCause() {
+                    return new IntrospectionException("Property of type [" + property.getType() + "] cannot be converted to type: " + argument.getType());
+                }
+
+                @Override
+                public Optional<Object> getOriginalValue() {
+                    return Optional.ofNullable(property.get(bean));
+                }
+            });
+            return new ConversionErrorException(argument, conversionError);
+        });
+    }
+
+    @Override
+    public BeanWrapper<T> setProperty(String name, @Nullable Object value) {
+        ArgumentUtils.requireNonNull("name", name);
+        introspection.getProperty(name).ifPresent(property -> property.convertAndSet(bean, value));
+        return this;
     }
 
     @Override
