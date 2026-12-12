@@ -87,7 +87,7 @@ final class PythonVirtualIoExecutorTest {
         ConfigurationException failure = assertThrows(ConfigurationException.class,
             () -> GraalPyContextFactory.checkIoExecutorUsesPlatformThreads(unavailable, configuration));
 
-        assertTrue(failure.getMessage().contains("did not complete"), failure.getMessage());
+        assertTrue(failure.getMessage().contains("could not be verified"), failure.getMessage());
         assertTrue(failure.getMessage().contains("micronaut.executors.io.virtual to false"), failure.getMessage());
     }
 

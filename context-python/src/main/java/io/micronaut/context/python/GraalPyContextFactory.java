@@ -478,12 +478,10 @@ public class GraalPyContextFactory implements BeanDestroyedEventListener<org.gra
             if (configuration != null && configuration.isVirtual() && configuration.getType() != ExecutorType.WORK_STEALING) {
                 throw new ConfigurationException("Python code cannot run on virtual threads, and the '" + TaskExecutors.IO
                     + "' executor, which runs Python routes and calls, is configured with " + IO_VIRTUAL_PROPERTY
-                    + "=true; a task run on it to check its threads did not complete within " + IO_EXECUTOR_PROBE_SECONDS
-                    + " seconds. " + virtualIoRemedy(configuration) + ".");
+                    + "=true, and the type of its worker threads could not be verified. " + virtualIoRemedy(configuration) + ".");
             }
-            LOG.warn("Could not check that the '{}' executor, which runs Python routes and calls, runs its tasks on platform"
-                + " threads: a task run on it did not complete within {} seconds. Python code cannot run on virtual threads.",
-                TaskExecutors.IO, IO_EXECUTOR_PROBE_SECONDS);
+            LOG.warn("Could not verify the type of the worker threads of the '{}' executor, which runs Python routes and calls:"
+                + " Python code cannot run on virtual threads.", TaskExecutors.IO);
         } else if (virtual) {
             throw new ConfigurationException("Python code cannot run on virtual threads, but the '" + TaskExecutors.IO
                 + "' executor, which runs Python routes and calls, runs its tasks on them. " + virtualIoRemedy(configuration) + ".");
@@ -523,7 +521,10 @@ public class GraalPyContextFactory implements BeanDestroyedEventListener<org.gra
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             return null;
-        } catch (ExecutionException | TimeoutException | RejectedExecutionException e) {
+        } catch (TimeoutException e) {
+            LOG.debug("A task run on the '{}' executor to check its threads did not complete within {} seconds", TaskExecutors.IO, IO_EXECUTOR_PROBE_SECONDS);
+            return null;
+        } catch (ExecutionException | RejectedExecutionException e) {
             LOG.debug("Could not determine whether the '{}' executor runs on virtual threads", TaskExecutors.IO, e);
             return null;
         }
