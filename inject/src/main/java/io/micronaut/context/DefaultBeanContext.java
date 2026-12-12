@@ -153,6 +153,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ForkJoinPool;
@@ -1783,6 +1784,26 @@ public sealed class DefaultBeanContext implements ConfigurableBeanContext, Retai
     @Override
     public <T> Optional<T> findBean(Argument<T> beanType, @Nullable Qualifier<T> qualifier) {
         return findBean(null, beanType, qualifier);
+    }
+
+    @Override
+    public <T> CompletionStage<T> getBeanAsync(Argument<T> beanType, @Nullable Qualifier<T> qualifier) {
+        Objects.requireNonNull(beanType, "Bean type cannot be null");
+        T created = findCreatedSingleton(beanType, qualifier);
+        if (created != null) {
+            return CompletableFuture.completedFuture(created);
+        }
+        return VirtualThreadCall.run(() -> getBean(beanType, qualifier));
+    }
+
+    @Override
+    public <T> CompletionStage<Optional<T>> findBeanAsync(Argument<T> beanType, @Nullable Qualifier<T> qualifier) {
+        Objects.requireNonNull(beanType, "Bean type cannot be null");
+        T created = findCreatedSingleton(beanType, qualifier);
+        if (created != null) {
+            return CompletableFuture.completedFuture(Optional.of(created));
+        }
+        return VirtualThreadCall.run(() -> findBean(beanType, qualifier));
     }
 
     @Override
@@ -6752,7 +6773,8 @@ public sealed class DefaultBeanContext implements ConfigurableBeanContext, Retai
 
     /**
      * Finds the singleton a lookup of the type and qualifier would return when it is already created, so that a
-     * provider can return it without copying the resolution context it retained. Returns {@code null} whenever the
+     * provider can return it without copying the resolution context it retained, and an asynchronous lookup without
+     * running on a thread of its own. Returns {@code null} whenever the
      * full lookup could do more than return an existing instance: a dependency graph or a tracer recording it, a
      * type the context provides itself, no candidate a full lookup selected yet, or a candidate that is not a plain
      * singleton.

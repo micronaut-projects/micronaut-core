@@ -19,6 +19,8 @@ dependencies {
     compileOnly(libs.managed.snakeyaml)
     compileOnly(libs.managed.groovy)
     compileOnly(libs.managed.kotlin.stdlib.jdk8)
+    // a lifecycle method may return a Publisher, which is waited for when Reactive Streams is present
+    compileOnly(libs.managed.reactive.streams)
     compileOnly(libs.jetbrains.annotations)
 
     testImplementation(projects.micronautContext)

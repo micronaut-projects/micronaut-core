@@ -15,6 +15,7 @@
  */
 package io.micronaut.context;
 import java.io.Closeable;
+import java.util.concurrent.CompletionStage;
 
 /**
  * A life cycle interface providing a start method and extending Closeable which provides a close() method for
@@ -49,6 +50,36 @@ public interface LifeCycle<T extends LifeCycle<T>> extends Closeable, AutoClosea
      */
     default T stop() {
         return (T) this;
+    }
+
+    /**
+     * Starts the lifecycle component without blocking the caller: the returned stage completes once {@link #start()}
+     * returned, or with the exception it threw.
+     *
+     * <p>Waiting meanwhile, such as for a lifecycle method of an eager bean that completes asynchronously, does not
+     * hold the caller. How is an implementation detail, which may change: currently, {@link #start()} runs as it
+     * is, on a virtual thread.</p>
+     *
+     * @return The stage that completes with this lifecycle component once started
+     * @since 5.4.0
+     */
+    default CompletionStage<T> startAsync() {
+        return VirtualThreadCall.run(this::start);
+    }
+
+    /**
+     * Stops the lifecycle component without blocking the caller: the returned stage completes once {@link #stop()}
+     * returned, or with the exception it threw.
+     *
+     * <p>Waiting meanwhile, such as for a {@code @PreDestroy} method that completes asynchronously, does not hold the
+     * caller. How is an implementation detail, which may change: currently, {@link #stop()} runs as it is, on a
+     * virtual thread.</p>
+     *
+     * @return The stage that completes with this lifecycle component once stopped
+     * @since 5.4.0
+     */
+    default CompletionStage<T> stopAsync() {
+        return VirtualThreadCall.run(this::stop);
     }
 
     /**

@@ -59,6 +59,64 @@ Bean destruction listeners are kept alive as long as the dependency order allows
 
 TIP: Shutdown logic that spans several beans can also be placed in ann:runtime.event.annotation.EventListener[] methods for api:context.event.ShutdownEvent[], which is published before any bean is destroyed. Such methods can be ordered with ann:core.annotation.Order[].
 
+[[asyncLifecycle]]
+== Life-Cycle Methods That Complete Asynchronously
+
+A `@PostConstruct` or `@PreDestroy` method, or a method named by the `preDestroy` value of api:context.annotation.Bean[], can complete asynchronously by returning a `java.util.concurrent.CompletionStage`, or an `org.reactivestreams.Publisher`, such as a Reactor `Mono`. The method has completed once the stage completes, or once the publisher terminates: the values a publisher emits are ignored, and an error it signals, even after a value, is a failure of the method. The declared return type decides: a method declared to return `Object`, for example, is not waited for, whatever it returns.
+
+[source,java]
+----
+@Singleton
+class Connection {
+
+    @PostConstruct
+    CompletionStage<Void> connect() { // <1>
+        return client.connectAsync();
+    }
+
+    @PreDestroy
+    Mono<Void> disconnect() { // <2>
+        return client.disconnect();
+    }
+}
+----
+
+<1> The bean is initialized once the returned stage completes
+<2> The bean is destroyed once the returned `Mono` completes
+
+The methods of a phase run one at a time, in the same order as methods that return nothing: each starts once the one before it has completed. A method that fails, by throwing or by completing exceptionally, fails the phase as a method that throws does: a failed `@PostConstruct` fails the creation of the bean.
+
+A bean is created when it is looked up or injected, so a bean is only returned, or injected into another, once its `@PostConstruct` methods have completed. Any api:context.event.BeanCreatedEventListener[] sees it then, too. A lookup made meanwhile from another thread for the same singleton waits for it and returns the same bean. Likewise, the context has stopped once the `@PreDestroy` methods have completed.
+
+The synchronous calls, `getBean`, `findBean`, `start()` and `stop()`, wait on the calling thread. Each has a counterpart that does not block the caller and returns a `CompletionStage`:
+
+[cols="1,1"]
+|===
+|Synchronous |Without blocking the caller
+
+|`getBean(type)`
+|`getBeanAsync(type)`
+
+|`findBean(type)`
+|`findBeanAsync(type)`
+
+|`start()`
+|`startAsync()`
+
+|`stop()`
+|`stopAsync()`
+|===
+
+[source,java]
+----
+context.getBeanAsync(Connection.class)
+    .thenAccept(connection -> ...);
+----
+
+A counterpart creates the bean, and the beans it depends on, in the same order, seen by the same listeners and published at the same point as the synchronous call does. How it avoids blocking is an implementation detail that may change in a future release. Currently, it runs the synchronous call on a virtual thread, where waiting for an asynchronous life-cycle method releases the platform thread that carried it, and a lookup of a singleton that has already been created may return a stage that is already complete. Always consume the result through the returned stage, and do not rely on the thread it completes on.
+
+NOTE: Beans resolved through a `Provider`, a scoped proxy or a custom scope are created when first used, by a synchronous call, which waits for their asynchronous life-cycle methods on the calling thread.
+
 == Dependent Beans
 
 Dependent beans are the beans used in the construction of your bean.

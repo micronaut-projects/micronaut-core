@@ -488,6 +488,14 @@ public final class BeanDefinitionWriter implements BeanElement, Toggleable, Elem
     private static final Method INVOKE_WITH_REFLECTION_METHOD =
         ReflectionUtils.getRequiredMethod(AbstractInitializableBeanDefinition.class, "invokeMethodWithReflection", BeanResolutionContext.class, BeanContext.class, int.class, Object.class, Object[].class);
 
+    private static final Method INVOKE_WITH_REFLECTION_RESULT_METHOD =
+        ReflectionUtils.getRequiredMethod(AbstractInitializableBeanDefinition.class, "invokeMethodWithReflectionResult", BeanResolutionContext.class, BeanContext.class, int.class, Object.class, Object[].class);
+
+    /**
+     * Referenced by name: generated code refers to it, and the processor need not load it.
+     */
+    private static final ClassTypeDef TYPE_ASYNC_LIFECYCLE = ClassTypeDef.of("io.micronaut.inject.AsyncLifecycle");
+
     private static final Method IS_METHOD_RESOLVED =
         ReflectionUtils.getRequiredMethod(AbstractInitializableBeanDefinition.class, "isMethodResolved", int.class, Object[].class);
 
@@ -2080,7 +2088,8 @@ public final class BeanDefinitionWriter implements BeanElement, Toggleable, Elem
                 for (int position = 0; position < lifecycleMethods.size(); position++) {
                     MethodDefinition<ClassElement, MethodElement> lifecycleMethod = lifecycleMethods.get(position);
                     if (interceptMethod == null) {
-                        statements.add(injectStatement(injectMethodSignature, lifecycleMethod));
+                        // a callback declared to complete asynchronously is waited for before the next one resolves its arguments
+                        statements.add(injectStatement(injectMethodSignature, lifecycleMethod, completesAsynchronously(lifecycleMethod.methodElement())));
                     } else {
                         statements.add(interceptedLifecycleStatement(injectMethodSignature, lifecycleMethod, interceptMethod, position));
                     }
@@ -2103,6 +2112,20 @@ public final class BeanDefinitionWriter implements BeanElement, Toggleable, Elem
             });
         });
     }
+
+    /**
+     * Whether a lifecycle method completes asynchronously: it returns a {@code CompletionStage}, or a
+     * {@code org.reactivestreams.Publisher}, which the phase waits for until it terminates.
+     *
+     * @param methodElement The lifecycle method
+     * @return true if it completes asynchronously
+     */
+    private static boolean completesAsynchronously(MethodElement methodElement) {
+        ClassElement returnType = methodElement.getReturnType();
+        return returnType.isAssignable("java.util.concurrent.CompletionStage")
+            || returnType.isAssignable("org.reactivestreams.Publisher");
+    }
+
 
     /**
      * Invokes one callback of an intercepted lifecycle phase through the entry point of the phase.
@@ -3609,7 +3632,22 @@ public final class BeanDefinitionWriter implements BeanElement, Toggleable, Elem
 
     private StatementDef injectStatement(InjectMethodSignature injectMethodSignature,
                                          MethodDefinition<ClassElement, MethodElement> methodDefinition) {
-        StatementDef injectStatement = doInjectMethod(injectMethodSignature, methodDefinition);
+        return injectStatement(injectMethodSignature, methodDefinition, false);
+    }
+
+    /**
+     * Invokes an injected or lifecycle method with its resolved arguments.
+     *
+     * @param injectMethodSignature The signature of the method being built
+     * @param methodDefinition      The method to invoke
+     * @param awaitResult           Whether to wait for what the method returns to complete before going on: for a
+     *                              lifecycle method declared to complete asynchronously
+     * @return The statement
+     */
+    private StatementDef injectStatement(InjectMethodSignature injectMethodSignature,
+                                         MethodDefinition<ClassElement, MethodElement> methodDefinition,
+                                         boolean awaitResult) {
+        StatementDef injectStatement = doInjectMethod(injectMethodSignature, methodDefinition, awaitResult);
         if (methodDefinition.isOptional()) {
             MethodElement methodElement = methodDefinition.methodElement();
             String property = findProperty(methodDefinition.annotationMetadata()).orElseThrow(() -> new ProcessingException(methodElement, "Optional method should have @Property defined"));
@@ -3624,7 +3662,8 @@ public final class BeanDefinitionWriter implements BeanElement, Toggleable, Elem
     }
 
     private StatementDef doInjectMethod(InjectMethodSignature injectMethodSignature,
-                                        MethodDefinition<ClassElement, MethodElement> methodDefinition) {
+                                        MethodDefinition<ClassElement, MethodElement> methodDefinition,
+                                        boolean awaitResult) {
         VariableDef.This aThis = injectMethodSignature.aThis;
         List<VariableDef.MethodParameter> parameters = injectMethodSignature.methodParameters;
         int methodIndex = allMethods.indexOf(methodDefinition);
@@ -3636,11 +3675,11 @@ public final class BeanDefinitionWriter implements BeanElement, Toggleable, Elem
         } else {
             invocationValues = injectMethodValues(aThis, parameters, methodDefinition.injectionPoints(), methodIndex);
         }
-        statements.add(doInvokeMethod(injectMethodSignature, methodDefinition, invocationValues, methodIndex));
+        statements.add(doInvokeMethod(injectMethodSignature, methodDefinition, invocationValues, methodIndex, awaitResult));
         return StatementDef.multi(statements);
     }
 
-    private StatementDef doInvokeMethod(InjectMethodSignature injectMethodSignature, MethodDefinition<ClassElement, MethodElement> methodDefinition, List<ExpressionDef> invocationValues, int methodIndex) {
+    private StatementDef doInvokeMethod(InjectMethodSignature injectMethodSignature, MethodDefinition<ClassElement, MethodElement> methodDefinition, List<ExpressionDef> invocationValues, int methodIndex, boolean awaitResult) {
         VariableDef.This aThis = injectMethodSignature.aThis;
         VariableDef instanceVar = injectMethodSignature.instanceVar;
         MethodElement methodElement = methodDefinition.methodElement();
@@ -3660,23 +3699,38 @@ public final class BeanDefinitionWriter implements BeanElement, Toggleable, Elem
                     ExpressionDef.constant(methodIndex),
                     valuesVar
                 ).ifTrue(
-                    instanceVar.invoke(methodElement, values)
+                    awaitIfNecessary(instanceVar.invoke(methodElement, values), awaitResult)
                 );
             });
 
         }
         if (!methodDefinition.requiresReflection()) {
-            return instanceVar.invoke(methodElement, invocationValues);
+            return awaitIfNecessary(instanceVar.invoke(methodElement, invocationValues), awaitResult);
         }
-        return aThis.invoke(
-            INVOKE_WITH_REFLECTION_METHOD,
+        return awaitIfNecessary(aThis.invoke(
+            awaitResult ? INVOKE_WITH_REFLECTION_RESULT_METHOD : INVOKE_WITH_REFLECTION_METHOD,
 
             injectMethodSignature.beanResolutionContext,
             injectMethodSignature.beanContext,
             ExpressionDef.constant(methodIndex),
             instanceVar,
             TypeDef.OBJECT.array().instantiate(invocationValues)
-        );
+        ), awaitResult);
+    }
+
+    /**
+     * Waits for what a method invocation returns to complete, through {@code io.micronaut.inject.AsyncLifecycle}, when
+     * asked to.
+     *
+     * @param invocation  The invocation
+     * @param awaitResult Whether to wait for its result
+     * @return The statement
+     */
+    private static StatementDef awaitIfNecessary(ExpressionDef.InvokeInstanceMethod invocation, boolean awaitResult) {
+        if (!awaitResult) {
+            return invocation;
+        }
+        return TYPE_ASYNC_LIFECYCLE.invokeStatic("await", List.of(TypeDef.OBJECT), TypeDef.VOID, invocation);
     }
 
     private StatementDef destroyInjectScopeBeansIfNecessary(List<VariableDef.MethodParameter> parameters) {
