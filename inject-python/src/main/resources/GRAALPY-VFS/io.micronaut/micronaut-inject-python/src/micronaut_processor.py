@@ -456,6 +456,10 @@ class MicronautAstVisitor(ast.NodeVisitor):
         return f"{base_pkg}.{imported_name}" if base_pkg else imported_name
 
     def _track_imported_source_module(self, binding, source_file):
+        # only an import of the module itself binds a name module-level calls see: import pathlib as defs inside a
+        # function binds a local of that function, and leaves the module's defs as it was
+        if self.in_function or self.current_class is not None:
+            return
         if source_file is None:
             self.imported_source_modules.pop(binding, None)
         else:

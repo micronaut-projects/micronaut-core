@@ -564,6 +564,13 @@ from jakarta.inject import Singleton
 from annotations.defaults import nested_ann
 MODULE_IMPORT
 
+
+def helper():
+    # binds a local of helper, not the module's defs
+    import pathlib as defs
+    return defs
+
+
 STATE = pathlib.Path(os.environ.get("MICRONAUT_PYTHON_TEST_UNSET_STATE", "/tmp/state"))
 ALIAS = defs.nested_ann("mapper")
 
