@@ -314,6 +314,48 @@ class Types {
         properties['color']['enum'] == ['RED', 'GREEN', 'BLUE']
     }
 
+    void "test map and list properties of a configuration builder are an object and an array"() {
+        when:
+        // like graalpy.engine.options, set through Engine.Builder#options(Map) by a @ConfigurationBuilder
+        String schema = readSchemaFile(this, 'test.EngineProps', '''
+package test;
+
+import io.micronaut.context.annotation.*;
+import java.util.List;
+import java.util.Map;
+
+@ConfigurationProperties("engine")
+class EngineProps {
+    @ConfigurationBuilder(prefixes = "")
+    Builder builder = new Builder();
+
+    public static final class Builder {
+        public Builder options(Map<String, String> options) { return this; }
+        public Builder arguments(List<String> arguments) { return this; }
+        public Builder name(String name) { return this; }
+        public Builder optionSets(Map<String, String>[] optionSets) { return this; }
+        public Builder tags(String[] tags) { return this; }
+        public Builder matrix(String[][] matrix) { return this; }
+    }
+}
+''')
+
+        then:
+        def properties = readSchema('test.EngineProps', schema).get('properties')
+        properties['options']['type'] == 'object'
+        properties['arguments']['type'] == 'array'
+        properties['name']['type'] == 'string'
+        // an array is an array whatever its component, a map included
+        properties['option-sets']['type'] == 'array'
+        properties['option-sets']['x-micronaut-javaType'] == 'java.util.Map[]'
+        properties['option-sets']['items']['type'] == 'object'
+        properties['tags']['type'] == 'array'
+        properties['tags']['items']['type'] == 'string'
+        properties['matrix']['type'] == 'array'
+        properties['matrix']['items']['type'] == 'array'
+        properties['matrix']['items']['items']['type'] == 'string'
+    }
+
     void "test schema properties are written in a reproducible order"() {
         given:
         String template = '''
