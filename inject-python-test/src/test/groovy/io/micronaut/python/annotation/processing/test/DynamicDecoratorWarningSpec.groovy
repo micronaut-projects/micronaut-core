@@ -325,6 +325,22 @@ def managed(route, enabled, manager):
     else:
         from micronaut.http.annotation import Get as route
     route("/after-with")(handler)
+
+def continued(items):
+    for item in items:
+        if item:
+            route("/continued")(handler)
+        from micronaut.http.annotation import Get as route
+        continue
+
+def matched(route, value):
+    try:
+        pass
+    finally:
+        match value:
+            case _:
+                from micronaut.http.annotation import Get as route
+    route("/matched")(handler)
 '''
 
         when:
@@ -335,8 +351,10 @@ def managed(route, enabled, manager):
             lineOf(source, 'route("/relooped")'),
             lineOf(source, 'route("/after-finally")'),
             lineOf(source, 'route("/after-with")'),
+            lineOf(source, 'route("/continued")'),
+            lineOf(source, 'route("/matched")'),
         ] as Set
-        found.size() == 3
+        found.size() == 5
     }
 
     @Timeout(60)

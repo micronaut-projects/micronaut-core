@@ -1765,11 +1765,14 @@ class MicronautAstVisitor(ast.NodeVisitor):
             # what the names hold when an iteration goes on to the next one: at the end of the body or a continue
             is_while = isinstance(loop, ast.While)
             body = flow_of(loop.body) if is_while else then({"normal": effect(loop.target)}, flow_of(loop.body))
-            went_on = either(*({kind: body[kind]} for kind in ("normal", "continue") if kind in body))
-            if is_while and "normal" in went_on:
+            went_on = None
+            for kind in ("normal", "continue"):
+                if kind in body:
+                    went_on = body[kind] if went_on is None else alternative(went_on, body[kind])
+            if is_while and went_on is not None:
                 # the test runs again before the next iteration
-                went_on = then(went_on, {"normal": effect(loop.test, False)})
-            return body, went_on.get("normal")
+                went_on = compose(went_on, effect(loop.test, False))
+            return body, went_on
 
         def compute_flow(statement):
             if isinstance(statement, ast.Return):
@@ -1801,12 +1804,23 @@ class MicronautAstVisitor(ast.NodeVisitor):
                         result = either(result, {kind: compose(ran, body[kind])})
                 return result
             if isinstance(statement, ast.Match):
-                tested = {}
-                for node in [statement.subject] + [case.pattern for case in statement.cases] \
-                        + [case.guard for case in statement.cases if case.guard is not None]:
-                    tested = compose(tested, maybe(effect(node)))
-                return then({"normal": tested},
-                            either({"normal": {}}, *(flow_of(case.body) for case in statement.cases)))
+                # as visit_match reads it: a case binds its captures, a failed guard keeps them for the cases
+                # after it, and no case runs only if none of them is unguarded and irrefutable
+                pending = {}
+                cases = []
+                for case in statement.cases:
+                    matched = compose(pending, effect(case.pattern))
+                    if case.guard is not None:
+                        matched = compose(matched, effect(case.guard, False))
+                    cases.append(then({"normal": matched}, flow_of(case.body)))
+                    if case.guard is not None:
+                        pending = alternative(pending, matched)
+                    elif irrefutable(case.pattern):
+                        pending = None
+                        break
+                if pending is not None:
+                    cases.append({"normal": pending})
+                return then({"normal": effect(statement.subject, False)}, either(*cases))
             if isinstance(statement, (ast.Try, ast.TryStar)):
                 body = flow_of(statement.body)
                 result = then(body, flow_of(statement.orelse))
