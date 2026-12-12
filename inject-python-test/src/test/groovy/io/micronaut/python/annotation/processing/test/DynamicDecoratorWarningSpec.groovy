@@ -243,6 +243,58 @@ def raised(factory, check):
         found.size() == 2
     }
 
+    void "a path reaches a statement with the values a finally block, a failed guard or a suppressed exception leave"() {
+        given:
+        def source = '''
+import contextlib
+
+def handler():
+    return "x"
+
+def looped(items, factory):
+    from micronaut.http.annotation import Get as route
+    for item in items:
+        route("/looped")(handler)
+        route = factory
+        break
+
+def guarded(value, enabled):
+    from micronaut.http.annotation import Get as route
+    match value:
+        case route if enabled:
+            pass
+        case _:
+            route(print)(handler)
+
+def returned():
+    try:
+        from micronaut.http.annotation import Get as route
+        return None
+    finally:
+        route("/finally")(handler)
+
+def suppressed(enabled):
+    from micronaut.http.annotation import Get as route
+    if enabled:
+        with contextlib.suppress(ValueError):
+            raise ValueError()
+    else:
+        return None
+    route("/suppressed")(handler)
+'''
+
+        when:
+        def found = warnings(source)
+
+        then:
+        found*.span()*.line() as Set == [
+            lineOf(source, 'route("/looped")'),
+            lineOf(source, 'route("/finally")'),
+            lineOf(source, 'route("/suppressed")'),
+        ] as Set
+        found.size() == 3
+    }
+
     @Timeout(60)
     void "nested loops are read once each"() {
         given:
