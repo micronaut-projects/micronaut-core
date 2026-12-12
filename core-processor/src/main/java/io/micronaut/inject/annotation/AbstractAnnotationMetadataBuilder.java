@@ -57,6 +57,7 @@ import java.util.Set;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -86,7 +87,10 @@ public abstract class AbstractAnnotationMetadataBuilder<T, A> {
     private static final Map<String, List<AnnotationTransformer<?>>> ANNOTATION_TRANSFORMERS = new HashMap<>(5);
     private static final Map<String, List<AnnotationRemapper>> ANNOTATION_REMAPPERS = new HashMap<>(5);
     private static final List<AnnotationRemapper> ALL_ANNOTATION_REMAPPERS = new ArrayList<>(5);
+    private static final Pattern EXPRESSION_COMPILED_PATTERN = Pattern.compile(EXPRESSION_PATTERN);
     private static final Map<Object, CachedAnnotationMetadata> MUTATED_ANNOTATION_METADATA = new HashMap<>(100);
+    private static boolean hasRecordedMutations;
+    private static boolean hasAnyMutation;
     private static final Map<String, Map<CharSequence, Object>> ANNOTATION_DEFAULTS = new HashMap<>(20);
     /**
      * The annotation types whose members' declared annotations are being read for an {@link InstantiatedMember}
@@ -357,11 +361,14 @@ public abstract class AbstractAnnotationMetadataBuilder<T, A> {
      * @since 5.3.0
      */
     public CachedAnnotationMetadata lookupOrBuildForParameter(T owningType, T declaringType, T methodElement, T parameterElement) {
+        if (owningType.equals(declaringType)) {
+            return lookupOrBuild(new Key3<>(declaringType, methodElement, parameterElement), parameterElement);
+        }
         return lookupOrBuildForOwner(
             new Key3<>(declaringType, methodElement, parameterElement),
             new OwnerKey3<>(owningType, methodElement, parameterElement),
             parameterElement,
-            !owningType.equals(declaringType)
+            true
         );
     }
 
@@ -411,7 +418,7 @@ public abstract class AbstractAnnotationMetadataBuilder<T, A> {
     @Nullable
     private CachedAnnotationMetadata findMutated(Object key) {
         CachedAnnotationMetadata cachedAnnotationMetadata = MUTATED_ANNOTATION_METADATA.get(key);
-        if (cachedAnnotationMetadata != null) {
+        if (cachedAnnotationMetadata != null || !hasRecordedMutations) {
             return cachedAnnotationMetadata;
         }
         return findRecordedMutation(key, getMutationKey(key));
@@ -519,12 +526,13 @@ public abstract class AbstractAnnotationMetadataBuilder<T, A> {
         if (cachedAnnotationMetadata != null) {
             return cachedAnnotationMetadata;
         }
-        Object mutationKey = getMutationKey(key);
-        CachedAnnotationMetadata recorded = findRecordedMutation(key, mutationKey);
-        if (recorded != null) {
-            return recorded;
+        if (hasRecordedMutations) {
+            CachedAnnotationMetadata recorded = findRecordedMutation(key, getMutationKey(key));
+            if (recorded != null) {
+                return recorded;
+            }
         }
-        DefaultCachedAnnotationMetadata building = new DefaultCachedAnnotationMetadata(AnnotationMetadata.EMPTY_METADATA, mutationKey);
+        DefaultCachedAnnotationMetadata building = new DefaultCachedAnnotationMetadata(AnnotationMetadata.EMPTY_METADATA, key);
         // Don't use `computeIfAbsent` as it can lead to a concurrent exception because the cache is accessed during in `buildInternal`
         MUTATED_ANNOTATION_METADATA.put(key, building);
         try {
@@ -942,9 +950,17 @@ public abstract class AbstractAnnotationMetadataBuilder<T, A> {
      * @return if value contains evaluated expression
      */
     protected boolean isEvaluatedExpression(@Nullable Object value) {
-        return (value instanceof String str && str.matches(EXPRESSION_PATTERN))
-                   || (value instanceof String[] strArray &&
-                           Arrays.stream(strArray).anyMatch(this::isEvaluatedExpression));
+        if (value instanceof String str) {
+            return str.indexOf("#{") >= 0 && EXPRESSION_COMPILED_PATTERN.matcher(str).matches();
+        }
+        if (value instanceof String[] strArray) {
+            for (String s : strArray) {
+                if (s != null && s.indexOf("#{") >= 0 && EXPRESSION_COMPILED_PATTERN.matcher(s).matches()) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     /**
@@ -1283,7 +1299,8 @@ public abstract class AbstractAnnotationMetadataBuilder<T, A> {
 
         return new ProcessedAnnotation(
                 annotationType,
-                new AnnotationValue<>(annotationName, annotationValues, defaultValues, retentionPolicy)
+                new AnnotationValue<>(annotationName, annotationValues, defaultValues, retentionPolicy),
+                true
         );
     }
 
@@ -1309,17 +1326,37 @@ public abstract class AbstractAnnotationMetadataBuilder<T, A> {
      * @return The non-binding members, or an empty set when there are none
      */
     private Set<String> getNonBindingMembers(String annotationName, T annotationType, @Nullable Map<? extends T, ?> elementValues) {
-        Set<T> members = new LinkedHashSet<>(readAnnotationDefaultValues(annotationName, annotationType, true).keySet());
-        if (elementValues != null) {
-            members.addAll(elementValues.keySet());
+        Map<? extends T, ?> defaultMembers = readAnnotationDefaultValues(annotationName, annotationType, true);
+        boolean hasDefaults = !defaultMembers.isEmpty();
+        boolean hasWritten = elementValues != null && !elementValues.isEmpty();
+        if (!hasDefaults && !hasWritten) {
+            return Collections.emptySet();
         }
-        Set<String> nonBindingMembers = new LinkedHashSet<>(2);
-        for (T member : members) {
-            if (member != null && getAnnotationMemberMetadata(annotationName, annotationType, member).hasAnnotation(NonBinding.class)) {
-                nonBindingMembers.add(getElementName(member));
+        Set<String> nonBindingMembers = null;
+        if (hasDefaults) {
+            for (T member : defaultMembers.keySet()) {
+                if (member != null && (hasAnnotations(member) || hasAnyMutation)
+                    && getAnnotationMemberMetadata(annotationName, annotationType, member).hasAnnotation(NonBinding.class)) {
+                    if (nonBindingMembers == null) {
+                        nonBindingMembers = new LinkedHashSet<>(2);
+                    }
+                    nonBindingMembers.add(getElementName(member));
+                }
             }
         }
-        if (nonBindingMembers.isEmpty()) {
+        if (elementValues != null && !elementValues.isEmpty()) {
+            for (T member : elementValues.keySet()) {
+                if (member != null && (!hasDefaults || !defaultMembers.containsKey(member))
+                    && (hasAnnotations(member) || hasAnyMutation)
+                    && getAnnotationMemberMetadata(annotationName, annotationType, member).hasAnnotation(NonBinding.class)) {
+                    if (nonBindingMembers == null) {
+                        nonBindingMembers = new LinkedHashSet<>(2);
+                    }
+                    nonBindingMembers.add(getElementName(member));
+                }
+            }
+        }
+        if (nonBindingMembers == null) {
             return Collections.emptySet();
         }
         nonBindingMembers.add(AnnotationUtil.NON_BINDING_ATTRIBUTE);
@@ -1823,25 +1860,32 @@ public abstract class AbstractAnnotationMetadataBuilder<T, A> {
      * occurrence that already records them, or whose type is not on the classpath, is left as it is.
      */
     private ProcessedAnnotation addNonBindingMembers(ProcessedAnnotation processedAnnotation) {
+        if (processedAnnotation.nonBindingResolved) {
+            return processedAnnotation;
+        }
         AnnotationValue<?> annotationValue = processedAnnotation.getAnnotationValue();
         T annotationType = processedAnnotation.annotationType;
         if (annotationType == null || annotationValue.contains(AnnotationUtil.NON_BINDING_ATTRIBUTE)) {
-            return processedAnnotation;
+            return processedAnnotation.withNonBindingResolved();
         }
         String annotationName = annotationValue.getAnnotationName();
-        Map<T, Object> writtenMembers = new LinkedHashMap<>();
-        for (CharSequence memberName : annotationValue.getValues().keySet()) {
-            T member = getAnnotationMember(annotationType, memberName);
-            if (member != null) {
-                writtenMembers.put(member, memberName);
+        Map<CharSequence, Object> values = annotationValue.getValues();
+        Map<T, Object> writtenMembers = null;
+        if (!values.isEmpty()) {
+            writtenMembers = new LinkedHashMap<>(values.size());
+            for (CharSequence memberName : values.keySet()) {
+                T member = getAnnotationMember(annotationType, memberName);
+                if (member != null) {
+                    writtenMembers.put(member, memberName);
+                }
             }
         }
         Set<String> nonBindingMembers = getNonBindingMembers(annotationName, annotationType, writtenMembers);
         if (nonBindingMembers.isEmpty()) {
-            return processedAnnotation;
+            return processedAnnotation.withNonBindingResolved();
         }
         String[] recorded = nonBindingMembers.toArray(String[]::new);
-        return processedAnnotation.mutateAnnotationValue(builder -> builder.member(AnnotationUtil.NON_BINDING_ATTRIBUTE, recorded));
+        return processedAnnotation.withNonBindingResolved().mutateAnnotationValue(builder -> builder.member(AnnotationUtil.NON_BINDING_ATTRIBUTE, recorded));
     }
 
     private List<ProcessedAnnotation> extractStereotypes(ProcessingContext context,
@@ -2001,36 +2045,48 @@ public abstract class AbstractAnnotationMetadataBuilder<T, A> {
             return processedAnnotation;
         }
         AnnotationValue<?> annotationValue = processedAnnotation.getAnnotationValue();
-        Map<CharSequence, Object> newValues = new LinkedHashMap<>(annotationValue.getValues());
-        for (Map.Entry<CharSequence, Object> entry : annotationValue.getValues().entrySet()) {
-            CharSequence key = entry.getKey();
-            Object value = entry.getValue();
-            T member = getAnnotationMember(annotationType, key);
-            if (member != null) {
-                handleAnnotationAlias(
-                        annotationType,
-                        newValues,
-                        member,
-                        value,
-                        introducedAnnotations
-                );
+        Map<CharSequence, Object> originalValues = annotationValue.getValues();
+        Map<CharSequence, Object> defaultValues = annotationValue.getDefaultValues();
+        if (originalValues.isEmpty() && (defaultValues == null || defaultValues.isEmpty())) {
+            return processedAnnotation;
+        }
+        Map<CharSequence, Object> newValues = null;
+        if (!originalValues.isEmpty()) {
+            for (Map.Entry<CharSequence, Object> entry : originalValues.entrySet()) {
+                CharSequence key = entry.getKey();
+                Object value = entry.getValue();
+                T member = getAnnotationMember(annotationType, key);
+                if (member != null && hasAnnotations(member)) {
+                    if (newValues == null) {
+                        newValues = new LinkedHashMap<>(originalValues);
+                    }
+                    handleAnnotationAlias(
+                            annotationType,
+                            newValues,
+                            member,
+                            value,
+                            introducedAnnotations
+                    );
+                }
             }
         }
 
         // Aliases marked with `applyDefault` also apply when the member is not explicitly set,
         // using the member's default value (e.g. jakarta.validation.OverridesAttribute semantics)
-        Map<CharSequence, Object> defaultValues = annotationValue.getDefaultValues();
         if (defaultValues != null && !defaultValues.isEmpty()) {
             for (Map.Entry<CharSequence, Object> entry : defaultValues.entrySet()) {
                 CharSequence key = entry.getKey();
                 Object defaultValue = entry.getValue();
-                if (defaultValue == null || newValues.containsKey(key)) {
+                if (defaultValue == null || (newValues != null ? newValues.containsKey(key) : originalValues.containsKey(key))) {
                     continue;
                 }
                 T member = getAnnotationMember(annotationType, key);
                 if (member != null && hasAnnotations(member)) {
                     for (AnnotationValue<AliasFor> aliasFor : getMemberAliases(annotationType, member)) {
                         if (aliasFor.booleanValue("applyDefault").orElse(false)) {
+                            if (newValues == null) {
+                                newValues = new LinkedHashMap<>(originalValues);
+                            }
                             processAnnotationAlias(newValues, defaultValue, aliasFor, introducedAnnotations);
                         }
                     }
@@ -2039,10 +2095,11 @@ public abstract class AbstractAnnotationMetadataBuilder<T, A> {
         }
 
         // @AliasFor can modify the annotation values by aliasing to a member from the same annotation
-        if (newValues.equals(annotationValue.getValues())) {
+        if (newValues == null || newValues.equals(originalValues)) {
             return processedAnnotation;
         }
-        return processedAnnotation.mutateAnnotationValue(builder -> builder.members(newValues));
+        Map<CharSequence, Object> updatedValues = newValues;
+        return processedAnnotation.mutateAnnotationValue(builder -> builder.members(updatedValues));
     }
 
     private List<AnnotationValue<AliasFor>> getMemberAliases(T originatingElement, T annotationMember) {
@@ -2608,6 +2665,14 @@ public abstract class AbstractAnnotationMetadataBuilder<T, A> {
         return new ProcessedAnnotation(annotationType, av);
     }
 
+    private static void recordAnyMutation() {
+        hasAnyMutation = true;
+    }
+
+    private static void recordMutation(Object mutationKey, CachedAnnotationMetadata metadata) {
+        MUTATED_ANNOTATION_METADATA.putIfAbsent(mutationKey, metadata);
+        hasRecordedMutations = true;
+    }
 
     /**
      * Used to clear mutated metadata at the end of a compilation cycle.
@@ -2615,6 +2680,8 @@ public abstract class AbstractAnnotationMetadataBuilder<T, A> {
     @Internal
     public static void clearMutated() {
         MUTATED_ANNOTATION_METADATA.clear();
+        hasRecordedMutations = false;
+        hasAnyMutation = false;
     }
 
     /**
@@ -2831,26 +2898,38 @@ public abstract class AbstractAnnotationMetadataBuilder<T, A> {
         @Nullable
         private final T annotationType;
         private final AnnotationValue<?> annotationValue;
+        private final boolean nonBindingResolved;
 
         private ProcessedAnnotation(@Nullable T annotationType,
                                     AnnotationValue<?> annotationValue) {
+            this(annotationType, annotationValue, false);
+        }
+
+        private ProcessedAnnotation(@Nullable T annotationType,
+                                    AnnotationValue<?> annotationValue,
+                                    boolean nonBindingResolved) {
             this.annotationType = annotationType;
             this.annotationValue = annotationValue;
+            this.nonBindingResolved = nonBindingResolved;
             if (annotationType != null) {
                 processedAnnotationTypes.putIfAbsent(annotationValue.getAnnotationName(), annotationType);
             }
         }
 
+        public ProcessedAnnotation withNonBindingResolved() {
+            return nonBindingResolved ? this : new ProcessedAnnotation(annotationType, annotationValue, true);
+        }
+
         public ProcessedAnnotation withAnnotationValue(AnnotationValue<?> annotationValue) {
-            return new ProcessedAnnotation(annotationType, annotationValue);
+            return new ProcessedAnnotation(annotationType, annotationValue, false);
         }
 
         public ProcessedAnnotation withAnnotationType(@Nullable T annotationType) {
-            return new ProcessedAnnotation(annotationType, annotationValue);
+            return new ProcessedAnnotation(annotationType, annotationValue, nonBindingResolved);
         }
 
         public ProcessedAnnotation mutateAnnotationValue(Function<AnnotationValueBuilder<?>, AnnotationValueBuilder<?>> fn) {
-            return new ProcessedAnnotation(annotationType, fn.apply(annotationValue.mutate()).build());
+            return new ProcessedAnnotation(annotationType, fn.apply(annotationValue.mutate()).build(), nonBindingResolved);
         }
 
         @Nullable
@@ -3018,7 +3097,7 @@ public abstract class AbstractAnnotationMetadataBuilder<T, A> {
         private CachedAnnotationMetadata current() {
             if (owned == null) {
                 owned = MUTATED_ANNOTATION_METADATA.get(ownerKey);
-                if (owned == null) {
+                if (owned == null && hasRecordedMutations) {
                     owned = findRecordedMutation(ownerKey, ownerMutationKey());
                 }
             }
@@ -3047,7 +3126,9 @@ public abstract class AbstractAnnotationMetadataBuilder<T, A> {
         @Override
         public void update(AnnotationMetadata annotationMetadata) {
             if (ownerMutation && current() == shared) {
-                MUTATED_ANNOTATION_METADATA.put(ownerKey, new DefaultCachedAnnotationMetadata(annotationMetadata, ownerMutationKey()));
+                DefaultCachedAnnotationMetadata entry = new DefaultCachedAnnotationMetadata(annotationMetadata, ownerKey);
+                MUTATED_ANNOTATION_METADATA.put(ownerKey, entry);
+                owned = entry;
             }
             current().update(annotationMetadata);
         }
@@ -3063,24 +3144,26 @@ public abstract class AbstractAnnotationMetadataBuilder<T, A> {
         }
     }
 
-    private static final class DefaultCachedAnnotationMetadata implements CachedAnnotationMetadata {
+    private final class DefaultCachedAnnotationMetadata implements CachedAnnotationMetadata {
         @Nullable
         private AnnotationMetadata annotationMetadata;
+        private final Object cacheKey;
         @Nullable
-        private final Object mutationKey;
+        private Object mutationKey;
+        private boolean mutationKeyResolved;
         private boolean isMutated;
         private boolean cleared;
 
         /**
          * @param annotationMetadata The metadata
-         * @param mutationKey        The key a mutation is also recorded under, see {@link #getMutationKey(Object)}
+         * @param cacheKey           The cache key used to lazily compute the mutation key if updated
          */
-        DefaultCachedAnnotationMetadata(AnnotationMetadata annotationMetadata, @Nullable Object mutationKey) {
+        DefaultCachedAnnotationMetadata(AnnotationMetadata annotationMetadata, Object cacheKey) {
             if (annotationMetadata instanceof AbstractAnnotationMetadataBuilder.CachedAnnotationMetadata) {
                 throw new IllegalStateException();
             }
             this.annotationMetadata = annotationMetadata;
-            this.mutationKey = mutationKey;
+            this.cacheKey = cacheKey;
         }
 
         @Override
@@ -3103,8 +3186,13 @@ public abstract class AbstractAnnotationMetadataBuilder<T, A> {
             }
             this.annotationMetadata = annotationMetadata;
             isMutated = true;
+            recordAnyMutation();
+            if (!mutationKeyResolved) {
+                mutationKey = getMutationKey(cacheKey);
+                mutationKeyResolved = true;
+            }
             if (mutationKey != null) {
-                MUTATED_ANNOTATION_METADATA.putIfAbsent(mutationKey, this);
+                recordMutation(mutationKey, this);
             }
         }
 

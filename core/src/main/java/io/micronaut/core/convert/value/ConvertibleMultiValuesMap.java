@@ -31,7 +31,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
-import java.util.stream.Collectors;
+import java.util.function.BiConsumer;
 
 /**
  * An implementation of {@link ConvertibleMultiValues} that uses a backing {@link LinkedHashMap}.
@@ -93,12 +93,17 @@ public class ConvertibleMultiValuesMap<V> implements ConvertibleMultiValues<V>, 
         return getValue(name, conversionContext, converter);
     }
 
+    private boolean isDirectMap() {
+        Class<?> type = getClass();
+        return type == ConvertibleMultiValuesMap.class || type == MutableConvertibleMultiValuesMap.class;
+    }
+
     private <T> Optional<T> getValue(CharSequence name, ArgumentConversionContext<T> conversionContext, @Nullable TypeConverter<String, T> converter) {
-        List<V> values = getAll(name);
-        if (!values.isEmpty()) {
-            boolean hasSingleEntry = values.size() == 1;
+        List<V> list = isDirectMap() ? values.get(name) : getAll(name);
+        if (list != null && !list.isEmpty()) {
+            boolean hasSingleEntry = list.size() == 1;
             if (hasSingleEntry) {
-                final V v = values.get(0);
+                final V v = list.get(0);
                 Class<T> type = conversionContext.getArgument().getType();
                 if (type.isInstance(v)) {
                     return Optional.of((T) v);
@@ -108,7 +113,7 @@ public class ConvertibleMultiValuesMap<V> implements ConvertibleMultiValues<V>, 
                     return conversionService.convert(v, conversionContext);
                 }
             } else {
-                return conversionService.convert(values, conversionContext);
+                return conversionService.convert(isDirectMap() ? Collections.unmodifiableList(list) : list, conversionContext);
             }
         } else {
             Argument<T> argument = conversionContext.getArgument();
@@ -126,6 +131,20 @@ public class ConvertibleMultiValuesMap<V> implements ConvertibleMultiValues<V>, 
     }
 
     @Override
+    public boolean isEmpty() {
+        return isDirectMap() ? values.isEmpty() : ConvertibleMultiValues.super.isEmpty();
+    }
+
+    @Override
+    public boolean contains(String name) {
+        if (isDirectMap()) {
+            List<V> list = values.get(name);
+            return list != null && !list.isEmpty();
+        }
+        return ConvertibleMultiValues.super.contains(name);
+    }
+
+    @Override
     public List<V> getAll(CharSequence name) {
         List<V> value = values.get(name);
         if (value != null) {
@@ -138,6 +157,10 @@ public class ConvertibleMultiValuesMap<V> implements ConvertibleMultiValues<V>, 
     @Override
     @Nullable
     public V get(CharSequence name) {
+        if (isDirectMap()) {
+            List<V> list = values.get(name);
+            return (list == null || list.isEmpty()) ? null : list.get(0);
+        }
         List<V> all = getAll(name);
         if (all.isEmpty()) {
             return null;
@@ -147,7 +170,37 @@ public class ConvertibleMultiValuesMap<V> implements ConvertibleMultiValues<V>, 
 
     @Override
     public Set<String> names() {
-        return values.keySet().stream().map(CharSequence::toString).collect(Collectors.toCollection(LinkedHashSet::new));
+        if (values.isEmpty()) {
+            return Collections.emptySet();
+        }
+        Set<String> result = LinkedHashSet.newLinkedHashSet(values.size());
+        for (CharSequence key : values.keySet()) {
+            result.add(key.toString());
+        }
+        return result;
+    }
+
+    @Override
+    public void forEach(BiConsumer<String, List<V>> action) {
+        if (isDirectMap()) {
+            values.forEach((k, v) -> action.accept(k.toString(), Collections.unmodifiableList(v)));
+        } else {
+            ConvertibleMultiValues.super.forEach(action);
+        }
+    }
+
+    @Override
+    public void forEachValue(BiConsumer<String, V> action) {
+        if (isDirectMap()) {
+            for (Map.Entry<CharSequence, List<V>> entry : values.entrySet()) {
+                String name = entry.getKey().toString();
+                for (V v : entry.getValue()) {
+                    action.accept(name, v);
+                }
+            }
+        } else {
+            ConvertibleMultiValues.super.forEachValue(action);
+        }
     }
 
     @Override

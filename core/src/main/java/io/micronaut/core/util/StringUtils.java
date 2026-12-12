@@ -26,10 +26,8 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.Objects;
-import java.util.Optional;
 import java.util.StringTokenizer;
 import java.util.function.Predicate;
-import java.util.regex.Pattern;
 
 /**
  * Utility methods for Strings.
@@ -62,8 +60,6 @@ public final class StringUtils {
      * a space.
      */
     public static final char SPACE = 0x20;
-
-    private static final Pattern DIGIT_PATTERN = Pattern.compile("\\d+");
 
     /**
      * Return whether the given string is empty.
@@ -143,7 +139,7 @@ public final class StringUtils {
             throw new IllegalArgumentException("Number of arguments should be an even number representing the keys and values");
         }
 
-        Map<String, Object> answer = new HashMap<>((int) (len / 2 / 0.75));
+        Map<String, Object> answer = HashMap.newHashMap(len / 2);
         int i = 0;
         while (i < values.length - 1) {
             String key = values[i++].toString();
@@ -160,7 +156,16 @@ public final class StringUtils {
      * @return True if it is a series of digits
      */
     public static boolean isDigits(String str) {
-        return isNotEmpty(str) && DIGIT_PATTERN.matcher(str).matches();
+        if (str == null || str.isEmpty()) {
+            return false;
+        }
+        for (int i = 0, len = str.length(); i < len; i++) {
+            char c = str.charAt(i);
+            if (c < '0' || c > '9') {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**
@@ -233,7 +238,15 @@ public final class StringUtils {
      * @since 2.3.0
      */
     public static String trimLeadingWhitespace(String str) {
-        return trimLeading(str, Character::isWhitespace);
+        if (isEmpty(str)) {
+            return str;
+        }
+        int len = str.length();
+        int i = 0;
+        while (i < len && Character.isWhitespace(str.charAt(i))) {
+            i++;
+        }
+        return i == 0 ? str : str.substring(i);
     }
 
     /**
@@ -245,7 +258,15 @@ public final class StringUtils {
      * @since 2.3.0
      */
     public static String trimLeadingCharacter(String str, char c) {
-        return trimLeading(str, character -> character == c);
+        if (isEmpty(str)) {
+            return str;
+        }
+        int len = str.length();
+        int i = 0;
+        while (i < len && str.charAt(i) == c) {
+            i++;
+        }
+        return i == 0 ? str : str.substring(i);
     }
 
     /**
@@ -348,6 +369,7 @@ public final class StringUtils {
     public static String[] tokenizeToStringArray(
             String str, String delimiters, boolean trimTokens, boolean ignoreEmptyTokens) {
 
+        //noinspection ConstantValue
         if (str == null) {
             return EMPTY_STRING_ARRAY;
         }
@@ -517,10 +539,16 @@ public final class StringUtils {
      * @return The capitalized string
      */
     public static String capitalize(String str) {
-        char[] array = str.toCharArray();
-        if (array.length > 0) {
-            array[0] = Character.toUpperCase(array[0]);
+        if (str.isEmpty()) {
+            return str;
         }
+        char first = str.charAt(0);
+        char upper = Character.toUpperCase(first);
+        if (upper == first) {
+            return str;
+        }
+        char[] array = str.toCharArray();
+        array[0] = upper;
         return new String(array);
     }
 
@@ -533,10 +561,11 @@ public final class StringUtils {
      */
     @Nullable
     public static String trimToNull(@Nullable String string) {
-        return Optional.ofNullable(string)
-                .map(String::trim)
-                .filter(StringUtils::isNotEmpty)
-                .orElse(null);
+        if (string == null) {
+            return null;
+        }
+        String trimmed = string.trim();
+        return trimmed.isEmpty() ? null : trimmed;
     }
 
     /**

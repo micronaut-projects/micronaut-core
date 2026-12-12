@@ -32,18 +32,18 @@ public enum BeanResolutionTraceMode {
     /**
      * No debug enabled (the default).
      */
-    NONE(null),
+    NONE,
 
     /**
      * When log mode is enabled output will be
      * written to a logger named {@code io.micronaut.context.resolution} at DEBUG level.
      */
-    LOG(new ConsoleBeanResolutionTracer.LoggingBeanResolutionTracer()),
+    LOG,
 
     /**
      * With standard out debug output will be written to {@link System#out} avoiding any log formatting.
      */
-    STANDARD_OUT(new ConsoleBeanResolutionTracer.SystemOutBeanResolutionTracer());
+    STANDARD_OUT;
 
     static final Logger LOGGER = LoggerFactory.getLogger("io.micronaut.inject");
     private static final String MODE_SYS_PROP = "micronaut.inject.trace.mode";
@@ -53,18 +53,25 @@ public enum BeanResolutionTraceMode {
     private static final String TRACERS_SYS_PROP = "micronaut.inject.trace.tracers";
     private static final String TRACERS_ENV_VAR = "MICRONAUT_INJECT_TRACE_TRACERS";
 
-    private final @Nullable BeanResolutionTracer resolutionTracer;
-
-    BeanResolutionTraceMode(@Nullable BeanResolutionTracer resolutionTracer) {
-        this.resolutionTracer = resolutionTracer;
-    }
+    @SuppressWarnings("java:S3077") // the tracer is created once: volatile only publishes it
+    private volatile @Nullable BeanResolutionTracer resolutionTracer;
 
     /**
      * Obtain the tracer for the mode.
      * @return The tracer.
      */
     Optional<BeanResolutionTracer> getTracer() {
-        return Optional.ofNullable(resolutionTracer);
+        if (this == NONE) {
+            return Optional.empty();
+        }
+        BeanResolutionTracer tracer = resolutionTracer;
+        if (tracer == null) {
+            tracer = this == LOG
+                ? new ConsoleBeanResolutionTracer.LoggingBeanResolutionTracer()
+                : new ConsoleBeanResolutionTracer.SystemOutBeanResolutionTracer();
+            resolutionTracer = tracer;
+        }
+        return Optional.of(tracer);
     }
 
     /**
