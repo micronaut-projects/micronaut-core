@@ -120,8 +120,8 @@ def outer(Get):
     }
 
     void "a name imported in a function is the decorator only from its import on"() {
-        when:
-        def found = warnings('''
+        given:
+        def source = '''
 from micronaut.http.annotation import Controller
 
 def handler():
@@ -134,11 +134,61 @@ def register(factories):
     route("/after")(handler)
     route = factories[0]
     route("/rebound")(handler)
-''')
+'''
+
+        when:
+        def found = warnings(source)
 
         then:
-        found.size() == 1
+        found*.span()*.line() == [lineOf(source, 'route("/after")')]
         found[0].message().startsWith('The decorator [route] is called as a function')
+    }
+
+    void "a branch, a closure and an annotation give a name the value Python gives it"() {
+        given:
+        def source = '''
+def handler():
+    return "x"
+
+def branches(route, enabled):
+    if enabled:
+        from micronaut.http.annotation import Get as route
+        route("/if")(handler)
+    else:
+        route(print)(handler)
+    route("/after-if")(handler)
+
+def loop(route, items):
+    for item in items:
+        route(item)(handler)
+        from micronaut.http.annotation import Get as route
+
+def closure():
+    def register():
+        route("/closure")(handler)
+    from micronaut.http.annotation import Get as route
+    return register
+
+def annotated():
+    from micronaut.http.annotation import Get as route
+    route: object
+    route("/annotated")(handler)
+'''
+
+        when:
+        def found = warnings(source)
+
+        then:
+        found*.span()*.line() as Set == [
+            lineOf(source, 'route("/if")'),
+            lineOf(source, 'route("/closure")'),
+            lineOf(source, 'route("/annotated")'),
+        ] as Set
+        found.size() == 3
+    }
+
+    private static int lineOf(String source, String text) {
+        return source.readLines().findIndexOf { it.contains(text) } + 1
     }
 
     void "a decorated function inside a controller method is reported and is not a route of the controller"() {
