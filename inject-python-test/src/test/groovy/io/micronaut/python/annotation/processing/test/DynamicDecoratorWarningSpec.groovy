@@ -341,6 +341,12 @@ def matched(route, value):
             case _:
                 from micronaut.http.annotation import Get as route
     route("/matched")(handler)
+
+def probed():
+    first = True
+    while first or route("/probe")(handler):
+        from micronaut.http.annotation import Get as route
+        first = False
 '''
 
         when:
@@ -353,8 +359,9 @@ def matched(route, value):
             lineOf(source, 'route("/after-with")'),
             lineOf(source, 'route("/continued")'),
             lineOf(source, 'route("/matched")'),
+            lineOf(source, 'route("/probe")'),
         ] as Set
-        found.size() == 5
+        found.size() == 6
     }
 
     @Timeout(60)

@@ -1769,9 +1769,6 @@ class MicronautAstVisitor(ast.NodeVisitor):
             for kind in ("normal", "continue"):
                 if kind in body:
                     went_on = body[kind] if went_on is None else alternative(went_on, body[kind])
-            if is_while and went_on is not None:
-                # the test runs again before the next iteration
-                went_on = compose(went_on, effect(loop.test, False))
             return body, went_on
 
         def compute_flow(statement):
@@ -1791,6 +1788,9 @@ class MicronautAstVisitor(ast.NodeVisitor):
             if isinstance(statement, (ast.For, ast.AsyncFor, ast.While)):
                 is_while = isinstance(statement, ast.While)
                 body, went_on = iteration(statement)
+                if is_while and went_on is not None:
+                    # the test runs again before the next iteration
+                    went_on = compose(went_on, effect(statement.test, False))
                 # before the loop runs its else block or breaks, it has run any number of iterations
                 ran = compose(effect(statement.test if is_while else statement.iter, not is_while),
                               maybe(went_on or {}))
@@ -1937,15 +1937,20 @@ class MicronautAstVisitor(ast.NodeVisitor):
 
         def visit_loop(loop, scope, local_names):
             is_while = isinstance(loop, ast.While)
-            visit(loop.test if is_while else loop.iter, scope, local_names)
-            start = fork(local_names)
             # an iteration starts with what the loop had before it, or with what an earlier iteration that went on
             # to the next one bound: one that ran to the end of the body or continued, not one that broke
             _, went_on = iteration(loop)
+            if is_while:
+                # the test runs before every iteration, so it sees the same
+                if went_on is not None:
+                    merge(local_names, [fork(local_names), resume(went_on, fork(local_names))])
+                visit(loop.test, scope, local_names)
+            else:
+                visit(loop.iter, scope, local_names)
+            start = fork(local_names)
             entry = fork(local_names)
-            if went_on is not None:
-                later = resume(went_on, fork(start))
-                merge(entry, [start, later])
+            if went_on is not None and not is_while:
+                merge(entry, [start, resume(went_on, fork(start))])
             frames.append({"kind": "loop", "break": [], "continue": []})
             try:
                 if not is_while:
