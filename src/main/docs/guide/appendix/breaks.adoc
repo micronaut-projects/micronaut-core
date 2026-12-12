@@ -138,14 +138,6 @@ The built-in load balancers and composite clients implement the new experimental
 * A mock indicator, source, aggregator or loggers manager that stubs only the publisher methods does not run the default `*Async` methods: a Spock or Mockito mock returns `null`, or a stage completed with `null`, and the endpoints then call the publisher methods instead.
 * An indicator that throws from `getResult()` fails the aggregation, rather than throwing out of `aggregate(..)`.
 
-=== The default thread dump mapper returns a `Map` (5.3)
-
-`DefaultThreadInfoMapper`, the api:management.endpoint.threads.ThreadInfoMapper[] the thread dump endpoint uses unless a bean replaces it, now implements `ThreadInfoMapper<Map<String, Object>>` instead of `ThreadInfoMapper<ThreadInfo>`. It copies each `java.lang.management.ThreadInfo` into a map of the values the dump exposes rather than handing the `ThreadInfo` to the serializer, which needed `--add-opens java.base/java.lang=ALL-UNNAMED` to be written on Java 17 and later.
-
-The JSON `/threaddump` returns is unchanged under the default serialization settings. With `jackson.serialization-inclusion` set to `non_default`, fields whose value is the primitive default, such as `daemon` and `blockedCount`, are now written where they were omitted before.
-
-Code that injects the default mapper by its element type, as `ThreadInfoMapper<ThreadInfo>`, no longer resolves it. Inject `ThreadInfoMapper<?>`, as the endpoint does, or register a `ThreadInfoMapper` of your own.
-
 === Refreshing the Logback configuration follows Logback's own lookup (5.3)
 
 When any `logger.*` property is set, the Micronaut framework resets Logback and configures it again. Previously that refresh used the first `Configurator` service regardless of its rank and of the status it returned, and otherwise the file set with `logback.configurationFile` or `logger.config`, or `logback.xml`. Now, unless a Logback XML configuration file is set in Micronaut configuration, the refresh configures Logback the same way Logback configures itself at startup:
