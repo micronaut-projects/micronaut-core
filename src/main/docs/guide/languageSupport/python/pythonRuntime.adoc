@@ -40,7 +40,7 @@ Settings of the GraalPy context builder are configured under `graalpy.context`, 
 
 == Sockets and processes
 
-Host socket access is off by default, so that the application's Python code reaches the network only where the application allows it. Python then fails with `UnsupportedOperation: socket was excluded` (or `getaddrinfo`, `select`) when it opens a socket. HTTP clients and database drivers written in Python, such as httpx, redis-py or pg8000, need it, and so does `subprocess.run` with `capture_output=True` or `communicate()`, since it waits on the child's pipes with `select`. Turn it on for every context the application builds, the pooled ones included:
+Python's own socket APIs (`socket`, `select` and name resolution with `getaddrinfo`) are off by default: the application opts in to them. This is not a network sandbox, since Python code can still call Java classes that open connections. With the setting off, Python fails with `UnsupportedOperation: socket was excluded` (or `getaddrinfo`, `select`) when it opens a socket. HTTP clients and database drivers written in Python, such as httpx, redis-py or pg8000, need it, and so does `subprocess.run` with `capture_output=True` or `communicate()`, since it waits on the child's pipes with `select`. Turn it on for every context the application builds, the pooled ones included:
 
 [configuration]
 ----

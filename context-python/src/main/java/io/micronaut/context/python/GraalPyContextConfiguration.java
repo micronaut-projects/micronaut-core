@@ -195,8 +195,9 @@ public final class GraalPyContextConfiguration {
     /**
      * Whether Python code may open sockets, resolve host names and wait on sockets with {@code select}.
      * <p>
-     * Off by default, so that an application's Python code reaches the network only where the application
-     * allows it. HTTP clients and database drivers written in Python, such as httpx, redis-py or pg8000, need it,
+     * Off by default: Python's own socket APIs are available only to an application that opts in. It does not
+     * restrict Java classes that Python code calls, which may still open connections. HTTP clients and database
+     * drivers written in Python, such as httpx, redis-py or pg8000, need it,
      * and so do {@code subprocess.run} with captured output and the selector of {@code asyncio}. Turned off,
      * {@code socket.getaddrinfo}, {@code socket.socket} and {@code select} fail with
      * {@code UnsupportedOperation: ... was excluded}.
