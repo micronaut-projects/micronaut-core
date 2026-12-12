@@ -58,7 +58,6 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.RejectedExecutionException;
-import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
@@ -461,24 +460,29 @@ public class GraalPyContextFactory implements BeanDestroyedEventListener<org.gra
             return;
         }
         Optional<ExecutorConfiguration> configuration = applicationContext.findBean(ExecutorConfiguration.class, Qualifiers.byName(TaskExecutors.IO));
-        Optional<Class<? extends ThreadFactory>> threadFactoryClass = configuration.flatMap(ExecutorConfiguration::getThreadFactoryClass);
-        boolean virtual = configuration.isPresent() && configuration.get().isVirtual();
-        String remedy;
-        if (virtual) {
-            remedy = "Set " + IO_VIRTUAL_PROPERTY + " to false (environment variable MICRONAUT_EXECUTORS_IO_VIRTUAL=false) or remove it";
-            if (threadFactoryClass.isPresent()) {
-                // the executor falls back to virtual threads when it cannot create the class
-                remedy += ", and check that its thread-factory-class " + threadFactoryClass.get().getName()
-                    + " can be created and creates platform threads";
-            }
-        } else if (threadFactoryClass.isPresent()) {
-            remedy = "Its thread-factory-class " + threadFactoryClass.get().getName() + " creates virtual threads: name one that"
-                + " creates platform threads";
-        } else {
-            remedy = "Provide an '" + TaskExecutors.IO + "' executor that runs its tasks on platform threads";
-        }
         throw new ConfigurationException("Python code cannot run on virtual threads, but the '" + TaskExecutors.IO
-            + "' executor, which runs Python routes and calls, runs its tasks on them. " + remedy + ".");
+            + "' executor, which runs Python routes and calls, runs its tasks on them. " + virtualIoRemedy(configuration.orElse(null)) + ".");
+    }
+
+    /**
+     * What to change so that the 'io' executor runs its tasks on platform threads.
+     *
+     * @param configuration The configuration of the 'io' executor, or {@code null} when it has none
+     * @return The remedy, as a sentence without its full stop
+     */
+    private static String virtualIoRemedy(@Nullable ExecutorConfiguration configuration) {
+        String threadFactoryClass = configuration == null ? null
+            : configuration.getThreadFactoryClass().map(Class::getName).orElse(null);
+        if (configuration != null && configuration.isVirtual()) {
+            String remedy = "Set " + IO_VIRTUAL_PROPERTY + " to false (environment variable MICRONAUT_EXECUTORS_IO_VIRTUAL=false) or remove it";
+            // the executor falls back to virtual threads when it cannot create the class
+            return threadFactoryClass == null ? remedy
+                : remedy + ", and check that its thread-factory-class " + threadFactoryClass + " can be created and creates platform threads";
+        }
+        if (threadFactoryClass != null) {
+            return "Its thread-factory-class " + threadFactoryClass + " creates virtual threads: name one that creates platform threads";
+        }
+        return "Provide an '" + TaskExecutors.IO + "' executor that runs its tasks on platform threads";
     }
 
     /**
