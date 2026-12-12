@@ -100,6 +100,7 @@ public final class GraalPyContextConfiguration {
     );
     private Map<String, String> options = Map.of();
     private List<String> hostClassLookup = List.of();
+    private boolean allowHostSocketAccess;
     private String polyglotLogLevel = GraalPySlf4jLogHandler.polyglotRootLevel();
 
     GraalPyContextConfiguration() {
@@ -189,6 +190,32 @@ public final class GraalPyContextConfiguration {
      */
     void setHostClassLookup(@Nullable List<String> hostClassLookup) {
         this.hostClassLookup = hostClassLookup == null ? List.of() : List.copyOf(hostClassLookup);
+    }
+
+    /**
+     * Whether Python code may open sockets, resolve host names and wait on sockets with {@code select}.
+     * <p>
+     * Off by default: Python's own socket APIs are available only to an application that opts in. It does not
+     * restrict Java classes that Python code calls, which may still open connections. HTTP clients and database
+     * drivers written in Python, such as httpx, redis-py or pg8000, need it,
+     * and so do {@code subprocess.run} with captured output and the selector of {@code asyncio}. Turned off,
+     * {@code socket.getaddrinfo}, {@code socket.socket} and {@code select} fail with
+     * {@code UnsupportedOperation: ... was excluded}.
+     * It applies to every context the application builds, the pooled ones included.
+     *
+     * @return Whether Python has host socket access
+     * @since 5.3.2
+     */
+    public boolean isAllowHostSocketAccess() {
+        return allowHostSocketAccess;
+    }
+
+    /**
+     * @param allowHostSocketAccess Whether Python code may open sockets, resolve host names and select
+     * @since 5.3.2
+     */
+    public void setAllowHostSocketAccess(boolean allowHostSocketAccess) {
+        this.allowHostSocketAccess = allowHostSocketAccess;
     }
 
     /**
