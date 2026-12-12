@@ -17,10 +17,12 @@ package io.micronaut.management.endpoint.threads;
 
 import io.micronaut.management.endpoint.annotation.Endpoint;
 import io.micronaut.management.endpoint.annotation.Read;
+import io.micronaut.management.endpoint.threads.impl.SerializableThreadInfo;
 import org.reactivestreams.Publisher;
 import reactor.core.publisher.Flux;
 
 import java.lang.management.ManagementFactory;
+import java.lang.management.ThreadInfo;
 
 /**
  * <p>Exposes an {@link Endpoint} to display application threads.</p>
@@ -43,11 +45,15 @@ public class ThreadDumpEndpoint {
     }
 
     /**
+     * Any {@link ThreadInfo} the mapper returns is written as a {@link SerializableThreadInfo},
+     * because serializing the JDK type needs {@code --add-opens} on Java 17 and later.
+     *
      * @return A publisher containing the thread information
      */
     @Read
-    Publisher getThreadDump() {
-        return threadInfoMapper.mapThreadInfo(
-            Flux.fromArray(ManagementFactory.getThreadMXBean().dumpAllThreads(true, true)));
+    Publisher<?> getThreadDump() {
+        return Flux.from(threadInfoMapper.mapThreadInfo(
+                Flux.fromArray(ManagementFactory.getThreadMXBean().dumpAllThreads(true, true))))
+            .map(thread -> thread instanceof ThreadInfo threadInfo ? SerializableThreadInfo.of(threadInfo) : thread);
     }
 }
