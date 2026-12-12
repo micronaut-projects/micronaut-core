@@ -1,0 +1,53 @@
+Any exported TypeScript class that extends `Error` generates a corresponding Java exception class:
+
+snippet::docs.books[tags="error", indent=0, source="main", language="typescript"]
+
+<1> The build generates `docs.BookNotFound`, a Java `RuntimeException` subclass with a `title` property.
+
+When TypeScript throws this error, Java catches it as that generated exception type—preserving its message, custom properties, cause, and a stack trace pointing to the TypeScript file and line. You can handle TypeScript errors with Micronaut `@Error` handlers just like any Java exception:
+
+snippet::docs.books[tags="controller", indent=0, source="main", language="typescript"]
+
+<1> Injects `Library`, another TypeScript bean.
+<2> Propagates the error thrown by `Library`.
+<3> Handles the TypeScript error by its class.
+
+== Java exceptions propagating through TypeScript
+
+In the opposite direction, an uncaught Java exception propagates back to Java callers unwrapped—including checked exceptions. Because TypeScript has no checked exceptions, a method can let any Java exception escape (just as in Kotlin), and an `@Error` handler for `IOException` receives the original `IOException`.
+
+To declare checked exceptions on the generated Java method so Java callers can catch them directly:
+
+* Methods implementing a Java interface automatically declare the checked exceptions from the interface method.
+* For any other method, list checked exceptions with `@throws` in its JSDoc comment (analogous to Kotlin's `@Throws`):
+
+[source,typescript]
+----
+import type { IOException } from "java:java.io";
+
+/**
+ * @throws {IOException} if the file cannot be read
+ */
+load(name: string): string {
+    return this.files.read(name);
+}
+----
+
+The exception in `@throws` can be an imported Java type (including a type-only import) or a fully qualified name such as `java.sql.SQLException`. Listing a type that is not a checked Java exception—such as a TypeScript `Error` subclass—has no effect on the Java `throws` clause.
+
+== Catching exceptions in TypeScript
+
+When a Java method throws a generated TypeScript exception back into TypeScript—whether forwarded, caught from another TypeScript bean, or constructed in Java—your `catch` block receives an instance of the TypeScript error class:
+
+* `e instanceof BookNotFound` evaluates to `true`, and all custom properties are present.
+* If the error was thrown on the same event loop, `catch` receives the original error instance; if it crossed event loops, a new instance is created via the class constructor.
+
+Any other Java exception is caught as the Java exception object, which also behaves as a JavaScript `Error`. After narrowing with `e instanceof IllegalStateException`, both JavaScript properties (`e.message`, `e.name` set to the class name, and `e.stack`) and Java methods (`e.getMessage()`, etc.) are available.
+
+== Caveats
+
+* **Export custom errors**: An error class must be exported. Throwing an unexported error class arrives in Java as a plain `JsError` and triggers a build warning.
+* **No extending Java exceptions**: A TypeScript class cannot extend a Java exception class directly; extend `Error` instead.
+* **Calling TypeScript from Java**: A Java method invoking a TypeScript bean may receive an undeclared checked exception at runtime. Declare it with `@throws`, catch `Exception`, or call the bean through a Java interface that declares the exception.
+* **How error unwrapping works**: The build injects a small helper call at the start of every `catch` block in emitted JavaScript, and `promise.catch()` / `promise.then(_, onRejected)` handlers route through the same helper at runtime so generated error types are restored automatically.
+* **Interleaved stack frames**: Any Java exception passing through TypeScript includes the TypeScript frames it crossed—with source file and line numbers—alongside its Java frames. As a result, a failed JUnit assertion inside a TypeScript test pinpoints the exact TypeScript line.

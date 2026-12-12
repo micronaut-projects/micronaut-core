@@ -15,9 +15,15 @@
 |Kotlin
 |Supported. Kotlin 2.4 or later compiles inside the launcher; kapt projects and older Kotlin are compiled by Gradle, see below.
 |Not supported
+
+|TypeScript (experimental)
+|The launcher compiles it; the plugin does not start it
+|The launcher compiles it; the plugin does not start it
 |===
 
 Python sources are supported through the Pyronaut CLI, `pyronaut dev` and `pyronaut test -t`, together with the Java sources of the same project.
+
+The launcher compiles the TypeScript sources a manifest lists, gives the running application what methods do after an edit, and restarts it for any other edit, see <<devModeLaunch, The Launcher and the Manifest>>. There is no build plugin for TypeScript applications, and the Gradle and Maven plugins do not write the manifest entries for TypeScript; see <<tsLimitations, Limitations>>.
 
 Gradle and Maven run development mode on the JVM. The Pyronaut CLI also runs it in a native image, with the limits described in <<devModeLaunch, The Launcher and the Manifest>>.
 
@@ -47,6 +53,12 @@ On macOS the launcher watches through the native file system events when `micron
 
 |Python function bodies
 |The modules are patched into the running GraalPy contexts, and nothing restarts.
+
+|What TypeScript methods and functions do
+|The methods are patched into the modules of the running event loops, and nothing restarts.
+
+|Anything else of a TypeScript source
+|The application restarts on a new generation, whose event loops load the new modules.
 
 |A configuration file
 |The configuration is refreshed in place. The application restarts when a change may decide whether a bean exists, as a property its `@Requires` names, when a singleton received a changed property through `@Value` or `@Property`, or when a watcher asks for it.

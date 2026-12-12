@@ -1,3 +1,4 @@
+import io.micronaut.build.internal.docs.CheckTypeScriptSnippets
 import io.micronaut.build.docs.PublishGuideTask
 import io.micronaut.build.python.MicronautPythonPlugin
 import org.gradle.api.tasks.PathSensitivity
@@ -7,6 +8,7 @@ plugins {
     id "io.micronaut.build.internal.dependency-updates"
     id "io.micronaut.build.internal.version-catalog-updates"
     id "io.micronaut.build.internal.convention-quality"
+    id "io.micronaut.build.internal.typescript-tools"
     alias(libs.plugins.managed.kotlin.jvm) apply false
     alias(libs.plugins.managed.kotlin.allopen) apply false
     alias(libs.plugins.managed.kotlin.kapt) apply false
@@ -40,16 +42,40 @@ def languageSnippetSources = files(
         },
         fileTree("test-suite-python/src/test/python") {
             include "**/*.py"
+        },
+        // a snippet names a source of the tests, or with source="main" one of the application
+        fileTree("test-suite-typescript/src") {
+            include "main/typescript/**/*.ts", "test/typescript/**/*.ts"
         }
 )
 
+// every example the TypeScript tab of the guide shows has a source, or a reason in WITHOUT-TYPESCRIPT.txt
+def checkTypeScriptSnippets = tasks.register("checkTypeScriptSnippets", CheckTypeScriptSnippets) {
+    description = "Checks that every example of the guide has a TypeScript source or a reason it has none."
+    group = "documentation"
+    guide = layout.projectDirectory.dir("src/main/docs/guide")
+    root = layout.projectDirectory
+    // what a reference finds in a project of its own, as one with project="..." or project-base="..."
+    projectSources.from(fileTree(layout.projectDirectory) {
+        include "*/src/*/typescript/**/*.ts"
+    })
+    sources = layout.projectDirectory.dir("test-suite-typescript/src")
+    reasons = layout.projectDirectory.file("test-suite-typescript/WITHOUT-TYPESCRIPT.txt")
+    report = layout.buildDirectory.file("reports/typescript-snippets.txt")
+}
+
 tasks.withType(PublishGuideTask).configureEach {
+    dependsOn(checkTypeScriptSnippets)
     inputs.files(languageSnippetSources)
             .withPropertyName("languageSnippetSources")
             .withPathSensitivity(PathSensitivity.RELATIVE)
     // versions the guide shows in build examples, from the version catalog
     properties.put("kotlinVersion", libs.versions.managed.kotlin.asProvider())
     properties.put("kspVersion", libs.versions.managed.ksp)
+    // the release of the TypeScript compiler, which .github/typescript/package.json pins and Renovate updates
+    def typescriptPackage = layout.projectDirectory.file(io.micronaut.build.internal.typescript.TypeScriptToolVersions.PACKAGE_FILE)
+    inputs.file(typescriptPackage).withPropertyName("typescriptPackage").withPathSensitivity(PathSensitivity.NONE)
+    properties.put("typescriptCompilerVersion", providers.provider { io.micronaut.build.internal.typescript.TypeScriptToolVersions.read(typescriptPackage.asFile).compiler() })
 }
 
 tasks.named("updateVersionCatalogs") {
@@ -79,6 +105,18 @@ def pythonUnshardedProjects = [
         ":test-suite-python-corpus"
 ]
 def pythonProjects = pythonTestProjects + [":test-suite-python"]
+// Projects whose tests compile or run TypeScript
+def typescriptTestProjects = [
+        ":micronaut-inject-typescript",
+        ":micronaut-inject-typescript-test",
+        ":micronaut-context-typescript",
+        ":micronaut-context-typescript-vitest",
+        ":micronaut-http-browser-client",
+        ":test-suite-typescript",
+        ":test-suite-dev-typescript",
+        // its tests on the JVM: the native ones run in a job of the TypeScript workflow of their own
+        ":test-suite-typescript-graalvm"
+]
 
 if (System.getenv("SONAR_TOKEN") != null) {
     // deprecated and compile time only classes excluded from analysis
@@ -99,9 +137,23 @@ if (System.getenv("SONAR_TOKEN") != null) {
     def pythonCoverageExcludes = pythonProjects.collect {
         "${project(it).projectDir.name}/**/*"
     }
+    // So do the TypeScript module tests that need the TypeScript compiler, which a CI run without the TypeScript
+    // tools skips: they run in the TypeScript CI workflow. The client for the browser is tested without them.
+    def typescriptCoverageExcludes = typescriptTools.tsc.isPresent() ? [] : (typescriptTestProjects - [":micronaut-http-browser-client"]).collect {
+        "${project(it).projectDir.name}/**/*"
+    } + [
+        // the compilation of TypeScript sources in development mode, which only the tests of the TypeScript
+        // workflow run, as they are the ones with the compiler
+        "dev/src/main/java/io/micronaut/dev/compile/TypeScript*.java"
+    ]
+    // What the compilers of the guest languages share has no tests of its own: the tests of the Python and the
+    // TypeScript compiler, which run in their workflows, are what run it
+    def guestCoverageExcludes = [
+        "${project(':micronaut-inject-polyglot').projectDir.name}/**/*"
+    ]
     // GraalVM Feature code only ever executes during native image generation, so it can never be
     // covered by the JVM test suite. It is still analysed for issues, just not for coverage.
-    def coverageExcludes = pythonCoverageExcludes + [
+    def coverageExcludes = pythonCoverageExcludes + typescriptCoverageExcludes + guestCoverageExcludes + [
         "**/ServiceLoaderFeature.java"
     ]
     sonarqube {
@@ -169,6 +221,45 @@ subprojects { project ->
 }
 tasks.matching { it.name == "pythonCheck" }.configureEach {
     dependsOn pythonTestProjects.collect { "${it}:check" }
+}
+// Tests that compile TypeScript are skipped without a compiler: they run in the TypeScript CI workflow, which runs
+// `typescriptCheck -Pmicronaut.typescript.provision`. With that property `provisionTypeScriptTools` installs the
+// compiler and the npm packages that .github/typescript/package-lock.json pins. -Pmicronaut.typescript.tsc and
+// -Pmicronaut.typescript.node-modules name ones that are installed already. The projects get both from the
+// convention-typescript plugin.
+def requireTypeScriptTools = tasks.register("requireTypeScriptTools") {
+    description = "Fails when no TypeScript compiler is named or provisioned, which would skip the TypeScript tests."
+    def tools = ["micronaut.typescript.tsc": typescriptTools.tsc, "micronaut.typescript.node-modules": typescriptTools.nodeModules]
+    typescriptTools.usedBy(it)
+    doLast {
+        tools.each { name, path ->
+            if (!path.isPresent() || !new File(path.get()).exists()) {
+                throw new GradleException("-P$name names nothing that exists, and -Pmicronaut.typescript.provision " +
+                        "installed nothing: the TypeScript tests would be skipped")
+            }
+        }
+    }
+}
+// The TypeScript workflow runs the two halves in a job each.
+def typescriptCompilerProjects = [":micronaut-inject-typescript", ":micronaut-inject-typescript-test"]
+def typescriptCompilerCheck = tasks.register("typescriptCompilerCheck") {
+    group = "verification"
+    description = "Runs the checks of the TypeScript compiler and of its specifications."
+    dependsOn(requireTypeScriptTools)
+    dependsOn(typescriptCompilerProjects.collect { "${it}:check" })
+}
+def typescriptRuntimeCheck = tasks.register("typescriptRuntimeCheck") {
+    group = "verification"
+    description = "Runs the checks of the TypeScript run time, its test suites and the examples of the guide."
+    dependsOn(requireTypeScriptTools, checkTypeScriptSnippets)
+    dependsOn((typescriptTestProjects - typescriptCompilerProjects).collect { "${it}:check" })
+    // the TypeScript of the benchmarks has no tests, and is compiled so that it keeps compiling
+    dependsOn(":benchmarks:compileJmhTypeScript")
+}
+tasks.register("typescriptCheck") {
+    group = "verification"
+    description = "Runs the checks of the projects that compile or run TypeScript."
+    dependsOn(typescriptCompilerCheck, typescriptRuntimeCheck)
 }
 // The benchmarks have no tests: the Java CI already compiles them
 if (providers.gradleProperty("python-ci").isPresent()) {

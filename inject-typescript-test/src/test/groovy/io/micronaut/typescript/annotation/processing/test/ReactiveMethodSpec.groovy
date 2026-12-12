@@ -1,0 +1,233 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.typescript.annotation.processing.test
+
+import io.micronaut.context.ApplicationContext
+import reactor.core.publisher.Flux
+import reactor.core.publisher.Mono
+import reactor.util.context.Context
+import spock.lang.PendingFeature
+
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CompletionStage
+import java.util.concurrent.TimeUnit
+
+/**
+ * Methods that implement Java methods returning publishers and futures, and the Reactor context of who subscribes.
+ */
+class ReactiveMethodSpec extends AbstractTypeScriptTypeElementSpec {
+
+    private static final String FINDER = '''
+package reactive;
+
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
+import org.reactivestreams.Publisher;
+import reactor.core.publisher.Flux;
+import reactor.core.publisher.Mono;
+
+public interface ReactiveFinder {
+    Mono<String> find(String id);
+
+    Flux<String> findAll();
+
+    Publisher<String> findPublisher();
+
+    CompletableFuture<String> findFuture(String id);
+
+    CompletionStage<String> findStage(String id);
+}
+'''
+
+    private static final String SERVICE = '''
+package reactive;
+
+import io.micronaut.core.async.annotation.SingleResult;
+import jakarta.inject.Singleton;
+import java.util.function.Function;
+import org.reactivestreams.Publisher;
+import reactor.core.publisher.Flux;
+import reactor.core.publisher.Mono;
+
+@Singleton
+public class ContextualService {
+    @SingleResult
+    public Mono<String> value() {
+        return Mono.deferContextual(context -> Mono.just(context.getOrDefault("tx", "none")));
+    }
+
+    public Mono<String> mono(String value) {
+        return Mono.just(value);
+    }
+
+    public Flux<String> flux() {
+        return Flux.just("a", "b");
+    }
+}
+'''
+
+    private static <T> T await(CompletionStage<T> stage) {
+        return stage.toCompletableFuture().get(10, TimeUnit.SECONDS)
+    }
+
+    void "a class implements methods that return publishers and futures with what a Java object returns"() {
+        given:
+        java(FINDER, SERVICE)
+        ApplicationContext context = buildContext('''
+import { Singleton } from "java:jakarta.inject";
+import type { ContextualService, ReactiveFinder } from "java:reactive";
+import type { JavaFuture, JavaPublisher, JavaSinglePublisher } from "micronaut";
+import { CompletableFuture } from "java:java.util.concurrent";
+
+@Singleton
+export class Finder implements ReactiveFinder {
+    constructor(private readonly service: ContextualService) {
+    }
+
+    find(id: string): JavaSinglePublisher<string> {
+        return this.service.mono(id);
+    }
+
+    findAll(): JavaPublisher<string> {
+        return this.service.flux();
+    }
+
+    findPublisher(): JavaPublisher<string> {
+        return this.service.flux();
+    }
+
+    findFuture(id: string): CompletableFuture<string> {
+        return CompletableFuture.completedFuture(id) as CompletableFuture<string>;
+    }
+
+    findStage(id: string): JavaFuture<string> {
+        return CompletableFuture.completedFuture(id);
+    }
+}
+
+@Singleton
+export class Caller {
+    constructor(private readonly finder: ReactiveFinder) {
+    }
+
+    async call(): Promise<string> {
+        return `${await this.finder.find("from TypeScript")}`;
+    }
+}
+''')
+        def finder = getBean(context, "app.Finder")
+
+        expect:
+        finder.find("x") instanceof Mono
+        finder.find("x").block() == "x"
+        finder.findAll() instanceof Flux
+        finder.findAll().collectList().block() == ["a", "b"]
+        Flux.from(finder.findPublisher()).collectList().block() == ["a", "b"]
+        finder.findFuture("f") instanceof CompletableFuture
+        finder.findFuture("f").get() == "f"
+        finder.findStage("s") instanceof CompletionStage
+        await(finder.findStage("s")) == "s"
+        await(getBean(context, "app.Caller").call()) == "from TypeScript"
+
+        cleanup:
+        context.close()
+    }
+
+    @PendingFeature(reason = "the declarations do not accept a promise or an async generator for a Mono, a Flux or a CompletableFuture that a Java interface returns")
+    void "a class implements methods that return publishers and futures with async methods and generators"() {
+        given:
+        java(FINDER)
+        ApplicationContext context = buildContext('''
+import { Singleton } from "java:jakarta.inject";
+import type { ReactiveFinder } from "java:reactive";
+
+@Singleton
+export class Finder implements ReactiveFinder {
+    async find(id: string): Promise<string> {
+        return id;
+    }
+
+    async *findAll(): AsyncGenerator<string> {
+        yield "a";
+        yield "b";
+    }
+
+    async *findPublisher(): AsyncGenerator<string> {
+        yield "p";
+    }
+
+    async findFuture(id: string): Promise<string> {
+        return id;
+    }
+
+    async findStage(id: string): Promise<string> {
+        return id;
+    }
+}
+''')
+        def finder = getBean(context, "app.Finder")
+
+        expect:
+        finder.find("x").block() == "x"
+        finder.findAll().collectList().block() == ["a", "b"]
+        Flux.from(finder.findPublisher()).collectList().block() == ["p"]
+        finder.findFuture("f").get() == "f"
+        await(finder.findStage("s")) == "s"
+
+        cleanup:
+        context.close()
+    }
+
+    void "the Reactor context of the subscriber reaches the publisher a method returns, and one an async method awaits has none"() {
+        given:
+        java(SERVICE)
+        ApplicationContext context = buildContext('''
+import { Singleton } from "java:jakarta.inject";
+import type { ContextualService } from "java:reactive";
+import type { JavaSinglePublisher } from "micronaut";
+
+@Singleton
+export class Finder {
+    constructor(private readonly service: ContextualService) {
+    }
+
+    direct(): JavaSinglePublisher<string> {
+        return this.service.value();
+    }
+
+    async awaited(): Promise<string> {
+        return `${await this.service.value()}`;
+    }
+
+    async *generated(): AsyncGenerator<string> {
+        yield `${await this.service.value()}`;
+    }
+}
+''')
+        def finder = getBean(context, "app.Finder")
+
+        expect:
+        Mono.from(finder.direct()).contextWrite(Context.of("tx", "T1")).block() == "T1"
+        Mono.from(finder.direct()).block() == "none"
+
+        and: "a promise and a generator are started by TypeScript, whose subscription has no context: the guide says so"
+        await(finder.awaited()) == "none"
+        Mono.from(finder.generated()).contextWrite(Context.of("tx", "T1")).block() == "none"
+
+        cleanup:
+        context.close()
+    }
+}

@@ -28,6 +28,7 @@ import io.micronaut.inject.ast.GenericPlaceholderElement;
 import io.micronaut.inject.ast.MethodElement;
 import io.micronaut.inject.ast.ParameterElement;
 import io.micronaut.inject.visitor.VisitorContext;
+import io.micronaut.polyglot.processing.JavaSignatures;
 import io.micronaut.python.processing.element.AbstractPythonClassElement;
 import io.micronaut.python.processing.element.PythonClassElement;
 import io.micronaut.python.processing.util.PythonAnnotationTypes;
@@ -50,20 +51,20 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import static io.micronaut.polyglot.processing.JavaSignatures.addMethodTypeVariables;
+import static io.micronaut.polyglot.processing.JavaSignatures.methodKey;
+import static io.micronaut.polyglot.processing.JavaSignatures.resolvedInterfaceMethodTypeArguments;
+import static io.micronaut.polyglot.processing.JavaSignatures.sourceSignatureType;
+import static io.micronaut.polyglot.processing.JavaSignatures.typeVariableReferencesAsClassNames;
+import static io.micronaut.polyglot.processing.JavaSignatures.withoutDeclaredMethodTypeVariables;
 import static io.micronaut.python.processing.PythonStubGenerator.POLYGLOT_VALUE;
 import static io.micronaut.python.processing.PythonStubGenerator.PYTHON_CONTEXT_RUNTIME;
 import static io.micronaut.python.processing.PythonStubGenerator.TYPE_ANNOTATIONS_TO_SKIP_IN_SOURCE;
-import static io.micronaut.python.processing.PythonStubGenerator.addMethodTypeVariables;
-import static io.micronaut.python.processing.PythonStubGenerator.bridgeMethodKey;
 import static io.micronaut.python.processing.PythonStubGenerator.methodReturnType;
 import static io.micronaut.python.processing.PythonStubGenerator.parameterizedTypeDef;
 import static io.micronaut.python.processing.PythonStubGenerator.pythonClassAnnotation;
 import static io.micronaut.python.processing.PythonStubGenerator.pythonClassReferenceExpression;
-import static io.micronaut.python.processing.PythonStubGenerator.resolvedInterfaceMethodTypeArguments;
 import static io.micronaut.python.processing.PythonStubGenerator.returnConvertedValue;
-import static io.micronaut.python.processing.PythonStubGenerator.sourceSignatureType;
-import static io.micronaut.python.processing.PythonStubGenerator.typeVariableReferencesAsClassNames;
-import static io.micronaut.python.processing.PythonStubGenerator.withoutDeclaredMethodTypeVariables;
 
 /**
  * Generates the Java interface for a Python class that {@link PythonClassElement#isInterface() compiles to
@@ -118,7 +119,7 @@ final class PythonInterfaceStubGenerator {
             // the bounds decide the erasure of the interface methods, which the introduction proxy implements
             List<TypeDef> bounds = placeholder.getBounds().stream()
                 .filter(bound -> !Object.class.getName().equals(bound.getName()))
-                .map(PythonStubGenerator::sourceSignatureType)
+                .map(JavaSignatures::sourceSignatureType)
                 .toList();
             interfaceBuilder.addTypeVariable(TypeDef.variable(placeholder.getVariableName(), bounds));
         }
@@ -128,7 +129,7 @@ final class PythonInterfaceStubGenerator {
         copyRuntimeAnnotations(classElement, interfaceBuilder, ElementType.TYPE, typeName, gate, context);
         Set<String> addedMethodNames = new LinkedHashSet<>();
         for (MethodElement methodElement : declaredInstanceMethods(classElement)) {
-            if (!addedMethodNames.add(bridgeMethodKey(methodElement))) {
+            if (!addedMethodNames.add(methodKey(methodElement))) {
                 continue;
             }
             SourceSignature signature = sourceSignature(classElement, methodElement);
@@ -149,7 +150,7 @@ final class PythonInterfaceStubGenerator {
         }
         if (classElement instanceof PythonClassElement pythonClassElement && pythonClassElement.isIntroductionInterface()) {
             for (MethodElement methodElement : classElement.getEnclosedElements(ElementQuery.ALL_METHODS.onlyDeclared().onlyAccessible().onlyStatic())) {
-                if (methodElement.isAbstract() || !addedMethodNames.add(bridgeMethodKey(methodElement))) {
+                if (methodElement.isAbstract() || !addedMethodNames.add(methodKey(methodElement))) {
                     continue;
                 }
                 addStaticBridgeMethod(classElement, typeName, methodElement, interfaceBuilder, allClasses, gate, context);

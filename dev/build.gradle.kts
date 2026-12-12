@@ -28,6 +28,8 @@ dependencies {
     compileOnly(projects.micronautInjectPython)
     // the launch of a Python application warms up GraalPy when the Python runtime is on the classpath
     compileOnly(projects.micronautContextPython)
+    // the embedded TypeScript compiler exists when the compile tool of micronaut-inject-typescript is on the launch classpath
+    compileOnly(projects.micronautInjectTypescript)
     // the built-in test runner exists when the project's JUnit Platform launcher is on the launch classpath
     compileOnly(libs.junit.platform.launcher)
     // attaches the agent to a JVM launched without -javaagent, when the project puts it on the classpath
@@ -112,7 +114,9 @@ tasks.withType<Test>().configureEach {
 
 micronautBuild {
     binaryCompatibility {
-        enabledAfter("5.3.0")
+        // released first in 5.3.0, which is not released yet: on the 5.4.0 line there is no version to compare
+        // with. Back to enabledAfter("5.3.0") once 5.3.0 is released.
+        enabledAfter("5.4.0")
     }
 }
 
@@ -146,6 +150,8 @@ noReflection {
     allowIn("io.micronaut.dev.compile.KspCompilation", "SERVICE_LOADING")
     allowIn("io.micronaut.dev.compile.PythonSourceCompiler", "CLASS_NAMES")
     allowIn("io.micronaut.dev.compile.PythonSourceCompiler", "CLASS_LOADING")
+    allowIn("io.micronaut.dev.compile.TypeScriptSourceCompiler", "CLASS_NAMES")
+    allowIn("io.micronaut.dev.compile.TypeScriptSourceCompiler", "CLASS_LOADING")
     allowIn("io.micronaut.dev.test.JUnitPlatformTestRunner", "CLASS_NAMES")
     allowIn("io.micronaut.dev.test.JUnitPlatformTestRunner", "CLASS_LOADING")
     // the selected test classes are loaded through the generation's loader and handed to the engines

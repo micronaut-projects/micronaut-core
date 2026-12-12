@@ -69,6 +69,11 @@ snippet::io.micronaut.docs.inject.anninheritance.BookRepository[tags="imports, c
 
 NOTE: A child class must at least have one bean definition annotation such as a scope or qualifier.
 
+[.lang-typescript]
+--
+In TypeScript an annotation of the application is declared with `annotation` from the `micronaut` module (<<tsDecorators, Annotations as Decorators>>). Its own annotations, such as `@Inherited`, go on the class that declares its members, and `@AliasFor` goes on a member of that class. The class is handed to `annotation`.
+--
+
 === Aliasing / Mapping Annotations
 
 There are times when you may want to alias the value of an annotation member to the value of another annotation member. To do this, use the ann:io.micronaut.context.annotation.AliasFor[] annotation.

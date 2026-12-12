@@ -23,6 +23,11 @@ snippet::io.micronaut.docs.server.functional.StreamRoutes[tags="imports,clazz", 
 <14> `lastEventId()` reads the reconnecting client's `Last-Event-ID`. Give events IDs and retain a replayable source to support resuming.
 <15> `retry` sets the client's reconnection delay.
 
+[.lang-typescript]
+--
+In TypeScript the first handler is an `async` function that calls `keepOpen()` and then awaits each `send` stage. Awaiting paces the output without holding a thread, so the handler needs no blocking executor; never call `join()` on an event loop.
+--
+
 === Starting and Ending an Event Stream
 
 The first event, comment or heartbeat sends the response headers: `200`, `text/event-stream` and `Cache-Control: no-cache`. Until then, you can add headers, use `respond(...)`, or fail through the normal error routes. Event streams are not compressed.
@@ -68,3 +73,8 @@ include::test-suite-kotlin/src/test/kotlin/io/micronaut/docs/server/functional/C
 <2> `sendAwait(...)` suspends while waiting for output capacity, without blocking a thread.
 <3> Coroutine failures use error routes before streaming begins, or terminate an already-started stream.
 <4> `Flow.asBodyElements()` streams a flow as response elements and cancels collection when the response ends or the client disconnects.
+
+[.lang-typescript]
+--
+TypeScript has no coroutine helpers. An `async` handler that calls `keepOpen()` awaits each `send`, as the first route of the example above does.
+--

@@ -20,6 +20,7 @@ import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.EnumElement;
 import io.micronaut.inject.ast.MethodElement;
 import io.micronaut.inject.visitor.VisitorContext;
+import io.micronaut.polyglot.processing.JavaSignatures;
 import io.micronaut.python.processing.PythonStubGenerator;
 import io.micronaut.python.processing.element.AbstractPythonClassElement;
 import io.micronaut.sourcegen.model.ClassDef;
@@ -66,7 +67,7 @@ public final class EnumStubGenerator {
     public static EnumDef buildEnumDef(PythonStubGenerator stubGenerator,
                                        AbstractPythonClassElement classElement,
                                        VisitorContext context) {
-        ClassTypeDef thisType = PythonStubGenerator.javaClassType(classElement);
+        ClassTypeDef thisType = JavaSignatures.javaClassType(classElement);
         FieldDef pythonClassReference = PythonStubGenerator.pythonClassReferenceField("__PYTHON_CLASS_REFERENCE", classElement);
         EnumDef.EnumDefBuilder enumBuilder = EnumDef.builder(PythonStubGenerator.stubBuilderName(classElement))
             .addModifiers(Modifier.PUBLIC)
@@ -161,7 +162,7 @@ public final class EnumStubGenerator {
      * @return The generated converter class definition
      */
     public static ClassDef buildEnumConverterDef(AbstractPythonClassElement classElement) {
-        ClassTypeDef thisType = PythonStubGenerator.javaClassType(classElement);
+        ClassTypeDef thisType = JavaSignatures.javaClassType(classElement);
         String converterName = classElement.getName() + "TypeConverter";
         ClassTypeDef converterType = ClassTypeDef.of(converterName);
         TypeDef typeConverterType = TypeDef.parameterized(

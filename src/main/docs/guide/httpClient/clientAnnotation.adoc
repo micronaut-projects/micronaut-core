@@ -2,6 +2,11 @@ Now that you have an understanding of the workings of the lower-level HTTP clien
 
 Essentially, the `@Client` annotation can be declared on any interface or abstract class, and through the use of <<introductionAdvice, Introduction Advice>> the abstract methods are implemented for you at compile time, greatly simplifying the creation of HTTP clients.
 
+[.lang-typescript]
+--
+In TypeScript a client is a class, since a decorator cannot be put on an interface. A method the framework implements has a body that calls `provided()`, as <<tsProvided, Methods the Framework Implements>> explains. The operations below are an abstract class, which the controller and the client both extend.
+--
+
 Let's start with a simple example. Given the following class:
 
 snippet::io.micronaut.docs.annotation.Pet[tags="class", indent=0, title="Pet.java"]
@@ -80,3 +85,8 @@ The following table illustrates common return types usable with ann:http.client.
 Generally, any reactive type that can be converted to the rs:Publisher[] interface is supported as a return type, including (but not limited to) the reactive types defined by RxJava 1.x, RxJava 2.x, and Reactor 3.x.
 
 Returning link:{jdkapi}/java.base/java/util/concurrent/CompletableFuture.html[CompletableFuture] instances is also supported. Note that returning any other type _results in a blocking request_ and is not recommended other than for testing.
+
+[.lang-typescript]
+--
+In TypeScript a client method returns a promise, which is a `CompletionStage` to Java, so the request does not block the event loop. The method is declared `Promise<T>`, and a promise of `T | null` stands for a response of `404`. See <<tsAsync, Promises and Blocking Calls>>.
+--

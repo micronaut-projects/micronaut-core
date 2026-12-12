@@ -15,6 +15,9 @@ snippet::io.micronaut.docs.ioc.injection.ctor.Vehicle[indent="0"]
 <1> Multiple constructors are defined so `@Inject` is used to select the correct constructor.
 <2> The ann:core.annotation.Creator[] annotation can also be used to select a `static` factory method to use as a constructor.
 
+[.lang-typescript]
+NOTE: A TypeScript class has one constructor body, which is the one Micronaut injects: it needs no `@Inject`. Another way to create the object is a static method, as `create()` above. See <<tsDecorators, Several constructors>>.
+
 In the above example retrieving the `Vehicle` type from the link:{api}/io/micronaut/context/BeanContext.html[BeanContext] will result in calling the `Vehicle(Engine engine)` constructor which will in turn resolve the `Engine` using the `getDefault()` method since it is annotated with `@Creator`.
 
 NOTE: If no `@Inject` or `@Creator` is specified Micronaut will try to locate the first `public` constructor in the class otherwise a compilation error will occur.

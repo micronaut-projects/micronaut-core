@@ -42,7 +42,7 @@ lombok = "1.18.48"
 logbook-netty = "3.12.3"
 log4j = "2.26.1"
 micronaut-aws = "5.1.1"
-micronaut-build-plugins="8.1.3"
+micronaut-build-plugins="8.2.1"
 micronaut-groovy = "5.1.0"
 micronaut-session = "5.2.0"
 micronaut-sql = "7.2.1"
@@ -53,6 +53,7 @@ micronaut-reactor = "4.3.0"
 micronaut-data = "5.2.5"
 micronaut-platform = "5.2.5"
 micronaut-serde = "3.2.6"
+micronaut-views = "6.3.1"
 micronaut-kotlin = "5.1.0"
 native-gradle-plugin = "0.11.5"
 neo4j-java-driver = "5.28.15"
@@ -129,6 +130,12 @@ boms-kotlin-coroutines = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-bo
 managed-graalpy = { module = 'org.graalvm.python:python', version.ref = 'managed-graalpy' }
 managed-graalpy-embedding = { module = 'org.graalvm.python:python-embedding', version.ref = 'managed-graalpy' }
 managed-polyglot-tools = { module = 'org.graalvm.polyglot:tools', version.ref = 'managed-graalpy' }
+# GraalJS and the polyglot API it runs with, for TypeScript, and the tools an application adds to debug it and to count
+# the lines it ran: the version of GraalVM
+managed-graal-polyglot = { module = "org.graalvm.polyglot:polyglot", version.ref = "managed-graal" }
+managed-graal-js = { module = "org.graalvm.polyglot:js", version.ref = "managed-graal" }
+managed-graal-inspect = { module = "org.graalvm.polyglot:inspect", version.ref = "managed-graal" }
+managed-graal-coverage-tool = { module = "org.graalvm.tools:coverage-tool", version.ref = "managed-graal" }
 boms-netty = { module = "io.netty:netty-bom", version.ref = "managed-netty" }
 boms-jackson = { module = "tools.jackson:jackson-bom", version.ref = "managed-jackson" }
 boms-micronaut-sourcegen = { module = "io.micronaut.sourcegen:micronaut-sourcegen-bom", version.ref = "micronaut-sourcegen" }
@@ -294,6 +301,10 @@ lombok = { module = "org.projectlombok:lombok", version.ref = "lombok" }
 micronaut-docs = { module = "io.micronaut.docs:micronaut-docs-asciidoc-config-props", version.ref = "micronaut-docs" }
 micronaut-runtime-groovy = { module = "io.micronaut.groovy:micronaut-runtime-groovy", version.ref = "micronaut-groovy" }
 micronaut-session = { module = "io.micronaut.session:micronaut-session", version.ref = "micronaut-session" }
+micronaut-serde-jackson = { module = "io.micronaut.serde:micronaut-serde-jackson", version.ref = "micronaut-serde" }
+micronaut-serde-processor = { module = "io.micronaut.serde:micronaut-serde-processor", version.ref = "micronaut-serde" }
+micronaut-serde-support = { module = "io.micronaut.serde:micronaut-serde-support", version.ref = "micronaut-serde" }
+micronaut-views-react = { module = "io.micronaut.views:micronaut-views-react", version.ref = "micronaut-views" }
 micronaut-test-bom = { module = "io.micronaut.test:micronaut-test-bom", version.ref = "micronaut-test" }
 micronaut-test-core = { module = "io.micronaut.test:micronaut-test-core", version.ref = "micronaut-test" }
 micronaut-test-junit5 = { module = "io.micronaut.test:micronaut-test-junit5", version.ref = "micronaut-test" }

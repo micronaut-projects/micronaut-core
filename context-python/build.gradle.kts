@@ -20,6 +20,8 @@ dependencies {
 
     api(projects.micronautCore)
     api(projects.micronautContext)
+    // the run-time types every guest language shares
+    api(projects.micronautContextPolyglot)
     api(libs.managed.graalpy) {
         artifact {
             type = "pom"

@@ -38,8 +38,12 @@ include "dev-test-report"
 include "dev-tck"
 include "core-processor"
 include "context"
+include 'context-polyglot'
 include 'context-python'
 include 'context-python-netty'
+include 'context-typescript'
+include 'context-typescript-vitest'
+include 'http-browser-client'
 include "context-propagation"
 include "discovery-core"
 include "function"
@@ -67,8 +71,11 @@ include "inject-java-helper"
 include "inject-java-helper2"
 include 'inject-kotlin'
 include 'inject-kotlin-test'
+include 'inject-polyglot'
 include 'inject-python'
 include 'inject-python-test'
+include 'inject-typescript'
+include 'inject-typescript-test'
 include "inject-test-utils"
 include "jackson-core"
 include "jackson-databind"
@@ -102,6 +109,9 @@ include "test-suite-groovy"
 include "test-suite-python"
 include "test-suite-python-corpus"
 include "test-suite-dev-python"
+include "test-suite-dev-typescript"
+include "test-suite-typescript"
+include "test-suite-typescript-graalvm"
 include "test-suite-logback"
 include "test-suite-logback-external-configuration"
 include "test-suite-logback-graalvm"

@@ -414,7 +414,7 @@ public class AnnotationProcessingOutputVisitor extends AbstractClassWriterOutput
                 Element[] elements = followsFromCompilation && isGradleFiler ? ELEMENTS_EMPTY_ARRAY : originatingElements;
                 if (packageName != null && fileName != null) {
                     outputObject = filer.createSourceFile(
-                        packageName + "." + fileName,
+                        packageName.isEmpty() ? fileName : packageName + "." + fileName,
                         elements
                     );
                 } else {

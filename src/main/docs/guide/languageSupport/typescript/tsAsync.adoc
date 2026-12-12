@@ -1,0 +1,125 @@
+Event loops must never block, so asynchronous operations use JavaScript `Promise`s and `async`/`await`, which Micronaut maps seamlessly to Java reactive and async types:
+
+[cols="1,1"]
+|===
+|TypeScript |Java
+
+|`async` method or method returning `Promise<T>`
+|Returns `CompletionStage<T>`. The caller never blocks, regardless of thread.
+
+|`async *` generator or method returning `AsyncIterable<T>`
+|Returns a `Publisher<T>` that begins emitting when Java subscribes.
+
+|`await` on a Java `CompletionStage<T>`
+|Resolves to the completed value `T` (or rejects with the Java exception).
+
+|`await` on a single-item Java `Publisher<T>` (such as `Mono<T>`)
+|Resolves to the emitted item (or `null` if empty).
+
+|`await` on a Java method annotated with `@SingleResult` (such as `HttpClient.retrieve` or `exchange`)
+|Resolves to the emitted item, regardless of the concrete `Publisher` type.
+
+|`for await` over a Java `Publisher<T>`
+|Pulls one item at a time with backpressure on each loop iteration.
+
+|Calling a `@Blocking` Java method
+|Returns a `Promise`: the Java method runs on a virtual thread and settles the promise back on the calling event loop.
+|===
+
+Micronaut detects `@Blocking` and `@SingleResult` at compile time on Java beans injected into your class via constructor or field injection. That lets you write `await this.client.retrieve("/hello")` directly on an injected `HttpClient` without blocking the event loop. Multi-item `Publisher`s are not unwrapped by `await`—awaiting one yields the `Publisher` itself.
+
+An `async` controller method keeps request processing non-blocking on the event loop:
+
+snippet::docs.async.later[tags="later", indent=0, language="typescript"]
+
+NOTE: An event loop never blocks waiting for a promise. The only thread that blocks on a returned promise is the JUnit thread invoking a test method.
+
+== Blocking code and `@ExecuteOn`
+
+Blocking methods on **injected** Java beans are offloaded automatically as shown above. Other operations—such as static Java calls (`Files.write`), methods on Java objects you instantiated yourself, or CPU-intensive TypeScript—block the current thread and would stall an event loop. Annotate such methods with `@ExecuteOn` just as in Java:
+
+snippet::docs.async.upload[tags="upload", indent=0, language="typescript"]
+<1> Micronaut dispatches the route onto the named executor pool, just like a Java controller.
+<2> The blocking call holds only the executor thread, leaving event loops free.
+
+An `@ExecuteOn` method executes inside a **worker context**—a threadless GraalJS context entered by one executor thread at a time. The executor thread invokes the method directly without an extra thread hop; if the method is `async`, continuations after `await` resume on the same executor.
+
+Key rules for worker contexts:
+
+* **Per-worker state:** Each worker context maintains its own bean instances just like an event loop, so the state rules in <<tsEventLoops, Event Loops and State>> apply here too.
+* **Pool sizing (`micronaut.typescript.workers`):** Each executor creates up to `micronaut.typescript.workers` worker contexts (**4** by default), lazily on demand. At most that many `@ExecuteOn` calls run concurrently per executor; additional calls wait for a free worker. Because each worker loads your application modules, this setting trades memory for blocking concurrency.
+* **Class-level defaults:** Annotating a class with `@ExecuteOn` applies to all its methods unless overridden on an individual method.
+* **Framework entry points only:** `@ExecuteOn` takes effect when Micronaut invokes the method (routes, filters, etc.). Direct calls from TypeScript or Java running on an event loop execute on the caller's thread, just as in Java.
+* **Functional routes unaffected:** Functions passed to Java remain pinned to their creating event loop and are not moved to an executor.
+
+With `@ExecuteOn`, a filter can also wait synchronously on a route response, just as in Java:
+
+snippet::docs.async.filter[tags="filter", indent=0, language="typescript"]
+<1> The worker context stays occupied until the downstream route responds. For filters running on every request, prefer an `async`/`await` filter so no worker context is tied up.
+
+== Passing async generators to Java APIs
+
+An `async *` generator can be passed wherever a Java method expects a Reactive Streams `Publisher`, as well as returned from a method. Java can subscribe from any thread, while the generator executes on its owning event loop and yields one item per demand signal:
+
+snippet::docs.async.ticks[tags="ticks", indent=0, language="typescript"]
+
+== Propagated context across `await`
+
+Every call entering TypeScript from Java inherits the calling thread's `PropagatedContext`—even when dispatched to an event loop. Inside your handler, `PropagatedContext.get()` sees context elements added by filters, and `ServerRequestContext.currentRequest()` returns the active HTTP request both before and after `await`:
+
+snippet::docs.async.context[tags="context", indent=0, language="typescript"]
+<1> Awaits the HTTP client, whose response completes on another thread.
+<2> Still resolves to the original request, even though the event loop served other requests in between.
+
+=== How context propagation works
+
+Micronaut preserves context across both **runtime-settled** and **TypeScript-settled** promises:
+
+1. **Runtime-settled async operations:** When the runtime settles a `CompletionStage`, `Publisher`, blocking Java call, `for await` item, `fetch`, or timer callback (`setTimeout`, `setInterval`, `setImmediate`), it runs the completion task with the waiting call's `PropagatedContext`. Blocking Java calls also execute with the caller's context, and async generators execute with the subscriber's context.
+2. **TypeScript-settled promises:** Promises resolved directly in JavaScript continue inside whatever task resolved them—which may belong to another request. To keep contexts isolated, Micronaut's compiler instruments compiled `async` functions, `for await` loops, `catch`/`finally` blocks, and `async *` generators to restore their entry `PropagatedContext` after each `await` or `yield` and release it on suspension or exit (similar to Kotlin coroutines). When the active thread already holds the right context, restoration is a no-op.
+
+This guarantees correct isolation even when requests interleave:
+
+* **Shared promises:** If multiple requests await the same in-flight promise (for example, a coalesced cache load), each request resumes with its own context regardless of which request settled the promise.
+* **Scoped propagation:** Contexts added around a single `async` function via `propagate` or AOP advice (such as transactions or tracing spans) remain active across all awaits inside that function without leaking to its caller.
+
+snippet::docs.async.context[tags="shared", indent=0, language="typescript"]
+<1> Shared in-flight promise stored on the event loop's bean instance.
+<2> The first request starts the load; concurrent requests reuse the same promise.
+<3> All callers await the single promise settled by the first request's timer.
+<4> Each caller resumes with its own `ServerRequestContext`.
+
+=== Thread-local state and `AsyncLocalStorage`
+
+Only Micronaut's `PropagatedContext` survives `await` automatically—raw thread-local state does not:
+
+* **OpenTelemetry spans:** Calling `span.makeCurrent()` directly is lost after an `await`, reverting to the propagated span. Use `@NewSpan` from Micronaut Tracing so the span is stored in `PropagatedContext`.
+* **SLF4J MDC:** Direct `MDC.put(...)` calls do not survive `await`. Instead, add an `MdcPropagationContext` (`java:io.micronaut.context.propagation.slf4j`) to `MutablePropagatedContext` (for example, in a filter) so MDC entries appear on every log line for the request.
+* **`AsyncLocalStorage`:** `AsyncLocalStorage` from `node:async_hooks` stores its values inside `PropagatedContext`, so `storage.run(store, fn)` and `storage.getStore()` work seamlessly across `await` (see <<tsModules, Built-in Node.js modules>>).
+
+NOTE: Context restoration is inserted at compile time into your compiled TypeScript functions. Code the compiler does not instrument—such as `.then()`/`.catch()`/`.finally()` callbacks on a shared promise, or code inside third-party npm packages (and callbacks invoked by them)—runs with whatever context is active on the task that invokes it. Prefer `async`/`await` over `.then()` chains.
+
+== Server-Sent Events (SSE)
+
+Because an `async *` generator compiles to a `Publisher`, annotating a route with `produces: MediaType.TEXT_EVENT_STREAM` streams items as Server-Sent Events over HTTP/1.1, HTTP/2, or HTTP/3 with full backpressure:
+
+snippet::example.ticker[tags="events,close", indent=0, source="main", language="typescript"]
+
+<1> Declares an SSE stream endpoint.
+<2> Yield `Event` instances—plain strings are written raw without SSE framing (just as in Java).
+<3> Events can carry data class payloads along with event names and IDs.
+
+TIP: Browsers limit HTTP/1.1 connections to 6 per origin, and each open SSE stream occupies one connection. Enable HTTP/2 so multiple SSE streams multiplex over a single connection.
+
+== `@Bulkhead` and `@TimeLimit`
+
+`@Bulkhead` and `@TimeLimit` from `java:io.micronaut.retry.annotation` work as AOP advice on `async` routes and bean methods, just like `@Retryable`:
+
+snippet::io.micronaut.docs.aop.retry.ReportController[tags="routes", indent=0, language="typescript"]
+
+<1> Limits concurrency to one in-flight call **application-wide** (shared across all event loops, not per loop).
+<2> Responds immediately once the time limit expires. Because JavaScript functions cannot be forcibly interrupted from outside, the underlying function continues to completion and its result is discarded.
+<3> Custom handler for rejected bulkhead requests (defaults to HTTP `500` without an `@Error` handler).
+<4> Custom handler for timed-out requests.
+
+A call holds its `@Bulkhead` permit until its returned `Promise` settles; waiting for a permit via `maxWait` is non-blocking and never ties up the event loop. `@TimeLimit` requires an `async` (or `Promise`-returning) method—calling a synchronous method annotated with `@TimeLimit` fails with an `IllegalStateException` because synchronous event-loop execution cannot be timed out.

@@ -1,0 +1,554 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.typescript.compiler;
+
+import io.micronaut.core.annotation.Internal;
+import io.micronaut.core.naming.NameUtils;
+import io.micronaut.typescript.compiler.TypeScriptModel.JavaImport;
+import io.micronaut.typescript.compiler.TypeScriptModel.Method;
+import io.micronaut.typescript.compiler.TypeScriptModel.Module;
+import io.micronaut.typescript.compiler.TypeScriptModel.SuperArgument;
+import io.micronaut.typescript.compiler.TypeScriptModel.Type;
+import io.micronaut.typescript.compiler.TypeScriptModel.TypeKind;
+import io.micronaut.typescript.compiler.TypeScriptModel.TypeReference;
+import io.micronaut.typescript.compiler.api.TscApiClient;
+import io.micronaut.typescript.compiler.api.TscSourceFile;
+import org.jspecify.annotations.Nullable;
+
+import java.io.File;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * Reads the {@link TypeScriptModel} of source files from the compiler.
+ *
+ * <p>The structure comes from the syntax tree. What a name refers to comes from the checker, asked for every name
+ * of the application at once: a decorator resolves to the Java annotation its {@code java:} module declares, a type
+ * name to a Java type, to another type of the application or to a type variable.</p>
+ */
+@Internal
+final class TypeScriptModelExtractor {
+
+    private static final String STATEMENTS = "statements";
+    private static final String EXPRESSION = "expression";
+    private static final String IDENTIFIER = "Identifier";
+    private static final String METHOD_DECLARATION = "MethodDeclaration";
+
+    // the annotations of a method Micronaut calls on an object it creates, or is done with
+    private static final Set<String> CALLED_AT_CREATION = Set.of("jakarta.inject.Inject", "jakarta.annotation.PostConstruct", "jakarta.annotation.PreDestroy");
+
+    private final String sourceRoot;
+    // The annotations the sources declare, by the name of their Java type
+    private final Set<String> declaredAnnotations = new HashSet<>();
+    private final TscSymbolResolver symbols;
+    private final TscTypeReader types;
+    private final TscDecoratorReader decorators;
+    private final TscMemberReader memberReader;
+
+    /**
+     * @param client The compiler
+     * @param snapshot The snapshot the files belong to
+     * @param project The project the files belong to
+     * @param sourceRoot The directory Java packages start in
+     */
+    TypeScriptModelExtractor(TscApiClient client, long snapshot, String project, String sourceRoot) {
+        String root = TypeScriptCompiler.slashed(sourceRoot, File.separatorChar);
+        this.sourceRoot = root.endsWith("/") ? root : root + "/";
+        this.symbols = new TscSymbolResolver(client, snapshot, project);
+        this.types = new TscTypeReader(symbols, this.sourceRoot, declaredAnnotations);
+        this.decorators = new TscDecoratorReader(symbols, types, this.sourceRoot, declaredAnnotations);
+        this.memberReader = new TscMemberReader(symbols, types, decorators);
+    }
+
+    /**
+     * Says that a name is an annotation, where no file that is read declares it as one: the declarations of a source
+     * compiled before do not say what its model does.
+     *
+     * @param name The name of the Java type of the annotation
+     */
+    void declareAnnotation(String name) {
+        declaredAnnotations.add(name);
+    }
+
+    List<Module> extract(List<TscSourceFile> files) {
+        for (TscSourceFile file : files) {
+            symbols.scan(file);
+        }
+        symbols.resolve();
+        List<FileReader> readers = new ArrayList<>();
+        for (TscSourceFile file : files) {
+            FileReader reader = new FileReader(file);
+            // a decorator may name an annotation that another file declares, and a signature an alias
+            reader.findAnnotationDeclarations();
+            reader.findAliases();
+            readers.add(reader);
+        }
+        List<Module> modules = new ArrayList<>();
+        for (FileReader reader : readers) {
+            modules.add(reader.read());
+        }
+        return modules;
+    }
+
+    /**
+     * @param value The value of a member of a union of string literals
+     * @return The name of the constant of a Java enum that stands for it, or null if it has none
+     */
+    static @Nullable String constantName(String value) {
+        StringBuilder name = new StringBuilder();
+        for (int i = 0; i < value.length(); i++) {
+            char character = value.charAt(i);
+            if (Character.isLetterOrDigit(character) && character < 128) {
+                // a word that starts inside a name, as in looseFit, starts a word of the constant
+                if (Character.isUpperCase(character) && i > 0 && Character.isLowerCase(value.charAt(i - 1))) {
+                    name.append('_');
+                }
+                name.append(Character.toUpperCase(character));
+            } else if (!name.isEmpty() && name.charAt(name.length() - 1) != '_') {
+                name.append('_');
+            }
+        }
+        while (!name.isEmpty() && name.charAt(name.length() - 1) == '_') {
+            name.setLength(name.length() - 1);
+        }
+        if (name.isEmpty()) {
+            return null;
+        }
+        return Character.isDigit(name.charAt(0)) ? "_" + name : name.toString();
+    }
+
+    /**
+     * @param fileName The path of a source, as the compiler names it
+     * @param sourceRoot The directory Java packages start in, with a slash between names and at its end
+     * @return The Java package of the types of the source: its directory below the source directory
+     */
+    static String packageOf(String fileName, String sourceRoot) {
+        // the compiler names a file with slashes, also where the system separates names otherwise
+        String name = fileName.replace('\\', '/');
+        String lower = name.toLowerCase(Locale.ROOT);
+        String root = sourceRoot.toLowerCase(Locale.ROOT);
+        if (!lower.startsWith(root)) {
+            return "";
+        }
+        String relative = name.substring(sourceRoot.length());
+        int directory = relative.lastIndexOf('/');
+        return directory < 0 ? "" : relative.substring(0, directory).replace('/', '.');
+    }
+
+    // Notes the line a declaration starts on: the first line after what comes before it that is not blank
+    static void mark(TscSourceFile file, Map<String, Integer> lines, String key, int node) {
+        if (node == 0) {
+            return;
+        }
+        String text = file.text();
+        int offset = Math.min(file.pos(node), text.length());
+        while (offset < text.length() && Character.isWhitespace(text.charAt(offset))) {
+            offset++;
+        }
+        int line = 1;
+        for (int i = 0; i < offset; i++) {
+            if (text.charAt(i) == '\n') {
+                line++;
+            }
+        }
+        lines.putIfAbsent(key, line);
+    }
+
+    /** Reads the types one file declares. */
+    private final class FileReader {
+        private final TscSourceFile file;
+        private final String packageName;
+        private final TscTypeReader.FileScope scope;
+        // the calls that declare an annotation, by the name of the constant they are assigned to
+        private final Map<String, Integer> annotationDeclarations = new LinkedHashMap<>();
+        // the Java interfaces the module declares as constants, javaInterface(Default), with the call
+        private final Map<String, Integer> interfaceDeclarations = new LinkedHashMap<>();
+        // the classes whose properties are the members of an annotation, by the name of the annotation
+        private final Map<String, Integer> memberClasses = new HashMap<>();
+        private final Map<String, List<SuperArgument>> superArguments = new LinkedHashMap<>();
+        // the qualified names of the types the file imports from Java, by the name it gives them, once asked for
+        private @Nullable Map<String, String> javaNames;
+
+        FileReader(TscSourceFile file) {
+            this.file = file;
+            this.packageName = packageOf(file.fileName(), sourceRoot);
+            this.scope = new TscTypeReader.FileScope(file, packageName, new HashSet<>(), new ArrayList<>(), new HashMap<>(), new LinkedHashMap<>(), new LinkedHashMap<>());
+        }
+
+        void findAliases() {
+            types.findAliases(scope);
+        }
+
+        void findAnnotationDeclarations() {
+            decorators.findAnnotationDeclarations(file, packageName, annotationDeclarations, interfaceDeclarations, memberClasses);
+        }
+
+        Module read() {
+            List<Integer> declarations = new ArrayList<>();
+            for (int statement : file.list(file.root(), STATEMENTS)) {
+                if (memberClasses.containsValue(statement)) {
+                    // the declaration of an annotation, not a type of the application
+                    continue;
+                }
+                // an alias of an object type is a shape with a name, as an interface is, and one of a union of
+                // string literals is an enum
+                boolean shapeAlias = file.is(statement, "TypeAliasDeclaration") && file.is(file.child(statement, "type"), "TypeLiteral")
+                    && !types.isDictionary(file, file.child(statement, "type"));
+                if (file.is(statement, "ClassDeclaration") || file.is(statement, "InterfaceDeclaration") || file.is(statement, "EnumDeclaration") || shapeAlias
+                    || types.stringUnion(file, statement) != null) {
+                    declarations.add(statement);
+                    String name = file.text(file.child(statement, "name"));
+                    if (name != null) {
+                        scope.localTypes().add(name);
+                    }
+                }
+            }
+            decorators.findShapeAnnotations(scope);
+            List<Type> declared = new ArrayList<>();
+            annotationDeclarations.forEach((name, call) -> declared.add(decorators.annotationType(scope, name, call, memberClasses)));
+            interfaceDeclarations.forEach((name, call) -> declared.add(javaInterfaceType(name, call)));
+            for (int declaration : declarations) {
+                String name = file.text(file.child(declaration, "name"));
+                if (name != null) {
+                    mark(file, scope.lines(), name, file.child(declaration, "name"));
+                    TscDecoratorReader.document(file, scope.documentation(), name, declaration);
+                    Map<String, Object> union = types.stringUnion(file, declaration);
+                    if (union != null) {
+                        declared.add(new Type(packageName, name, TypeKind.UNION, List.of(), null, List.of(), List.of(), null, List.of(), List.copyOf(union.keySet()), union,
+                            exportName(declaration, name), List.of()));
+                    } else if (file.is(declaration, "TypeAliasDeclaration")) {
+                        declared.add(new Type(packageName, name, TypeKind.INTERFACE, types.typeParameters(scope, declaration), null, List.of(),
+                            TscDecoratorReader.shapeAnnotations(scope, name, List.of()), null, List.of(), List.of(), Map.of(), exportName(declaration, name),
+                            types.properties(scope, file.child(declaration, "type"), name)));
+                    } else {
+                        declared.add(file.is(declaration, "EnumDeclaration") ? enumType(declaration, name) : type(declaration, name));
+                    }
+                }
+            }
+            // the object types that signatures write in place, which the declarations above came across
+            declared.addAll(scope.inlineShapes());
+            return new Module(file.fileName(), packageName, merged(declared), reassignedVariables(), javaImports(), scope.lines(), superArguments, scope.documentation());
+        }
+
+        /**
+         * Reads the declaration of a Java interface that is a value, as a validation group is: an interface without
+         * methods that extends the interfaces it is given, and which the constant is where Java takes a class.
+         */
+        private Type javaInterfaceType(String name, int call) {
+            List<TypeReference> extended = new ArrayList<>();
+            for (int argument : file.list(call, "arguments")) {
+                TypeReference reference = file.is(argument, IDENTIFIER) || file.is(argument, "PropertyAccessExpression")
+                    ? types.named(scope, argument, List.of()) : null;
+                if (reference == null) {
+                    throw new TypeScriptCompilationException(List.of(file.fileName() + ": the interface " + name
+                        + " extends interfaces, which are named: " + file.sourceText(argument).strip()));
+                }
+                extended.add(reference);
+            }
+            mark(file, scope.lines(), name, file.child(file.parent(call), "name"));
+            return new Type(packageName, name, TypeKind.INTERFACE, List.of(), null, extended, List.of(), null, List.of(), List.of(), Map.of(), name, List.of());
+        }
+
+        /**
+         * Merges an interface into the class of the same name, as the compiler does. It is how a class says that it
+         * has the members of an interface without writing them: what the interface extends, the class implements.
+         * A method the interface declares itself, and the class does not write, is one an abstract class leaves to
+         * the framework. A class that is not abstract stays as it is: the method is declared and nothing more, as it
+         * is to the compiler.
+         */
+        private static List<Type> merged(List<Type> declared) {
+            Map<String, Type> classes = new LinkedHashMap<>();
+            for (Type type : declared) {
+                if (type.isClass()) {
+                    classes.putIfAbsent(type.name(), type);
+                }
+            }
+            List<Type> result = new ArrayList<>(declared.size());
+            boolean changed = false;
+            for (Type type : declared) {
+                Type merges = type.kind() == TypeKind.INTERFACE ? classes.get(type.name()) : null;
+                if (merges == null) {
+                    result.add(type);
+                    continue;
+                }
+                changed = true;
+                List<TypeReference> interfaces = new ArrayList<>(merges.interfaces());
+                for (TypeReference extended : type.interfaces()) {
+                    if (!interfaces.contains(extended)) {
+                        interfaces.add(extended);
+                    }
+                }
+                List<Method> methods = new ArrayList<>(merges.methods());
+                boolean isAbstract = merges.kind() == TypeKind.ABSTRACT_CLASS;
+                for (Method method : type.methods()) {
+                    if (isAbstract && methods.stream().noneMatch(existing -> existing.name().equals(method.name()))) {
+                        methods.add(method);
+                    }
+                }
+                classes.put(type.name(), new Type(merges.packageName(), merges.name(), isAbstract ? TypeKind.ABSTRACT_CLASS : TypeKind.CLASS, merges.typeParameters(),
+                    merges.superclass(), interfaces, merges.annotations(), merges.constructor(), methods, merges.enumConstants(), merges.memberDefaults(),
+                    merges.exportName(), merges.fields(), merges.otherConstructors()));
+            }
+            if (!changed) {
+                return declared;
+            }
+            result.replaceAll(type -> type.isClass() ? classes.getOrDefault(type.name(), type) : type);
+            return result;
+        }
+
+        private Type enumType(int declaration, String name) {
+            List<Integer> members = new ArrayList<>();
+            List<String> written = new ArrayList<>();
+            for (int member : file.list(declaration, "members")) {
+                String memberName = file.text(file.child(member, "name"));
+                if (memberName != null) {
+                    members.add(member);
+                    written.add(memberName);
+                }
+            }
+            // A member is written as a name of TypeScript is, Plain or ExtraLarge, and a constant of Java as PLAIN
+            // and EXTRA_LARGE. Where two members would be one constant, each keeps the name it has.
+            List<String> constants = new ArrayList<>();
+            for (String memberName : written) {
+                String constant = constantName(memberName);
+                if (constant == null || constants.contains(constant)) {
+                    constants = written;
+                    break;
+                }
+                constants.add(constant);
+            }
+            Map<String, Object> values = new LinkedHashMap<>();
+            for (int i = 0; i < members.size(); i++) {
+                String constant = constants.get(i);
+                Object value = symbols.literal(file.handle(file.child(members.get(i), "name")));
+                if (value instanceof String || value instanceof Number) {
+                    values.put(constant, value);
+                }
+                TscDecoratorReader.document(file, scope.documentation(), name + "." + constant, members.get(i));
+            }
+            return new Type(packageName, name, TypeKind.ENUM, List.of(), null, List.of(), List.of(), null, List.of(), List.copyOf(constants), values,
+                exportName(declaration, name), List.of());
+        }
+
+        private Type type(int declaration, String name) {
+            boolean isInterface = file.is(declaration, "InterfaceDeclaration");
+            TypeReference superclass = null;
+            List<TypeReference> interfaces = new ArrayList<>();
+            for (int clause : file.list(declaration, "heritageClauses")) {
+                boolean implementsClause = (file.bits(clause) & 1) != 0;
+                for (int heritage : file.list(clause, "types")) {
+                    // the class a class extends is an expression, every other supertype is a type reference
+                    int supertype = file.is(heritage, "TypeReference") ? file.child(heritage, "typeName") : file.child(heritage, EXPRESSION);
+                    TypeReference reference = types.named(scope, supertype, file.list(heritage, "typeArguments"));
+                    if (reference == null) {
+                        continue;
+                    }
+                    if (isInterface || implementsClause) {
+                        interfaces.add(reference);
+                    } else {
+                        // a class that extends Error is an exception to Java, which has a base class for them
+                        superclass = reference.name().equals(TscTypeReader.THROWABLE) ? TypeReference.of(TscTypeReader.JS_ERROR) : reference;
+                    }
+                }
+            }
+            Method constructor = null;
+            List<Method> methods = new ArrayList<>();
+            List<Method> accessors = new ArrayList<>();
+            List<Integer> constructorSignatures = new ArrayList<>();
+            for (int member : file.list(declaration, "members")) {
+                // A protected method is kept for the case that it overrides a method of a Java class, which Java
+                // then calls. Nothing else that is private or protected is of interest to Java, but for the
+                // constructor: it says what an object of the class is created with, whoever may write new, and
+                // the object JavaScript has is created with that whether Micronaut or a static method asks for it.
+                // A method Micronaut calls as it creates the object is called whoever else may, and Java has it public.
+                boolean calledAtCreation = file.is(member, METHOD_DECLARATION)
+                    && decorators.annotations(scope, member).stream().anyMatch(annotation -> CALLED_AT_CREATION.contains(annotation.name()));
+                boolean isProtected = !calledAtCreation && has(member, "ProtectedKeyword");
+                if (!file.is(member, "Constructor") && !calledAtCreation && (has(member, "PrivateKeyword") || isProtected && !file.is(member, METHOD_DECLARATION))) {
+                    continue;
+                }
+                if (!isInterface && file.is(member, METHOD_DECLARATION) && file.child(member, "body") == 0 && !has(member, "AbstractKeyword")) {
+                    // an overload signature: what callers see of the method that follows it, which is the one the
+                    // class writes, and which stands for every Java method of its name the class implements
+                    continue;
+                }
+                if (file.is(member, "Constructor")) {
+                    if (file.child(member, "body") == 0) {
+                        // an overload signature, which is another constructor to Java where it leaves out parameters of the body
+                        constructorSignatures.add(member);
+                        continue;
+                    }
+                    Map<String, Object> defaults = new LinkedHashMap<>();
+                    file.list(member, "parameters").forEach(parameter -> memberReader.initialValue(scope, defaults, parameter));
+                    constructor = TypeScriptConstructors.withDefaults(memberReader.method(scope, member, "constructor", false, this::javaNames),
+                        decorators.annotations(scope, declaration), defaults);
+                    mark(file, scope.lines(), name + ".constructor", member);
+                    TscDecoratorReader.documentCallable(file, scope.documentation(), name + ".constructor", member);
+                    for (int statement : file.list(file.child(member, "body"), STATEMENTS)) {
+                        int call = file.is(statement, "ExpressionStatement") ? file.child(statement, EXPRESSION) : 0;
+                        if (file.is(call, "CallExpression") && file.is(file.child(call, EXPRESSION), "SuperKeyword")) {
+                            List<SuperArgument> passed = new ArrayList<>();
+                            for (int argument : file.list(call, "arguments")) {
+                                passed.add(TscMemberReader.superArgument(file, argument, constructor));
+                            }
+                            superArguments.put(name, passed);
+                        }
+                    }
+                } else if (file.is(member, METHOD_DECLARATION) || file.is(member, "MethodSignature")) {
+                    int methodName = file.child(member, "name");
+                    String text = file.is(methodName, IDENTIFIER) ? file.text(methodName) : null;
+                    if (text != null) {
+                        Method parsed = memberReader.method(scope, member, text, !isProtected && isInterface, this::javaNames);
+                        methods.add(isProtected ? TscMemberReader.asProtected(parsed) : parsed);
+                        mark(file, scope.lines(), name + "." + text, methodName);
+                        TscDecoratorReader.documentCallable(file, scope.documentation(), name + "." + text, member);
+                    }
+                } else if (file.is(member, "GetAccessor") || file.is(member, "SetAccessor")) {
+                    // A property written as an accessor is a method to Java, named as Java names the getter or the
+                    // setter of the property, which reads or writes the property of the JavaScript object
+                    int accessorName = file.child(member, "name");
+                    String text = file.is(accessorName, IDENTIFIER) ? file.text(accessorName) : null;
+                    if (text != null) {
+                        boolean getter = file.is(member, "GetAccessor");
+                        Method written = memberReader.method(scope, member, text, isInterface, this::javaNames);
+                        TypeReference read = written.returnType();
+                        String javaName = getter ? NameUtils.getterNameFor(text, read.name().equals("boolean") && !read.nullable()) : NameUtils.setterNameFor(text);
+                        accessors.add(new Method(javaName, written.isStatic(), written.isAbstract(), List.of(), written.parameters(),
+                            getter ? read : TypeReference.VOID, written.annotations(), false, text));
+                        mark(file, scope.lines(), name + "." + javaName, accessorName);
+                        TscDecoratorReader.documentCallable(file, scope.documentation(), name + "." + javaName, member);
+                    }
+                }
+            }
+            for (Method accessor : accessors) {
+                // a method the class writes under the name Java gives the accessor is the method of that name
+                if (methods.stream().noneMatch(method -> method.name().equals(accessor.name()) && method.parameters().size() == accessor.parameters().size())) {
+                    methods.add(accessor);
+                }
+            }
+            List<Method> otherConstructors = new ArrayList<>();
+            if (constructor != null && !isInterface) {
+                Set<Integer> counts = new HashSet<>();
+                constructorSignatures.forEach(signature -> counts.add(file.list(signature, "parameters").size()));
+                constructor = TypeScriptConstructors.withOthers(constructor, counts, otherConstructors);
+            }
+            // a class with a method the framework provides is not complete without the framework
+            boolean isAbstractClass = has(declaration, "AbstractKeyword") || methods.stream().anyMatch(method -> method.isAbstract() && !method.isStatic());
+            TypeKind kind = isInterface ? TypeKind.INTERFACE : isAbstractClass ? TypeKind.ABSTRACT_CLASS : TypeKind.CLASS;
+            return new Type(packageName, name, kind, types.typeParameters(scope, declaration), superclass, interfaces,
+                isInterface ? TscDecoratorReader.shapeAnnotations(scope, name, decorators.annotations(scope, declaration)) : decorators.annotations(scope, declaration),
+                constructor, methods, List.of(), isInterface ? Map.of() : memberReader.initialValues(scope, declaration),
+                exportName(declaration, name), isInterface ? types.properties(scope, declaration, name) : memberReader.fields(scope, declaration), List.copyOf(otherConstructors));
+        }
+
+        /** The name a declaration is exported with: by its own modifiers, or by an export statement of the file. */
+        private @Nullable String exportName(int declaration, String name) {
+            if (has(declaration, "ExportKeyword")) {
+                return has(declaration, "DefaultKeyword") ? "default" : name;
+            }
+            for (int statement : file.list(file.root(), STATEMENTS)) {
+                if (file.is(statement, "ExportAssignment")) {
+                    int expression = file.child(statement, EXPRESSION);
+                    if (file.is(expression, IDENTIFIER) && name.equals(file.text(expression))) {
+                        return "default";
+                    }
+                } else if (file.is(statement, "ExportDeclaration") && file.child(statement, "moduleSpecifier") == 0) {
+                    for (int specifier : file.list(file.child(statement, "exportClause"), "elements")) {
+                        int local = file.child(specifier, "propertyName");
+                        int exported = file.child(specifier, "name");
+                        if (name.equals(file.text(local != 0 ? local : exported))) {
+                            return file.text(exported);
+                        }
+                    }
+                }
+            }
+            return null;
+        }
+
+        /**
+         * The names the file imports from Java. An import that says it is of a type only is left out, as the compiler
+         * leaves it out of the JavaScript; one that is only used as a type is kept, since only the checker can tell.
+         */
+        private List<JavaImport> javaImports() {
+            List<JavaImport> imports = new ArrayList<>();
+            for (int statement : file.list(file.root(), STATEMENTS)) {
+                String specifier = file.is(statement, "ImportDeclaration") ? file.text(file.child(statement, "moduleSpecifier")) : null;
+                int clause = file.child(statement, "importClause");
+                if (specifier == null || !specifier.startsWith(TscSymbolResolver.JAVA_SCHEME) || clause == 0 || ModuleMocks.isTypeOnly(file, clause)) {
+                    continue;
+                }
+                for (int element : file.list(file.child(clause, "namedBindings"), "elements")) {
+                    int imported = file.child(element, "propertyName");
+                    String name = file.text(imported != 0 ? imported : file.child(element, "name"));
+                    if (name != null && !ModuleMocks.isTypeOnly(file, element)) {
+                        imports.add(new JavaImport(specifier.substring(TscSymbolResolver.JAVA_SCHEME.length()), name));
+                    }
+                }
+            }
+            return imports;
+        }
+
+        /** The variables of the module that a function assigns, other than the ones a function declares again. */
+        private List<String> reassignedVariables() {
+            Map<String, Integer> declared = new LinkedHashMap<>();
+            for (int statement : file.list(file.root(), STATEMENTS)) {
+                if (file.is(statement, "VariableStatement") && !TscDecoratorReader.isLoopLocal(file, statement)) {
+                    // a variable whose documentation is tagged @LoopLocal is meant to have a value for each loop, as a
+                    // field marked so is: a variable takes no decorator
+                    for (int declaration : file.list(file.child(statement, "declarationList"), "declarations")) {
+                        String name = file.is(file.child(declaration, "name"), IDENTIFIER) ? file.text(file.child(declaration, "name")) : null;
+                        if (name != null && !annotationDeclarations.containsKey(name)) {
+                            declared.put(name, declaration);
+                        }
+                    }
+                }
+            }
+            if (declared.isEmpty()) {
+                return List.of();
+            }
+            TypeScriptAssignments assignments = new TypeScriptAssignments(file, null);
+            assignments.ofModule();
+            List<String> reassigned = new ArrayList<>();
+            declared.forEach((variable, declaration) -> {
+                if (assignments.isReassigned(variable, declaration)) {
+                    reassigned.add(variable);
+                    // where it is declared, for the message about it
+                    mark(file, scope.lines(), Module.VARIABLE + variable, declaration);
+                }
+            });
+            return reassigned;
+        }
+
+        private Map<String, String> javaNames() {
+            Map<String, String> names = javaNames;
+            if (names == null) {
+                names = TscDecoratorReader.javaNames(file);
+                javaNames = names;
+            }
+            return names;
+        }
+
+        private boolean has(int declaration, String modifierKind) {
+            return TscTypeReader.hasModifier(file, declaration, modifierKind);
+        }
+    }
+}

@@ -1,0 +1,164 @@
+At compile time, Micronaut maps TypeScript signature types to Java types:
+
+[cols="1,1,2"]
+|===
+|TypeScript |Java |Notes
+
+|`string`, `boolean`
+|`String`, `boolean`
+|
+
+|`number`
+|`double`
+|Import `int` or `long` from `micronaut` to select Java integer types.
+
+|`bigint`
+|`BigInteger`
+|
+
+|`Date`
+|`Instant`
+|
+
+|Tuples (e.g., `[string, int]`)
+|`Object`
+|Build error where a precise Java type is required.
+
+|`T \| null`, `T \| undefined`, `x?: T`
+|`T` (nullable)
+|Primitives are boxed (`Integer`, `Double`, `Boolean`, etc.).
+
+|Parameter with default value (`page: int = 1`)
+|`T` (nullable)
+|Primitives are boxed; when Java passes `null`, JavaScript evaluates the default.
+
+|`T[]`, `Set<T>`, `Map<K, V>`, `Record<string, V>`
+|`List<T>`, `Set<T>`, `Map<K, V>`, `Map<String, V>`
+|Rest parameters (`...names: T[]`) map to `List<T>`, or to the array type if overriding a Java method.
+
+|`Promise<T>`
+|`CompletionStage<T>`
+|See <<tsAsync, Promises and Blocking Calls>>.
+
+|`AsyncIterable<T>`
+|`Publisher<T>`
+|
+
+|`ReadableStream<Uint8Array>`, `Response`
+|`Publisher<byte[]>`, `HttpResponse`
+|Supported as method return types. See <<tsSchemas, Schemas and Web Responses>>.
+
+|Types imported from npm packages
+|Expanded data type if structural object; `Object` otherwise
+|For example, `z.infer<typeof Draft>` maps to a Java bean for the schema's output shape. See <<tsSchemas, Schemas and Web Responses>>.
+
+|Class
+|Generated Java class
+|
+
+|Property-only interface or inline object type
+|Generated Java bean
+|See <<tsShapes, Interfaces and Type Aliases>>.
+
+|`enum`
+|Java `enum`
+|See <<tsEnums, Enums>> below.
+
+|Named union of string literals (e.g., `type Mode = "fast" \| "slow"`)
+|Java `enum`
+|See <<tsEnums, Enums>> below.
+
+|Inline union of homogeneous literals (e.g., `"fast" \| "slow"`)
+|Underlying primitive/string (`String`, `double`, or `boolean`)
+|
+
+|Non-object type alias (e.g., `type Id = string`, `type Maybe<T> = T \| null`)
+|Underlying aliased type
+|
+
+|Other unions, conditional/mapped types, object types with methods
+|`Object` or `Map`
+|Build error where a precise type is required (such as an injection point).
+|===
+
+== Default parameter values and Java packages
+
+* **Optional/default parameters:** A bean constructor or method parameter with a default value is treated as optional by Micronaut—if an injected bean, configuration property, route parameter, or header is absent, Java passes `null` and JavaScript applies the default value. Parameters overriding a Java method inherit the Java method's type. Data class constructors follow separate rules (see <<tsDecorators, Multiple constructors>>).
+* **Package mapping:** A file's directory relative to the TypeScript source root becomes its Java package—for example, `Book` in `docs/books.ts` compiles to `docs.Book`.
+
+== Type inference
+
+You can omit explicit return types and field types (such as `async find(title: string) { ... }` or `tags = ["new"]`). Micronaut queries the TypeScript compiler for the inferred type and generates the matching Java signature (`CompletionStage<Book>`, `List<String>`). The same applies to defaulted parameters, setter parameters (inferred from their getter), and private fields on data classes. Because the compiler resolves the full expanded type, a method can even return a type from another module without explicitly importing it.
+
+=== Preserving `int` and `long` during inference
+
+Because `int` and `long` are type aliases for `number`, TypeScript's own type checker widens inferred types like `total = this.size()` to `number`. Micronaut performs additional origin tracking so integer types are preserved where unambiguous:
+
+snippet::docs.types.types[tags="inferred", indent=0, source="main", language="typescript"]
+
+<1> Inferred as `int total()` in Java because it returns the result of a method declared `int`.
+<2> Inferred as `int most(Integer limit)`—tracking flows across inferred methods, and `null` represents an omitted default parameter.
+<3> Inferred as `double half()` because arithmetic results widen to `number`.
+
+A value is inferred as `int` or `long` when it originates from:
+
+* A call to a method, or a read of a field, parameter, or property declared `int` or `long` (in the same module, another TypeScript module, or Java).
+* A `const` initialized from such a value, a ternary expression (`? :`) where both branches agree, or `await` on a matching `Promise`.
+* `.length` on an array or string, or `.size` on a `Map` or `Set` (inferred as `int`).
+* A method where **every** `return` statement returns the same integer kind (`int` or `long`); an `async` method wraps that in `CompletionStage<Integer>` / `CompletionStage<Long>`.
+
+Everything else—arithmetic expressions, mutable `let` variables, and numbers inside arrays or objects—maps to `double`.
+
+NOTE: TypeScript does not distinguish `int` from `number` during assignment checks, so assigning `0.5` to a field inferred (or declared) as `int` will not trigger a TypeScript error. Annotate fields explicitly as `: number` whenever fractional values are expected, and prefer explicit types on public APIs.
+
+== Getters and setters (accessors)
+
+TypeScript `get` and `set` accessors compile to standard JavaBean getter and setter methods:
+
+snippet::docs.types.types[tags="accessors", indent=0, source="main", language="typescript"]
+
+<1> Compiles to `getName()` in Java (or `isName()` for `boolean` getters).
+<2> Compiles to `setName(String)` in Java.
+
+You can use TypeScript accessors to implement getters declared on Java interfaces. On data classes, accessors execute in TypeScript like regular methods rather than being copied as fields. By default, getters are excluded from JSON serialization (matching `JSON.stringify`); annotate a getter with `@JsonProperty` to include it in JSON output under the specified property name.
+
+[[tsEnums]]
+== Enums
+
+TypeScript `enum` declarations compile to Java `enum` classes with one constant per member. TypeScript sees the string or numeric member value, while Java sees the enum constant:
+
+snippet::docs.types.types[tags="enum", indent=0, source="main", language="typescript"]
+
+<1> Java invokes the method with `Size.LARGE`; TypeScript receives `"large"`.
+<2> Java receives a `List<Size>` of enum constants.
+
+Conversion works uniformly across parameters, return values, arrays, `Map` keys and values, and data class properties, for both string and numeric enums. Passing an unrecognized value throws `IllegalArgumentException`.
+
+Key details for enums:
+
+* **Constant naming:** Member names are converted to Java `UPPER_SNAKE_CASE` (for example, `GiftBox` -> `GIFT_BOX`, `plain` -> `PLAIN`). Collisions such as `Small` and `SMALL` fail the build.
+* **Accessing raw JS values from Java:** Every generated Java enum constant exposes `jsValue()`, returning the underlying `String` or number.
+* **External representation (JSON, URLs, configuration):** Micronaut Serialization and Jackson serialize and deserialize enum constants using their TypeScript values (such as `"large"`). URL variables and configuration binding accept both the TypeScript value (`large`) and the Java constant name (`LARGE`). `toString()` returns the TypeScript value, so HTTP clients format it cleanly into URLs.
+* **Computed enum members:** Enum values must be compile-time constants. For runtime-computed members (such as `SHORT = "ab".length`), Java falls back to the constant name and the build logs a warning.
+* **Enum-keyed records:** `Record<Size, number>` maps to `Map<String, Double>` in Java, keyed by the enum's string values.
+
+=== Named string-literal unions
+
+Idiomatic TypeScript often uses a named union of string literals instead of `enum`. Micronaut compiles any named string-literal union into a Java `enum` as soon as a signature references it:
+
+snippet::docs.types.types[tags="union", indent=0, source="main", language="typescript"]
+
+`Mode` compiles to a Java enum with constants `FAST`, `SLOW`, and `VERY_SLOW`, while values remain plain strings in TypeScript. JSON, URL binding, `jsValue()`, and invalid-value checks work identically to TypeScript `enum`s (for example, `"very-slow"` in JSON and URLs).
+
+Unnamed inline unions (such as `"fast" | "slow"` written directly on a parameter) and unions whose values collide after constant-name normalization (such as `"a-b" | "a+b"`) map to `String` instead.
+
+== Documentation comments
+
+Doc comments (`/** ... */`) are forwarded to Javadoc-consuming tools such as Micronaut OpenAPI and JSON Schema generators:
+
+* Class comments document the type; method comments document operations; `@param` tags (or inline parameter doc comments) document parameters.
+* Field comments and constructor parameter property comments document data class properties.
+
+snippet::docs.types.types[tags="documented", indent=0, source="main", language="typescript"]
+
+`@returns` tags are automatically translated to Javadoc's `@return`, and JSDoc/TSDoc syntax such as `{Type}` annotations and `-` separators after parameter names is stripped cleanly.
