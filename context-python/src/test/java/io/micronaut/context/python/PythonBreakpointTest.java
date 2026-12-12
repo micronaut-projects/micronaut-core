@@ -149,14 +149,34 @@ final class PythonBreakpointTest {
     void continuingWorksOnceADisabledBreakpointIsEnabledAgain() {
         try (Context context = Context.newBuilder(PYTHON).allowAllAccess(true).environment("PYTHONBREAKPOINT", "0").build()) {
             PythonContextRuntime.helper(context, "__micronaut_import_module");
-            // turned off, breakpoint() does nothing
-            assertEquals(42, context.eval(PYTHON, breakInHandle("breakpoint()")).getArrayElement(0).asInt());
+            // turned off, breakpoint() does nothing: pdb neither reads its commands nor prints
+            Value disabled = context.eval(PYTHON, breakInHandle("breakpoint()"));
+            assertEquals(42, disabled.getArrayElement(0).asInt());
+            assertEquals("", disabled.getArrayElement(1).asString());
             context.eval(PYTHON, "import os; os.environ['PYTHONBREAKPOINT'] = ''");
 
             Value outcome = context.eval(PYTHON, CONTINUE_FROM_BREAKPOINT);
 
             assertEquals(42, outcome.getArrayElement(0).asInt());
             assertTrue(outcome.getArrayElement(1).asString().contains("41"), outcome.getArrayElement(1).asString());
+        }
+    }
+
+    @Test
+    void theRuntimeLoadsWhenTheApplicationDisablesPdb() {
+        try (Context context = defaultPdbContext()) {
+            // Python's way to turn an import off
+            context.eval(PYTHON, "import sys; sys.modules['pdb'] = None");
+
+            PythonContextRuntime.helper(context, "__micronaut_import_module");
+
+            assertEquals("ModuleNotFoundError", context.eval(PYTHON, """
+                try:
+                    import pdb
+                except ImportError as e:
+                    outcome = type(e).__name__
+                outcome
+                """).asString());
         }
     }
 

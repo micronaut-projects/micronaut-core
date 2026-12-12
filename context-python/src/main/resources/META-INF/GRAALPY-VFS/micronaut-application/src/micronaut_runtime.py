@@ -1826,8 +1826,11 @@ def _micronaut_pdb_without_sigint(pdb_module):
     default changes: breakpoint(), sys.breakpointhook and PYTHONBREAKPOINT stay Python's own, and a Pdb created
     with nosigint=False still installs the handler.
     """
-    init = pdb_module.Pdb.__init__
-    code = init.__code__
+    # sys.modules["pdb"] = None disables the import: there is then nothing to change
+    init = getattr(getattr(pdb_module, "Pdb", None), "__init__", None)
+    code = getattr(init, "__code__", None)
+    if code is None:
+        return
     keyword_only = code.co_varnames[code.co_argcount:code.co_argcount + code.co_kwonlyargcount]
     if "nosigint" in keyword_only:
         init.__kwdefaults__ = dict(init.__kwdefaults__ or {}, nosigint=True)
