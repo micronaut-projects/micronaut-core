@@ -5,6 +5,7 @@ import keyword
 import sys
 import os
 import re
+import types
 import java
 from collections import OrderedDict
 
@@ -313,6 +314,7 @@ class MicronautAstVisitor(ast.NodeVisitor):
         self.imported_types = {}  # Track imported types: simple_name -> full_qualified_name
         self.annotated_aliases = {}  # Module-level aliases of Annotated[...]: alias name -> the Annotated subscript
         self.imported_source_files = {}  # Track local Python imports: simple_name -> source file
+        self.imported_source_modules = {}  # Track local Python module imports: bound name -> source file
         self.local_annotation_definition_cache = {}
         self.local_annotation_source_loading = set()
         self.local_classes = set()  # Track class names defined in this file
@@ -452,6 +454,16 @@ class MicronautAstVisitor(ast.NodeVisitor):
             return f"{absolute_module}.{imported_name}"
 
         return f"{base_pkg}.{imported_name}" if base_pkg else imported_name
+
+    def _track_imported_source_module(self, binding, source_file):
+        # only an import of the module itself binds a name module-level calls see: import pathlib as defs inside a
+        # function binds a local of that function, and leaves the module's defs as it was
+        if self.in_function or self.current_class is not None:
+            return
+        if source_file is None:
+            self.imported_source_modules.pop(binding, None)
+        else:
+            self.imported_source_modules[binding] = source_file
 
     def _source_file_for_import(self, level, module_name):
         if not self.source_root:
@@ -646,6 +658,12 @@ class MicronautAstVisitor(ast.NodeVisitor):
                     self._handle_script_ann_assign(node)
                 return node
             case ast.ImportFrom():
+                # from annotations import defaults as defs binds a module of the application: its decorators are called
+                # through the name it is bound to. Any other binding replaces the module the name may have held.
+                for alias in node.names:
+                    submodule = ".".join(part for part in (node.module, alias.name) if part)
+                    self._track_imported_source_module(alias.asname or alias.name,
+                                                       self._source_file_for_import(node.level, submodule))
                 # Track imported types for name resolution
                 if node.module:
                     for alias in node.names:
@@ -715,6 +733,11 @@ class MicronautAstVisitor(ast.NodeVisitor):
                     else:
                         # For 'import module', the module name becomes available
                         self.imported_types[alias.name] = mod_name
+                    # a module of the application: its decorators are called through the name it is bound to. Any
+                    # other module replaces the one the name may have held: import pathlib after
+                    # import annotations.paths as pathlib.
+                    self._track_imported_source_module(alias.asname or alias.name,
+                                                       self._source_file_for_import(0, alias.name))
                     # Also expose the last segment of a dotted module for attribute-style usage:
                     # e.g., `import micronaut.context.annotation` allows `annotation.Executable`
                     if '.' in alias.name:
@@ -1261,10 +1284,18 @@ class MicronautAstVisitor(ast.NodeVisitor):
         the processor reads annotations from source and never evaluates the module, so the name resolves to
         nothing and the constraint would be dropped without a word. Recording it here lets
         ``_parse_annotated_metadata`` say so.
+
+        Any other call -- ``STATE = Path(os.environ.get("STATE", "/tmp/state"))`` -- is runtime code the
+        processor has no use for, and its arguments are not read: they need not be constants.
         """
         if self.current_class is not None or not isinstance(value_node, ast.Call):
             return
-        if convert_ast_call_to_decorator(value_node, self) is None:
+        callable_reference = extract_decorator_name(value_node.func)
+        if callable_reference is None or not _resolves_to_annotation_type(self, callable_reference):
+            return
+        # The reference names an annotation, so convert the call as one: convert_ast_call_to_decorator looks only at
+        # imported and known names, and would miss CustomSerde.Serializable(...) when only CustomSerde is imported.
+        if decorator_to_function(self, value_node) is None:
             return
         for target in targets:
             if isinstance(target, ast.Name):
@@ -2133,7 +2164,9 @@ class MicronautAstVisitor(ast.NodeVisitor):
         if len(tail) == 1:
             nested_type = self.java_type_assignments.get(tail[0])
             if nested_type and (
-                base == root
+                # a root that is not a known name; an imported module (import pathlib) maps to itself too, and
+                # pathlib.Path is not the Path this module defines
+                (base == root and root not in self.imported_types)
                 or nested_type.startswith(f"{base}.")
                 or nested_type.startswith(f"{base}$")
             ):
@@ -3193,17 +3226,58 @@ def _names_a_real_annotation(visitor, annotation_name):
     Whether ``annotation_name`` is an annotation rather than any other call the walker passes through here.
 
     This path also sees ordinary calls in a module body -- ``print(f'...')`` arrives as a member of
-    ``@print`` -- and those are not annotations, carry no metadata and must not be diagnosed.
+    ``@print``, ``Path(os.environ.get(...))`` as a member of ``@pathlib.Path`` -- and those are not
+    annotations, carry no metadata and must not be diagnosed.
     """
     if not annotation_name:
         return False
-    simple_name = annotation_name.split(".")[-1]
-    return (
-        simple_name in visitor.known_decorators
-        or simple_name in visitor.imported_types
-        or annotation_name in visitor.imported_types
-        or find_known_decorator_by_annotation_name(visitor, annotation_name) is not None
-    )
+    return _resolves_to_annotation_type(visitor, annotation_name)
+
+
+def _resolves_to_annotation_type(visitor, reference):
+    """
+    Whether a callable reference -- ``Named``, ``inject.Named``, ``jakarta.inject.Named`` -- names an annotation:
+    a decorator the processor knows, a decorator defined in an imported Python module or a Java annotation type.
+
+    Being imported is not enough: ``from pathlib import Path`` is an import too, and ``Path(...)`` is runtime code
+    the processor neither reads nor evaluates. Without a visitor context nothing can be looked up, so an imported
+    name keeps counting as an annotation, as it always has.
+
+    Only an unqualified reference names a decorator of this module by its simple name: ``pathlib.Path`` is not the
+    module's own ``Path`` decorator.
+    """
+    parts = reference.split(".")
+    simple_name = parts[-1]
+    if len(parts) == 1 and simple_name in visitor.known_decorators:
+        return True
+    resolved = visitor._resolve_dotted_name(parts) if hasattr(visitor, "_resolve_dotted_name") else reference
+    if find_known_decorator_by_annotation_name(visitor, resolved) is not None:
+        return True
+    visitor_context = getattr(visitor, "visitor_context", None)
+    if visitor_context is None:
+        return simple_name in visitor.imported_types or reference in visitor.imported_types
+    cache = visitor._caches.setdefault("annotation_types", {}) if isinstance(getattr(visitor, "_caches", None), dict) else {}
+    if resolved not in cache:
+        class_element = _java_class_element(visitor_context, resolved)
+        cache[resolved] = class_element is not None and class_element_is_annotation_type(class_element)
+    if cache[resolved]:
+        return True
+    if len(parts) == 1:
+        # An imported Python decorator: a class named after its annotation, or a function such as nested_ann that
+        # declares one with @micronaut_annotation("defaults.Nested"). The binding names the function, which the
+        # import resolved as package.function, whatever the name it is bound to here.
+        source_file = getattr(visitor, "imported_source_files", {}).get(simple_name)
+        if source_file is None:
+            return False
+        decorators = local_annotation_decorators(visitor, source_file, resolved)
+        return resolved in decorators.values() or resolved.rsplit(".", 1)[-1] in decorators
+    # A qualified reference names a Python decorator only through the module of the application that defines it
+    # (defs.nested_ann with annotations.defaults imported as defs), never by its last name: with Path imported from
+    # a module of the application, pathlib.Path is still not that decorator.
+    source_file = getattr(visitor, "imported_source_modules", {}).get(".".join(parts[:-1]))
+    if source_file is None:
+        return False
+    return simple_name in local_annotation_decorators(visitor, source_file, resolved)
 
 
 def convert_ast_call_to_decorator(node, visitor=None):
@@ -3216,21 +3290,23 @@ def convert_ast_call_to_decorator(node, visitor=None):
     resolved_reference = decorator_reference
     if "." in decorator_reference and hasattr(visitor, '_resolve_dotted_name'):
         resolved_reference = visitor._resolve_dotted_name(decorator_reference.split("."))
-    if (
-        simple_name in visitor.known_decorators
-        or simple_name in visitor.imported_types
-        or decorator_reference in visitor.imported_types
-        or find_known_decorator_by_annotation_name(visitor, resolved_reference) is not None
-    ):
-        return decorator_to_function(visitor, node)
-    return None
+    if "." in decorator_reference:
+        # a qualified call is an annotation only by its full reference: pathlib.Path(...) is neither the module's own
+        # Path decorator nor a Path imported from elsewhere
+        is_annotation = (decorator_reference in visitor.imported_types
+                         or _resolves_to_annotation_type(visitor, decorator_reference))
+    else:
+        is_annotation = (simple_name in visitor.known_decorators
+                         or simple_name in visitor.imported_types
+                         or find_known_decorator_by_annotation_name(visitor, resolved_reference) is not None)
+    return decorator_to_function(visitor, node) if is_annotation else None
 
 def convert_annotation_member_value(annotation_name, member_name, node, visitor=None):
     try:
         value = convert_ast_value(node, visitor)
         if (visitor is not None
-                and _names_a_real_annotation(visitor, annotation_name)
-                and _is_ast_dump_fallback(node, value)):
+                and _is_ast_dump_fallback(node, value)
+                and _names_a_real_annotation(visitor, annotation_name)):
             # convert_ast_value could not make a constant of this expression and fell back to dumping the
             # AST. Left alone that dump becomes the member's value, so the annotation carries nonsense --
             # a computed `defaultValue` publishes the parameter as required, a computed constraint bound
@@ -3239,7 +3315,9 @@ def convert_annotation_member_value(annotation_name, member_name, node, visitor=
                 "annotation-member-constant",
                 f"The value [{ast.unparse(node)}] of member [{member_name}] of @{annotation_name} is not a "
                 "compile-time constant. Annotation arguments are read from source and never evaluated; "
-                "use a literal.",
+                "use a literal, a module or class attribute bound to a literal, or a Java constant. "
+                "A value only known at run time, such as an environment variable, belongs in configuration "
+                "(a ${...} placeholder where the member supports one).",
                 visitor._span(node) if hasattr(visitor, "_span") else None
             ))
             return ast.unparse(node)
@@ -3654,6 +3732,17 @@ def local_annotation_definitions(visitor, source_file, annotation_name):
     imported from a module belongs to that module's package, so any one of their names gives the package the
     nested visitor qualifies the definitions it finds with.
     """
+    return frozenset(local_annotation_decorators(visitor, source_file, annotation_name).values())
+
+
+_NO_LOCAL_DECORATORS = types.MappingProxyType({})
+
+
+def local_annotation_decorators(visitor, source_file, annotation_name):
+    """
+    The decorators an imported module defines, by the name of the function or class that defines each, with the
+    annotation name it declares; parsed once per module, as for local_annotation_definitions.
+    """
     caches = getattr(visitor, "_caches", None)
     cache = caches.setdefault("local_annotation_definitions", {}) if isinstance(caches, dict) else getattr(visitor, "local_annotation_definition_cache", {})
     key = os.path.realpath(source_file)
@@ -3663,7 +3752,7 @@ def local_annotation_definitions(visitor, source_file, annotation_name):
 
     loading = getattr(visitor, "local_annotation_source_loading", set())
     if key in loading:
-        return frozenset()
+        return _NO_LOCAL_DECORATORS
     loading.add(key)
     try:
         tree = _parsed_module_ast(visitor, source_file)
@@ -3684,16 +3773,16 @@ def local_annotation_definitions(visitor, source_file, annotation_name):
         nested_visitor.local_annotation_definition_cache = cache
         nested_visitor.local_annotation_source_loading = loading
         nested_visitor.visit(tree)
-        definitions = frozenset(
-            definition.annotationName()
-            for definition in nested_visitor.known_decorators.values()
-        )
-        cache[key] = definitions
-        return definitions
+        decorators = types.MappingProxyType({
+            name: definition.annotationName()
+            for name, definition in nested_visitor.known_decorators.items()
+        })
+        cache[key] = decorators
+        return decorators
     except (OSError, SyntaxError, ValueError):
         # The imported module cannot be read or parsed: it defines no decorators the compiler can see.
-        cache[key] = frozenset()
-        return frozenset()
+        cache[key] = _NO_LOCAL_DECORATORS
+        return _NO_LOCAL_DECORATORS
     finally:
         loading.discard(key)
 
