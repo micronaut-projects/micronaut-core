@@ -32,12 +32,17 @@ import io.micronaut.inject.BeanIdentifier;
 import io.micronaut.runtime.context.scope.Refreshable;
 import jakarta.inject.Singleton;
 
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
+import java.util.Set;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.locks.Lock;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReadWriteLock;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 
 /**
@@ -55,7 +60,8 @@ public class RefreshScope implements CustomScope<Refreshable>, LifeCycle<Refresh
     public static final int POSITION = RefreshEventListener.DEFAULT_POSITION - 100;
 
     private final Map<BeanIdentifier, CreatedBean<?>> refreshableBeans = new ConcurrentHashMap<>(10);
-    private final ConcurrentMap<BeanIdentifier, Object> creationLocks = new ConcurrentHashMap<>();
+    private final Map<BeanIdentifier, CreationLock> creationLocks = new HashMap<>();
+    private final Map<Thread, CreationLock> creationWaits = new HashMap<>();
     private final ConcurrentMap<Object, ReadWriteLock> locks = new ConcurrentHashMap<>();
     private final BeanContext beanContext;
     private volatile boolean stopped;
@@ -85,18 +91,97 @@ public class RefreshScope implements CustomScope<Refreshable>, LifeCycle<Refresh
         if (created != null) {
             return (T) created.bean();
         }
-        Object creationLock = creationLocks.computeIfAbsent(id, key -> new Object());
-        synchronized (creationLock) {
-            created = refreshableBeans.get(id);
-            if (created != null) {
-                return (T) created.bean();
-            }
-            CreatedBean<T> createdBean = creationContext.create();
-            T bean = createdBean.bean();
-            locks.putIfAbsent(bean, new ReentrantReadWriteLock());
-            refreshableBeans.put(id, createdBean);
-            return bean;
+        CreationLock creationLock;
+        synchronized (creationLocks) {
+            creationLock = creationLocks.computeIfAbsent(id, key -> new CreationLock());
+            creationLock.references++;
         }
+        try {
+            acquireCreationLock(id, creationLock);
+            try {
+                created = refreshableBeans.get(id);
+                if (created != null) {
+                    return (T) created.bean();
+                }
+                CreatedBean<T> createdBean = creationContext.create();
+                T bean = createdBean.bean();
+                locks.putIfAbsent(bean, new ReentrantReadWriteLock());
+                refreshableBeans.put(id, createdBean);
+                return bean;
+            } finally {
+                releaseCreationLock(creationLock);
+            }
+        } finally {
+            synchronized (creationLocks) {
+                if (--creationLock.references == 0) {
+                    creationLocks.remove(id, creationLock);
+                }
+            }
+        }
+    }
+
+    private void acquireCreationLock(BeanIdentifier id, CreationLock creationLock) {
+        Thread current = Thread.currentThread();
+        if (creationLock.lock.isHeldByCurrentThread()) {
+            throw new IllegalStateException("Circular @Refreshable bean creation for " + id);
+        }
+        while (true) {
+            synchronized (creationLocks) {
+                if (creationLock.lock.tryLock()) {
+                    creationLock.owner = current;
+                    creationWaits.remove(current);
+                    return;
+                }
+                creationWaits.put(current, creationLock);
+                if (createsCycle(current, creationLock)) {
+                    creationWaits.remove(current);
+                    throw new IllegalStateException("Circular @Refreshable bean creation for " + id);
+                }
+            }
+            try {
+                if (creationLock.lock.tryLock(10, TimeUnit.MILLISECONDS)) {
+                    synchronized (creationLocks) {
+                        creationLock.owner = current;
+                        creationWaits.remove(current);
+                    }
+                    return;
+                }
+            } catch (InterruptedException e) {
+                synchronized (creationLocks) {
+                    creationWaits.remove(current);
+                }
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException("Interrupted while creating @Refreshable bean " + id, e);
+            }
+        }
+    }
+
+    private boolean createsCycle(Thread current, CreationLock creationLock) {
+        Thread owner = creationLock.owner;
+        Set<Thread> seen = new HashSet<>();
+        while (owner != null && owner != current && seen.add(owner)) {
+            CreationLock waiting = creationWaits.get(owner);
+            if (waiting == null) {
+                return false;
+            }
+            owner = waiting.owner;
+        }
+        return owner == current;
+    }
+
+    private void releaseCreationLock(CreationLock creationLock) {
+        synchronized (creationLocks) {
+            if (creationLock.owner == Thread.currentThread()) {
+                creationLock.owner = null;
+            }
+        }
+        creationLock.lock.unlock();
+    }
+
+    private static final class CreationLock {
+        private final ReentrantLock lock = new ReentrantLock();
+        private int references;
+        private Thread owner;
     }
 
     @Override
