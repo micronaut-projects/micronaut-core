@@ -1,0 +1,483 @@
+package io.micronaut.python.annotation.processing.test
+
+import io.micronaut.python.compiler.PyronautCompiler
+import io.micronaut.python.processing.diagnostic.PythonDiagnostic
+import spock.lang.Timeout
+
+/**
+ * A route or bean decorator applied while the code runs is never seen by the compiler, so its registration is
+ * ignored; the compiler says so rather than leaving a route that answers 404.
+ */
+class DynamicDecoratorWarningSpec extends AbstractPythonTypeElementSpec {
+
+    private static List<PythonDiagnostic> warnings(String source) {
+        List<PythonDiagnostic> diagnostics = []
+        PyronautCompiler.builder()
+            .pythonCode(source)
+            .pythonDiagnosticCallback { diagnostics.add(it) }
+            .build()
+            .buildClassLoader()
+        return diagnostics.findAll { it.rule() == 'dynamic-decorator' }
+    }
+
+    void "a decorator called as a function in a loop is reported"() {
+        when:
+        def found = warnings('''
+from micronaut.http.annotation import Controller, Get
+
+def handler():
+    return "x"
+
+for name in ("a", "b"):
+    Get(f"/items/{name}")(handler)
+''')
+
+        then:
+        found.size() == 1
+        found[0].kind() == PythonDiagnostic.Kind.WARNING
+        found[0].message() == 'The decorator [Get] is called as a function, so it is applied when the code runs and ' +
+            'the compiler does not see it: the registration is ignored. Apply it with @ to a function or class ' +
+            'defined at module level or in a class body'
+        found[0].span() != null
+    }
+
+    void "a decorated definition inside a function or a loop is reported"() {
+        when:
+        def found = warnings('''
+from micronaut.http.annotation import Controller, Get
+from jakarta.inject import Singleton
+
+def register():
+    @Controller("/later")
+    class LaterController:
+        @Get("/")
+        def index(self) -> str:
+            return "x"
+
+for index in range(2):
+    @Singleton
+    class Service:
+        pass
+''')
+
+        then:
+        found*.message().collect { it.substring(0, it.indexOf(', so')) } as Set == [
+            'The decorator [Controller] is applied to [LaterController] inside the function [register]',
+            'The decorator [Get] is applied to [index] inside the function [register]',
+            'The decorator [Singleton] is applied to [Service] inside a loop',
+        ] as Set
+    }
+
+    void "a name bound in an enclosing function is not the imported decorator"() {
+        expect:
+        warnings('''
+from micronaut.http.annotation import Get
+
+def apply(Get, handler):
+    return Get()(handler)
+
+def rebind(handler):
+    Get = lambda: (lambda h: h)
+    return Get()(handler)
+
+apply_lambda = lambda Get, handler: Get()(handler)
+''').isEmpty()
+    }
+
+    void "the imported decorator is reported where only a comprehension, a default, a nested global or a local import names it"() {
+        when:
+        def found = warnings('''
+from micronaut.http.annotation import Get
+
+def handler():
+    return "x"
+
+def local_import(handler):
+    from micronaut.http.annotation import Get
+    Get("/local")(handler)
+
+def local_import_alias(handler):
+    from micronaut.http.annotation import Get as LocalGet
+    LocalGet("/alias")(handler)
+
+def after_comprehension(handlers):
+    names = [Get for Get in handlers]
+    Get("/comprehension")(handler)
+
+def default_value(Get=Get("/default")(handler)):
+    return Get
+
+def outer(Get):
+    def inner():
+        global Get
+        Get("/global")(handler)
+    return inner
+''')
+
+        then:
+        found.size() == 5
+        found.every { it.message().startsWith('The decorator [') && it.message().contains('] is called as a function') }
+        found*.message().collect { it.substring(it.indexOf('[') + 1, it.indexOf(']')) } as Set == ['LocalGet', 'Get'] as Set
+    }
+
+    void "a name imported in a function is the decorator only from its import on"() {
+        given:
+        def source = '''
+from micronaut.http.annotation import Controller
+
+def handler():
+    return "x"
+
+def register(factories):
+    from functools import partial as route
+    route(print)(handler)
+    from micronaut.http.annotation import Get as route
+    route("/after")(handler)
+    route = factories[0]
+    route("/rebound")(handler)
+'''
+
+        when:
+        def found = warnings(source)
+
+        then:
+        found*.span()*.line() == [lineOf(source, 'route("/after")')]
+        found[0].message().startsWith('The decorator [route] is called as a function')
+    }
+
+    void "a branch, a closure and an annotation give a name the value Python gives it"() {
+        given:
+        def source = '''
+def handler():
+    return "x"
+
+def branches(route, enabled):
+    if enabled:
+        from micronaut.http.annotation import Get as route
+        route("/if")(handler)
+    else:
+        route(print)(handler)
+    route("/after-if")(handler)
+
+def loop(route, items):
+    for item in items:
+        route(item)(handler)
+        from micronaut.http.annotation import Get as route
+
+def closure():
+    def register():
+        route("/closure")(handler)
+    from micronaut.http.annotation import Get as route
+    return register
+
+def annotated():
+    from micronaut.http.annotation import Get as route
+    route: object
+    route("/annotated")(handler)
+'''
+
+        when:
+        def found = warnings(source)
+
+        then:
+        found*.span()*.line() as Set == [
+            lineOf(source, 'route("/if")'),
+            lineOf(source, 'route("/closure")'),
+            lineOf(source, 'route("/annotated")'),
+        ] as Set
+        found.size() == 3
+    }
+
+    void "a path that leaves a block does not give a name its value after the block"() {
+        given:
+        def source = '''
+def handler():
+    return "x"
+
+def returned(route, enabled):
+    if enabled:
+        from micronaut.http.annotation import Get as route
+    else:
+        return None
+    route("/if-returned")(handler)
+
+def exhaustive(route, value):
+    match value:
+        case 1:
+            from micronaut.http.annotation import Get as route
+        case _:
+            from micronaut.http.annotation import Get as route
+    route("/exhaustive")(handler)
+
+def captured(value):
+    from micronaut.http.annotation import Get as route
+    match value:
+        case route:
+            route(print)(handler)
+
+def broken(route, items):
+    for item in items:
+        break
+    else:
+        from micronaut.http.annotation import Get as route
+    route(print)(handler)
+
+def raised(factory, check):
+    from micronaut.http.annotation import Get as route
+    try:
+        route = factory
+        check()
+        from micronaut.http.annotation import Get as route
+    except ValueError:
+        route(print)(handler)
+'''
+
+        when:
+        def found = warnings(source)
+
+        then:
+        found*.span()*.line() as Set == [
+            lineOf(source, 'route("/if-returned")'),
+            lineOf(source, 'route("/exhaustive")'),
+        ] as Set
+        found.size() == 2
+    }
+
+    void "a path reaches a statement with the values a finally block, a failed guard or a suppressed exception leave"() {
+        given:
+        def source = '''
+import contextlib
+
+def handler():
+    return "x"
+
+def looped(items, factory):
+    from micronaut.http.annotation import Get as route
+    for item in items:
+        route("/looped")(handler)
+        route = factory
+        break
+
+def guarded(value, enabled):
+    from micronaut.http.annotation import Get as route
+    match value:
+        case route if enabled:
+            pass
+        case _:
+            route(print)(handler)
+
+def returned():
+    try:
+        from micronaut.http.annotation import Get as route
+        return None
+    finally:
+        route("/finally")(handler)
+
+def suppressed(enabled):
+    from micronaut.http.annotation import Get as route
+    if enabled:
+        with contextlib.suppress(ValueError):
+            raise ValueError()
+    else:
+        return None
+    route("/suppressed")(handler)
+'''
+
+        when:
+        def found = warnings(source)
+
+        then:
+        found*.span()*.line() as Set == [
+            lineOf(source, 'route("/looped")'),
+            lineOf(source, 'route("/finally")'),
+            lineOf(source, 'route("/suppressed")'),
+        ] as Set
+        found.size() == 3
+    }
+
+    void "a path goes on with the last value it gives a name"() {
+        given:
+        def source = '''
+def handler():
+    return "x"
+
+def relooped(items, factory):
+    from micronaut.http.annotation import Get as route
+    for item in items:
+        route("/relooped")(handler)
+        route = factory
+        from micronaut.http.annotation import Get as route
+
+def finished(route, enabled, again):
+    try:
+        if enabled:
+            return None
+        from micronaut.http.annotation import Get as route
+    finally:
+        if again:
+            from micronaut.http.annotation import Get as route
+    route("/after-finally")(handler)
+
+def managed(route, enabled, manager):
+    if enabled:
+        with manager():
+            return
+    else:
+        from micronaut.http.annotation import Get as route
+    route("/after-with")(handler)
+
+def continued(items):
+    for item in items:
+        if item:
+            route("/continued")(handler)
+        from micronaut.http.annotation import Get as route
+        continue
+
+def matched(route, value):
+    try:
+        pass
+    finally:
+        match value:
+            case _:
+                from micronaut.http.annotation import Get as route
+    route("/matched")(handler)
+
+def probed():
+    first = True
+    while first or route("/probe")(handler):
+        from micronaut.http.annotation import Get as route
+        first = False
+'''
+
+        when:
+        def found = warnings(source)
+
+        then:
+        found*.span()*.line() as Set == [
+            lineOf(source, 'route("/relooped")'),
+            lineOf(source, 'route("/after-finally")'),
+            lineOf(source, 'route("/after-with")'),
+            lineOf(source, 'route("/continued")'),
+            lineOf(source, 'route("/matched")'),
+            lineOf(source, 'route("/probe")'),
+        ] as Set
+        found.size() == 6
+    }
+
+    @Timeout(60)
+    void "nested loops are read once each"() {
+        given:
+        def depth = 40
+        def source = new StringBuilder('def handler():\n    return "x"\n\ndef nested(items):\n')
+        depth.times { level -> source << '    ' * (level + 1) << "for item${level} in items:\n" }
+        source << '    ' * (depth + 1) << 'handler()\n'
+
+        expect:
+        warnings(source.toString()).isEmpty()
+    }
+
+    private static int lineOf(String source, String text) {
+        return source.readLines().findIndexOf { it.contains(text) } + 1
+    }
+
+    void "a decorated function inside a controller method is reported and is not a route of the controller"() {
+        given:
+        def source = '''
+from micronaut.http.annotation import Controller, Get
+
+@Controller("/items")
+class ItemController:
+    @Get("/")
+    def index(self) -> str:
+        @Get("/nested")
+        def nested() -> str:
+            return "nested"
+        return "index"
+'''
+
+        when:
+        def found = warnings(source)
+        def context = buildContext(source)
+        def definition = getBeanDefinition(context, "python.ItemController")
+
+        then:
+        found*.message().collect { it.substring(0, it.indexOf(', so')) } == [
+            'The decorator [Get] is applied to [nested] inside the function [index]',
+        ]
+        definition.findMethod("index").isPresent()
+        !definition.findMethod("nested").isPresent()
+        !context.classLoader.loadClass("python.ItemController").declaredMethods*.name.contains("nested")
+
+        cleanup:
+        context?.close()
+    }
+
+    void "a decorated definition inside a conditional, try or with block is reported"() {
+        when:
+        def found = warnings('''
+import contextlib
+from typing import TYPE_CHECKING
+from micronaut.http.annotation import Controller, Get
+from jakarta.inject import Singleton
+
+enabled = True
+
+if enabled:
+    @Controller("/maybe")
+    class MaybeController:
+        @Get("/")
+        def index(self) -> str:
+            return "x"
+
+try:
+    @Singleton
+    class Guarded:
+        pass
+except ImportError:
+    pass
+
+with contextlib.nullcontext():
+    @Singleton
+    class Managed:
+        pass
+
+if TYPE_CHECKING:
+    @Singleton
+    class OnlyChecked:
+        pass
+else:
+    @Singleton
+    class AtRunTime:
+        pass
+''')
+
+        then:
+        found*.message().collect { it.substring(0, it.indexOf(', so')) } as Set == [
+            'The decorator [Controller] is applied to [MaybeController] inside a conditional block',
+            'The decorator [Get] is applied to [index] inside a conditional block',
+            'The decorator [Singleton] is applied to [Guarded] inside a try block',
+            'The decorator [Singleton] is applied to [Managed] inside a with block',
+            'The decorator [Singleton] is applied to [AtRunTime] inside a conditional block',
+        ] as Set
+    }
+
+    void "decorators applied statically and plain Python decorators are not reported"() {
+        expect:
+        warnings('''
+from functools import lru_cache
+from micronaut.http.annotation import Controller, Get
+
+@Controller("/books")
+class BookController:
+    @Get("/")
+    def index(self) -> str:
+        return self.helper()
+
+    def helper(self) -> str:
+        @lru_cache(maxsize=1)
+        def cached():
+            return "x"
+        return lru_cache(maxsize=2)(cached)()
+''').isEmpty()
+    }
+}
