@@ -1656,14 +1656,47 @@ class MicronautAstVisitor(ast.NodeVisitor):
             for element in elements:
                 visit(element, scope, inner)
 
+        def rebind(child, local_names):
+            # a function body is read in order: an import or assignment changes the name from that statement on
+            own = getattr(local_names, "own", frozenset())
+            if isinstance(child, ast.Import):
+                for alias in child.names:
+                    name = alias.asname or alias.name.split('.')[0]
+                    if name in own:
+                        local_names[name] = alias.name if alias.asname else name
+            elif isinstance(child, ast.ImportFrom):
+                for alias in child.names:
+                    name = alias.asname or alias.name
+                    if name in own:
+                        local_names[name] = f"{child.module}.{alias.name}" \
+                            if child.level == 0 and child.module and alias.name != '*' else None
+            elif isinstance(child, ast.Name) and isinstance(child.ctx, (ast.Store, ast.Del)) and child.id in own:
+                local_names[child.id] = None
+
+        def bind_definition(definition, local_names):
+            # a def or class binds its name once its decorators have run
+            if definition.name in getattr(local_names, "own", frozenset()):
+                local_names[definition.name] = None
+
         def visit(child, scope, local_names):
+            rebind(child, local_names)
             if (isinstance(child, ast.Call) and isinstance(child.func, ast.Call)
                     and names_annotation(child.func.func, local_names)):
                 report(child, child.func.func, "called as a function")
-            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            if isinstance(child, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
+                # the value is evaluated before the targets are bound
+                if child.value is not None:
+                    visit(child.value, scope, local_names)
+                targets = child.targets if isinstance(child, ast.Assign) else [child.target]
+                for target in targets:
+                    visit(target, scope, local_names)
+                if isinstance(child, ast.AnnAssign):
+                    visit(child.annotation, scope, local_names)
+            elif isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 if scope is not None:
                     check_definition(child, scope, local_names)
                 visit_function(child, scope, local_names, f"inside the function [{child.name}]")
+                bind_definition(child, local_names)
             elif isinstance(child, ast.Lambda):
                 visit_function(child, scope, local_names, scope)
             elif isinstance(child, (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)):
@@ -1671,7 +1704,8 @@ class MicronautAstVisitor(ast.NodeVisitor):
             elif isinstance(child, ast.ClassDef):
                 if scope is not None:
                     check_definition(child, scope, local_names)
-                walk(child, scope, local_names)
+                walk(child, scope, dict(local_names))
+                bind_definition(child, local_names)
             elif isinstance(child, (ast.For, ast.AsyncFor, ast.While)):
                 walk(child, scope or "inside a loop", local_names)
             elif isinstance(child, ast.If) and self._is_type_checking_guard(child.test):
@@ -3959,7 +3993,7 @@ def _function_scope(function, enclosing):
     bound.update((argument.arg, None) for argument in (arguments.vararg, arguments.kwarg) if argument is not None)
     if isinstance(function, ast.Lambda):
         return {**enclosing, **bound}
-    imported = {}
+    imported = set()
     declared_global = set()
     declared = set()
     pending = list(function.body)
@@ -3985,11 +4019,11 @@ def _function_scope(function, enclosing):
         elif isinstance(node, ast.Import):
             for alias in node.names:
                 name = alias.asname or alias.name.split('.')[0]
-                imported.setdefault(name, alias.name if alias.asname else name)
+                imported.add(name)
         elif isinstance(node, ast.ImportFrom):
             for alias in node.names:
                 if node.level == 0 and node.module and alias.name != '*':
-                    imported.setdefault(alias.asname or alias.name, f"{node.module}.{alias.name}")
+                    imported.add(alias.asname or alias.name)
                 elif alias.name != '*':
                     bound[alias.asname or alias.name] = None
         elif isinstance(node, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)) and node.name:
@@ -3997,9 +4031,19 @@ def _function_scope(function, enclosing):
         elif isinstance(node, ast.MatchMapping) and node.rest:
             bound[node.rest] = None
         pending.extend(ast.iter_child_nodes(node))
-    # a name both imported and assigned may hold either value: it is not taken for the decorator
-    for name, dotted in imported.items():
-        bound.setdefault(name, dotted)
-    scope = {name: value for name, value in enclosing.items() if name not in declared_global}
-    scope.update((name, value) for name, value in bound.items() if name not in declared)
+    # an imported name holds its import only from the import statement on: _report_dynamic_decorators updates
+    # the binding as it reaches each import or assignment of the body
+    for name in imported:
+        bound.setdefault(name, None)
+    scope = _FunctionScope((name, value) for name, value in enclosing.items() if name not in declared_global)
+    scope.own = frozenset(name for name in bound if name not in declared)
+    scope.update((name, None) for name in scope.own)
     return scope
+
+
+class _FunctionScope(dict):
+    """
+    The names visible in a function body, as _function_scope gives them; ``own`` are those the function binds
+    itself, whose value changes as the body is read in order.
+    """
+    own = frozenset()

@@ -103,8 +103,8 @@ def after_comprehension(handlers):
     names = [Get for Get in handlers]
     Get("/comprehension")(handler)
 
-def default_value(route=Get("/default")(handler)):
-    return route
+def default_value(Get=Get("/default")(handler)):
+    return Get
 
 def outer(Get):
     def inner():
@@ -117,6 +117,28 @@ def outer(Get):
         found.size() == 5
         found.every { it.message().startsWith('The decorator [') && it.message().contains('] is called as a function') }
         found*.message().collect { it.substring(it.indexOf('[') + 1, it.indexOf(']')) } as Set == ['LocalGet', 'Get'] as Set
+    }
+
+    void "a name imported in a function is the decorator only from its import on"() {
+        when:
+        def found = warnings('''
+from micronaut.http.annotation import Controller
+
+def handler():
+    return "x"
+
+def register(factories):
+    from functools import partial as route
+    route(print)(handler)
+    from micronaut.http.annotation import Get as route
+    route("/after")(handler)
+    route = factories[0]
+    route("/rebound")(handler)
+''')
+
+        then:
+        found.size() == 1
+        found[0].message().startsWith('The decorator [route] is called as a function')
     }
 
     void "a decorated function inside a controller method is reported and is not a route of the controller"() {
