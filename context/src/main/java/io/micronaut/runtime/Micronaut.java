@@ -19,6 +19,7 @@ import io.micronaut.context.ApplicationContext;
 import io.micronaut.context.ApplicationContextBuilder;
 import io.micronaut.context.BeanDefinitionsProvider;
 import io.micronaut.context.DefaultApplicationContextBuilder;
+import io.micronaut.context.DefaultBeanContext;
 import io.micronaut.context.DefaultBeanDefinitionsProvider;
 import io.micronaut.context.RuntimeBeanDefinition;
 import io.micronaut.context.banner.Banner;
@@ -76,6 +77,11 @@ public class Micronaut extends DefaultApplicationContextBuilder implements Appli
      * an application that stops, stops the context and with it the environment, whose properties are then gone.
      */
     private @Nullable Boolean exitAllowed;
+    /**
+     * Whether a development launcher owns the context, decided with {@link #exitAllowed}: it cleans up a start of the
+     * context that failed itself, and keeps the beans it retains across restarts.
+     */
+    private @Nullable Boolean developmentLauncher;
     // No initializer, which would run after the constructor of the superclass, where the configurers may set it
     private boolean beanDefinitionPrefetch;
     // The type of the embedded application to start, see embeddedApplication(Class): null starts the only one
@@ -103,6 +109,7 @@ public class Micronaut extends DefaultApplicationContextBuilder implements Appli
         long start = System.nanoTime();
         // a launcher started again decides again: until its environment starts, a failure is judged by that environment
         exitAllowed = null;
+        developmentLauncher = null;
         printBanner();
         ApplicationContext applicationContext = buildContext(prefetch);
         // set once handleStartupException handled a failure of the embedded application, whose exception is rethrown as is
@@ -117,6 +124,7 @@ public class Micronaut extends DefaultApplicationContextBuilder implements Appli
             boolean trainingRunBeforeStart = isTrainingRunBeforeStart(environment);
             startEnvironment(environment, trainingRunBeforeStart);
             exitAllowed = isExitAllowed(environment);
+            developmentLauncher = isDevelopmentLauncher(environment);
             boolean trainingRun = isTrainingRun(environment);
             if (trainingRun) {
                 TrainingTestResources.checkDisabled(environment, trainingRunBeforeStart);
@@ -256,7 +264,7 @@ public class Micronaut extends DefaultApplicationContextBuilder implements Appli
 
                 } catch (Throwable e) {
                     embeddedFailureHandled = true;
-                    handleStartupException(applicationContext.getEnvironment(), e);
+                    handleStartupFailure(applicationContext, e);
                     Thread.currentThread().interrupt();
                 }
             }
@@ -270,10 +278,57 @@ public class Micronaut extends DefaultApplicationContextBuilder implements Appli
                 // already handled for the embedded application, exit handlers included: not a second time
                 throw startupException;
             }
-            handleStartupException(applicationContext.getEnvironment(), e);
+            handleStartupFailure(applicationContext, e);
             Thread.currentThread().interrupt();
             return applicationContext;
         }
+    }
+
+    /**
+     * Hands a failure of the start to {@link #handleStartupException(Environment, Throwable)}. Where that throws, as it
+     * does when the JVM may not exit, the context is stopped first: the caller is handed no context to stop, and one
+     * left as the failure left it keeps the threads of its beans, those of an event loop among them, and with them the
+     * JVM, whose {@code main} method has ended. A development launcher cleans up a failed start itself.
+     *
+     * @param applicationContext The context that failed to start
+     * @param exception The failure
+     */
+    @SuppressWarnings("java:S1181") // rethrown as is, after the context stopped
+    private void handleStartupFailure(ApplicationContext applicationContext, Throwable exception) {
+        try {
+            handleStartupException(applicationContext.getEnvironment(), exception);
+        } catch (RuntimeException | Error thrown) {
+            Boolean decided = developmentLauncher;
+            if (!(decided != null ? decided : isDevelopmentLauncher(applicationContext.getEnvironment()))) {
+                stopFailedContext(applicationContext, thrown);
+            }
+            throw thrown;
+        }
+    }
+
+    /**
+     * Stops a context whose start failed, or that failed after it started. A failure to stop it is added to the failure
+     * of the start, which is what is reported.
+     *
+     * @param applicationContext The context
+     * @param failure The failure of the start
+     */
+    @SuppressWarnings("java:S1181") // what the stop failed with is kept with the failure of the start
+    private static void stopFailedContext(ApplicationContext applicationContext, Throwable failure) {
+        try {
+            if (applicationContext instanceof DefaultBeanContext beanContext && !beanContext.isRunning()) {
+                // stop() leaves a context that never ran as it is: this destroys what its start created
+                beanContext.stopFailedStart(List.of());
+            }
+            // and the environment, whatever the context was left as
+            applicationContext.stop();
+        } catch (Throwable e) {
+            failure.addSuppressed(e);
+        }
+    }
+
+    private static boolean isDevelopmentLauncher(Environment environment) {
+        return environment.isDevelopmentMode() || isDevelopmentModeConfigured(environment);
     }
 
     /**
