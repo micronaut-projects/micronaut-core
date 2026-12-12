@@ -71,7 +71,7 @@ except NotEligibleException as rejected:
 
 == Java exceptions thrown from Python code
 
-A Java exception thrown by Java code that Python called, such as an `IndexOutOfBoundsException` from a `java.util.ArrayList`, keeps its own stack trace, which ends in the GraalPy and Truffle classes the call went through. Micronaut adds the Python frames of the call to it as a suppressed exception named `Python call site`, so a log of the exception shows which Python code made the call:
+A Java `RuntimeException` thrown by Java code that Python called, such as an `IndexOutOfBoundsException` from a `java.util.ArrayList`, keeps its own stack trace, which ends in the GraalPy and Truffle classes the call went through. Micronaut adds the Python frames of the call to it as a suppressed exception named `Python call site`, so a log of the exception shows which Python code made the call. Only runtime exceptions get the entry: a checked exception, such as an `IOException`, does not, and neither does a runtime exception created with suppression disabled, which keeps no suppressed exceptions:
 
 [source,python]
 .routes.py
