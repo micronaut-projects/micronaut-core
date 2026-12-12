@@ -161,6 +161,15 @@ final class PythonPoolWarmUpTest {
         assertFalse(PythonPool.isolatesNativeModules("true", "Mac OS X"));
     }
 
+    @Test
+    void isolationIsNotVerifiedWhenAContextCustomizerMayChangeIt() {
+        assertTrue(PythonPool.isolationIsVerified("true", "Linux", false));
+        // a customizer runs after the configured options, and may set python.IsolateNativeModules to false
+        assertFalse(PythonPool.isolationIsVerified("true", "Linux", true));
+        assertFalse(PythonPool.isolationIsVerified(null, "Linux", false));
+        assertFalse(PythonPool.isolationIsVerified("false", "Linux", false));
+    }
+
     /**
      * The time of the first call on a pre-started context, which is not the primary one, and of the second call on
      * it. Run with {@code MICRONAUT_PYTHON_BENCHMARK=true}.

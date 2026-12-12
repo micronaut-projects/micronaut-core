@@ -352,14 +352,17 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
      * GraalPy does not expose its options to Python, so {@value #ISOLATE_NATIVE_MODULES_OPTION} is recognised
      * only where it can be configured outside the builder: the context and engine options and the
      * {@code polyglot.} system property. Set to any value there, the choice was made and is not warned about;
-     * only {@code true}, on a platform where GraalPy can isolate native modules, lets every context load them.
+     * only {@code true}, on a platform where GraalPy can isolate native modules, lets every context load them, and
+     * only while no {@link GraalPyContextCustomizer} is registered: customizers run after the options and may turn
+     * isolation off, so the value read here could not be the one the contexts have.
      *
      * @return Whether only one context may be able to load C extension modules, also when that could not be determined
      */
     private boolean warnIfNativeModulesShareOneContext() {
         Optional<String> isolation = isolateNativeModulesValue();
         String osName = System.getProperty("os.name", "");
-        if (isolation.isPresent() && isolatesNativeModules(isolation.get(), osName)) {
+        boolean customized = !GraalPyContextCustomizers.load(applicationContext.getClassLoader()).isEmpty();
+        if (isolationIsVerified(isolation.orElse(null), osName, customized)) {
             return false;
         }
         boolean nativeAccess;
@@ -388,6 +391,20 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
      */
     static boolean isolatesNativeModules(String value, String osName) {
         return Boolean.parseBoolean(value.trim()) && !osName.toLowerCase(Locale.ROOT).startsWith("mac");
+    }
+
+    /**
+     * Whether every context of the pool is known to load C extension modules in isolation: the configured value of
+     * {@value #ISOLATE_NATIVE_MODULES_OPTION} isolates them (see {@link #isolatesNativeModules}), and no
+     * {@link GraalPyContextCustomizer}, which runs after the options are applied, could have changed it.
+     *
+     * @param value      The configured value, or {@code null} when it is not configured where it can be read
+     * @param osName     The name of the operating system
+     * @param customized Whether a context customizer is registered
+     * @return Whether the isolation of the contexts is verified
+     */
+    static boolean isolationIsVerified(@Nullable String value, String osName, boolean customized) {
+        return value != null && !customized && isolatesNativeModules(value, osName);
     }
 
     /**
