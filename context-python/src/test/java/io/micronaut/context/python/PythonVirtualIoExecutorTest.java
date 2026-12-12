@@ -19,15 +19,19 @@ import io.micronaut.context.ApplicationContext;
 import io.micronaut.context.exceptions.ConfigurationException;
 import io.micronaut.inject.qualifiers.Qualifiers;
 import io.micronaut.scheduling.TaskExecutors;
+import io.micronaut.scheduling.executor.ExecutorType;
+import io.micronaut.scheduling.executor.UserExecutorConfiguration;
 import org.graalvm.polyglot.Context;
 import org.junit.jupiter.api.Test;
 
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
 
 import static io.micronaut.context.python.PythonContextRuntime.PYTHON;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -70,6 +74,35 @@ final class PythonVirtualIoExecutorTest {
         ));
         assertTrue(message.contains("micronaut.executors.io.virtual to false"), message);
         assertTrue(message.contains(UninstantiableThreadFactory.class.getName() + " can be created"), message);
+    }
+
+    @Test
+    void aVirtualIoExecutorWhoseThreadsCannotBeCheckedFailsToStart() {
+        // a task the executor does not run, as when every worker of a fixed pool stays busy
+        ExecutorService unavailable = Executors.newSingleThreadExecutor();
+        unavailable.shutdown();
+        UserExecutorConfiguration configuration = UserExecutorConfiguration.of(TaskExecutors.IO, ExecutorType.FIXED);
+        configuration.setVirtual(true);
+
+        ConfigurationException failure = assertThrows(ConfigurationException.class,
+            () -> GraalPyContextFactory.checkIoExecutorUsesPlatformThreads(unavailable, configuration));
+
+        assertTrue(failure.getMessage().contains("did not complete"), failure.getMessage());
+        assertTrue(failure.getMessage().contains("micronaut.executors.io.virtual to false"), failure.getMessage());
+    }
+
+    @Test
+    void anIoExecutorWhoseThreadsCannotBeCheckedStartsWhenItIsNotConfiguredVirtual() {
+        ExecutorService unavailable = Executors.newSingleThreadExecutor();
+        unavailable.shutdown();
+        UserExecutorConfiguration workStealing = UserExecutorConfiguration.of(TaskExecutors.IO, ExecutorType.WORK_STEALING);
+        workStealing.setVirtual(true);
+
+        assertDoesNotThrow(() -> GraalPyContextFactory.checkIoExecutorUsesPlatformThreads(unavailable, null));
+        assertDoesNotThrow(() -> GraalPyContextFactory.checkIoExecutorUsesPlatformThreads(unavailable,
+            UserExecutorConfiguration.of(TaskExecutors.IO, ExecutorType.FIXED)));
+        // a work-stealing pool runs on platform threads whatever virtual says
+        assertDoesNotThrow(() -> GraalPyContextFactory.checkIoExecutorUsesPlatformThreads(unavailable, workStealing));
     }
 
     @Test
