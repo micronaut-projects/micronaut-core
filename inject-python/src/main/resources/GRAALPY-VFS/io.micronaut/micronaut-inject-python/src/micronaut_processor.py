@@ -455,6 +455,12 @@ class MicronautAstVisitor(ast.NodeVisitor):
 
         return f"{base_pkg}.{imported_name}" if base_pkg else imported_name
 
+    def _track_imported_source_module(self, binding, source_file):
+        if source_file is None:
+            self.imported_source_modules.pop(binding, None)
+        else:
+            self.imported_source_modules[binding] = source_file
+
     def _source_file_for_import(self, level, module_name):
         if not self.source_root:
             return None
@@ -648,6 +654,12 @@ class MicronautAstVisitor(ast.NodeVisitor):
                     self._handle_script_ann_assign(node)
                 return node
             case ast.ImportFrom():
+                # from annotations import defaults as defs binds a module of the application: its decorators are called
+                # through the name it is bound to. Any other binding replaces the module the name may have held.
+                for alias in node.names:
+                    submodule = ".".join(part for part in (node.module, alias.name) if part)
+                    self._track_imported_source_module(alias.asname or alias.name,
+                                                       self._source_file_for_import(node.level, submodule))
                 # Track imported types for name resolution
                 if node.module:
                     for alias in node.names:
@@ -717,10 +729,11 @@ class MicronautAstVisitor(ast.NodeVisitor):
                     else:
                         # For 'import module', the module name becomes available
                         self.imported_types[alias.name] = mod_name
-                    # a module of the application: its decorators are called through the name it is bound to
-                    module_source_file = self._source_file_for_import(0, alias.name)
-                    if module_source_file is not None:
-                        self.imported_source_modules[alias.asname or alias.name] = module_source_file
+                    # a module of the application: its decorators are called through the name it is bound to. Any
+                    # other module replaces the one the name may have held: import pathlib after
+                    # import annotations.paths as pathlib.
+                    self._track_imported_source_module(alias.asname or alias.name,
+                                                       self._source_file_for_import(0, alias.name))
                     # Also expose the last segment of a dotted module for attribute-style usage:
                     # e.g., `import micronaut.context.annotation` allows `annotation.Executable`
                     if '.' in alias.name:

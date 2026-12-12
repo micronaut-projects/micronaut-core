@@ -394,7 +394,7 @@ class StateStore:
     }
 
     void "test a qualified call whose last name is a decorator imported from another Python file is left to the runtime"() {
-        given: "a Path decorator in another file, imported by name, and pathlib.Path called with a computed argument"
+        given: "Path decorators in other files, and pathlib.Path called with a computed argument once pathlib is rebound"
         def tempDir = File.createTempDir("python-qualified-call", "")
         def annotationsDir = new File(tempDir, "annotations")
         def beansDir = new File(tempDir, "beans")
@@ -410,8 +410,23 @@ def Path(value: str = ""):
         return target
     return decorator
 '''
+        new File(annotationsDir, "paths.py").text = '''\
+def micronaut_annotation(name, repeated=None, annotationTypeTarget=False):
+    def decorator(func):
+        return func
+    return decorator
+
+
+@micronaut_annotation("paths.Path")
+def Path(value: str = ""):
+    def decorator(target):
+        return target
+    return decorator
+'''
+        // a module of the application bound to pathlib, then rebound to the standard library's pathlib
         new File(beansDir, "state.py").text = '''\
 import os
+import annotations.paths as pathlib
 import pathlib
 
 from jakarta.inject import Singleton
@@ -521,7 +536,7 @@ class PropertiesMapper:
         PythonContextRuntime.resetContext()
     }
 
-    void "test an annotation function called through its imported Python module and bound to a name is reported"() {
+    void "test an annotation function called through its imported Python module and bound to a name is reported: #moduleImport"() {
         given: "nested_ann called as defs.nested_ann, beside a pathlib.Path call with a computed argument"
         def tempDir = File.createTempDir("python-annotation-module-alias", "")
         def annotationsDir = new File(tempDir, "annotations")
@@ -547,7 +562,7 @@ import pathlib
 from typing import Annotated
 from jakarta.inject import Singleton
 from annotations.defaults import nested_ann
-import annotations.defaults as defs
+MODULE_IMPORT
 
 STATE = pathlib.Path(os.environ.get("MICRONAUT_PYTHON_TEST_UNSET_STATE", "/tmp/state"))
 ALIAS = defs.nested_ann("mapper")
@@ -557,7 +572,7 @@ ALIAS = defs.nested_ann("mapper")
 class PropertiesMapper:
     def __init__(self, value: Annotated[str, ALIAS]):
         self.value = value
-'''
+'''.replace("MODULE_IMPORT", moduleImport)
 
         when:
         PythonContextRuntime.resetContext()
@@ -576,6 +591,12 @@ class PropertiesMapper:
         cleanup:
         tempDir?.deleteDir()
         PythonContextRuntime.resetContext()
+
+        where:
+        moduleImport << [
+            "import annotations.defaults as defs",
+            "from annotations import defaults as defs"
+        ]
     }
 
     void "test an annotation bound to a name is reported rather than dropped"() {
