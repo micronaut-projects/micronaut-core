@@ -54,6 +54,7 @@ import io.micronaut.http.server.binding.RequestArgumentSatisfier;
 import io.micronaut.http.server.binding.UnconsumedArgumentRelease;
 import io.micronaut.http.server.exceptions.response.ErrorContext;
 import io.micronaut.http.server.exceptions.response.ErrorResponseProcessor;
+import io.micronaut.http.server.limit.LimitedCall;
 import io.micronaut.http.server.multipart.FormFactory;
 import io.micronaut.http.server.multipart.FormRouteCompleter;
 import io.micronaut.http.server.stream.ResponseStreams;
@@ -427,8 +428,9 @@ public final class RouteExecutor {
 
     static boolean isIgnorable(Throwable cause) {
         if (cause instanceof ClosedChannelException || cause instanceof BaseSharedBuffer.IncorrectContentLengthException
-            || RouteLocator.isAbandonment(cause) || BodyRouteSelector.isAbandonment(cause)) {
-            // the client went away, e.g. before a route locator located its target or the body conditions were decided
+            || RouteLocator.isAbandonment(cause) || BodyRouteSelector.isAbandonment(cause) || LimitedCall.isAbandonment(cause)) {
+            // the client went away, e.g. before a route locator located its target, the body conditions were decided,
+            // or a concurrency limit handed it a permit
             return true;
         }
         String message = cause.getMessage();

@@ -1,0 +1,75 @@
+A rate limit caps the number of requests per time window. It does not stop requests from piling up when the server answers slowly: when routes wait on a slow downstream service, the number of requests in flight grows with the latency of that service, and during a burst they can exhaust the heap. A concurrency limit caps the number of requests that are processed at the same time instead, and rejects the requests beyond it right away with `503 Service Unavailable`.
+
+Configure named limits under `micronaut.server.concurrency-limits` and apply them to routes with the ann:http.server.limit.ConcurrencyLimit[] annotation:
+
+[configuration]
+----
+micronaut:
+  server:
+    concurrency-limits:
+      ingest:
+        max-concurrent: 64
+----
+
+[source,java]
+----
+@Controller("/webhook")
+@ConcurrencyLimit("ingest")
+public class WebhookController {
+    @Post
+    CompletableFuture<HttpStatus> receive(@Body Event event) {
+        return producer.send(event).thenApply(result -> HttpStatus.ACCEPTED);
+    }
+}
+----
+
+The annotation applies to a controller or to a controller method, where it overrides the one of the class. A route of the route builder is limited with `annotate(ConcurrencyLimit.class, limit -> limit.value("ingest"))`, on the route or on its group. Routes without the annotation, for example health checks and metrics, are never limited. `@ConcurrencyLimit` without a name applies the limit named `default`. A name that is not configured fails each request of the route with a api:context.exceptions.ConfigurationException[] naming the missing limit.
+
+A request holds its permit until both the route is done and its response is done: the final write of the response completed or failed, including a streamed body, or the client went away. The permit is released when the route fails as well. Since the server does not stop a route when the client goes away, the permit is held until the route returns, so that work left behind by impatient clients still counts against the limit. Work that the route starts and does not wait for is not counted. A WebSocket upgrade request releases its permit once the handshake is answered, so that a long-lived session holds none. A request waiting for a permit whose client goes away leaves the queue.
+
+NOTE: Tracking the final write and the client going away relies on the response callbacks of the server, which the Netty server provides. On a server without them, a request releases its permit once the filters after the limit returned the response, which for a streamed response can be before its body is written, and a waiting request leaves the queue only when its wait times out.
+
+.Concurrency limit settings
+|===
+|Property|Default|Description
+
+|`max-concurrent`
+|
+|The maximum number of requests in flight at the same time, per request key. Required.
+
+|`max-wait-time`
+|`0s`
+|How long a request waits for a free permit before it is rejected. With `0s`, a request is rejected right away when the limit is full. Waiting requests are held in memory, so keep this short.
+
+|`retry-after`
+|`1s`
+|The `Retry-After` header of a rejected request, rounded up to whole seconds. `0s` omits the header. Must not be negative.
+|===
+
+The limit named `global` applies to every request, before the route is matched, including the requests of the health checks. Prefer limits of the routes, so that probes are never rejected.
+
+==== Rejections
+
+A rejected request fails with a api:http.server.limit.ConcurrencyLimitExceededException[], which api:http.server.limit.ConcurrencyLimitExceededHandler[] answers with `503 Service Unavailable` and a `Retry-After` header. Answer it differently with an <<errorHandling, error route>>, for example `@Error(ConcurrencyLimitExceededException.class)`, or by replacing the handler. The rejected request never reaches the route, and the filters ordered after the limit, for example the security filters, do not run for it.
+
+==== Request keys
+
+By default, all requests of a limit share it. A bean of api:http.server.limit.ConcurrencyLimitKeyResolver[] named after the limit gives each key its own limit of `max-concurrent` requests, for example per tenant:
+
+[source,java]
+----
+@Singleton
+@Named("ingest")
+public class TenantKeyResolver implements ConcurrencyLimitKeyResolver {
+    @Override
+    public Object resolveKey(HttpRequest<?> request) {
+        return request.getHeaders().get("X-Tenant", String.class).orElse("");
+    }
+}
+----
+
+==== Metrics and shutdown
+
+api:http.server.limit.ConcurrencyLimiterRegistry[] gives the api:http.server.limit.ConcurrencyLimiter[] of each limit. Its `snapshot()` tells the number of requests holding a permit, waiting for one, and rejected so far, for metrics or autoscaling. `awaitIdle(Duration)` completes once no request holds or waits for a permit, to drain the requests in flight during a graceful shutdown after the readiness check started failing.
+
+NOTE: Concurrency limits are experimental, and may change in a later release.
