@@ -110,6 +110,7 @@ import io.netty.util.concurrent.Future;
 import io.netty.util.concurrent.GenericFutureListener;
 import org.jspecify.annotations.NonNull;
 import io.micronaut.http.server.ResponseFailureRecorder;
+import io.micronaut.http.server.ResponseWriteObserver;
 import io.micronaut.http.server.netty.handler.OutboundAccess;
 import org.jspecify.annotations.Nullable;
 import org.reactivestreams.Publisher;
@@ -139,7 +140,7 @@ import java.util.function.Supplier;
  * @since 1.0
  */
 @Internal
-public final class NettyHttpRequest<T> extends AbstractNettyHttpRequest<T> implements HttpRequest<T>, PushCapableHttpRequest<T>, io.micronaut.http.FullHttpRequest<T>, ServerHttpRequest<T>, FormCapableHttpRequest<T>, RouteMetadataHolder, AsyncRequestBodySource, ResponseFailureRecorder {
+public final class NettyHttpRequest<T> extends AbstractNettyHttpRequest<T> implements HttpRequest<T>, PushCapableHttpRequest<T>, io.micronaut.http.FullHttpRequest<T>, ServerHttpRequest<T>, FormCapableHttpRequest<T>, RouteMetadataHolder, AsyncRequestBodySource, ResponseFailureRecorder, ResponseWriteObserver {
     /**
      * Whether a listener exposes the default routes, set on the channel of the listener.
      */
@@ -737,6 +738,13 @@ public final class NettyHttpRequest<T> extends AbstractNettyHttpRequest<T> imple
     }
 
     @Override
+    public boolean whenResponseWritten(Consumer<@Nullable Throwable> callback) {
+        Objects.requireNonNull(callback, "callback");
+        ResponseCallbacks callbacks = responseCallbacks();
+        return callbacks != null && callbacks.whenWritten(callback);
+    }
+
+    @Override
     public @Nullable Runnable whenAbandoned(Runnable callback) {
         Objects.requireNonNull(callback, "callback");
         ResponseCallbacks callbacks = responseCallbacks();
@@ -1290,7 +1298,7 @@ public final class NettyHttpRequest<T> extends AbstractNettyHttpRequest<T> imple
     /**
      * Mutable version of the request.
      */
-    private final class NettyMutableHttpRequest implements MutableHttpRequest<T>, NettyHttpRequestBuilder, RouteMetadataHolder, ServerHttpRequest<T>, FormCapableHttpRequest<T>, AsyncRequestBodySource, ResponseFailureRecorder {
+    private final class NettyMutableHttpRequest implements MutableHttpRequest<T>, NettyHttpRequestBuilder, RouteMetadataHolder, ServerHttpRequest<T>, FormCapableHttpRequest<T>, AsyncRequestBodySource, ResponseFailureRecorder, ResponseWriteObserver {
 
         @Nullable
         private URI uri;
@@ -1420,6 +1428,11 @@ public final class NettyHttpRequest<T> extends AbstractNettyHttpRequest<T> imple
         @Override
         public boolean whenResponseCompleted(Consumer<@Nullable Throwable> callback) {
             return NettyHttpRequest.this.whenResponseCompleted(callback);
+        }
+
+        @Override
+        public boolean whenResponseWritten(Consumer<@Nullable Throwable> callback) {
+            return NettyHttpRequest.this.whenResponseWritten(callback);
         }
 
         @Override
