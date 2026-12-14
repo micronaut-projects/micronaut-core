@@ -134,12 +134,6 @@ public final class ClassDependencyIndex {
     }
 
     /**
-     * The top-level classes that reference any of the given ones, directly or through other classes.
-     *
-     * @param topLevelClasses The binary names
-     * @return The transitive dependents, not including the given classes unless they depend on each other
-     */
-    /**
      * Whether a top-level class, or a class nested in it, declares a compile-time constant another class can read: a
      * static final field with a constant value, which javac inlines into the classes that read it, leaving no reference
      * in their constant pools for the index to follow. A private one does not count: only the class and the classes
@@ -163,6 +157,12 @@ public final class ClassDependencyIndex {
         return inlinedClasses.contains(topLevelClass);
     }
 
+    /**
+     * The top-level classes that reference any of the given ones, directly or through other classes.
+     *
+     * @param topLevelClasses The binary names
+     * @return The transitive dependents, not including the given classes unless they depend on each other
+     */
     public Set<String> transitiveDependentsOf(Set<String> topLevelClasses) {
         Set<String> result = new LinkedHashSet<>();
         Deque<String> queue = new ArrayDeque<>(topLevelClasses);
@@ -434,12 +434,6 @@ public final class ClassDependencyIndex {
     }
 
     /**
-     * Adds every {@code L...;} type of a descriptor or signature, including the ones nested in a
-     * generic argument: in {@code Ljava/util/List&lt;Lexample/Foo;&gt;;} both {@code java.util.List}
-     * and {@code example.Foo}. A type name ends at the first {@code ;}, {@code <} or {@code .}
-     * (an inner-class suffix in a signature) after its {@code L}.
-     */
-    /**
      * Whether a constant can hold an {@code L...;} type: a {@code ;} after an {@code L}.
      */
     private static boolean holdsTypeDescriptor(String constant) {
@@ -447,6 +441,12 @@ public final class ClassDependencyIndex {
         return typeStart >= 0 && constant.indexOf(';', typeStart + 1) >= 0;
     }
 
+    /**
+     * Adds every {@code L...;} type of a descriptor or signature, including the ones nested in a
+     * generic argument: in {@code Ljava/util/List&lt;Lexample/Foo;&gt;;} both {@code java.util.List}
+     * and {@code example.Foo}. A type name ends at the first {@code ;}, {@code <} or {@code .}
+     * (an inner-class suffix in a signature) after its {@code L}.
+     */
     private static void addDescriptorTypes(String descriptor, Set<String> names) {
         int start = 0;
         while ((start = descriptor.indexOf('L', start)) >= 0) {
