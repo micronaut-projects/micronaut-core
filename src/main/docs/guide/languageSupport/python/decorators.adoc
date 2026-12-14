@@ -17,6 +17,37 @@ class OrderedTest:
 <1> The class `MethodOrderer.OrderAnnotation` is the `value` of the annotation, as `@TestMethodOrder(MethodOrderer.OrderAnnotation.class)` is in Java
 <2> A bare decorator is the annotation without members
 
+== Decorators Are Read at Compile Time
+
+The compiler reads decorators from source, so it sees a decorator only where it is applied with `@` to a function or class defined at module level or in a class body. A route or bean registered while the code runs is ignored, and the compiler reports a `dynamic-decorator` warning instead of leaving a route that answers 404:
+
+[source,python]
+----
+from micronaut.http.annotation import Controller, Get
+
+def items():
+    return "items"
+
+for path in ("/items", "/products"):
+    Get(path)(items)  # <1>
+
+@Controller("/")
+class CatalogController:
+
+    @Get("/items")  # <2>
+    def items(self) -> str:
+        return "items"
+
+    @Get("/products")
+    def products(self) -> str:
+        return "products"
+----
+
+<1> Called as a function in a loop, the decorator registers nothing, and the compiler warns with `dynamic-decorator`
+<2> Applied with `@` in a class body, each route is generated
+
+The same warning is reported for a decorated function or class defined inside a function body, a loop, or an `if`, `try` or `with` block.
+
 == Dataclass Field Validation
 
 The compiler generates introspection for every Python dataclass automatically. An explicit `@Introspected(...)` is only needed to customize its configuration; introspection alone does not enable serialization or database mapping.
