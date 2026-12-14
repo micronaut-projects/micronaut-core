@@ -44,7 +44,7 @@ The markers use the existing Jakarta validation constraints and their members. F
 
 Constraint options also include `message`, `groups`, and `payload`. Regular expressions and flags retain Jakarta/Java semantics, not Python `re` semantics; use enum members such as `validation.Pattern.Flag.CASE_INSENSITIVE`. Temporal, null, and whitespace checks likewise use the existing validators, without coercing or stripping Python values.
 
-Use `Annotated[Address, validation.Valid]` for cascaded validation of an introspected nested object. Annotation members are read from source and supported compile-time constants, not arbitrary evaluated expressions.
+Use `Annotated[Address, validation.Valid]` for cascaded validation of an introspected nested object. Annotation members are read from source and supported compile-time constants, not arbitrary evaluated expressions: use a literal, a module or class attribute bound to a literal, or a Java constant. Only annotation arguments have this limit. Other module-level code, such as `STATE = Path(os.environ.get("STATE", "/tmp/state"))`, runs when the module loads and the compiler does not read its arguments.
 
 == Dataclass Persistence
 
