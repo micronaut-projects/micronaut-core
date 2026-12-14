@@ -1818,19 +1818,36 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
                 if (o instanceof CharSequence) {
                     i.set(resolvePlaceHoldersIfNecessary(resolverState, o, elementPlace, lookupRevision));
                 } else if (o instanceof Map<?,?> submap) {
-                    Map<Object, Object> newMap = CollectionUtils.newLinkedHashMap(submap.size());
-                    for (Map.Entry<?, ?> entry : submap.entrySet()) {
-                        final Object k = entry.getKey();
-                        final Object v = entry.getValue();
-                        Object valuePlace = elementPlace != null ? new MapValue(elementPlace, k) : null;
-                        newMap.put(k, resolvePlaceHoldersIfNecessary(resolverState, v, valuePlace, lookupRevision));
-                    }
-                    i.set(newMap);
+                    i.set(resolveMapPlaceholders(resolverState, submap, elementPlace, lookupRevision));
                 }
             }
             value = newList;
         }
         return value;
+    }
+
+    /**
+     * Resolves the placeholders of the values of a map found in a list, and of the maps nested in it.
+     *
+     * @param resolverState  The state the value was read from
+     * @param map            The map
+     * @param place          Where the map was found; {@code null} if nothing is remembered
+     * @param lookupRevision The revision read before the catalogs
+     * @return A copy of the map with its placeholders resolved
+     */
+    private Map<Object, Object> resolveMapPlaceholders(ResolverState resolverState, Map<?, ?> map, @Nullable Object place, long lookupRevision) {
+        Map<Object, Object> newMap = CollectionUtils.newLinkedHashMap(map.size());
+        for (Map.Entry<?, ?> entry : map.entrySet()) {
+            final Object k = entry.getKey();
+            final Object v = entry.getValue();
+            Object valuePlace = place != null ? new MapValue(place, k) : null;
+            if (v instanceof Map<?, ?> nested) {
+                newMap.put(k, resolveMapPlaceholders(resolverState, nested, valuePlace, lookupRevision));
+            } else {
+                newMap.put(k, resolvePlaceHoldersIfNecessary(resolverState, v, valuePlace, lookupRevision));
+            }
+        }
+        return newMap;
     }
 
     private List<String> resolvePropertiesForConvention(String property, PropertySource.PropertyConvention convention) {
