@@ -35,7 +35,7 @@ A pull request that updates the compiler fails to build until it has the syntax 
 
 ```
 mkdir -p src/main/resources/io/micronaut/typescript/compiler/api/tsc-<version>
-node generate-syntax-tables.mjs <TypeScript>/packages/typescript/src/enums/syntaxKind.enum.ts \
+node generate-syntax-tables.mjs <TypeScript>/packages/typescript/enums/syntaxKind.d.ts \
   <TypeScript>/packages/typescript/src/api/node/protocol.generated.ts \
   src/main/resources/io/micronaut/typescript/compiler/api/tsc-<version> <tag>
 ```
