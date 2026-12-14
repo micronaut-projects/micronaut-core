@@ -17,10 +17,13 @@ package io.micronaut.inject.visitor
 
 import io.micronaut.ast.transform.test.AbstractBeanDefinitionSpec
 import io.micronaut.context.annotation.Executable
+import io.micronaut.core.annotation.AnnotationMetadata
+import io.micronaut.core.annotation.AnnotationValue
 import io.micronaut.core.beans.BeanIntrospection
 import io.micronaut.inject.ast.ClassElement
 import io.micronaut.inject.ast.MethodElement
 import io.micronaut.inject.ast.PropertyElement
+import io.micronaut.inject.ast.PropertyElementQuery
 
 /**
  * The synthetic accessors of a Groovy property a visitor is handed are the accessors of the class's bean property,
@@ -68,6 +71,93 @@ class Doc {
         !introspection.getRequiredProperty('version', Integer).hasAnnotation(Executable)
     }
 
+    void "the synthetic accessors of a Groovy property are equal across queries and keep their own mutations"() {
+        given: 'checks run on the class while it is visited, before Groovy generates the accessors'
+        AccessorMarkingVisitor.CHECKS['accessorequality.Doc'] = { ClassElement doc ->
+            PropertyElement version = doc.beanProperties.find { it.name == 'version' }
+            PropertyElement versionAgain = doc.getBeanProperties(PropertyElementQuery.of(doc)).find { it.name == 'version' }
+            PropertyElement nativeVersion = doc.syntheticBeanProperties.find { it.name == 'version' }
+            PropertyElement id = doc.beanProperties.find { it.name == 'id' }
+            MethodElement getter = version.readMethod.get()
+            MethodElement setter = version.writeMethod.get()
+
+            // the accessors of one property are equal however the property was queried
+            assert !version.is(versionAgain)
+            assert getter == versionAgain.readMethod.get()
+            assert getter.hashCode() == versionAgain.readMethod.get().hashCode()
+            assert getter == nativeVersion.readMethod.get()
+            assert setter == versionAgain.writeMethod.get()
+            assert setter == nativeVersion.writeMethod.get()
+            assert getter.equals(getter)
+
+            // they differ from the other accessor and from the accessors of another property
+            assert getter != setter
+            assert getter != id.readMethod.get()
+            assert setter != id.writeMethod.get()
+            assert !getter.equals('getVersion')
+
+            // they describe the generated method
+            assert getter.synthetic
+            assert getter.public
+            assert !getter.protected
+            assert !getter.packagePrivate
+            assert !getter.static
+            assert !getter.final
+            assert getter.name == 'getVersion'
+            assert getter.returnType.name == Integer.name
+            assert getter.genericReturnType.name == Integer.name
+            assert getter.owningType.name == 'accessorequality.Doc'
+            assert getter.declaringType.name == 'accessorequality.Doc'
+            assert setter.parameters.length == 1
+            assert setter.parameters[0].type.name == Integer.name
+            assert getter.toString() == 'accessorequality.Doc.getVersion(..)'
+
+            // the mutations return the accessor and reach its property
+            assert getter.annotate('accessorequality.Marked').is(getter)
+            assert getter.annotate('accessorequality.Valued') { it.value('v') }.is(getter)
+            assert getter.annotate(AnnotationValue.builder('accessorequality.Built').build()).is(getter)
+            assert getter.hasAnnotation('accessorequality.Marked')
+            assert getter.stringValue('accessorequality.Valued').get() == 'v'
+            assert getter.hasAnnotation('accessorequality.Built')
+            assert version.hasAnnotation('accessorequality.Marked')
+
+            assert getter.removeAnnotation('accessorequality.Marked').is(getter)
+            assert getter.removeAnnotationIf { it.annotationName == 'accessorequality.Valued' }.is(getter)
+            assert getter.removeStereotype('accessorequality.Built').is(getter)
+            assert !getter.hasAnnotation('accessorequality.Marked')
+            assert !getter.hasAnnotation('accessorequality.Valued')
+
+            // a copy is still the accessor
+            MethodElement withMetadata = getter.withAnnotationMetadata(AnnotationMetadata.EMPTY_METADATA)
+            MethodElement withParameters = setter.withParameters(setter.parameters)
+            assert withMetadata == getter
+            assert withMetadata.annotationMetadata.isEmpty()
+            assert withParameters == setter
+            assert withParameters.parameters.length == 1
+
+            // it has no method node
+            try {
+                getter.nativeType
+                assert false: 'a synthetic accessor has no native type'
+            } catch (UnsupportedOperationException ignored) {
+            }
+        }
+
+        when:
+        buildClassLoader('''
+package accessorequality
+
+class Doc {
+    String id
+    Integer version
+}
+''')
+
+        then:
+        AccessorMarkingVisitor.CHECKED == ['accessorequality.Doc']
+        AccessorMarkingVisitor.FAILURE == null
+    }
+
     /**
      * Like Micronaut Serialization, marks a method annotated with {@code Renamed} executable unless it is an
      * accessor of a bean property of the visited class.
@@ -76,16 +166,31 @@ class Doc {
 
         static final List<String> VISITED = Collections.synchronizedList([])
         static final List<String> MARKED = Collections.synchronizedList([])
+        static final Map<String, Closure<?>> CHECKS = [:]
+        static final List<String> CHECKED = Collections.synchronizedList([])
+        static Throwable FAILURE
         private final Set<MethodElement> accessors = new HashSet<>()
 
         static void reset() {
             VISITED.clear()
             MARKED.clear()
+            CHECKS.clear()
+            CHECKED.clear()
+            FAILURE = null
         }
 
         @Override
         void visitClass(ClassElement element, VisitorContext context) {
             accessors.clear()
+            Closure<?> check = CHECKS.remove(element.name)
+            if (check != null) {
+                try {
+                    check.call(element)
+                } catch (Throwable e) {
+                    FAILURE = e
+                }
+                CHECKED << element.name
+            }
             if (element.name != 'accessorvisit.Doc') {
                 return
             }
