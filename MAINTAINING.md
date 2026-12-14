@@ -304,6 +304,29 @@ move get the check on their next push, review or finished check.
 External contributors do not have to fill in the declaration. If it is left empty, the AI reviewer asks once and sets the
 tier itself, and the pull request is not blocked on the AI use field.
 
+#### Draft-first AI review
+
+Runners are the scarce resource, so pull requests iterate on the AI review as drafts, where CI does not run:
+
+1. The author opens a draft. Java CI and the vulnerability audit skip drafts, so a draft takes no runner.
+2. The Cliponaut app reviews every push to a draft straight away, without waiting for CI. Findings are fixed on the
+   draft, at no CI cost.
+3. When its review approves the head commit and the pull request targets a release branch (`master`, `main` or
+   `x.y.x`), the app marks it ready for review. That starts CI and the risk-tier classification, which takes the tier
+   from the AI review.
+4. Once every check passed, the review policy asks people, as above. The app never converts a pull request back to
+   draft; later pushes run CI and get an incremental AI review.
+
+Pull requests opened ready for review keep the earlier order: CI first, then the AI review, then people.
+
+In a stack, Java CI builds only the lowest unmerged pull request, which targets the stack's base, and the top one,
+which carries all the changes; the ones in between skip it, so restacking 40 pull requests builds two. The app marks a
+stacked draft ready only once it targets a release branch: when the one below merges, GitHub retargets it, the app
+marks it ready if its review approved the head, and CI runs. Merge a stack one pull request at a time from the bottom,
+waiting after each merge for the next one's build. Merge several at once only up to the top of the stack, once its build
+passed: a pull request in the middle never builds, even when marked ready. Mark a pull request ready yourself to build it earlier, and whenever the app does not review it, such
+as a merge-up pull request, or its review could not finish.
+
 #### T0 auto-merge
 
 When a pull request's checks finish, the Cliponaut app merges it if it is a T0 pull request of a repo that

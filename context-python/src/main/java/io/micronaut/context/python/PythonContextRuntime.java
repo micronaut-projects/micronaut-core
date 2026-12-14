@@ -276,6 +276,9 @@ public final class PythonContextRuntime {
             // the reloaded modules hold new class objects: the cached ones, and what is bound to them, are stale
             PythonContextRegistry.forgetApplicationObjects(context);
         }
+        if (!LOG.isWarnEnabled()) {
+            return;
+        }
         for (long i = 0; i < failures.getArraySize(); i++) {
             Value failure = failures.getArrayElement(i);
             LOG.warn("Python module [{}] failed to reload; its next import executes it again:\n{}",

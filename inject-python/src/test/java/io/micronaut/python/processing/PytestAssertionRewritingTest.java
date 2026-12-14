@@ -174,6 +174,47 @@ class PytestAssertionRewritingTest {
     }
 
     @Test
+    void aReusedParserRewritesAfterTheCompilationStateIsReset() throws Exception {
+        Path pytest = fakePytest("""
+            import ast
+
+            def rewrite_asserts(mod, source, module_path=None, config=None):
+                mod.body.insert(0, ast.parse("REWRITTEN = True").body[0])
+            """);
+        PythonAstParser parser = new PythonAstParser();
+        try {
+            Path testModule = directory.resolve("test_sample.py");
+            Files.writeString(testModule, SOURCE);
+            parser.pytestRoots(List.of(pytest));
+
+            // two compilations of the test sources by one parser, as a processing session (a compiler daemon,
+            // a dev reload) runs them: the session releases the state of the first before the second
+            PythonAstParser.TransformResult first = parser.transform(
+                visitorContext(), Source.newBuilder(PythonAstParser.PYTHON, testModule.toFile()).build()).get(0);
+            assertTrue(parser.requiresRuntimeBytecode(first), first.validationErrors().toString());
+            Value rewriter = parser.context().eval(PythonAstParser.PYTHON, "next(iter(_mn_pytest_rewriters.values()))");
+            parser.resetCompilationState();
+
+            PythonAstParser.TransformResult second = parser.transform(
+                visitorContext(), Source.newBuilder(PythonAstParser.PYTHON, testModule.toFile()).build()).get(0);
+            assertTrue(parser.requiresRuntimeBytecode(second), second.validationErrors().toString());
+            // pytest was imported once: the rewriter of the first compilation served the second
+            assertTrue(isTheOnlyRewriter(parser, rewriter));
+
+            // pytest changed: the rewriter of the old environment is released
+            fakePytest(pytest, "def rewrite_asserts(mod, source, module_path=None, config=None):\n    pass\n");
+            parser.resetCompilationState();
+            PythonAstParser.TransformResult third = parser.transform(
+                visitorContext(), Source.newBuilder(PythonAstParser.PYTHON, testModule.toFile()).build()).get(0);
+            assertTrue(parser.requiresRuntimeBytecode(third), third.validationErrors().toString());
+            assertFalse(isTheOnlyRewriter(parser, rewriter));
+            assertEquals(1L, parser.context().getBindings(PythonAstParser.PYTHON).getMember("_mn_pytest_rewriters").getHashSize());
+        } finally {
+            parser.close();
+        }
+    }
+
+    @Test
     void theReaderReadsOnlyPythonSourcesWhoseRealPathIsUnderARoot() throws Exception {
         Path root = Files.createDirectories(directory.resolve("site-packages"));
         Path outside = Files.createDirectories(directory.resolve("outside"));
@@ -215,6 +256,12 @@ class PytestAssertionRewritingTest {
         Files.delete(linked);
         Files.createSymbolicLink(linked, two);
         assertNotEquals(environment, PytestAssertionRewriting.environment(List.of(root)));
+    }
+
+    private static boolean isTheOnlyRewriter(PythonAstParser parser, Value rewriter) {
+        return parser.context().eval(PythonAstParser.PYTHON, """
+            lambda rewriter: list(_mn_pytest_rewriters.values()) == [rewriter] and next(iter(_mn_pytest_rewriters.values())) is rewriter
+            """).execute(rewriter).asBoolean();
     }
 
     /**
