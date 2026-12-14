@@ -60,7 +60,7 @@ final class TscSymbolResolver {
 
     private final TscApiClient client;
     private final long snapshot;
-    private final String project;
+    private final long project;
 
     private final List<String> handles = new ArrayList<>();
     private final Map<String, Integer> lookups = new HashMap<>();
@@ -68,7 +68,7 @@ final class TscSymbolResolver {
     private final List<@Nullable Resolved> resolved = new ArrayList<>();
     private final Map<String, Object> literals = new HashMap<>();
 
-    TscSymbolResolver(TscApiClient client, long snapshot, String project) {
+    TscSymbolResolver(TscApiClient client, long snapshot, long project) {
         this.client = client;
         this.snapshot = snapshot;
         this.project = project;

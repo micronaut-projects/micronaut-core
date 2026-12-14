@@ -52,6 +52,7 @@ public final class TscSourceFile {
     private static final int HEADER_STRING_DATA = 28;
     private static final int HEADER_EXTENDED_DATA = 32;
     private static final int HEADER_NODES = 40;
+    private static final int HEADER_SOURCE_FILE_ID = 44;
     private static final int HEADER_SIZE = 64;
 
     private static final int NODE_SIZE = 28;
@@ -84,6 +85,7 @@ public final class TscSourceFile {
     private final int nodeCount;
     private final String fileName;
     private final String path;
+    private final long id;
     private final int textIndex;
     private @Nullable String text;
 
@@ -104,6 +106,8 @@ public final class TscSourceFile {
         this.stringOffsets = data.getInt(HEADER_STRING_OFFSETS);
         this.stringData = data.getInt(HEADER_STRING_DATA);
         this.nodes = data.getInt(HEADER_NODES);
+        // what identifies the file to the compiler in the handles of its nodes, for as long as the snapshot is open
+        this.id = data.getLong(HEADER_SOURCE_FILE_ID);
         this.nodeCount = (encoded.length - nodes) / NODE_SIZE;
         int root = data(root());
         if ((root & DATA_TYPE_MASK) != DATA_TYPE_EXTENDED) {
@@ -344,10 +348,42 @@ public final class TscSourceFile {
 
     /**
      * @param node A node index
-     * @return The handle that identifies the node in API requests
+     * @return The handle that identifies the node in API requests: its index and the identifier of its file, as in
+     *     {@code 12.#345}
      */
     public String handle(int node) {
-        return node + "." + kind(node) + "." + path;
+        if (id == 0) {
+            throw new IllegalStateException("The compiler gave " + fileName + " no identifier, which the handles of its nodes need");
+        }
+        offset(node);
+        return node + ".#" + id;
+    }
+
+    /**
+     * @param handle A handle of a node in an API response, which names its index, its kind, the identifier of its
+     *     file and the path of its file, as in {@code 12.80.#345./project/src/app.ts}
+     * @return The handle of the node in API requests, as in {@code 12.#345}, or null where it is written otherwise
+     */
+    public static @Nullable String requestHandle(String handle) {
+        int kind = handle.indexOf('.');
+        int file = kind < 0 ? -1 : handle.indexOf('.', kind + 1);
+        int path = file < 0 ? -1 : handle.indexOf('.', file + 1);
+        if (path < 0 || handle.charAt(file + 1) != '#') {
+            return null;
+        }
+        return handle.substring(0, kind) + handle.substring(file, path);
+    }
+
+    /**
+     * @param handle A handle of a node in an API response, as in {@code 12.80.#345./project/src/app.ts}
+     * @return The path of the file of the node, as in {@code /project/src/app.ts}, or null where it is written
+     *     otherwise
+     */
+    public static @Nullable String handlePath(String handle) {
+        int kind = handle.indexOf('.');
+        int file = kind < 0 ? -1 : handle.indexOf('.', kind + 1);
+        int path = file < 0 ? -1 : handle.indexOf('.', file + 1);
+        return path < 0 || handle.charAt(file + 1) != '#' ? null : handle.substring(path + 1);
     }
 
     private int data(int node) {

@@ -13,9 +13,9 @@
     "@esbuild/linux-arm64": "0.28.2",
     "@esbuild/linux-x64": "0.28.2",
     "@esbuild/win32-x64": "0.28.2",
-    "@typescript/typescript-darwin-arm64": "7.1.0-beta",
-    "@typescript/typescript-linux-arm64": "7.1.0-beta",
-    "@typescript/typescript-linux-x64": "7.1.0-beta",
-    "@typescript/typescript-win32-x64": "7.1.0-beta"
+    "@typescript/typescript-darwin-arm64": "7.1.1-rc",
+    "@typescript/typescript-linux-arm64": "7.1.1-rc",
+    "@typescript/typescript-linux-x64": "7.1.1-rc",
+    "@typescript/typescript-win32-x64": "7.1.1-rc"
   }
 }

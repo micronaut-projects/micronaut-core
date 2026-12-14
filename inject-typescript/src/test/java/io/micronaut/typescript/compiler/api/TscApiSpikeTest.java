@@ -346,7 +346,7 @@ class TscApiSpikeTest {
     }
 
     /** One snapshot of one project. */
-    private record Session(TscApiClient client, long snapshot, String project) {
+    private record Session(TscApiClient client, long snapshot, long project) {
 
         static Session open(TscApiClient client, Path tsconfig, Map<String, String> inMemoryFiles) {
             Map<String, Object> params = new LinkedHashMap<>();
@@ -357,7 +357,7 @@ class TscApiSpikeTest {
             JsonNode response = client.request("createSnapshot", params);
             JsonNode projects = response.get("projects");
             assertEquals(1, projects.size());
-            return new Session(client, response.get("snapshot").getLongValue(), projects.get(0).get("id").getStringValue());
+            return new Session(client, response.get("snapshot").getLongValue(), projects.get(0).get("handle").getLongValue());
         }
 
         Map<String, Object> params() {

@@ -97,7 +97,7 @@ class TscApiClientProtocolTest {
 
     @Test
     void aCompilerThatFailsWhenAskedForItsVersionIsRefused(@TempDir Path directory) throws IOException {
-        Path failing = script(directory, "echo 'Version 7.1.0-beta'\nexit 3");
+        Path failing = script(directory, "echo 'Version 7.1.1-rc'\nexit 3");
 
         TscApiException failure = assertThrows(TscApiException.class, () -> TscApiClient.version(failing));
 

@@ -425,7 +425,7 @@ public final class TypeScriptCompiler implements AutoCloseable {
         if (opened == null) {
             throw new TypeScriptCompilationException(List.of("The compiler opened no project for " + project));
         }
-        String projectId = TscResponse.member(opened, "id").getStringValue();
+        long projectId = TscResponse.member(opened, "handle").getLongValue();
 
         Map<String, Object> session = new LinkedHashMap<>();
         session.put(SNAPSHOT, snapshotId);
@@ -624,7 +624,7 @@ public final class TypeScriptCompiler implements AutoCloseable {
         if (opened == null) {
             return null;
         }
-        return new Snapshot(TscResponse.member(snapshot, SNAPSHOT).getLongValue(), TscResponse.member(opened, "id").getStringValue());
+        return new Snapshot(TscResponse.member(snapshot, SNAPSHOT).getLongValue(), TscResponse.member(opened, "handle").getLongValue());
     }
 
     // The model is read from the syntax tree, where a type the author left to the compiler is not written. Such
@@ -828,7 +828,7 @@ public final class TypeScriptCompiler implements AutoCloseable {
      * @param id The snapshot
      * @param project The project in it
      */
-    private record Snapshot(long id, String project) {
+    private record Snapshot(long id, long project) {
 
         Map<String, Object> params() {
             Map<String, Object> params = new LinkedHashMap<>();

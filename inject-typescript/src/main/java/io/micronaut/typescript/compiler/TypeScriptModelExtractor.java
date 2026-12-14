@@ -70,7 +70,7 @@ final class TypeScriptModelExtractor {
      * @param project The project the files belong to
      * @param sourceRoot The directory Java packages start in
      */
-    TypeScriptModelExtractor(TscApiClient client, long snapshot, String project, String sourceRoot) {
+    TypeScriptModelExtractor(TscApiClient client, long snapshot, long project, String sourceRoot) {
         String root = TypeScriptCompiler.slashed(sourceRoot, File.separatorChar);
         this.sourceRoot = root.endsWith("/") ? root : root + "/";
         this.symbols = new TscSymbolResolver(client, snapshot, project);

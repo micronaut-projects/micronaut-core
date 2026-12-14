@@ -264,7 +264,7 @@ public class JavaApiTypingsSpikeTest {
             JsonNode snapshot = client.request("createSnapshot", Map.of("openProjects", List.of(project.resolve("tsconfig.json").toString())));
             Map<String, Object> session = new LinkedHashMap<>();
             session.put("snapshot", snapshot.get("snapshot").getLongValue());
-            session.put("project", snapshot.get("projects").get(0).get("id").getStringValue());
+            session.put("project", snapshot.get("projects").get(0).get("handle").getLongValue());
 
             // after "HttpResponse." the static factories, after "HttpResponse.ok("x")." the instance methods
             List<String> statics = completions(client, session, file, editing.indexOf("HttpResponse.ok;") + "HttpResponse.".length());

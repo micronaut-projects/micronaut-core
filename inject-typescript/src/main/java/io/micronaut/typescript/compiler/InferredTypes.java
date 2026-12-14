@@ -296,10 +296,11 @@ final class InferredTypes {
         for (int i = 0; i < calls.size(); i++) {
             JsonNode signature = signatures.get(i);
             JsonNode declaration = signature.isObject() ? TscResponse.optional(signature, "declaration") : null;
-            if (declaration != null && declaration.isString()) {
-                calls.get(i).declaration = declaration.getStringValue();
+            String handle = declaration != null && declaration.isString() ? TscSourceFile.requestHandle(declaration.getStringValue()) : null;
+            if (handle != null) {
+                calls.get(i).declaration = handle;
                 resolved.add(calls.get(i));
-                requests.add(at("getTypeAtLocation", session, declaration.getStringValue()));
+                requests.add(at("getTypeAtLocation", session, handle));
             }
         }
         List<JsonNode> types = client.batch(requests);
@@ -343,23 +344,23 @@ final class InferredTypes {
             if (declaration == null || !declaration.isString()) {
                 continue;
             }
-            // a handle is the index of the node, its kind and the path of its file
-            String handle = declaration.getStringValue();
-            int kind = handle.indexOf('.');
-            int path = handle.indexOf('.', kind + 1);
-            if (kind < 0 || path < 0) {
+            // a handle in a response is the index of the node, its kind, the identifier of its file and the path of
+            // its file; one in a request the index and the identifier
+            String handle = TscSourceFile.requestHandle(declaration.getStringValue());
+            String path = TscSourceFile.handlePath(declaration.getStringValue());
+            if (handle == null || path == null) {
                 continue;
             }
             Origin named = names.get(i);
-            if (named.file.is(named.expression, "PropertyAccessExpression") && LIBRARY.matcher(handle).find()
+            if (named.file.is(named.expression, "PropertyAccessExpression") && LIBRARY.matcher(path).find()
                 && LENGTHS.contains(String.valueOf(named.file.text(named.file.child(named.expression, "name"))))) {
                 named.type = "int";
                 continue;
             }
-            TscSourceFile file = sources.apply(handle.substring(path + 1));
+            TscSourceFile file = sources.apply(path);
             int node;
             try {
-                node = Integer.parseInt(handle.substring(0, kind));
+                node = Integer.parseInt(handle.substring(0, handle.indexOf('.')));
             } catch (NumberFormatException e) {
                 continue;
             }
