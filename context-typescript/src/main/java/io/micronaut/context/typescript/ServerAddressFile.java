@@ -15,13 +15,14 @@
  */
 package io.micronaut.context.typescript;
 
+import io.micronaut.context.BeanProvider;
 import io.micronaut.context.annotation.Requires;
-import io.micronaut.context.annotation.Value;
 import io.micronaut.context.event.ApplicationEventListener;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.runtime.server.EmbeddedServer;
 import io.micronaut.runtime.server.event.ServerStartupEvent;
 import jakarta.inject.Singleton;
+import org.jspecify.annotations.Nullable;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -32,27 +33,36 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 
 /**
- * Writes the address of the server to the file that {@value TypeScriptApplication#SERVER_ADDRESS_FILE} names once the
- * server listens, so that the process that started the application, with {@code micronaut.server.port} set to
+ * Writes the address of the primary server to the file that {@value TypeScriptApplication#SERVER_ADDRESS_FILE} names
+ * once it listens, so that the process that started the application, with {@code micronaut.server.port} set to
  * {@code -1}, learns the port it listens on from the application itself, and not from a probe of a port that another
- * process may have taken. The file is written whole under another name and moved to its own, so that what reads it
- * never sees part of it. Where it cannot be written the start of the server fails, so that what waits for the file
- * learns that the application did not start rather than waiting for as long as it may.
+ * process may have taken. Another server the application starts, as a Netty server on another port, publishes that it
+ * started too, and is not the one the file names. The file is written whole under another name and moved to its own,
+ * so that what reads it never sees part of it. Where it cannot be written the start of the server fails, so that what
+ * waits for the file learns that the application did not start rather than waiting for as long as it may.
  */
 @Singleton
 @Internal
 @Requires(property = TypeScriptApplication.SERVER_ADDRESS_FILE)
 final class ServerAddressFile implements ApplicationEventListener<ServerStartupEvent> {
 
-    private final Path file;
+    private final @Nullable Path file;
+    private final BeanProvider<EmbeddedServer> primary;
 
-    ServerAddressFile(@Value("${" + TypeScriptApplication.SERVER_ADDRESS_FILE + "}") String file) {
-        this.file = Path.of(file).toAbsolutePath();
+    ServerAddressFile(JsConfiguration configuration, BeanProvider<EmbeddedServer> primary) {
+        String named = configuration.getServerAddressFile();
+        // a blank name names no file
+        this.file = named == null ? null : Path.of(named).toAbsolutePath();
+        this.primary = primary;
     }
 
     @Override
     public void onApplicationEvent(ServerStartupEvent event) {
         EmbeddedServer server = event.getSource();
+        // the server the context has as its bean, and not another one it started
+        if (file == null || primary.find(null).filter(found -> found == server).isEmpty()) {
+            return;
+        }
         try {
             write(file, server.getURI() + "\n");
         } catch (IOException e) {

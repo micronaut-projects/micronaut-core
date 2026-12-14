@@ -16,6 +16,10 @@
 package io.micronaut.context.typescript;
 
 import io.micronaut.context.ApplicationContext;
+import io.micronaut.http.server.netty.NettyEmbeddedServer;
+import io.micronaut.http.server.netty.NettyEmbeddedServerFactory;
+import io.micronaut.http.server.netty.configuration.NettyHttpServerConfiguration;
+import io.micronaut.runtime.ApplicationConfiguration;
 import io.micronaut.runtime.server.EmbeddedServer;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -34,6 +38,7 @@ import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -59,6 +64,59 @@ class ServerAddressFileTest {
                 assertEquals(List.of(file), written.toList(), "a temporary file was left beside it");
             }
         }
+    }
+
+    @Test
+    void anotherServerThatStartsBeforeThePrimaryOneIsNotTheOneWritten(@TempDir Path directory) throws IOException {
+        Path file = directory.resolve("server-address");
+        try (ApplicationContext context = ApplicationContext.run(Map.of(
+            "micronaut.server.port", -1,
+            TypeScriptApplication.SERVER_ADDRESS_FILE, file.toString()))) {
+            NettyEmbeddedServer secondary = secondary(context);
+            try {
+                secondary.start();
+                assertFalse(Files.exists(file), "the address of another server was written");
+
+                EmbeddedServer primary = context.getBean(EmbeddedServer.class);
+                primary.start();
+                assertEquals(primary.getURI(), URI.create(Files.readString(file).strip()));
+                assertNotEquals(secondary.getPort(), primary.getPort());
+            } finally {
+                secondary.stop();
+            }
+        }
+    }
+
+    @Test
+    void anotherServerThatStartsAfterThePrimaryOneLeavesItsAddress(@TempDir Path directory) throws IOException {
+        Path file = directory.resolve("server-address");
+        try (ApplicationContext context = ApplicationContext.run(Map.of(
+            "micronaut.server.port", -1,
+            TypeScriptApplication.SERVER_ADDRESS_FILE, file.toString()))) {
+            EmbeddedServer primary = context.getBean(EmbeddedServer.class);
+            primary.start();
+            NettyEmbeddedServer secondary = secondary(context);
+            try {
+                secondary.start();
+                assertEquals(primary.getURI(), URI.create(Files.readString(file).strip()));
+            } finally {
+                secondary.stop();
+            }
+        }
+    }
+
+    @Test
+    void theFileIsAPropertyOfTheRunTime() {
+        try (ApplicationContext context = ApplicationContext.run(Map.of(TypeScriptApplication.SERVER_ADDRESS_FILE, " build/address "))) {
+            assertEquals("build/address", context.getBean(JsConfiguration.class).getServerAddressFile());
+        }
+    }
+
+    // a server on a port of its own, as an application starts beside its primary one
+    private static NettyEmbeddedServer secondary(ApplicationContext context) {
+        NettyHttpServerConfiguration configuration = new NettyHttpServerConfiguration(context.getBean(ApplicationConfiguration.class));
+        configuration.setPort(-1);
+        return context.getBean(NettyEmbeddedServerFactory.class).build(configuration);
     }
 
     @Test

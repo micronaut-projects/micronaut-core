@@ -45,6 +45,7 @@ public final class JsConfiguration {
     private @Nullable Duration blockedLoopWarning;
     private HostClassLookup hostClassLookup = HostClassLookup.ALL;
     private @Nullable List<String> processEnv;
+    private @Nullable String serverAddressFile;
 
     /**
      * @return How many event loops run JavaScript when the application has no server whose event loops it shares
@@ -222,6 +223,27 @@ public final class JsConfiguration {
      */
     public void setCoverage(@Nullable String coverage) {
         this.coverage = coverage == null || coverage.isBlank() ? null : coverage.strip();
+    }
+
+    /**
+     * @return The file the application writes the address of its server to once it listens, or null where it writes
+     *     none
+     */
+    public @Nullable String getServerAddressFile() {
+        return serverAddressFile;
+    }
+
+    /**
+     * Sets the file the application writes the address of its primary server to once it listens, such as
+     * {@code http://localhost:53124}: for what starts the application in a process of its own with
+     * {@code micronaut.server.port} set to {@code -1}, and learns the port it chose from the file. The file is written
+     * whole under another name and moved to its own; where it cannot be written the start of the server fails. By
+     * default no file is written.
+     *
+     * @param serverAddressFile The file
+     */
+    public void setServerAddressFile(@Nullable String serverAddressFile) {
+        this.serverAddressFile = serverAddressFile == null || serverAddressFile.isBlank() ? null : serverAddressFile.strip();
     }
 
     /**
