@@ -133,12 +133,24 @@ public final class NpmPackages {
             }
             // a package that one asked for has installed below it, and that has no copy at the top, is imported by its
             // name at the top as well: npm may leave it below the package that needs it where it could have put it at
-            // the top, and a module that works with the package asked for, as Micronaut's do with Vitest, imports it
+            // the top, and a module that works with the package asked for, as Micronaut's do with Vitest, imports it.
+            // All of what it exports is imported from one copy, that below the first package asked for that has one:
+            // two copies below two packages may be two versions, whose modules do not go together
+            Map<String, String> promotedFrom = new LinkedHashMap<>();
             for (String name : packages) {
                 Map<String, String> below = read.scopes.getOrDefault(ROOT + name + "/", Map.of());
-                below.forEach((specifier, path) -> {
-                    if (!Files.isDirectory(nodeModules.resolve(packageNamed(specifier)))) {
-                        read.importPaths.putIfAbsent(specifier, path);
+                Map<String, Map<String, String>> byPackage = new LinkedHashMap<>();
+                below.forEach((specifier, path) -> byPackage.computeIfAbsent(packageNamed(specifier), k -> new LinkedHashMap<>()).put(specifier, path));
+                byPackage.forEach((pkg, specifiers) -> {
+                    if (Files.isDirectory(nodeModules.resolve(pkg))) {
+                        return;
+                    }
+                    String owner = promotedFrom.putIfAbsent(pkg, name);
+                    if (owner == null) {
+                        read.importPaths.putAll(specifiers);
+                    } else if (!owner.equals(name) && !installation(read.scopes.getOrDefault(ROOT + owner + "/", Map.of()), pkg).equals(installation(below, pkg))) {
+                        read.warnings.add(pkg + " is installed below both " + owner + " and " + name + " and at the top under neither: "
+                            + "it is imported by its name from the copy below " + owner);
                     }
                 });
             }
@@ -413,6 +425,20 @@ public final class NpmPackages {
     }
 
     // The name of the package a specifier imports from: its first part, or its first two where it names a scope
+    // The directory of the copy of a package a scope imports it from, as the paths of its modules begin
+    private static String installation(Map<String, String> scope, String pkg) {
+        String path = scope.get(pkg);
+        if (path == null) {
+            path = scope.entrySet().stream()
+                .filter(entry -> packageNamed(entry.getKey()).equals(pkg))
+                .map(Map.Entry::getValue)
+                .findFirst()
+                .orElse("");
+        }
+        int at = path.lastIndexOf("/node_modules/" + pkg + "/");
+        return at < 0 ? path : path.substring(0, at + "/node_modules/".length() + pkg.length());
+    }
+
     static String packageNamed(String specifier) {
         int slash = specifier.indexOf('/');
         if (specifier.startsWith("@") && slash >= 0) {

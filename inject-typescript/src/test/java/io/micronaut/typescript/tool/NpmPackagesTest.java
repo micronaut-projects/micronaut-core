@@ -353,6 +353,37 @@ class NpmPackagesTest {
     }
 
     @Test
+    void aPackageLeftBelowTwoPackagesAskedForIsImportedByItsNameFromOneCopyAlone() throws IOException {
+        Path nodeModules = directory.resolve("node_modules");
+        // two versions of dep, one below each package asked for and none at the top, which export different modules
+        write(nodeModules, "first/package.json", """
+            {"name": "first", "type": "module", "exports": "./index.js", "dependencies": {"dep": "1.0.0"}}""");
+        write(nodeModules, "first/index.js", "import 'dep';");
+        write(nodeModules, "first/node_modules/dep/package.json", "{\"name\": \"dep\", \"version\": \"1.0.0\", \"type\": \"module\", \"exports\": \"./one.js\"}");
+        write(nodeModules, "first/node_modules/dep/one.js", "export {};");
+        write(nodeModules, "second/package.json", """
+            {"name": "second", "type": "module", "exports": "./index.js", "dependencies": {"dep": "2.0.0"}}""");
+        write(nodeModules, "second/index.js", "import 'dep/extra';");
+        write(nodeModules, "second/node_modules/dep/package.json", """
+            {"name": "dep", "version": "2.0.0", "type": "module", "exports": {".": "./two.js", "./extra": "./extra.js"}}""");
+        write(nodeModules, "second/node_modules/dep/two.js", "export {};");
+        write(nodeModules, "second/node_modules/dep/extra.js", "export {};");
+
+        NpmPackages packages = NpmPackages.read(nodeModules, List.of("first", "second"));
+
+        // what dep exports at the top is that of the copy below first alone: dep/extra is not the module of another
+        // version beside it
+        assertEquals(Map.of(
+            "first", "/node_modules/first/index.js",
+            "second", "/node_modules/second/index.js",
+            "dep", "/node_modules/first/node_modules/dep/one.js"), packages.imports());
+        assertEquals(List.of("dep is installed below both first and second and at the top under neither: it is imported by its name from the copy below first"),
+            packages.warnings());
+        // each package asked for still imports its own copy
+        assertEquals("import '/node_modules/second/node_modules/dep/extra.js';", packages.converted().get("/node_modules/second/index.js"));
+    }
+
+    @Test
     void theNameOfThePackageASpecifierImportsFromHasItsScope() {
         assertEquals("plain", NpmPackages.packageNamed("plain"));
         assertEquals("plain", NpmPackages.packageNamed("plain/deep/file.js"));
