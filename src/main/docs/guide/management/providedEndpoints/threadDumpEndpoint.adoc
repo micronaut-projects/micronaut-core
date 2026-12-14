@@ -17,4 +17,6 @@ endpoints:
 
 == Customization
 
-The thread dump endpoint delegates to a link:{api}/io/micronaut/management/endpoint/threads/ThreadInfoMapper.html[ThreadInfoMapper]) that is responsible for transforming the `java.lang.management.ThreadInfo` objects into any other to be sent for serialization.
+The thread dump endpoint delegates to a link:{api}/io/micronaut/management/endpoint/threads/ThreadInfoMapper.html[ThreadInfoMapper] that is responsible for transforming the `java.lang.management.ThreadInfo` objects into any other to be sent for serialization.
+
+The default mapper returns the `ThreadInfo` objects as they are. The endpoint writes each `ThreadInfo` it receives as a plain copy with the same property names, because serializing the JDK type needs `--add-opens java.base/java.lang` on Java 17 and later. Register your own `ThreadInfoMapper` bean to change the shape of the response.
