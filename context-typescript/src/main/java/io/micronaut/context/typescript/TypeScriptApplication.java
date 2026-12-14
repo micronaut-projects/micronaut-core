@@ -30,10 +30,25 @@ import io.micronaut.runtime.Micronaut;
  * does. See {@link JsMain} for what such a module can do. An application without one is started as
  * {@link Micronaut#run(String...)} starts it.</p>
  *
+ * <p>What starts the application in a process of its own and waits for it to serve, as a tool that runs tests
+ * against it does, sets {@code micronaut.server.port} to {@code -1} and {@value #SERVER_ADDRESS_FILE} to a file the
+ * application writes the address of its server to, such as {@code http://localhost:53124}, once it listens:</p>
+ *
+ * <pre>{@code java -Dmicronaut.server.port=-1 -Dmicronaut.typescript.server-address-file=build/server-address -cp ... io.micronaut.context.typescript.TypeScriptApplication}</pre>
+ *
+ * <p>The file appears whole, and only once the server accepts connections: a port that another process took in the
+ * meantime is never mistaken for the application's. What reads it deletes the file before it starts the application,
+ * so that it does not read the address of one that ran before.</p>
+ *
  * @since 5.4.0
  */
 @Experimental
 public final class TypeScriptApplication {
+
+    /**
+     * The property that names the file the application writes the address of its server to once it listens.
+     */
+    public static final String SERVER_ADDRESS_FILE = JsConfiguration.PREFIX + ".server-address-file";
 
     private TypeScriptApplication() {
     }

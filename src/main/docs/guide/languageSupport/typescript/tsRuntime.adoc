@@ -214,6 +214,8 @@ export default async function main(args: string[]): Promise<number> {
 * **Exit codes**: Returning a number (or a `Promise<number>`) exits the JVM with that status code. Returning `void` leaves the process running while the application stays active.
 * **Bypassed in tests**: Tests start their own application contexts and do not execute `main.ts`.
 
+A tool that starts the application in a separate process and waits for it to serve, such as a test runner that calls it over HTTP, can let the application choose a free port and report it. Set `micronaut.server.port` to `-1` and `micronaut.typescript.server-address-file` to a file path. Once the server accepts connections, the application writes its address, such as `http://localhost:53124`, to that file. The file is written to a temporary name and then moved into place, so readers never see a partial address. Delete the file before starting the application so that an address from an earlier run is not mistaken for the new one.
+
 == Configuration
 
 [configuration]
