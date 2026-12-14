@@ -20,11 +20,15 @@ import io.micronaut.context.ApplicationContext;
 import io.micronaut.context.annotation.Factory;
 import io.micronaut.context.event.BeanDestroyedEvent;
 import io.micronaut.context.event.BeanDestroyedEventListener;
+import io.micronaut.context.exceptions.ConfigurationException;
 import io.micronaut.core.annotation.Order;
 import io.micronaut.core.io.service.SoftServiceLoader;
 import io.micronaut.core.order.Ordered;
 import io.micronaut.runtime.exceptions.ApplicationStartupException;
 import io.micronaut.runtime.graceful.GracefulShutdownCapable;
+import io.micronaut.scheduling.TaskExecutors;
+import io.micronaut.scheduling.executor.ExecutorConfiguration;
+import io.micronaut.scheduling.executor.ExecutorType;
 import jakarta.inject.Named;
 import jakarta.inject.Singleton;
 import org.graalvm.polyglot.Context;
@@ -52,6 +56,11 @@ import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
@@ -76,6 +85,10 @@ public class GraalPyContextFactory implements BeanDestroyedEventListener<org.gra
     /** Enables the per-context Python builtin used by context-reuse tests. */
     public static final String CONTEXT_ID_PROPERTY = "micronaut.python.context-id.enabled";
     private static final Logger LOG = LoggerFactory.getLogger(GraalPyContextFactory.class);
+    /** The property that makes the {@code io} executor use virtual threads, which Python code cannot run on. */
+    private static final String IO_VIRTUAL_PROPERTY = ExecutorConfiguration.PREFIX_IO + ".virtual";
+    /** How long the startup check waits for a task on the {@code io} executor. */
+    private static final long IO_EXECUTOR_PROBE_SECONDS = 10;
     private static final Source LOAD_VFS_MODULE_SOURCE = Source.newBuilder(PYTHON, """
         import importlib.util as __micronaut_importlib_util
         import sys as __micronaut_sys
@@ -426,6 +439,85 @@ public class GraalPyContextFactory implements BeanDestroyedEventListener<org.gra
         } catch (Exception e) {
             throw new ApplicationStartupException(
                 "Failed to initialize GraalPy context: " + e.getMessage(), e);
+        }
+    }
+
+    /**
+     * Fail when the 'io' executor runs its tasks on virtual threads (see {@link PythonIoExecutorCheck}).
+     * The executor is asked which threads its tasks run on, since its configuration does not say: a
+     * {@code work-stealing} pool runs on platform threads whatever {@code virtual} says, and the workers of one that
+     * names a {@code thread-factory-class} are the threads of that class, or virtual ones if it cannot be created.
+     * When that cannot be found out, because the task did not run in time, was rejected, failed or ran on the thread
+     * that submitted it, the configuration decides: {@code virtual} set on a pool other than {@code work-stealing}
+     * fails, since its workers are virtual threads unless a thread factory class says otherwise; any other
+     * configuration starts, with a warning.
+     *
+     * @param io            The 'io' executor
+     * @param configuration Its configuration, or {@code null} when it has none
+     */
+    static void checkIoExecutorUsesPlatformThreads(ExecutorService io, @Nullable ExecutorConfiguration configuration) {
+        Boolean virtual = runsOnVirtualThreads(io);
+        if (virtual == null) {
+            if (configuration != null && configuration.isVirtual() && configuration.getType() != ExecutorType.WORK_STEALING) {
+                throw new ConfigurationException("Python code cannot run on virtual threads, and the '" + TaskExecutors.IO
+                    + "' executor, which runs Python routes and calls, is configured with " + IO_VIRTUAL_PROPERTY
+                    + "=true, and the type of its worker threads could not be verified. " + virtualIoRemedy(configuration) + ".");
+            }
+            LOG.warn("Could not verify the type of the worker threads of the '{}' executor, which runs Python routes and calls:"
+                + " Python code cannot run on virtual threads.", TaskExecutors.IO);
+        } else if (virtual) {
+            throw new ConfigurationException("Python code cannot run on virtual threads, but the '" + TaskExecutors.IO
+                + "' executor, which runs Python routes and calls, runs its tasks on them. " + virtualIoRemedy(configuration) + ".");
+        }
+    }
+
+    /**
+     * What to change so that the 'io' executor runs its tasks on platform threads.
+     *
+     * @param configuration The configuration of the 'io' executor, or {@code null} when it has none
+     * @return The remedy, as a sentence without its full stop
+     */
+    private static String virtualIoRemedy(@Nullable ExecutorConfiguration configuration) {
+        String threadFactoryClass = configuration == null ? null
+            : configuration.getThreadFactoryClass().map(Class::getName).orElse(null);
+        if (configuration != null && configuration.isVirtual()) {
+            String remedy = "Set " + IO_VIRTUAL_PROPERTY + " to false (environment variable MICRONAUT_EXECUTORS_IO_VIRTUAL=false) or remove it";
+            // the executor falls back to virtual threads when it cannot create the class
+            return threadFactoryClass == null ? remedy
+                : remedy + ", and check that its thread-factory-class " + threadFactoryClass + " can be created and creates platform threads";
+        }
+        if (threadFactoryClass != null) {
+            return "Its thread-factory-class " + threadFactoryClass + " creates virtual threads: name one that creates platform threads";
+        }
+        return "Provide an '" + TaskExecutors.IO + "' executor that runs its tasks on platform threads";
+    }
+
+    /**
+     * Whether an executor runs its tasks on virtual threads, from a task run on it. A task the executor runs on
+     * the thread that submits it, as a saturated pool whose rejection policy is {@code CallerRunsPolicy} does, says
+     * nothing about the threads of the executor.
+     *
+     * @param executor The executor
+     * @return Whether the task ran on a virtual thread, or {@code null} when that could not be found out
+     */
+    private static @Nullable Boolean runsOnVirtualThreads(ExecutorService executor) {
+        Thread caller = Thread.currentThread();
+        try {
+            Thread worker = executor.submit(Thread::currentThread).get(IO_EXECUTOR_PROBE_SECONDS, TimeUnit.SECONDS);
+            if (worker == caller) {
+                LOG.debug("A task run on the '{}' executor to check its threads ran on the thread that submitted it", TaskExecutors.IO);
+                return null;
+            }
+            return worker.isVirtual();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return null;
+        } catch (TimeoutException e) {
+            LOG.debug("A task run on the '{}' executor to check its threads did not complete within {} seconds", TaskExecutors.IO, IO_EXECUTOR_PROBE_SECONDS);
+            return null;
+        } catch (ExecutionException | RejectedExecutionException e) {
+            LOG.debug("Could not determine whether the '{}' executor runs on virtual threads", TaskExecutors.IO, e);
+            return null;
         }
     }
 
