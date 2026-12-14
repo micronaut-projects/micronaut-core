@@ -22,8 +22,11 @@ import io.micronaut.core.annotation.AnnotationValue
 import io.micronaut.core.beans.BeanIntrospection
 import io.micronaut.inject.ast.ClassElement
 import io.micronaut.inject.ast.MethodElement
+import io.micronaut.inject.ast.ParameterElement
 import io.micronaut.inject.ast.PropertyElement
 import io.micronaut.inject.ast.PropertyElementQuery
+import jakarta.inject.Scope
+import jakarta.inject.Singleton
 
 /**
  * The synthetic accessors of a Groovy property a visitor is handed are the accessors of the class's bean property,
@@ -116,24 +119,32 @@ class Doc {
             assert getter.annotate('accessorequality.Marked').is(getter)
             assert getter.annotate('accessorequality.Valued') { it.value('v') }.is(getter)
             assert getter.annotate(AnnotationValue.builder('accessorequality.Built').build()).is(getter)
+            assert getter.annotate(Singleton).is(getter)
             assert getter.hasAnnotation('accessorequality.Marked')
             assert getter.stringValue('accessorequality.Valued').get() == 'v'
             assert getter.hasAnnotation('accessorequality.Built')
+            assert getter.hasStereotype(Scope)
             assert version.hasAnnotation('accessorequality.Marked')
 
             assert getter.removeAnnotation('accessorequality.Marked').is(getter)
             assert getter.removeAnnotationIf { it.annotationName == 'accessorequality.Valued' }.is(getter)
-            assert getter.removeStereotype('accessorequality.Built').is(getter)
+            assert getter.removeStereotype(Scope.name).is(getter)
             assert !getter.hasAnnotation('accessorequality.Marked')
             assert !getter.hasAnnotation('accessorequality.Valued')
+            assert !getter.hasStereotype(Scope)
+            assert !version.hasStereotype(Scope)
+            // removing a stereotype keeps the annotation
+            assert getter.hasAnnotation(Singleton)
+            assert getter.hasAnnotation('accessorequality.Built')
 
             // a copy is still the accessor
             MethodElement withMetadata = getter.withAnnotationMetadata(AnnotationMetadata.EMPTY_METADATA)
-            MethodElement withParameters = setter.withParameters(setter.parameters)
+            MethodElement withParameters = setter.withParameters(ParameterElement.of(Integer, 'revision'))
             assert withMetadata == getter
             assert withMetadata.annotationMetadata.isEmpty()
             assert withParameters == setter
-            assert withParameters.parameters.length == 1
+            assert withParameters.parameters*.name == ['revision']
+            assert setter.parameters*.name == ['version']
 
             // it has no method node
             try {
