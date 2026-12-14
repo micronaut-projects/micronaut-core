@@ -16,6 +16,7 @@
 package io.micronaut.context.python;
 
 import org.graalvm.polyglot.Context;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Allows native access from code rather than configuration, as an application customizer may.
@@ -23,10 +24,13 @@ import org.graalvm.polyglot.Context;
 public final class NativeAccessGraalPyContextCustomizer implements GraalPyContextCustomizer {
 
     static volatile boolean enabled;
+    /** When set, native access is allowed to every context built on another thread than this one. */
+    static volatile @Nullable Thread allExcept;
 
     @Override
     public void customize(Context.Builder builder) {
-        if (enabled) {
+        Thread except = allExcept;
+        if (enabled || except != null && Thread.currentThread() != except) {
             builder.allowNativeAccess(true);
         }
     }
