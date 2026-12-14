@@ -70,6 +70,7 @@ public final class NpmPackages {
     public static final String IMPORTS_FILE = "META-INF/micronaut/typescript/package.imports";
 
     private static final String MODULE = "module";
+    private static final String EXPORTS = "exports";
     private static final String TYPES_SCOPE = "@types/";
     // a warning of a file that needs modules of Node.js: the package, the file, and the modules, which are named last
     private static final Pattern NODE_NEED = Pattern.compile(
@@ -360,7 +361,7 @@ public final class NpmPackages {
             // exports and this one does not is not exported to them
             scope.keySet().removeIf(specifier -> packageNamed(specifier).equals(nested));
             installedHere.put(nested, base + NODE_MODULES + "/" + nested);
-            JsonNode exports = description.get("exports");
+            JsonNode exports = description.get(EXPORTS);
             if (exports != null && !exports.isNull()) {
                 sealed.add(base + NODE_MODULES + "/" + nested);
             }
@@ -609,7 +610,7 @@ public final class NpmPackages {
             }
         }
         Map<String, String> entries = new LinkedHashMap<>();
-        JsonNode exports = description.get("exports");
+        JsonNode exports = description.get(EXPORTS);
         if (exports != null && exports.isObject() && exports.entries().iterator().hasNext() && exports.entries().iterator().next().getKey().startsWith(".")) {
             List<Map.Entry<String, JsonNode>> patterns = new ArrayList<>();
             List<String> hidden = new ArrayList<>();
@@ -665,7 +666,7 @@ public final class NpmPackages {
     private boolean addCommonJs(String name, Path directory, JsonNode description, String base, Map<String, String> names) throws IOException {
         CommonJsModules modules = new CommonJsModules(name, directory, base);
         Map<String, String> entries = new LinkedHashMap<>();
-        JsonNode exports = description.get("exports");
+        JsonNode exports = description.get(EXPORTS);
         if (exports != null && exports.isObject() && exports.entries().iterator().hasNext() && exports.entries().iterator().next().getKey().startsWith(".")) {
             for (Map.Entry<String, JsonNode> export : exports.entries()) {
                 String target = export.getValue().isNull() || export.getKey().contains("*") ? null : target(export.getValue(), COMMON_JS_CONDITIONS);
