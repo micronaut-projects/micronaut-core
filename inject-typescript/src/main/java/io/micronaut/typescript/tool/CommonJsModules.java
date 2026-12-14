@@ -121,12 +121,15 @@ final class CommonJsModules {
      * @param packages The modules by the names a package can be imported by. To require any other name fails when it
      *     is done.
      * @param scope The paths of the packages that are given by a name in place of those
+     * @param installed The copies of the packages installed for the files, by the names of the packages: what such a
+     *     copy does not export is not required from another copy, and requiring it fails as it does on Node.js
      * @param warnings Receives what the build is to be told of a file: that it requires a module of Node.js the run
      *     time does not have, or an ECMAScript module where it may never come to
      * @return The modules of the files and of every file they require, by their paths to the run time
      * @throws IOException If a file cannot be read
      */
-    Map<String, String> convert(Iterable<Path> entries, Map<String, String> packages, Map<String, String> scope, List<String> warnings) throws IOException {
+    Map<String, String> convert(Iterable<Path> entries, Map<String, String> packages, Map<String, String> scope, Map<String, String> installed,
+                                List<String> warnings) throws IOException {
         Map<String, String> modules = new LinkedHashMap<>();
         Deque<Path> pending = new ArrayDeque<>();
         for (Path entry : entries) {
@@ -138,7 +141,7 @@ final class CommonJsModules {
             if (modules.containsKey(modulePath(file))) {
                 continue;
             }
-            modules.put(modulePath(file), file.toString().endsWith(JSON_ENDING) ? json(file) : module(file, packages, scope, pending, warnings));
+            modules.put(modulePath(file), file.toString().endsWith(JSON_ENDING) ? json(file) : module(file, packages, scope, installed, pending, warnings));
         }
         return modules;
     }
@@ -148,7 +151,8 @@ final class CommonJsModules {
             + ");\n        read = true;\n    }\n    return value;\n}\n";
     }
 
-    private String module(Path file, Map<String, String> packages, Map<String, String> scope, Deque<Path> pending, List<String> warnings) throws IOException {
+    private String module(Path file, Map<String, String> packages, Map<String, String> scope, Map<String, String> installed, Deque<Path> pending,
+                          List<String> warnings) throws IOException {
         StringBuilder imports = new StringBuilder();
         StringBuilder cases = new StringBuilder();
         String path = modulePath(file);
@@ -169,6 +173,7 @@ final class CommonJsModules {
         List<String> hoisted = new ArrayList<>();
         List<String> absent = new ArrayList<>();
         List<String> absentGuarded = new ArrayList<>();
+        List<String> unexported = new ArrayList<>();
         int count = 0;
         for (String name : required) {
             Boolean guarded = calls.get(name);
@@ -179,6 +184,14 @@ final class CommonJsModules {
                     pending.add(other);
                     imports.append("import { __require as ").append(imported).append(" } from ").append(literal(modulePath(other))).append(";\n");
                     cases.append(JS_CASE).append(literal(name)).append(JS_RETURN).append(imported).append("();\n");
+                }
+                continue;
+            }
+            if (!scope.containsKey(name) && installed.containsKey(NpmPackages.packageNamed(name))) {
+                // the copy of the package installed for the file does not export it: to require it fails, and another
+                // copy is not asked
+                if (guarded != null) {
+                    unexported.add(name);
                 }
                 continue;
             }
@@ -208,6 +221,9 @@ final class CommonJsModules {
         String subject = packageName + ": " + path + " requires ";
         if (!absent.isEmpty()) {
             warnings.add(subject + "modules of Node.js the run time does not have (" + String.join(", ", absent) + "): the file fails when it runs");
+        }
+        if (!unexported.isEmpty()) {
+            warnings.add(subject + String.join(", ", unexported) + ", which the copy installed for it does not export: such a call fails if the file makes it");
         }
         if (!absentGuarded.isEmpty()) {
             warnings.add(subject + "modules of Node.js the run time does not have in a block or after a condition (" + String.join(", ", absentGuarded)
@@ -355,7 +371,7 @@ final class CommonJsModules {
     }
 
     // A text as a literal of JavaScript
-    private static String literal(String text) {
+    static String literal(String text) {
         StringBuilder literal = new StringBuilder("\"");
         for (int i = 0; i < text.length(); i++) {
             char c = text.charAt(i);

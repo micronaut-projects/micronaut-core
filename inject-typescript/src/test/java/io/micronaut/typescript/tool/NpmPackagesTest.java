@@ -384,6 +384,136 @@ class NpmPackagesTest {
     }
 
     @Test
+    void aModuleTheCopyInstalledForAPackageDoesNotExportIsNotLoadedFromAnotherCopy() throws IOException {
+        Path nodeModules = directory.resolve("node_modules");
+        // the copy of dep below first, which is imported by its name at the top, exports dep/extra; the one below
+        // second does not
+        write(nodeModules, "first/package.json", """
+            {"name": "first", "type": "module", "exports": "./index.js", "dependencies": {"dep": "2.0.0"}}""");
+        write(nodeModules, "first/index.js", "import 'dep/extra';");
+        write(nodeModules, "first/node_modules/dep/package.json", """
+            {"name": "dep", "version": "2.0.0", "type": "module", "exports": {".": "./two.js", "./extra": "./extra.js"}}""");
+        write(nodeModules, "first/node_modules/dep/two.js", "export {};");
+        write(nodeModules, "first/node_modules/dep/extra.js", "export {};");
+        write(nodeModules, "second/package.json", """
+            {"name": "second", "type": "module", "exports": "./index.js", "dependencies": {"dep": "1.0.0"}}""");
+        write(nodeModules, "second/index.js", "import 'dep';\nimport 'dep/extra';\nimport 'dep/one.js';\nconst later = () => import('dep/later');");
+        write(nodeModules, "second/node_modules/dep/package.json", "{\"name\": \"dep\", \"version\": \"1.0.0\", \"type\": \"module\", \"exports\": \"./one.js\"}");
+        write(nodeModules, "second/node_modules/dep/one.js", "export {};");
+
+        NpmPackages packages = NpmPackages.read(nodeModules, List.of("first", "second"));
+
+        // second imports from its own copy what it does not export, a file of it included: each import is of a module
+        // that throws, below a directory no package can be named, and loads neither the copy below first nor the file
+        assertEquals("""
+            import '/node_modules/second/node_modules/dep/one.js';
+            import '/node_modules/.micronaut/not-exported/node_modules/second/node_modules/dep/extra.js';
+            import '/node_modules/.micronaut/not-exported/node_modules/second/node_modules/dep/one.js.js';
+            const later = () => import('/node_modules/.micronaut/not-exported/node_modules/second/node_modules/dep/later.js');""",
+            packages.converted().get("/node_modules/second/index.js"));
+        assertEquals("throw new Error(\"dep/extra is not exported by the copy of dep at /node_modules/second/node_modules/dep, which is the copy the importing module is given\");\n",
+            packages.converted().get("/node_modules/.micronaut/not-exported/node_modules/second/node_modules/dep/extra.js"));
+        assertEquals("/node_modules/first/node_modules/dep/extra.js", packages.imports().get("dep/extra"));
+        assertEquals(List.of(
+            "dep is installed below both first and second and at the top under neither: it is imported by its name from the copy below first",
+            "second: /node_modules/second/index.js imports dep/extra, dep/one.js, which the copy installed for it does not export: the module fails when it is loaded",
+            "second: /node_modules/second/index.js imports with import() dep/later, which the copy installed for it does not export: such an import fails if the module makes it"),
+            packages.warnings());
+    }
+
+    @Test
+    void aFileInTheCommonJsFormatDoesNotRequireFromAnotherCopyWhatItsOwnDoesNotExport() throws IOException {
+        Path nodeModules = directory.resolve("node_modules");
+        write(nodeModules, "first/package.json", """
+            {"name": "first", "type": "module", "exports": "./index.js", "dependencies": {"dep": "2.0.0"}}""");
+        write(nodeModules, "first/index.js", "import 'dep/extra';");
+        write(nodeModules, "first/node_modules/dep/package.json", """
+            {"name": "dep", "version": "2.0.0", "type": "module", "exports": {".": "./two.js", "./extra": "./extra.js"}}""");
+        write(nodeModules, "first/node_modules/dep/two.js", "export {};");
+        write(nodeModules, "first/node_modules/dep/extra.js", "export {};");
+        write(nodeModules, "legacy/package.json", """
+            {"name": "legacy", "main": "index.js", "dependencies": {"dep": "1.0.0"}}""");
+        write(nodeModules, "legacy/index.js", "exports.dep = require('dep');\nexports.extra = require('dep/extra');");
+        write(nodeModules, "legacy/node_modules/dep/package.json", "{\"name\": \"dep\", \"version\": \"1.0.0\", \"type\": \"module\", \"exports\": \"./one.js\"}");
+        write(nodeModules, "legacy/node_modules/dep/one.js", "export {};");
+
+        NpmPackages packages = NpmPackages.read(nodeModules, List.of("first", "legacy"));
+
+        // dep/extra is exported at the top from the copy below first, and legacy's own copy has none: it is not
+        // required from first's copy, and a call fails as on Node.js
+        assertEquals("/node_modules/first/node_modules/dep/extra.js", packages.imports().get("dep/extra"));
+        String legacy = packages.converted().get("/node_modules/legacy/index.js");
+        assertTrue(legacy.contains("/node_modules/legacy/node_modules/dep/one.js"), legacy);
+        assertFalse(legacy.contains("dep/extra\";\n") || legacy.contains("first/node_modules/dep"), legacy);
+        assertTrue(packages.warnings().contains("legacy: /node_modules/legacy/index.js requires dep/extra, which the copy installed for it does not export: such a call fails if the file makes it"),
+            String.join("\n", packages.warnings()));
+    }
+
+    @Test
+    void aFileOfACopyThatSaysNothingOfWhatItExportsIsImportedFromThatCopy() throws IOException {
+        Path nodeModules = directory.resolve("node_modules");
+        // the copy of dep below first, imported by its name at the top, exports dep/extra.js; the one below second has
+        // no exports, so every file of it is there to import, as on Node.js
+        write(nodeModules, "first/package.json", """
+            {"name": "first", "type": "module", "exports": "./index.js", "dependencies": {"dep": "2.0.0"}}""");
+        write(nodeModules, "first/index.js", "import 'dep/extra.js';");
+        write(nodeModules, "first/node_modules/dep/package.json", """
+            {"name": "dep", "version": "2.0.0", "type": "module", "exports": {".": "./two.js", "./extra.js": "./extra.js"}}""");
+        write(nodeModules, "first/node_modules/dep/two.js", "export {};");
+        write(nodeModules, "first/node_modules/dep/extra.js", "export {};");
+        write(nodeModules, "second/package.json", """
+            {"name": "second", "type": "module", "exports": "./index.js", "dependencies": {"dep": "1.0.0"}}""");
+        write(nodeModules, "second/index.js", "import 'dep';\nimport 'dep/extra.js';");
+        write(nodeModules, "second/node_modules/dep/package.json", "{\"name\": \"dep\", \"version\": \"1.0.0\", \"type\": \"module\", \"main\": \"one.js\"}");
+        write(nodeModules, "second/node_modules/dep/one.js", "export {};");
+        write(nodeModules, "second/node_modules/dep/extra.js", "export {};");
+
+        NpmPackages packages = NpmPackages.read(nodeModules, List.of("first", "second"));
+
+        assertEquals("import '/node_modules/second/node_modules/dep/one.js';\nimport '/node_modules/second/node_modules/dep/extra.js';",
+            packages.converted().get("/node_modules/second/index.js"));
+        // and the file is there for the run time
+        assertTrue(packages.files().containsKey("/node_modules/second/node_modules/dep/extra.js")
+            || packages.converted().containsKey("/node_modules/second/node_modules/dep/extra.js"));
+        assertEquals(List.of("dep is installed below both first and second and at the top under neither: it is imported by its name from the copy below first"),
+            packages.warnings());
+    }
+
+    @Test
+    void aNearerCopyOfAPackageHidesWhatACopyFurtherOutExports() throws IOException {
+        Path nodeModules = directory.resolve("node_modules");
+        // runner has dep 2 below it, which exports dep/extra; inner, below runner, has dep 1 below it, which does not,
+        // and tool, beside inner, has a copy of dep that exports nothing
+        write(nodeModules, "runner/package.json", """
+            {"name": "runner", "type": "module", "exports": "./index.js", "dependencies": {"dep": "2.0.0", "inner": "1.0.0", "tool": "1.0.0"}}""");
+        write(nodeModules, "runner/index.js", "import 'dep/extra';\nimport 'inner';\nimport 'tool';");
+        write(nodeModules, "runner/node_modules/dep/package.json", """
+            {"name": "dep", "version": "2.0.0", "type": "module", "exports": {".": "./two.js", "./extra": "./extra.js"}}""");
+        write(nodeModules, "runner/node_modules/dep/two.js", "export {};");
+        write(nodeModules, "runner/node_modules/dep/extra.js", "export {};");
+        write(nodeModules, "runner/node_modules/inner/package.json", """
+            {"name": "inner", "type": "module", "exports": "./inner.js", "dependencies": {"dep": "1.0.0"}}""");
+        write(nodeModules, "runner/node_modules/inner/inner.js", "import 'dep/extra';");
+        write(nodeModules, "runner/node_modules/inner/node_modules/dep/package.json", "{\"name\": \"dep\", \"version\": \"1.0.0\", \"type\": \"module\", \"exports\": \"./one.js\"}");
+        write(nodeModules, "runner/node_modules/inner/node_modules/dep/one.js", "export {};");
+        write(nodeModules, "runner/node_modules/tool/package.json", """
+            {"name": "tool", "type": "module", "exports": "./tool.js", "dependencies": {"dep": "3.0.0"}}""");
+        write(nodeModules, "runner/node_modules/tool/tool.js", "import 'dep';");
+        write(nodeModules, "runner/node_modules/tool/node_modules/dep/package.json", "{\"name\": \"dep\", \"version\": \"3.0.0\", \"type\": \"module\", \"exports\": {\".\": null}}");
+
+        NpmPackages packages = NpmPackages.read(nodeModules, List.of("runner"));
+
+        assertEquals("import '/node_modules/runner/node_modules/dep/extra.js';\nimport '/node_modules/runner/node_modules/inner/inner.js';\nimport '/node_modules/runner/node_modules/tool/tool.js';",
+            packages.converted().get("/node_modules/runner/index.js"));
+        // inner's own copy has no dep/extra, whatever the copy below runner exports
+        assertEquals("import '/node_modules/.micronaut/not-exported/node_modules/runner/node_modules/inner/node_modules/dep/extra.js';",
+            packages.converted().get("/node_modules/runner/node_modules/inner/inner.js"));
+        // tool's own copy exports nothing, and is the copy it imports all the same
+        assertEquals("import '/node_modules/.micronaut/not-exported/node_modules/runner/node_modules/tool/node_modules/dep.js';",
+            packages.converted().get("/node_modules/runner/node_modules/tool/tool.js"));
+    }
+
+    @Test
     void theNameOfThePackageASpecifierImportsFromHasItsScope() {
         assertEquals("plain", NpmPackages.packageNamed("plain"));
         assertEquals("plain", NpmPackages.packageNamed("plain/deep/file.js"));

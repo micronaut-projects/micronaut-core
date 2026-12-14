@@ -31,10 +31,12 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Deque;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
@@ -78,6 +80,9 @@ public final class NpmPackages {
     private static final String MODULES = "META-INF/micronaut/typescript/modules";
     private static final String ROOT = "/node_modules/";
     private static final String NODE_MODULES = "node_modules";
+    // where the modules are that stand for what the copy of a package installed for a module does not export, each
+    // throwing as it loads: no package has a name that starts with a dot, so no module of one is there
+    private static final String NOT_EXPORTED = ROOT + ".micronaut/not-exported";
     // The conditions of an export that select a module to import, in the order they are tried
     private static final List<String> CONDITIONS = List.of("import", MODULE, "default");
     private static final List<String> COMMON_JS_CONDITIONS = List.of("require", "default");
@@ -90,6 +95,12 @@ public final class NpmPackages {
     private final Map<String, String> importPaths = new LinkedHashMap<>();
     // the packages installed below others, by the path of what they are installed below
     private final Map<String, Map<String, String>> scopes = new LinkedHashMap<>();
+    // the copies of the packages installed below others, each by the name of its package, by the path of what they
+    // are installed below: a copy is there whatever it exports
+    private final Map<String, Map<String, String>> copies = new LinkedHashMap<>();
+    // those of the copies whose package.json says what they export: what such a copy does not export is not imported
+    // from it. One that says nothing exports every file, as Node.js has it
+    private final Set<String> sealed = new HashSet<>();
     // the names of the packages by their paths to the run time
     private final Map<String, String> packageNames = new LinkedHashMap<>();
     private final List<String> leftOut = new ArrayList<>();
@@ -125,7 +136,7 @@ public final class NpmPackages {
                 String base = ROOT + name + "/";
                 read.add(name, directory, description, base, read.importPaths);
                 List<String> needed = dependencies(description);
-                Map<String, String> scope = read.nested(directory, base, Map.of(), needed);
+                Map<String, String> scope = read.nested(directory, base, Map.of(), Map.of(), needed);
                 if (!scope.isEmpty()) {
                     read.scopes.put(base, scope);
                 }
@@ -148,7 +159,7 @@ public final class NpmPackages {
                     String owner = promotedFrom.putIfAbsent(pkg, name);
                     if (owner == null) {
                         read.importPaths.putAll(specifiers);
-                    } else if (!owner.equals(name) && !installation(read.scopes.getOrDefault(ROOT + owner + "/", Map.of()), pkg).equals(installation(below, pkg))) {
+                    } else if (!owner.equals(name) && !Objects.equals(read.copies(ROOT + owner + "/").get(pkg), read.copies(ROOT + name + "/").get(pkg))) {
                         read.warnings.add(pkg + " is installed below both " + owner + " and " + name + " and at the top under neither: "
                             + "it is imported by its name from the copy below " + owner);
                     }
@@ -156,16 +167,27 @@ public final class NpmPackages {
             }
             // once every package is known, since a file may require one
             for (Map.Entry<CommonJsModules, Collection<Path>> entries : read.commonJs.entrySet()) {
-                read.converted.putAll(entries.getKey().convert(entries.getValue(), read.importPaths, read.scope(entries.getKey().base()), read.warnings));
+                read.converted.putAll(entries.getKey().convert(entries.getValue(), read.importPaths, read.scope(entries.getKey().base()),
+                    read.sealed(read.copies(entries.getKey().base())), read.warnings));
             }
             for (Map.Entry<String, Path> file : List.copyOf(read.files.entrySet())) {
                 Map<String, String> scope = read.scope(file.getKey());
+                Map<String, String> installed = read.copies(file.getKey());
+                boolean rewritten = !scope.isEmpty() || !installed.isEmpty();
                 // a module that is copied as it is is read for what it imports alone, whatever its bytes are
-                String source = scope.isEmpty() ? new String(Files.readAllBytes(file.getValue()), StandardCharsets.UTF_8) : Files.readString(file.getValue());
+                String source = rewritten ? Files.readString(file.getValue()) : new String(Files.readAllBytes(file.getValue()), StandardCharsets.UTF_8);
                 read.warnOfNodeModules(file.getKey(), source, scope);
-                if (!scope.isEmpty()) {
+                if (rewritten) {
+                    Map<String, String> sealedCopies = read.sealed(installed);
+                    read.warnOfUnexported(file.getKey(), source, scope, sealedCopies);
+                    for (String specifier : unexportedImports(JavaScriptCode.read(source), scope, sealedCopies).keySet()) {
+                        String standIn = unexported(specifier, sealedCopies);
+                        if (standIn != null) {
+                            read.converted.putIfAbsent(standIn, notExported(specifier, sealedCopies));
+                        }
+                    }
                     read.files.remove(file.getKey());
-                    read.converted.put(file.getKey(), withPaths(source, scope));
+                    read.converted.put(file.getKey(), withPaths(source, scope, installed, sealedCopies));
                 }
             }
         } catch (IOException e) {
@@ -321,30 +343,40 @@ public final class NpmPackages {
     // Takes the packages installed below another one, each a version that package needs and that differs from the one
     // at the top. They are imported by their paths, which are written into the modules that import them: the run time
     // is told the name of a package, and not which module imports it.
-    private Map<String, String> nested(Path directory, String base, Map<String, String> outer, List<String> needed) throws IOException {
+    private Map<String, String> nested(Path directory, String base, Map<String, String> outer, Map<String, String> outerCopies, List<String> needed) throws IOException {
         Path below = directory.resolve(NODE_MODULES);
         if (!Files.isDirectory(below)) {
             return outer;
         }
         Map<String, String> scope = new LinkedHashMap<>(outer);
+        Map<String, String> installedHere = new LinkedHashMap<>(outerCopies);
         Map<String, JsonNode> descriptions = new LinkedHashMap<>();
         for (String nested : installed(below)) {
             JsonNode description = manifest(below.resolve(nested));
             if (description == null || nested.startsWith(TYPES_SCOPE)) {
                 continue;
             }
+            // the copy installed here is the package for what is below this directory: what a copy further out
+            // exports and this one does not is not exported to them
+            scope.keySet().removeIf(specifier -> packageNamed(specifier).equals(nested));
+            installedHere.put(nested, base + NODE_MODULES + "/" + nested);
+            JsonNode exports = description.get("exports");
+            if (exports != null && !exports.isNull()) {
+                sealed.add(base + NODE_MODULES + "/" + nested);
+            }
             add(nested, below.resolve(nested), description, base + NODE_MODULES + "/" + nested + "/", scope);
             descriptions.put(nested, description);
         }
+        copies.put(base, installedHere);
         // once every package installed here is known: each is given the others, and so is what is installed below it
         for (Map.Entry<String, JsonNode> nested : descriptions.entrySet()) {
             String nestedBase = base + NODE_MODULES + "/" + nested.getKey() + "/";
             List<String> neededBelow = dependencies(nested.getValue());
-            scopes.put(nestedBase, nested(below.resolve(nested.getKey()), nestedBase, scope, neededBelow));
+            scopes.put(nestedBase, nested(below.resolve(nested.getKey()), nestedBase, scope, installedHere, neededBelow));
             needed.addAll(neededBelow);
         }
         // what is installed here is not needed at the top
-        needed.removeIf(scope::containsKey);
+        needed.removeIf(installedHere::containsKey);
         return scope;
     }
 
@@ -359,6 +391,34 @@ public final class NpmPackages {
             }
         }
         return found;
+    }
+
+    // The copies of packages installed for the modules below a path, each by the name of its package
+    private Map<String, String> copies(String path) {
+        Map<String, String> found = Map.of();
+        int length = 0;
+        for (Map.Entry<String, Map<String, String>> installed : copies.entrySet()) {
+            if (path.startsWith(installed.getKey()) && installed.getKey().length() > length) {
+                found = installed.getValue();
+                length = installed.getKey().length();
+            }
+        }
+        return found;
+    }
+
+    // Tells the build of the modules that a module imports from a copy of a package installed for it, and that the copy
+    // does not export: Node.js refuses them, and so does the run time
+    private void warnOfUnexported(String path, String source, Map<String, String> scope, Map<String, String> installed) {
+        List<String> loaded = new ArrayList<>();
+        List<String> asked = new ArrayList<>();
+        unexportedImports(JavaScriptCode.read(source), scope, installed).forEach((name, dynamic) -> (dynamic ? asked : loaded).add(name));
+        String subject = packageOf(path) + ": " + path + " imports ";
+        if (!loaded.isEmpty()) {
+            warnings.add(subject + String.join(", ", loaded) + ", which the copy installed for it does not export: the module fails when it is loaded");
+        }
+        if (!asked.isEmpty()) {
+            warnings.add(subject + "with import() " + String.join(", ", asked) + ", which the copy installed for it does not export: such an import fails if the module makes it");
+        }
     }
 
     // Tells the build of the modules of Node.js that a module of a package imports and the run time does not have. A
@@ -410,12 +470,21 @@ public final class NpmPackages {
     // Writes the paths of the packages installed below another into what a module imports. What a comment or a
     // string says is nothing the module imports, and stays as it is.
     static String withPaths(String source, Map<String, String> scope) {
+        return withPaths(source, scope, Map.of(), Map.of());
+    }
+
+    // As above, and a module of a package whose copy is installed for the module and not in the scope is imported from
+    // that copy: by its path in it where the copy says nothing of what it exports, and otherwise from a module that
+    // throws, since the copy does not export it
+    static String withPaths(String source, Map<String, String> scope, Map<String, String> installed, Map<String, String> sealedCopies) {
         JavaScriptCode code = JavaScriptCode.read(source);
         Matcher found = IMPORTED.matcher(code.text());
         StringBuilder written = new StringBuilder(source.length());
         int copied = 0;
         while (found.find()) {
-            String path = scope.get(found.group(3));
+            String specifier = found.group(3);
+            String path = scope.containsKey(specifier) ? scope.get(specifier)
+                : sealedCopies.containsKey(packageNamed(specifier)) ? unexported(specifier, sealedCopies) : inCopy(specifier, installed);
             if (path != null && !code.isQuoted(found.start())) {
                 written.append(source, copied, found.start(3)).append(path);
                 copied = found.end(3);
@@ -424,21 +493,56 @@ public final class NpmPackages {
         return written.append(source, copied, source.length()).toString();
     }
 
-    // The name of the package a specifier imports from: its first part, or its first two where it names a scope
-    // The directory of the copy of a package a scope imports it from, as the paths of its modules begin
-    private static String installation(Map<String, String> scope, String pkg) {
-        String path = scope.get(pkg);
-        if (path == null) {
-            path = scope.entrySet().stream()
-                .filter(entry -> packageNamed(entry.getKey()).equals(pkg))
-                .map(Map.Entry::getValue)
-                .findFirst()
-                .orElse("");
-        }
-        int at = path.lastIndexOf("/node_modules/" + pkg + "/");
-        return at < 0 ? path : path.substring(0, at + "/node_modules/".length() + pkg.length());
+    // Where a module imports a module of a package whose copy is installed for it, and that copy does not export it:
+    // the path of a module that throws as it loads, so that the import fails as it does on Node.js, and does not load
+    // the module of another copy of the package, nor a file of the copy that it does not export. Null where no copy is
+    // installed for the module, and it is imported by its name.
+    static @Nullable String unexported(String specifier, Map<String, String> installed) {
+        String pkg = packageNamed(specifier);
+        String copy = installed.get(pkg);
+        return copy == null ? null : NOT_EXPORTED + copy + specifier.substring(pkg.length()) + ".js";
     }
 
+    // The path of a module in the copy of its package installed for the importer, which says nothing of what it exports
+    private static @Nullable String inCopy(String specifier, Map<String, String> installed) {
+        String pkg = packageNamed(specifier);
+        String copy = installed.get(pkg);
+        return copy == null ? null : copy + specifier.substring(pkg.length());
+    }
+
+    // The copies of those given that say what they export
+    private Map<String, String> sealed(Map<String, String> installed) {
+        Map<String, String> found = new LinkedHashMap<>();
+        installed.forEach((pkg, copy) -> {
+            if (sealed.contains(copy)) {
+                found.put(pkg, copy);
+            }
+        });
+        return found;
+    }
+
+    // The module that stands for what a copy of a package does not export
+    private static String notExported(String specifier, Map<String, String> installed) {
+        String pkg = packageNamed(specifier);
+        String message = specifier + " is not exported by the copy of " + pkg + " at " + installed.get(pkg) + ", which is the copy the importing module is given";
+        return "throw new Error(" + CommonJsModules.literal(message) + ");\n";
+    }
+
+    // The specifiers a module imports from a copy of a package installed for it that does not export them, each with
+    // whether it does so with import() alone
+    private static Map<String, Boolean> unexportedImports(JavaScriptCode code, Map<String, String> scope, Map<String, String> installed) {
+        Map<String, Boolean> names = new LinkedHashMap<>();
+        Matcher found = IMPORTED.matcher(code.text());
+        while (found.find()) {
+            String specifier = found.group(3);
+            if (!scope.containsKey(specifier) && unexported(specifier, installed) != null && !code.isQuoted(found.start())) {
+                names.merge(specifier, found.group(1).indexOf('(') >= 0, Boolean::logicalAnd);
+            }
+        }
+        return names;
+    }
+
+    // The name of the package a specifier imports from: its first part, or its first two where it names a scope
     static String packageNamed(String specifier) {
         int slash = specifier.indexOf('/');
         if (specifier.startsWith("@") && slash >= 0) {
