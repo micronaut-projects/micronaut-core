@@ -152,6 +152,56 @@ final class PythonPoolWarmUpTest {
     }
 
     @Test
+    void aPrestartedContextThatMayAccessNativeCodeImportsNoApplicationClass() throws Exception {
+        // a customizer allows native access to the contexts built on other threads than the starting one: the primary
+        // context has none, the pre-started one has it, and its warm-up could take C extensions from another context
+        NativeAccessGraalPyContextCustomizer.allExcept = Thread.currentThread();
+        try (ApplicationContext context = start(Map.of(SIZE, 2, PRESTART, 1))) {
+            PythonPool pool = awaitPrestart(context);
+            Context primary = context.getBean(PythonApplicationRuntime.class).context();
+            assertFalse(PythonContextRegistry.withExecutionFrame(primary, () -> mayAccessNativeCode(primary)));
+            assertEquals(1, pool.availableContextCount());
+            Context borrowed = pool.borrow();
+            try {
+                PythonContextRegistry.withLeasedExecutionFrame(borrowed, () -> {
+                    assertTrue(mayAccessNativeCode(borrowed));
+                    assertFalse(isImported(borrowed, "WarmUpGreeter"));
+                    assertFalse(isImported(borrowed, "WarmUpAttempts"));
+                    return null;
+                });
+            } finally {
+                pool.release(borrowed);
+            }
+        } finally {
+            NativeAccessGraalPyContextCustomizer.allExcept = null;
+        }
+    }
+
+    @Test
+    void theClassOfABeanThatExposesOnlyAnotherTypeIsImported() throws Exception {
+        // @Bean(typed = GreetingService.class): the bean is no candidate for ValueCoercible
+        try (ApplicationContext context = ApplicationContext.builder()
+                .properties(Map.of(SIZE, 2, PRESTART, 1))
+                .beanDefinitions(RuntimeBeanDefinition.builder(ServiceGreeterBean.class, ServiceGreeterBean::new)
+                    .exposedTypes(GreetingService.class)
+                    .build())
+                .start()) {
+            PythonPool pool = awaitPrestart(context);
+            assertTrue(context.containsBean(GreetingService.class));
+            assertEquals(1, pool.availableContextCount());
+            Context borrowed = pool.borrow();
+            try {
+                PythonContextRegistry.withLeasedExecutionFrame(borrowed, () -> {
+                    assertTrue(isImported(borrowed, "WarmUpGreeter"), "the module of the bean's class is imported before the first borrow");
+                    return null;
+                });
+            } finally {
+                pool.release(borrowed);
+            }
+        }
+    }
+
+    @Test
     void onlyIsolationSetToTrueWhereGraalPySupportsItLetsEveryContextLoadCExtensions() {
         assertTrue(PythonPool.isolatesNativeModules("true", "Linux"));
         assertTrue(PythonPool.isolatesNativeModules("TRUE", "Windows 11"));
@@ -231,6 +281,10 @@ final class PythonPoolWarmUpTest {
         return messages.toString();
     }
 
+    private static boolean mayAccessNativeCode(Context context) {
+        return context.eval(PYTHON, "__graalpython__.native_access_is_available()").asBoolean();
+    }
+
     private static boolean isImported(Context context, String module) {
         return context.eval(PYTHON, "__import__('sys').modules.get('" + module + "') is not None").asBoolean();
     }
@@ -240,6 +294,23 @@ final class PythonPoolWarmUpTest {
      */
     @PythonClass(packageName = PYTHON, rootName = "WarmUpGreeter", displayName = "WarmUpGreeter", cacheKey = "WarmUpGreeter")
     static final class GreeterBean implements ValueCoercible {
+        @Override
+        public Value asPolyglotValue() {
+            throw new UnsupportedOperationException();
+        }
+    }
+
+    /**
+     * A service a bean generated from a Python class implements.
+     */
+    interface GreetingService {
+    }
+
+    /**
+     * A bean generated from a Python class that exposes only its service, as {@code @Bean(typed = ...)} declares.
+     */
+    @PythonClass(packageName = PYTHON, rootName = "WarmUpGreeter", displayName = "WarmUpGreeter", cacheKey = "WarmUpGreeter")
+    static final class ServiceGreeterBean implements ValueCoercible, GreetingService {
         @Override
         public Value asPolyglotValue() {
             throw new UnsupportedOperationException();

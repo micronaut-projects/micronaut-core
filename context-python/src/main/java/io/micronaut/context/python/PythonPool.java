@@ -24,6 +24,7 @@ import io.micronaut.context.event.StartupEvent;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.order.Ordered;
 import io.micronaut.inject.BeanDefinition;
+import io.micronaut.inject.BeanDefinitionReference;
 import io.micronaut.runtime.exceptions.ApplicationStartupException;
 import io.micronaut.runtime.graceful.GracefulShutdownCapable;
 import jakarta.annotation.PostConstruct;
@@ -180,6 +181,13 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
      * otherwise have loaded the extension first. Written by {@link #init()}, before the application starts.
      */
     private volatile boolean nativeModulesShareOneContext = true;
+    /**
+     * Whether every context of the pool is known to load C extension modules in isolation (see
+     * {@link #isolationIsVerified}). Otherwise a pre-started context that may access native code imports no
+     * application module, whatever the primary context may do: a customizer can give each context other settings.
+     * Written by {@link #init()}, before the application starts.
+     */
+    private volatile boolean nativeModulesIsolated;
 
     /**
      * Create the pool coordinator around the primary context and shared engine.
@@ -363,6 +371,7 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
         String osName = System.getProperty("os.name", "");
         boolean customized = !GraalPyContextCustomizers.load(applicationContext.getClassLoader()).isEmpty();
         if (isolationIsVerified(isolation.orElse(null), osName, customized)) {
+            nativeModulesIsolated = true;
             return false;
         }
         boolean nativeAccess;
@@ -593,7 +602,9 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
      * Empty when C extension modules may load in one context only: importing the module of a bean that uses
      * one could take the C API from the context that would otherwise have loaded it, and fail that context
      * instead. Read from the bean definitions whose generated type carries {@link io.micronaut.context.python.annotation.PythonClass}, so the list
-     * holds only the classes of beans whose requirements are met, each once.
+     * holds only the classes of beans whose requirements are met, each once, also those of beans that expose only some
+     * of their types. A pre-started context that may access native code imports none of them unless native module
+     * isolation is verified (see {@link #importApplicationClasses}).
      *
      * @return The class references, in the order of the bean definitions
      */
@@ -605,9 +616,19 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
         java.util.Set<PythonContextRuntime.PythonClassReference> classes = new java.util.LinkedHashSet<>();
         try {
             for (BeanDefinition<?> definition : applicationContext.getBeanDefinitions(ValueCoercible.class)) {
-                PythonContextRuntime.PythonClassReference classReference = PythonContextRuntime.pythonClassReference(definition.getBeanType());
-                if (classReference != null) {
-                    classes.add(classReference);
+                addApplicationClass(classes, definition.getBeanType());
+            }
+            // a bean that exposes only some of its types (@Bean(typed = ...)) is no candidate for ValueCoercible:
+            // found from its references, and imported when it is enabled
+            for (BeanDefinitionReference<Object> reference : applicationContext.getBeanDefinitionReferences()) {
+                java.util.Set<Class<?>> exposedTypes = reference.getExposedTypes();
+                if (!exposedTypes.isEmpty() && !exposedTypes.contains(ValueCoercible.class)
+                    && ValueCoercible.class.isAssignableFrom(reference.getBeanType())
+                    && reference.isPresent() && reference.isEnabled(applicationContext)) {
+                    BeanDefinition<Object> definition = reference.load(applicationContext);
+                    if (definition.isEnabled(applicationContext)) {
+                        addApplicationClass(classes, definition.getBeanType());
+                    }
                 }
             }
         } catch (RuntimeException e) {
@@ -616,6 +637,29 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
             return List.of();
         }
         return List.copyOf(classes);
+    }
+
+    /**
+     * Whether a pooled context may access native code. Read from the context itself, since a
+     * {@link GraalPyContextCustomizer} runs for each context and may allow native access to one and not another.
+     *
+     * @param context The pooled context, held by the calling thread
+     * @return Whether it may access native code, also when that could not be determined
+     */
+    private static boolean mayAccessNativeCode(Context context) {
+        try {
+            return PythonContextRegistry.withTrackedExecutionFrame(context, true, () -> context.eval(NATIVE_ACCESS_SOURCE).asBoolean());
+        } catch (RuntimeException e) {
+            LOG.debug("Could not determine whether a pre-started Python context may access native code", e);
+            return true;
+        }
+    }
+
+    private static void addApplicationClass(java.util.Set<PythonContextRuntime.PythonClassReference> classes, Class<?> beanType) {
+        PythonContextRuntime.PythonClassReference classReference = PythonContextRuntime.pythonClassReference(beanType);
+        if (classReference != null) {
+            classes.add(classReference);
+        }
     }
 
     /**
@@ -629,6 +673,10 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
      * @param applicationClasses The classes to import
      */
     private void importApplicationClasses(Context context, List<PythonContextRuntime.PythonClassReference> applicationClasses) {
+        if (!nativeModulesIsolated && mayAccessNativeCode(context)) {
+            LOG.debug("A pre-started Python context that may access native code does not import the application's modules: C extension modules may load in one context only");
+            return;
+        }
         long start = System.nanoTime();
         int imported = 0;
         int failed = 0;
