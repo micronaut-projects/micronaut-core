@@ -1,5 +1,5 @@
 [versions]
-awaitility = "4.3.0"
+awaitility = "4.4.0"
 apiguardian = "1.1.2"
 bcpkix = "1.86"
 blaze = "1.6.20"
