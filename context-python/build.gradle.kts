@@ -46,10 +46,10 @@ dependencies {
     // captures the startup warnings of the pool
     testImplementation(libs.logback.classic)
     testImplementation("com.graphql-java:java-dataloader:6.0.0")
-    // the Truffle debugger API, to set breakpoints the way a debug adapter does; GraalPy brings it at run time
-    testCompileOnly("org.graalvm.truffle:truffle-api:${libs.versions.managed.graalpy.get()}")
     // reads the generated configuration schemas
     testImplementation(libs.managed.jackson.databind)
+    // the Truffle debugger API, to set breakpoints the way a debug adapter does; GraalPy brings it at run time
+    testCompileOnly("org.graalvm.truffle:truffle-api:${libs.versions.managed.graalpy.get()}")
 }
 
 val pyronautBytecodeCompiler = configurations.create("pyronautBytecodeCompiler")
