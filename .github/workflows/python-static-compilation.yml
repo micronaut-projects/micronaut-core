@@ -86,14 +86,14 @@ jobs:
         with:
           fetch-depth: 0
       - name: "🔧 Setup GraalVM CE"
-        uses: graalvm/setup-graalvm@f70bc8032f90a104502824a54bcb94b6f01715bc # v1
+        uses: graalvm/setup-graalvm@aa9f8f0403ea5923f3136e7d965d41f98c28ac37 # v1
         with:
           distribution: 'graalvm'
           java-version: '25'
           version: '25.6'
           github-token: ${{ secrets.GITHUB_TOKEN }}
       - name: "🔧 Setup Gradle"
-        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6
         with:
           develocity-access-key: >-
             ${{ (github.event_name == 'push' && secrets.GRADLE_ENTERPRISE_ACCESS_KEY) ||
@@ -149,14 +149,14 @@ jobs:
         with:
           fetch-depth: 0
       - name: "🔧 Setup GraalVM CE"
-        uses: graalvm/setup-graalvm@f70bc8032f90a104502824a54bcb94b6f01715bc # v1
+        uses: graalvm/setup-graalvm@aa9f8f0403ea5923f3136e7d965d41f98c28ac37 # v1
         with:
           distribution: 'graalvm'
           java-version: '25'
           version: '25.6'
           github-token: ${{ secrets.GITHUB_TOKEN }}
       - name: "🔧 Setup Gradle"
-        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6
         with:
           develocity-access-key: >-
             ${{ (github.event_name == 'push' && secrets.GRADLE_ENTERPRISE_ACCESS_KEY) ||

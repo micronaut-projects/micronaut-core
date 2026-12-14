@@ -79,7 +79,7 @@ jobs:
           fetch-depth: 0
 
       - name: "🔧 Setup Oracle GraalVM ${{ env.GRAALVM_JAVA_VERSION }}"
-        uses: graalvm/setup-graalvm@f70bc8032f90a104502824a54bcb94b6f01715bc # v1
+        uses: graalvm/setup-graalvm@aa9f8f0403ea5923f3136e7d965d41f98c28ac37 # v1
         with:
           distribution: 'graalvm'
           java-version: ${{ env.GRAALVM_JAVA_VERSION }}
@@ -87,7 +87,7 @@ jobs:
           native-image-job-reports: true
 
       - name: "🔧 Setup Gradle"
-        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6
         with:
           # Exchanged for a short-lived token that the following steps receive as DEVELOCITY_ACCESS_KEY and
           # GRADLE_ENTERPRISE_ACCESS_KEY, so the long-lived key never reaches the build. As for the pull requests
