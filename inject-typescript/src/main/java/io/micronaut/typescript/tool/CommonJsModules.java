@@ -31,6 +31,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -64,7 +65,8 @@ final class CommonJsModules {
     private static final String JSON_ENDING = ".json";
     private static final String JS_CASE = "        case ";
     private static final String JS_RETURN = ": return ";
-    private static final List<String> ENDINGS = List.of("", ".js", ".cjs", JSON_ENDING, "/index.js", "/index.cjs", "/index.json");
+    private static final List<String> FILE_ENDINGS = List.of("", ".js", ".cjs", JSON_ENDING);
+    private static final List<String> INDEX_ENDINGS = List.of("/index.js", "/index.cjs", "/index.json");
     // the module an ECMAScript module imports, beside the one that holds the source
     private static final String FACADE = ".module.js";
     private static final Set<String> NOT_EXPORTED = Set.of("default", "__esModule");
@@ -123,13 +125,17 @@ final class CommonJsModules {
      * @param scope The paths of the packages that are given by a name in place of those
      * @param installed The copies of the packages installed for the files, by the names of the packages: what such a
      *     copy does not export is not required from another copy, and requiring it fails as it does on Node.js
+     * @param open The copies of the packages installed for the files that say nothing of what they export, by the names
+     *     of the packages: a file of such a copy is required from it, and not from another copy
+     * @param inCopy The path of the module that a name stands for in the open copy of its package, or null where the
+     *     copy has no such file, and requiring it fails
      * @param warnings Receives what the build is to be told of a file: that it requires a module of Node.js the run
      *     time does not have, or an ECMAScript module where it may never come to
      * @return The modules of the files and of every file they require, by their paths to the run time
      * @throws IOException If a file cannot be read
      */
     Map<String, String> convert(Iterable<Path> entries, Map<String, String> packages, Map<String, String> scope, Map<String, String> installed,
-                                List<String> warnings) throws IOException {
+                                Map<String, String> open, Function<String, @Nullable String> inCopy, List<String> warnings) throws IOException {
         Map<String, String> modules = new LinkedHashMap<>();
         Deque<Path> pending = new ArrayDeque<>();
         for (Path entry : entries) {
@@ -141,7 +147,7 @@ final class CommonJsModules {
             if (modules.containsKey(modulePath(file))) {
                 continue;
             }
-            modules.put(modulePath(file), file.toString().endsWith(JSON_ENDING) ? json(file) : module(file, packages, scope, installed, pending, warnings));
+            modules.put(modulePath(file), file.toString().endsWith(JSON_ENDING) ? json(file) : module(file, packages, scope, installed, open, inCopy, pending, warnings));
         }
         return modules;
     }
@@ -151,8 +157,8 @@ final class CommonJsModules {
             + ");\n        read = true;\n    }\n    return value;\n}\n";
     }
 
-    private String module(Path file, Map<String, String> packages, Map<String, String> scope, Map<String, String> installed, Deque<Path> pending,
-                          List<String> warnings) throws IOException {
+    private String module(Path file, Map<String, String> packages, Map<String, String> scope, Map<String, String> installed, Map<String, String> open,
+                          Function<String, @Nullable String> inCopy, Deque<Path> pending, List<String> warnings) throws IOException {
         StringBuilder imports = new StringBuilder();
         StringBuilder cases = new StringBuilder();
         String path = modulePath(file);
@@ -174,6 +180,7 @@ final class CommonJsModules {
         List<String> absent = new ArrayList<>();
         List<String> absentGuarded = new ArrayList<>();
         List<String> unexported = new ArrayList<>();
+        List<String> missing = new ArrayList<>();
         int count = 0;
         for (String name : required) {
             Boolean guarded = calls.get(name);
@@ -196,6 +203,19 @@ final class CommonJsModules {
                 continue;
             }
             String target = scope.containsKey(name) ? scope.get(name) : packages.get(name);
+            boolean byPath = scope.containsKey(name);
+            if (!byPath && open.containsKey(NpmPackages.packageNamed(name))) {
+                // the copy of the package installed for the file says nothing of what it exports: the file is required
+                // from that copy, as on Node.js, and where the copy has no such file, not from another copy
+                target = inCopy.apply(name);
+                if (target == null) {
+                    if (guarded != null) {
+                        missing.add(name);
+                    }
+                    continue;
+                }
+                byPath = true;
+            }
             String node = NodeTypings.module(name);
             if (target == null && node != null) {
                 // a module of Node.js the run time has, where no package of the name is installed: what it exports by default
@@ -209,7 +229,7 @@ final class CommonJsModules {
             } else if (target != null) {
                 // an ECMAScript module, which nothing loads at the place of a call: it is imported with this module,
                 // also where the file would not have required it, and what it throws as it loads is not thrown by the call
-                imports.append("import * as ").append(imported).append(" from ").append(literal(scope.containsKey(name) ? target : name)).append(";\n");
+                imports.append("import * as ").append(imported).append(" from ").append(literal(byPath ? target : name)).append(";\n");
                 cases.append(JS_CASE).append(literal(name)).append(JS_RETURN).append(imported).append(";\n");
                 if (Boolean.TRUE.equals(guarded)) {
                     hoisted.add(name);
@@ -224,6 +244,9 @@ final class CommonJsModules {
         }
         if (!unexported.isEmpty()) {
             warnings.add(subject + String.join(", ", unexported) + ", which the copy installed for it does not export: such a call fails if the file makes it");
+        }
+        if (!missing.isEmpty()) {
+            warnings.add(subject + String.join(", ", missing) + ", which the copy installed for it does not have: such a call fails if the file makes it");
         }
         if (!absentGuarded.isEmpty()) {
             warnings.add(subject + "modules of Node.js the run time does not have in a block or after a condition (" + String.join(", ", absentGuarded)
@@ -339,8 +362,29 @@ final class CommonJsModules {
         return List.of();
     }
 
+    // The file a path names as Node.js finds it: the file, or one of the name with an ending, or else a directory of
+    // the name by what the main of its package.json names, and then by its index
     private @Nullable Path resolve(Path named) {
-        for (String ending : ENDINGS) {
+        Path file = resolve(named, FILE_ENDINGS);
+        if (file != null) {
+            return file;
+        }
+        Path manifest = named.normalize().resolve("package.json");
+        String main = manifest.startsWith(directory) && Files.isRegularFile(manifest) ? NpmPackages.mainOf(manifest) : null;
+        if (main != null) {
+            file = resolve(named.resolve(main), FILE_ENDINGS);
+            if (file == null) {
+                file = resolve(named.resolve(main), INDEX_ENDINGS);
+            }
+            if (file != null) {
+                return file;
+            }
+        }
+        return resolve(named, INDEX_ENDINGS);
+    }
+
+    private @Nullable Path resolve(Path named, List<String> endings) {
+        for (String ending : endings) {
             Path file = Path.of(named.normalize() + ending);
             if (file.startsWith(directory) && Files.isRegularFile(file)) {
                 return file;

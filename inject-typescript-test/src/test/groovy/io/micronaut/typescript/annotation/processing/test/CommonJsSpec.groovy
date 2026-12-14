@@ -185,6 +185,66 @@ export class Main {
             "loaded, whether or not the file comes to require them, and an error of one is not caught by the file"]
     }
 
+    void "a file of a nearer copy that says nothing of what it exports is required from that copy, and not from the copy at the top"() {
+        given: "two versions of old: the one at the top exports old/extra.js, the one below tools has no exports and a file of the name"
+        write("tools/package.json", '{"name": "tools", "main": "index.js", "dependencies": {"old": "2"}}')
+        write("tools/index.js", '''\
+exports.main = require("old").version;
+exports.extra = require("old/extra.js").version;
+exports.short = require("old/extra").version;
+exports.sub = require("old/sub").version;
+exports.plain = require("old/plain").version;
+try { require("old/absent.js"); exports.absent = "loaded"; } catch (e) { exports.absent = e.code; }
+''')
+        write("old/package.json", '{"name": "old", "version": "1.0.0", "exports": {".": "./one.js", "./extra.js": "./extra.js", "./absent.js": "./extra.js"}}')
+        write("old/one.js", 'exports.version = "top";')
+        write("old/extra.js", 'exports.version = "extra at the top";')
+        write("tools/node_modules/old/package.json", '{"name": "old", "version": "2.0.0", "main": "two.js"}')
+        write("tools/node_modules/old/two.js", 'exports.version = "below";')
+        write("tools/node_modules/old/extra.js", 'exports.version = "extra below";')
+        write("tools/node_modules/old/sub/package.json", '{"main": "entry.js"}')
+        write("tools/node_modules/old/sub/entry.js", 'exports.version = "sub below";')
+        write("tools/node_modules/old/plain", 'exports.version = "plain below";')
+
+        expect: "what require returns is the nearer copy's, and a file that copy lacks is not taken from the other"
+        call('''
+import tools from "tools";
+
+export class Main {
+    run() {
+        return JSON.stringify(tools);
+    }
+}
+''') == '{"main":"below","extra":"extra below","short":"extra below","sub":"sub below","plain":"plain below","absent":"MODULE_NOT_FOUND"}'
+        warnings == ["tools: /node_modules/tools/index.js requires old/absent.js, which the copy installed for it does not have: such a call fails if the file makes it"]
+    }
+
+    void "a file in the CommonJS format and data in a nearer copy of ECMAScript modules are required from that copy"() {
+        given:
+        write("tools/package.json", '{"name": "tools", "main": "index.js", "dependencies": {"old": "2"}}')
+        write("tools/index.js", 'exports.helper = require("old/helper.cjs").version;\nexports.data = require("old/data.json").version;')
+        write("old/package.json", '{"name": "old", "version": "1.0.0", "exports": {".": "./one.js", "./helper.cjs": "./helper.cjs", "./data.json": "./data.json"}}')
+        write("old/one.js", 'exports.version = "top";')
+        write("old/helper.cjs", 'exports.version = "helper at the top";')
+        write("old/data.json", '{"version": "data at the top"}')
+        write("tools/node_modules/old/package.json", '{"name": "old", "version": "2.0.0", "type": "module", "main": "two.js"}')
+        write("tools/node_modules/old/two.js", 'export const version = "below";')
+        write("tools/node_modules/old/helper.cjs", 'exports.version = "helper below";')
+        write("tools/node_modules/old/data.json", '{"version": "data below"}')
+
+        expect:
+        call('''
+import tools from "tools";
+
+export class Main {
+    run() {
+        return JSON.stringify(tools);
+    }
+}
+''') == '{"helper":"helper below","data":"data below"}'
+        warnings == []
+    }
+
     private String call(String main) {
         Path classes = directory.resolve("classes")
         NpmPackages packages = NpmPackages.read(directory.resolve("node_modules"), ["tools", "old"])

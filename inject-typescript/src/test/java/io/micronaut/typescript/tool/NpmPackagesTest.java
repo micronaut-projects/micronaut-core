@@ -480,6 +480,106 @@ class NpmPackagesTest {
     }
 
     @Test
+    void aFileInTheCommonJsFormatRequiresAModuleOfAnOpenCopyFromThatCopy() throws IOException {
+        Path nodeModules = directory.resolve("node_modules");
+        write(nodeModules, "first/package.json", """
+            {"name": "first", "type": "module", "exports": "./index.js", "dependencies": {"dep": "2.0.0"}}""");
+        write(nodeModules, "first/index.js", "import 'dep/extra.js';");
+        write(nodeModules, "first/node_modules/dep/package.json", """
+            {"name": "dep", "version": "2.0.0", "type": "module", "exports": {".": "./two.js", "./extra.js": "./extra.js"}}""");
+        write(nodeModules, "first/node_modules/dep/two.js", "export {};");
+        write(nodeModules, "first/node_modules/dep/extra.js", "export const version = 2;");
+        write(nodeModules, "legacy/package.json", """
+            {"name": "legacy", "main": "index.js", "dependencies": {"dep": "1.0.0"}}""");
+        write(nodeModules, "legacy/index.js", "exports.extra = require('dep/extra.js');\nexports.up = require('dep/../first/index.js');\n"
+            + "exports.helper = require('dep/helper.cjs');\nexports.data = require('dep/data.json');\nexports.module = require('dep/one');");
+        write(nodeModules, "legacy/node_modules/dep/package.json", "{\"name\": \"dep\", \"version\": \"1.0.0\", \"type\": \"module\", \"main\": \"one.js\"}");
+        write(nodeModules, "legacy/node_modules/dep/one.js", "export {};");
+        write(nodeModules, "legacy/node_modules/dep/extra.js", "export const version = 1;");
+        write(nodeModules, "legacy/node_modules/dep/helper.cjs", "exports.helper = true;");
+        write(nodeModules, "legacy/node_modules/dep/data.json", "{\"data\": 1}");
+
+        NpmPackages packages = NpmPackages.read(nodeModules, List.of("first", "legacy"));
+
+        String legacy = packages.converted().get("/node_modules/legacy/index.js");
+        assertTrue(legacy.contains(" from \"/node_modules/legacy/node_modules/dep/extra.js\";"), legacy);
+        assertTrue(legacy.contains(" from \"/node_modules/legacy/node_modules/dep/one.js\";"), legacy);
+        // the copy's files in the CommonJS format and its data are converted, as those of a package in that format
+        assertTrue(legacy.contains(" from \"/node_modules/legacy/node_modules/dep/helper.cjs.js\";"), legacy);
+        assertTrue(legacy.contains(" from \"/node_modules/legacy/node_modules/dep/data.json.js\";"), legacy);
+        assertTrue(packages.converted().containsKey("/node_modules/legacy/node_modules/dep/helper.cjs.js")
+            && packages.converted().containsKey("/node_modules/legacy/node_modules/dep/data.json.js"), packages.converted().keySet().toString());
+        // and the copy's modules are not
+        assertFalse(packages.converted().getOrDefault("/node_modules/legacy/node_modules/dep/one.js", "").contains("__module"),
+            packages.converted().get("/node_modules/legacy/node_modules/dep/one.js"));
+        // a subpath that leads out of the copy is not followed, and the copy at the top is not asked
+        assertFalse(legacy.contains("first/node_modules/dep") || legacy.contains("/first/index.js\""), legacy);
+        assertTrue(packages.warnings().contains("legacy: /node_modules/legacy/index.js requires dep/../first/index.js, which the copy installed for it does not have: "
+            + "such a call fails if the file makes it"), String.join("\n", packages.warnings()));
+    }
+
+    @Test
+    void aFileOfAnOpenCopyIsRequiredInTheFormatTheNearestPackageJsonSays() throws IOException {
+        Path nodeModules = directory.resolve("node_modules");
+        write(nodeModules, "legacy/package.json", """
+            {"name": "legacy", "main": "index.js", "dependencies": {"dep": "1.0.0"}}""");
+        write(nodeModules, "legacy/index.js", "exports.helper = require('dep/helper.js');\nexports.old = require('dep/old/helper.js');\n"
+            + "exports.feature = require('dep/feature');\nexports.odd = require('dep/odd$name.js');");
+        // a copy of modules with no entry: its files are there all the same
+        write(nodeModules, "legacy/node_modules/dep/package.json", "{\"name\": \"dep\", \"version\": \"1.0.0\", \"type\": \"module\", \"main\": \"absent.js\"}");
+        write(nodeModules, "legacy/node_modules/dep/helper.js", "export const helper = true;");
+        write(nodeModules, "legacy/node_modules/dep/odd$name.js", "export const odd = true;");
+        write(nodeModules, "legacy/node_modules/dep/old/package.json", "{\"type\": \"commonjs\"}");
+        write(nodeModules, "legacy/node_modules/dep/old/helper.js", "exports.old = true;");
+        write(nodeModules, "legacy/node_modules/dep/feature/package.json", "{\"main\": \"entry.js\"}");
+        write(nodeModules, "legacy/node_modules/dep/feature/entry.js", "export const feature = true;");
+
+        NpmPackages packages = NpmPackages.read(nodeModules, List.of("legacy"));
+
+        String legacy = packages.converted().get("/node_modules/legacy/index.js");
+        // modules are imported as they are, and the file below a package.json that says commonjs is converted
+        assertTrue(legacy.contains(" from \"/node_modules/legacy/node_modules/dep/helper.js\";"), legacy);
+        assertTrue(legacy.contains(" from \"/node_modules/legacy/node_modules/dep/odd$name.js\";"), legacy);
+        assertTrue(legacy.contains(" from \"/node_modules/legacy/node_modules/dep/feature/entry.js\";"), legacy);
+        assertTrue(legacy.contains(" from \"/node_modules/legacy/node_modules/dep/old/helper.js\";"), legacy);
+        assertTrue(packages.files().containsKey("/node_modules/legacy/node_modules/dep/helper.js")
+            || packages.converted().containsKey("/node_modules/legacy/node_modules/dep/helper.js"), packages.files().keySet().toString());
+        assertFalse(packages.converted().getOrDefault("/node_modules/legacy/node_modules/dep/helper.js", "").contains("__module"));
+        assertTrue(packages.converted().get("/node_modules/legacy/node_modules/dep/old/helper.js").contains("__module"),
+            packages.converted().keySet().toString());
+        assertEquals(List.of(), packages.warnings().stream().filter(warning -> warning.contains("does not have")).toList());
+    }
+
+    @Test
+    void theModuleThatStandsForWhatACopyDoesNotExportIsWrittenBelowTheModules() throws IOException {
+        Path nodeModules = directory.resolve("node_modules");
+        write(nodeModules, "first/package.json", """
+            {"name": "first", "type": "module", "exports": "./index.js", "dependencies": {"dep": "2.0.0"}}""");
+        write(nodeModules, "first/index.js", "import 'dep/../../../../../../../../../../../../escaped';\nimport 'dep/a\\\\b';\nimport 'dep/hidden';\n"
+            + "import 'dep/a?b';\nimport 'dep/con';\nimport 'dep/end.';");
+        write(nodeModules, "first/node_modules/dep/package.json", """
+            {"name": "dep", "version": "2.0.0", "type": "module", "exports": {".": "./two.js"}}""");
+        write(nodeModules, "first/node_modules/dep/two.js", "export {};");
+
+        NpmPackages packages = NpmPackages.read(nodeModules, List.of("first"));
+        Path output = directory.resolve("output");
+        packages.writeTo(output);
+
+        List<String> standIns = packages.converted().keySet().stream().filter(path -> path.contains("not-exported")).sorted().toList();
+        assertEquals(6, standIns.size(), standIns.toString());
+        assertEquals(5, standIns.stream().filter(path -> path.contains("/.digest-")).count(), standIns.toString());
+        assertTrue(standIns.contains("/node_modules/.micronaut/not-exported/node_modules/first/node_modules/dep/hidden.js"), standIns.toString());
+        for (String standIn : standIns) {
+            assertTrue(standIn.matches("[A-Za-z0-9/._-]+"), standIn);
+            assertFalse(standIn.contains(".."), standIn);
+        }
+        assertFalse(Files.exists(directory.resolve("escaped.js")) || Files.exists(output.resolve("escaped.js")));
+        try (var written = Files.walk(directory)) {
+            assertEquals(List.of(), written.filter(file -> file.getFileName().toString().startsWith("escaped")).toList());
+        }
+    }
+
+    @Test
     void aNearerCopyOfAPackageHidesWhatACopyFurtherOutExports() throws IOException {
         Path nodeModules = directory.resolve("node_modules");
         // runner has dep 2 below it, which exports dep/extra; inner, below runner, has dep 1 below it, which does not,

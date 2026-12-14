@@ -26,11 +26,14 @@ import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Deque;
 import java.util.HashMap;
+import java.util.HexFormat;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -70,6 +73,7 @@ public final class NpmPackages {
     public static final String IMPORTS_FILE = "META-INF/micronaut/typescript/package.imports";
 
     private static final String MODULE = "module";
+    private static final String JSON_ENDING = ".json";
     private static final String EXPORTS = "exports";
     private static final String TYPES_SCOPE = "@types/";
     // a warning of a file that needs modules of Node.js: the package, the file, and the modules, which are named last
@@ -79,6 +83,10 @@ public final class NpmPackages {
     // a name something is imported by: from "name", import "name" and import("name")
     private static final Pattern IMPORTED = Pattern.compile("(\\bfrom\\s*|\\bimport\\s*\\(?\\s*)([\"'])([^\"'\\n]+)\\2");
     private static final String MODULES = "META-INF/micronaut/typescript/modules";
+    // a part of the path of a file that names a file as it is on every file system: letters, digits and a few marks,
+    // not ending in a dot, and none of the names Windows keeps for devices
+    private static final Pattern PLAIN_NAME = Pattern.compile("[A-Za-z0-9_@+~-][A-Za-z0-9._@+~-]*(?<!\\.)");
+    private static final Pattern DEVICE_NAME = Pattern.compile("(?i)(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\\..*)?");
     private static final String ROOT = "/node_modules/";
     private static final String NODE_MODULES = "node_modules";
     // where the modules are that stand for what the copy of a package installed for a module does not export, each
@@ -104,6 +112,8 @@ public final class NpmPackages {
     private final Set<String> sealed = new HashSet<>();
     // the names of the packages by their paths to the run time
     private final Map<String, String> packageNames = new LinkedHashMap<>();
+    // the directories of the packages by their paths to the run time
+    private final Map<String, Path> directories = new HashMap<>();
     private final List<String> leftOut = new ArrayList<>();
     private final List<String> warnings = new ArrayList<>();
 
@@ -166,10 +176,31 @@ public final class NpmPackages {
                     }
                 });
             }
-            // once every package is known, since a file may require one
-            for (Map.Entry<CommonJsModules, Collection<Path>> entries : read.commonJs.entrySet()) {
-                read.converted.putAll(entries.getKey().convert(entries.getValue(), read.importPaths, read.scope(entries.getKey().base()),
-                    read.sealed(read.copies(entries.getKey().base())), read.warnings));
+            // once every package is known, since a file may require one. A file that is required from a copy that
+            // says nothing of what it exports is converted with that copy's files, and so after the file that requires it
+            Map<CommonJsModules, Set<Path>> toConvert = new LinkedHashMap<>();
+            read.commonJs.forEach((modules, entries) -> toConvert.put(modules, new LinkedHashSet<>(entries)));
+            Map<CommonJsModules, Set<Path>> done = new HashMap<>();
+            boolean more = true;
+            while (more) {
+                more = false;
+                for (Map.Entry<CommonJsModules, Set<Path>> entries : List.copyOf(toConvert.entrySet())) {
+                    CommonJsModules modules = entries.getKey();
+                    Set<Path> converted = done.get(modules);
+                    List<Path> fresh = entries.getValue().stream().filter(file -> converted == null || !converted.contains(file)).toList();
+                    if (converted != null && fresh.isEmpty()) {
+                        continue;
+                    }
+                    Map<String, String> installed = read.copies(modules.base());
+                    Map<String, String> open = read.open(installed);
+                    List<String> found = new ArrayList<>();
+                    read.converted.putAll(modules.convert(fresh, read.importPaths, read.scope(modules.base()), read.sealed(installed), open,
+                        specifier -> read.inOpenCopy(specifier, open.get(packageNamed(specifier)), toConvert), found));
+                    // a file converted again, as one more file of its package asks for it, is told of once
+                    found.stream().filter(warning -> !read.warnings.contains(warning)).forEach(read.warnings::add);
+                    done.computeIfAbsent(modules, k -> new HashSet<>()).addAll(fresh);
+                    more = true;
+                }
             }
             for (Map.Entry<String, Path> file : List.copyOf(read.files.entrySet())) {
                 Map<String, String> scope = read.scope(file.getKey());
@@ -283,12 +314,12 @@ public final class NpmPackages {
      */
     public void writeTo(Path output) throws IOException {
         for (Map.Entry<String, Path> file : files.entrySet()) {
-            Path target = output.resolve(MODULES + file.getKey());
+            Path target = moduleFile(output, file.getKey());
             Files.createDirectories(target.getParent());
             Files.copy(file.getValue(), target, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
         }
         for (Map.Entry<String, String> module : converted.entrySet()) {
-            Path target = output.resolve(MODULES + module.getKey());
+            Path target = moduleFile(output, module.getKey());
             Files.createDirectories(target.getParent());
             Files.writeString(target, module.getValue());
         }
@@ -297,6 +328,16 @@ public final class NpmPackages {
         Path target = output.resolve(IMPORTS_FILE);
         Files.createDirectories(target.getParent());
         Files.writeString(target, lines);
+    }
+
+    // The file a module is written to: below the directory of the modules, and nowhere else, whatever its path says
+    private static Path moduleFile(Path output, String path) throws IOException {
+        Path modules = output.resolve(MODULES).normalize();
+        Path target = output.resolve(MODULES + path).normalize();
+        if (!target.startsWith(modules) || target.equals(modules)) {
+            throw new IOException("The path of a module leads out of " + modules + ": " + path);
+        }
+        return target;
     }
 
     /**
@@ -501,7 +542,120 @@ public final class NpmPackages {
     static @Nullable String unexported(String specifier, Map<String, String> installed) {
         String pkg = packageNamed(specifier);
         String copy = installed.get(pkg);
-        return copy == null ? null : NOT_EXPORTED + copy + specifier.substring(pkg.length()) + ".js";
+        if (copy == null) {
+            return null;
+        }
+        // the path is that of a file the build writes: a subpath that is not names of files as they are, as one with
+        // .. in it, is named by its digest, and leads nowhere else
+        String subpath = specifier.substring(pkg.length());
+        return NOT_EXPORTED + copy + (isPlain(subpath) ? subpath : "/.digest-" + digest(subpath)) + ".js";
+    }
+
+    // Whether the subpath of a specifier is nothing, or names of files as they are each after a slash: none of them
+    // empty, . or .., nor with what a file system reads otherwise
+    static boolean isPlain(String subpath) {
+        if (subpath.isEmpty()) {
+            return true;
+        }
+        if (!subpath.startsWith("/")) {
+            return false;
+        }
+        for (String name : subpath.substring(1).split("/", -1)) {
+            if (!PLAIN_NAME.matcher(name).matches() || DEVICE_NAME.matcher(name).matches()) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static String digest(String text) {
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(text.getBytes(StandardCharsets.UTF_8)));
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 is missing from the platform", e);
+        }
+    }
+
+    // Where a file in the CommonJS format requires by name a file of the copy of a package installed for it, and the
+    // copy says nothing of what it exports: the module of that file in that copy, as Node.js loads it, and not one of
+    // another copy. A file of the copy in the CommonJS format is converted with the copy's files. Null where the copy
+    // has no such file, and to require it fails.
+    private @Nullable String inOpenCopy(String specifier, @Nullable String copy, Map<CommonJsModules, Set<Path>> toConvert) {
+        String subpath = specifier.substring(packageNamed(specifier).length());
+        String base = copy + "/";
+        Path directory = directories.get(base);
+        if (copy == null || directory == null || subpath.isEmpty() || !staysInside(subpath)) {
+            return null;
+        }
+        CommonJsModules modules = null;
+        for (CommonJsModules found : commonJs.keySet()) {
+            if (found.base().equals(base)) {
+                modules = found;
+            }
+        }
+        boolean registered = modules != null;
+        if (modules == null) {
+            modules = new CommonJsModules(packageNames.getOrDefault(base, packageNamed(specifier)), directory, base);
+        }
+        Path file = modules.resolve(subpath.substring(1));
+        if (file == null) {
+            return null;
+        }
+        String fileName = file.getFileName().toString();
+        if (isCommonJs(file, directory)) {
+            // converted with the copy's files in that format, also where the copy is one of ECMAScript modules
+            if (!registered) {
+                commonJs.put(modules, new ArrayList<>());
+            }
+            toConvert.computeIfAbsent(modules, k -> new LinkedHashSet<>()).add(file);
+            return modules.entryPath(file);
+        }
+        if (!fileName.endsWith(".js") && !fileName.endsWith(".mjs")) {
+            return null;
+        }
+        // an ECMAScript module, which the run time loads as it is, and whose imports are written as those of the
+        // other modules of the copy
+        String path = base + directory.relativize(file).toString().replace('\\', '/');
+        files.putIfAbsent(path, file);
+        return path;
+    }
+
+    // Whether a subpath of a specifier names a file below the package: none of its names empty, . or .., nor with a
+    // backslash or a character a path cannot hold
+    private static boolean staysInside(String subpath) {
+        if (!subpath.startsWith("/")) {
+            return false;
+        }
+        for (String name : subpath.substring(1).split("/", -1)) {
+            if (name.isEmpty() || name.equals(".") || name.equals("..") || name.indexOf('\\') >= 0 || name.indexOf('\0') >= 0) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // Whether a file of a package is in the CommonJS format, or data, as Node.js reads it: by its ending, and for a .js
+    // file, or one with no ending, by the type that the nearest package.json says
+    private static boolean isCommonJs(Path file, Path packageDirectory) {
+        String name = file.getFileName().toString();
+        if (name.endsWith(".cjs") || name.endsWith(JSON_ENDING)) {
+            return true;
+        }
+        if (!name.endsWith(".js") && name.indexOf('.') >= 0) {
+            return false;
+        }
+        for (Path directory = file.getParent(); directory != null && directory.startsWith(packageDirectory); directory = directory.getParent()) {
+            Path manifest = directory.resolve("package.json");
+            if (Files.isRegularFile(manifest)) {
+                try {
+                    JsonNode description = manifest(directory);
+                    return description == null || !MODULE.equals(text(description.get("type")));
+                } catch (IOException | RuntimeException e) {
+                    return true;
+                }
+            }
+        }
+        return true;
     }
 
     // The path of a module in the copy of its package installed for the importer, which says nothing of what it exports
@@ -509,6 +663,13 @@ public final class NpmPackages {
         String pkg = packageNamed(specifier);
         String copy = installed.get(pkg);
         return copy == null ? null : copy + specifier.substring(pkg.length());
+    }
+
+    // The copies of those given that say nothing of what they export
+    private Map<String, String> open(Map<String, String> installed) {
+        Map<String, String> found = new LinkedHashMap<>(installed);
+        found.values().removeIf(sealed::contains);
+        return found;
     }
 
     // The copies of those given that say what they export
@@ -573,6 +734,23 @@ public final class NpmPackages {
         return names;
     }
 
+    /**
+     * @param manifest A package.json file
+     * @return What its main names, or null where it names nothing, or the file is not there or cannot be read
+     */
+    static @Nullable String mainOf(Path manifest) {
+        Path directory = manifest.getParent();
+        if (directory == null) {
+            return null;
+        }
+        try {
+            JsonNode description = manifest(directory);
+            return description == null ? null : text(description.get("main"));
+        } catch (IOException | RuntimeException e) {
+            return null;
+        }
+    }
+
     private static @Nullable JsonNode manifest(Path directory) throws IOException {
         Path manifest = directory.resolve("package.json");
         if (!Files.isRegularFile(manifest)) {
@@ -594,6 +772,7 @@ public final class NpmPackages {
         // what is below the directory is told by its normalized path: a file of ../ is not
         Path directory = packageDirectory.normalize();
         packageNames.put(base, name);
+        directories.put(base, directory);
         boolean module = MODULE.equals(text(description.get("type")));
         // a directory with a package.json of its own says the format of its files, as a package of both formats does
         Map<Path, Optional<Boolean>> types = new HashMap<>();
