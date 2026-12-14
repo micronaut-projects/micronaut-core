@@ -882,26 +882,51 @@ class PythonConversionTest {
     }
 
     @Test
-    void aHostOptionalWhereItsContentIsExpectedIsItsValueOrNull() {
-        // a route hinted -> Book | None that returns a repository's findById(...): the Optional reaches the
-        // conversion of a single value, which reads it as Micronaut reads one a Java route returns
+    void theContentOfAHostOptionalIsItsValueOrNull() {
+        // the generated fromPolyglotValue of a class starts from it: a route hinted -> Book | None that returns a
+        // repository's findById(...) answers as a Java route does
         context.getBindings("python").putMember("present", Optional.of(LocalDate.of(2026, 12, 11)));
         context.getBindings("python").putMember("empty", Optional.empty());
         context.getBindings("python").putMember("nested", Optional.of(Optional.of("value")));
-
-        assertEquals(LocalDate.of(2026, 12, 11), PythonConversion.convertValue(context.eval("python", "present"), LocalDate.class));
-        assertNull(PythonConversion.convertValue(context.eval("python", "empty"), LocalDate.class));
-        assertEquals("value", PythonConversion.convertValue(context.eval("python", "nested"), String.class));
-        // where an Optional is expected, or any object, the Optional stays itself
-        assertEquals(Optional.of(LocalDate.of(2026, 12, 11)), PythonConversion.convertValue(context.eval("python", "present"), Optional.class));
-        assertEquals(Optional.empty(), PythonConversion.convertValue(context.eval("python", "empty"), Object.class));
 
         Value content = PythonConversion.optionalContent(context.eval("python", "present"));
         assertNotNull(content);
         assertEquals(LocalDate.of(2026, 12, 11), content.asHostObject());
         assertNull(PythonConversion.optionalContent(context.eval("python", "empty")));
+        Value nested = PythonConversion.optionalContent(context.eval("python", "nested"));
+        assertNotNull(nested);
+        assertEquals("value", nested.asString());
         Value plain = context.eval("python", "'plain'");
         assertSame(plain, PythonConversion.optionalContent(plain));
+    }
+
+    @Test
+    void aHostOptionalConvertedToAValueIsItself() {
+        // the shared conversion does not read a host Optional: the caller gets it back
+        for (Optional<?> optional : List.of(Optional.empty(), Optional.of("present"))) {
+            Value source = context.asValue(optional);
+            Value converted = PythonConversion.convertValue(source, Value.class);
+            assertNotNull(converted);
+            assertSame(optional, converted.asHostObject());
+            assertEquals(optional, PythonConversion.convertValue(source, Optional.class));
+            assertEquals(optional, PythonConversion.convertValue(source, Object.class));
+        }
+    }
+
+    record OptionalPresence(boolean present) {
+    }
+
+    @Test
+    void aHostAccessMappingOfAHostOptionalStillApplies() {
+        HostAccess access = HostAccess.newBuilder(HostAccess.ALL)
+            .targetTypeMapping(Optional.class, OptionalPresence.class, null, optional -> new OptionalPresence(optional.isPresent()))
+            .build();
+        try (Context local = Context.newBuilder("python").allowHostAccess(access).build()) {
+            for (Optional<?> optional : List.of(Optional.of("present"), Optional.empty())) {
+                Value source = local.asValue(optional);
+                assertEquals(new OptionalPresence(optional.isPresent()), PythonConversion.convertValue(source, OptionalPresence.class));
+            }
+        }
     }
 
     @Test

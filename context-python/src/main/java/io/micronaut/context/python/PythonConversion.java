@@ -1231,12 +1231,6 @@ public final class PythonConversion {
             if (targetType.isInstance(hostObject)) {
                 return targetType.cast(hostObject);
             }
-            if (hostObject instanceof Optional<?>) {
-                // a Java Optional where its content is expected (a route hinted -> Book | None that returns
-                // findById(...)) is its value, or null when it is empty, as Micronaut reads one a Java route returns
-                Value content = optionalContent(value);
-                return content == null ? null : convertValue(content, targetType);
-            }
         }
         if (targetType == String.class) {
             return (T) (value.isString() ? value.asString() : value.as(String.class));
