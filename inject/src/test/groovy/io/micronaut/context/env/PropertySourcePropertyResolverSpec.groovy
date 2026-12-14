@@ -351,6 +351,39 @@ class PropertySourcePropertyResolverSpec extends Specification {
         resolver.getProperty('foo.bar.list', List).get() == [['foo': '10'], ['bar': 'baz']]
     }
 
+    @Issue("https://github.com/micronaut-projects/micronaut-core/issues/9609")
+    void "test resolve placeholders for maps nested in a list of maps"() {
+        given:
+        def values = [
+                'registry.key' : 'the-key',
+                'confluent.config': [
+                        [
+                                'name'   : 'events',
+                                'kafka'  : [
+                                        'secrets': [
+                                                'api_key': '${registry.key}',
+                                                'nested' : ['deeper': '${registry.key}-2']
+                                        ]
+                                ],
+                                'secrets': [
+                                        ['api_key': '${registry.key}']
+                                ]
+                        ]
+                ]
+        ]
+
+        PropertySourcePropertyResolver resolver = new PropertySourcePropertyResolver(
+                PropertySource.of("test", values)
+        )
+
+        expect:
+        resolver.getProperty('confluent.config', List).get() == [[
+                'name'   : 'events',
+                'kafka'  : ['secrets': ['api_key': 'the-key', 'nested': ['deeper': 'the-key-2']]],
+                'secrets': [['api_key': 'the-key']]
+        ]]
+    }
+
     void "test resolve placeholders for properties"() {
         given:
         def values = [
