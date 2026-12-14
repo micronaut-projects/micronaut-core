@@ -202,6 +202,34 @@ final class PythonPoolWarmUpTest {
     }
 
     @Test
+    void theClassOfABeanThatExposesOnlyAReplacedTypeIsNotImported() throws Exception {
+        // the application's lookups of GreetingService find the replacement: the Python module never loads
+        try (ApplicationContext context = ApplicationContext.builder()
+                .properties(Map.of(SIZE, 2, PRESTART, 1))
+                .beanDefinitions(
+                    RuntimeBeanDefinition.builder(ServiceGreeterBean.class, ServiceGreeterBean::new)
+                        .exposedTypes(GreetingService.class)
+                        .build(),
+                    RuntimeBeanDefinition.builder(GreetingService.class, JavaGreeter::new)
+                        .replaces(ServiceGreeterBean.class)
+                        .build())
+                .start()) {
+            PythonPool pool = awaitPrestart(context);
+            assertTrue(context.getBean(GreetingService.class) instanceof JavaGreeter);
+            assertEquals(1, pool.availableContextCount());
+            Context borrowed = pool.borrow();
+            try {
+                PythonContextRegistry.withLeasedExecutionFrame(borrowed, () -> {
+                    assertFalse(isImported(borrowed, "WarmUpGreeter"), "the module of a replaced bean's class is not imported");
+                    return null;
+                });
+            } finally {
+                pool.release(borrowed);
+            }
+        }
+    }
+
+    @Test
     void onlyIsolationSetToTrueWhereGraalPySupportsItLetsEveryContextLoadCExtensions() {
         assertTrue(PythonPool.isolatesNativeModules("true", "Linux"));
         assertTrue(PythonPool.isolatesNativeModules("TRUE", "Windows 11"));
@@ -315,6 +343,12 @@ final class PythonPoolWarmUpTest {
         public Value asPolyglotValue() {
             throw new UnsupportedOperationException();
         }
+    }
+
+    /**
+     * A bean written in Java that replaces a bean generated from a Python class.
+     */
+    static final class JavaGreeter implements GreetingService {
     }
 
     /**

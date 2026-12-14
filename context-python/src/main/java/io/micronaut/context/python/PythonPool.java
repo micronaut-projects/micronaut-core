@@ -619,14 +619,11 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
                 addApplicationClass(classes, definition.getBeanType());
             }
             // a bean that exposes only some of its types (@Bean(typed = ...)) is no candidate for ValueCoercible:
-            // found from its references, and imported when it is enabled
-            for (BeanDefinitionReference<Object> reference : applicationContext.getBeanDefinitionReferences()) {
-                java.util.Set<Class<?>> exposedTypes = reference.getExposedTypes();
-                if (!exposedTypes.isEmpty() && !exposedTypes.contains(ValueCoercible.class)
-                    && ValueCoercible.class.isAssignableFrom(reference.getBeanType())
-                    && reference.isPresent() && reference.isEnabled(applicationContext)) {
-                    BeanDefinition<Object> definition = reference.load(applicationContext);
-                    if (definition.isEnabled(applicationContext)) {
+            // looked up by the types it exposes, as the application looks it up, so that a bean another
+            // replaces (@Replaces) or that is disabled is not imported
+            for (Class<?> exposedType : typesExposedByPythonBeansOnly()) {
+                for (BeanDefinition<?> definition : applicationContext.getBeanDefinitions(exposedType)) {
+                    if (ValueCoercible.class.isAssignableFrom(definition.getBeanType())) {
                         addApplicationClass(classes, definition.getBeanType());
                     }
                 }
@@ -637,6 +634,25 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
             return List.of();
         }
         return List.copyOf(classes);
+    }
+
+    /**
+     * The types that beans generated from Python classes expose when they do not expose themselves as
+     * {@link ValueCoercible}, as {@code @Bean(typed = ...)} declares.
+     *
+     * @return The exposed types, in the order of the bean definitions
+     */
+    private java.util.Set<Class<?>> typesExposedByPythonBeansOnly() {
+        java.util.Set<Class<?>> exposedOnly = new java.util.LinkedHashSet<>();
+        for (BeanDefinitionReference<Object> reference : applicationContext.getBeanDefinitionReferences()) {
+            java.util.Set<Class<?>> exposedTypes = reference.getExposedTypes();
+            if (!exposedTypes.isEmpty() && !exposedTypes.contains(ValueCoercible.class)
+                && ValueCoercible.class.isAssignableFrom(reference.getBeanType())
+                && reference.isPresent()) {
+                exposedOnly.addAll(exposedTypes);
+            }
+        }
+        return exposedOnly;
     }
 
     /**
