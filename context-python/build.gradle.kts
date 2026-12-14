@@ -40,6 +40,8 @@ dependencies {
     // Mono/Flux return types of bridged methods; only used when Reactor is present at runtime
     compileOnly(libs.managed.reactor)
     compileOnly(libs.jetbrains.annotations)
+    // test beans: an io executor that injects the primary GraalPy context
+    testAnnotationProcessor(projects.micronautInjectJava)
     testImplementation(projects.micronautAop)
     testImplementation(projects.micronautHttp)
     testImplementation(libs.managed.reactor)

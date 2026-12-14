@@ -16,6 +16,7 @@
 package io.micronaut.context.python;
 
 import io.micronaut.context.ApplicationContext;
+import io.micronaut.context.DefaultBeanContext;
 import io.micronaut.context.exceptions.ConfigurationException;
 import io.micronaut.inject.qualifiers.Qualifiers;
 import io.micronaut.scheduling.TaskExecutors;
@@ -24,14 +25,19 @@ import io.micronaut.scheduling.executor.UserExecutorConfiguration;
 import org.graalvm.polyglot.Context;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.SynchronousQueue;
 import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 
 import static io.micronaut.context.python.PythonContextRuntime.PYTHON;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -89,6 +95,36 @@ final class PythonVirtualIoExecutorTest {
 
         assertTrue(failure.getMessage().contains("could not be verified"), failure.getMessage());
         assertTrue(failure.getMessage().contains("micronaut.executors.io.virtual to false"), failure.getMessage());
+    }
+
+    @Test
+    void aBusyVirtualIoExecutorThatRunsTheCheckOnTheCallerFailsToStart() throws Exception {
+        // every worker is busy and the queue has no room: CallerRunsPolicy runs the check on the starting thread
+        ThreadPoolExecutor io = new ThreadPoolExecutor(1, 1, 0, TimeUnit.SECONDS, new SynchronousQueue<>(),
+            Thread.ofVirtual().factory(), new ThreadPoolExecutor.CallerRunsPolicy());
+        CountDownLatch started = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        try {
+            io.execute(() -> {
+                started.countDown();
+                try {
+                    release.await();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            });
+            assertTrue(started.await(10, TimeUnit.SECONDS));
+            ApplicationContext context = ApplicationContext.builder(Map.of("micronaut.executors.io.virtual", true)).build();
+            context.registerSingleton(ExecutorService.class, io, Qualifiers.byName(TaskExecutors.IO));
+
+            String message = startupFailure(context);
+
+            assertTrue(message.contains("could not be verified"), message);
+            assertTrue(message.contains("micronaut.executors.io.virtual to false"), message);
+        } finally {
+            release.countDown();
+            io.shutdownNow();
+        }
     }
 
     @Test
@@ -152,6 +188,27 @@ final class PythonVirtualIoExecutorTest {
     }
 
     @Test
+    void aPlatformIoExecutorBuiltFromThePythonContextStarts() throws Exception {
+        // the executor is resolved once the primary context is a bean, not while it is being created
+        try (ApplicationContext context = ApplicationContext.run(Map.of(
+            PythonConfiguredIoExecutor.ENABLED, true
+        ))) {
+            ExecutorService io = context.getBean(ExecutorService.class, Qualifiers.byName(TaskExecutors.IO));
+            assertEquals(PythonConfiguredIoExecutor.THREAD_NAME,
+                io.submit(() -> Thread.currentThread().getName()).get(10, TimeUnit.SECONDS));
+        }
+    }
+
+    @Test
+    void aVirtualIoExecutorBuiltFromThePythonContextFailsToStart() {
+        String message = startupFailure(Map.of(
+            PythonConfiguredIoExecutor.ENABLED, true,
+            PythonConfiguredIoExecutor.VIRTUAL, true
+        ));
+        assertTrue(message.contains("runs its tasks on them"), message);
+    }
+
+    @Test
     void anApplicationWithoutPythonMayUseAVirtualIoExecutor() {
         try (ApplicationContext context = ApplicationContext.run(Map.of(
             PythonConfiguration.ENABLED_PROPERTY, false,
@@ -180,7 +237,17 @@ final class PythonVirtualIoExecutorTest {
     }
 
     private static String startupFailure(Map<String, Object> properties) {
-        RuntimeException failure = assertThrows(RuntimeException.class, () -> ApplicationContext.run(properties).close());
+        return startupFailure(ApplicationContext.builder(properties).build());
+    }
+
+    private static String startupFailure(ApplicationContext context) {
+        RuntimeException failure;
+        try {
+            failure = assertThrows(RuntimeException.class, context::start);
+        } finally {
+            // the check runs after the primary GraalPy context is created: close it
+            ((DefaultBeanContext) context).stopFailedStart(List.of());
+        }
         Throwable cause = failure;
         while (cause != null && !(cause instanceof ConfigurationException)) {
             cause = cause.getCause();
