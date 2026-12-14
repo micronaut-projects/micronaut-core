@@ -1616,6 +1616,8 @@ class MicronautAstVisitor(ast.NodeVisitor):
             if isinstance(root, ast.Name) and root.id in local_names:
                 # bound in an enclosing function: an import of the decorator there is still the decorator
                 imported = local_names[root.id]
+                if imported is _OUTER:
+                    return self._names_annotation(expression)
                 if imported is None or imported is _UNBOUND:
                     return False
                 full_name = self._resolve_dotted_name(imported.split('.') + parts)
@@ -1634,7 +1636,14 @@ class MicronautAstVisitor(ast.NodeVisitor):
             branch.own = getattr(local_names, "own", frozenset())
             branch.closure = getattr(local_names, "closure", {})
             branch.dead = getattr(local_names, "dead", False)
+            branch.initial = getattr(local_names, "initial", {})
+            branch.enclosing = getattr(local_names, "enclosing", None)
             return branch
+
+        def outside_class(local_names):
+            # the scope the functions, lambdas and comprehensions of a class body see: not the class body's own
+            enclosing = getattr(local_names, "enclosing", None)
+            return local_names if enclosing is None else enclosing
 
         def merge(local_names, branches):
             # where paths join, a name holds the value every path that gets there gives it, or one that is not known;
@@ -1882,7 +1891,7 @@ class MicronautAstVisitor(ast.NodeVisitor):
                     outer.append(function.returns)
             for expression in outer:
                 visit(expression, scope, local_names)
-            inner = _function_scope(function, local_names)
+            inner = _function_scope(function, outside_class(local_names))
             # the loops and try blocks of the enclosing code do not reach into the body
             enclosing_frames, enclosing_tries = frames[:], tries[:]
             frames.clear()
@@ -1898,7 +1907,7 @@ class MicronautAstVisitor(ast.NodeVisitor):
             # the first iterable is evaluated in the enclosing scope, the rest in the comprehension's own scope
             generators = comprehension.generators
             visit(generators[0].iter, scope, local_names)
-            inner = fork(local_names)
+            inner = fork(outside_class(local_names))
             for generator in generators:
                 for node in ast.walk(generator.target):
                     if isinstance(node, ast.Name):
@@ -1928,7 +1937,8 @@ class MicronautAstVisitor(ast.NodeVisitor):
                         local_names[name] = f"{child.module}.{alias.name}" \
                             if child.level == 0 and child.module and alias.name != '*' else None
             elif isinstance(child, ast.Name) and isinstance(child.ctx, (ast.Store, ast.Del)) and child.id in own:
-                local_names[child.id] = None if isinstance(child.ctx, ast.Store) else _UNBOUND
+                local_names[child.id] = None if isinstance(child.ctx, ast.Store) \
+                    else getattr(local_names, "initial", {}).get(child.id, _UNBOUND)
 
         def bind_definition(definition, local_names):
             # a def or class binds its name once its decorators have run
@@ -2093,7 +2103,18 @@ class MicronautAstVisitor(ast.NodeVisitor):
             elif isinstance(child, ast.ClassDef):
                 if scope is not None:
                     check_definition(child, scope, local_names)
-                walk(child, scope, fork(local_names))
+                # the class body runs now, in a scope of its own that it reads in order; the loops and try blocks of
+                # the enclosing code see the class statement, which may raise, not the bindings of its body
+                body = _class_scope(child, outside_class(local_names))
+                body.dead = local_names.dead
+                enclosing_frames, enclosing_tries = frames[:], tries[:]
+                frames.clear()
+                tries.clear()
+                try:
+                    walk(child, scope, body)
+                finally:
+                    frames[:] = enclosing_frames
+                    tries[:] = enclosing_tries
                 bind_definition(child, local_names)
             elif isinstance(child, (ast.For, ast.AsyncFor, ast.While)):
                 visit_loop(child, scope or "inside a loop", local_names)
@@ -4407,13 +4428,46 @@ def _function_scope(function, enclosing):
     values.update((argument.arg, {None}) for argument in (arguments.vararg, arguments.kwarg) if argument is not None)
     if isinstance(function, ast.Lambda):
         return _FunctionScope({**inherited, **{name: None for name in values}})
+    declared, declared_global = _bound_names(function.body, values)
+    scope = _FunctionScope((name, value) for name, value in inherited.items() if name not in declared_global)
+    scope.own = frozenset(name for name in values if name not in declared)
+    parameters = {argument.arg for argument in (*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs,
+                                                arguments.vararg, arguments.kwarg) if argument is not None}
+    scope.update((name, None if name in parameters else _UNBOUND) for name in scope.own)
+    scope.closure = {name: next(iter(values[name])) if len(values[name]) == 1 else None for name in scope.own}
+    return scope
+
+
+def _class_scope(definition, enclosing):
+    """
+    The names visible in a class body, read in order as _report_dynamic_decorators reads a function body. A name the
+    body binds (``own``) holds, until it does, what the enclosing scope gives it, or ``_OUTER`` for the module's
+    binding. The functions, lambdas and comprehensions of the body do not see its names: they see ``enclosing``.
+    """
+    values = {}
+    declared, declared_global = _bound_names(definition.body, values)
+    scope = _FunctionScope((name, value) for name, value in enclosing.items() if name not in declared_global)
+    scope.own = frozenset(name for name in values if name not in declared)
+    scope.initial = {name: scope.get(name, _OUTER) for name in scope.own}
+    scope.update(scope.initial)
+    scope.closure = getattr(enclosing, "closure", {})
+    scope.enclosing = enclosing
+    return scope
+
+
+def _bound_names(body, values):
+    """
+    Add to values each name the statements of a function or class body bind, with the dotted names it may import or
+    ``None``, leaving out the bodies of the functions and classes they define; return the names the body declares
+    ``global`` or ``nonlocal``, and those it declares ``global``.
+    """
 
     def bind(name, value):
         values.setdefault(name, set()).add(value)
 
     declared_global = set()
     declared = set()
-    pending = list(function.body)
+    pending = list(body)
     while pending:
         node = pending.pop()
         if isinstance(node, (ast.Global, ast.Nonlocal)):
@@ -4453,25 +4507,25 @@ def _function_scope(function, enclosing):
         elif isinstance(node, ast.MatchMapping) and node.rest:
             bind(node.rest, None)
         pending.extend(ast.iter_child_nodes(node))
-    scope = _FunctionScope((name, value) for name, value in inherited.items() if name not in declared_global)
-    scope.own = frozenset(name for name in values if name not in declared)
-    parameters = {argument.arg for argument in (*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs,
-                                                arguments.vararg, arguments.kwarg) if argument is not None}
-    scope.update((name, None if name in parameters else _UNBOUND) for name in scope.own)
-    scope.closure = {name: next(iter(values[name])) if len(values[name]) == 1 else None for name in scope.own}
-    return scope
+    return declared, declared_global
 
 
 # the value of a name a function has not bound yet on a path
 _UNBOUND = object()
+# the value of a name a class body has not bound yet, where the enclosing scope is the module: the module's binding
+_OUTER = object()
 
 
 class _FunctionScope(dict):
     """
-    The names visible in a function body, as _function_scope gives them; ``own`` are those the function binds
-    itself, whose value changes as the body is read in order, and ``closure`` the value each of them holds for the
-    functions defined in the body. ``dead`` marks a path that returned, raised, broke or continued.
+    The names visible in a function body, as _function_scope gives them, or in a class body, as _class_scope gives
+    them; ``own`` are those the function or class binds itself, whose value changes as the body is read in order, and
+    ``closure`` the value each of them holds for the functions defined in the body. ``dead`` marks a path that
+    returned, raised, broke or continued. In a class body, ``initial`` is the value each of its own names holds until
+    the body binds it, and ``enclosing`` the scope its functions, lambdas and comprehensions see.
     """
     own = frozenset()
     closure = {}
     dead = False
+    initial = {}
+    enclosing = None

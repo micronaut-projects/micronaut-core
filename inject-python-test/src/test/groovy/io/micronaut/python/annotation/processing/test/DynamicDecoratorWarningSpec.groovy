@@ -365,6 +365,51 @@ def probed():
     }
 
     @Timeout(60)
+    void "a class body binds a name in statement order, and its methods see the module's name"() {
+        given:
+        def source = '''
+from functools import lru_cache
+from micronaut.http.annotation import Get
+
+def handler():
+    return "x"
+
+class Cache:
+    before = Get()(handler)  # before
+    Get = lru_cache
+    cached = Get()(handler)
+    listed = [Get()(handler) for _ in range(1)]  # listed
+
+    def method(self):
+        return Get()(handler)  # method
+
+    def shadowed(self, Get):
+        return Get()(handler)
+
+    class Nested:
+        nested = Get()(handler)  # nested
+
+def build():
+    from micronaut.http.annotation import Get as Route
+    class Local:
+        early = Route()(handler)  # early
+        Route = lru_cache
+        late = Route()(handler)
+
+        def method(self):
+            return Route()(handler)  # local method
+    return Local
+'''
+
+        when:
+        def found = warnings(source)
+
+        then:
+        found*.span()*.line() as Set == ['# before', '# listed', '# method', '# nested', '# early', '# local method']
+            .collect { lineOf(source, it) } as Set
+        found.every { it.message().contains('is called as a function') }
+    }
+
     void "nested loops are read once each"() {
         given:
         def depth = 40
