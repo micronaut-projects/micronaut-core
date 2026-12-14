@@ -2,6 +2,7 @@ introduction:
   title: Introduction
   whatsNew: What's New in Micronaut Framework 5
   upgrading: Upgrading your Micronaut Application
+  releases: Releases and Release Notes
 quickStart:
   title: Quick Start
   buildCLI: Install the CLI
