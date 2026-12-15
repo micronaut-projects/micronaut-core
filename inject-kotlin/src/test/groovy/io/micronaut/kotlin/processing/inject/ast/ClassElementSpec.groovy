@@ -325,6 +325,47 @@ class Test {
             AllElementsVisitor.WRITE_IN_METAINF = false
     }
 
+    void "test visitGeneratedFile twice"() {
+        given:
+            AllElementsVisitor.WRITE_IN_METAINF = false
+            AllElementsVisitor.VISIT_TWICE = true
+
+        when:
+            def definition = buildBeanDefinition('test.visit.Test', '''
+package test.visit
+
+@jakarta.inject.Singleton
+class Test
+''')
+
+        then:
+            definition.getClass().getClassLoader().getResource("foo/bar.txt").text == 'All good'
+
+        cleanup:
+            AllElementsVisitor.VISIT_TWICE = false
+    }
+
+    void "test visitMetaInfFile twice"() {
+        given:
+            AllElementsVisitor.WRITE_IN_METAINF = true
+            AllElementsVisitor.VISIT_TWICE = true
+
+        when:
+            def definition = buildBeanDefinition('test.visit.Test', '''
+package test.visit
+
+@jakarta.inject.Singleton
+class Test
+''')
+
+        then:
+            definition.getClass().getClassLoader().getResource("META-INF/foo/bar.txt").text == 'All good'
+
+        cleanup:
+            AllElementsVisitor.VISIT_TWICE = false
+            AllElementsVisitor.WRITE_IN_METAINF = false
+    }
+
     void "test class element"() {
         expect:
             buildClassElement('ast.test.Test', '''

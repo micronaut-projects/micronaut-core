@@ -17,12 +17,19 @@ package io.micronaut.python.compiler;
 
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.version.VersionUtils;
+import io.micronaut.python.processing.PytestAssertionRewriting;
+import io.micronaut.python.processing.PythonAnnotationProcessor;
 import io.micronaut.python.processing.model.ScriptDef;
+import org.jspecify.annotations.Nullable;
 
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.Charset;
+import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
@@ -30,6 +37,7 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.text.Normalizer;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -45,8 +53,6 @@ import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
 import java.util.StringTokenizer;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.TimeUnit;
 import java.util.function.Predicate;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -57,10 +63,13 @@ import java.util.stream.Stream;
  */
 @Internal
 final class IncrementalCompilation {
-    private static final int MAX_GLOBAL_FILE_DIGESTS = 8192;
-    private static final Map<Path, FileDigest> GLOBAL_FILE_DIGESTS = new ConcurrentHashMap<>();
+    // the characters of a Python identifier after the first (PEP 3131: XID_Continue, approximated by its categories)
+    static final String PYTHON_IDENTIFIER_PART = "\\p{L}\\p{Nl}\\p{Mn}\\p{Mc}\\p{Nd}\\p{Pc}";
+    // a Python identifier (PEP 3131), so a class or module named with non-ASCII letters is seen like the processor sees it
+    static final String PYTHON_IDENTIFIER = "[\\p{L}\\p{Nl}_][" + PYTHON_IDENTIFIER_PART + "]*";
     private static final String STATE_FILE = "state.properties";
-    private static final String STATE_VERSION = "8";
+    private static final String STATE_VERSION = "9";
+    private static final String PYTEST_PATH_OPTION_PREFIX = "-A" + PythonAnnotationProcessor.PYTEST_PATH_OPTION + "=";
     private static final String SOURCE_PREFIX = "source.";
     private static final String JAVA_EXTENSION = ".java";
     private static final String CLASS_EXTENSION = ".class";
@@ -70,26 +79,41 @@ final class IncrementalCompilation {
     // io.micronaut.python.processing.PythonFunctionalInterfaceProviderGenerator)
     private static final String FUNCTIONAL_INTERFACE_PROVIDER_PREFIX = "$PythonFunctionalInterfaces$";
     private static final String PYTHON_INIT_MODULE_SUFFIX = ".__init__";
-    private static final Pattern JAVA_PACKAGE = Pattern.compile("(?m)^\\s*package\\s+([\\w.]+)\\s*;");
-    private static final Pattern JAVA_TYPE = Pattern.compile("\\b(?:class|interface|record|enum|@interface)\\s+([A-Za-z_$][\\w$]*)");
-    private static final Pattern PYTHON_TYPE = Pattern.compile("(?m)^\\s*class\\s+([A-Za-z_]\\w*)\\b");
-    private static final Pattern IDENTIFIER = Pattern.compile("[A-Za-z_$][\\w$]*");
+    // a Java identifier, non-ASCII letters included (\w in a pattern is ASCII only)
+    private static final String JAVA_IDENTIFIER = "\\p{javaJavaIdentifierStart}\\p{javaJavaIdentifierPart}*";
+    private static final Pattern JAVA_PACKAGE = Pattern.compile("(?m)^\\s*package\\s+([\\p{javaJavaIdentifierPart}.]+)\\s*;");
+    private static final Pattern JAVA_TYPE = Pattern.compile("\\b(?:class|interface|record|enum|@interface)\\s+(" + JAVA_IDENTIFIER + ")");
+    private static final Pattern PYTHON_TYPE = Pattern.compile("(?m)^\\s*class\\s+(" + PYTHON_IDENTIFIER + ")");
+    private static final Pattern PYTHON_TOP_LEVEL_TYPE = Pattern.compile("(?m)^class\\s+(" + PYTHON_IDENTIFIER + ")");
+    private static final Pattern IDENTIFIER = Pattern.compile(JAVA_IDENTIFIER);
+    private static final Pattern PYTHON_CODING_DECLARATION = Pattern.compile("^[ \\t\\f]*#.*?coding[:=][ \\t]*([-\\w.]+)");
     private static final Pattern IMPORT_ALIAS = Pattern.compile("\\s+as\\s+");
     private static final Pattern PYTHON_STAR_IMPORT = Pattern.compile("(?m)^\\s*(?:[^\\n]*:\\s*)?from\\b[^\\n]*\\bimport\\s*\\*");
-    private static final Pattern PYTHON_DECLARATION = Pattern.compile("[A-Za-z_]\\w*\\s*(?::|=(?!=))");
+    private static final Pattern PYTHON_DECLARATION = Pattern.compile(PYTHON_IDENTIFIER + "\\s*(?::|=(?!=))");
+    // what the processor models of an initializer: self.name = parameter (a property of the class), and the
+    // arguments of super().__init__ or super(Class, self).__init__; parentheses leave the parsed names as they are,
+    // around self or the whole target: ((self).alias) = raw
+    private static final String PYTHON_SELF_TARGET = "[(\\s]*self[\\s)]*\\.\\s*" + PYTHON_IDENTIFIER + "[\\s)]*=(?!=)";
+    private static final Pattern PYTHON_SELF_ASSIGNMENT = Pattern.compile(
+        PYTHON_SELF_TARGET + "[(\\s]*" + PYTHON_IDENTIFIER + "[\\s)]*(?:#.*)?");
+    // an assignment on self or the start of its target ((, (self, self.alias \, self.alias = () continued on later lines: hashed whole
+    private static final Pattern PYTHON_SELF_ASSIGNMENT_CONTINUED = Pattern.compile("[(\\s]*(?:self[\\s)]*(?:\\.\\s*"
+        + PYTHON_IDENTIFIER + "[\\s)]*(?:=(?!=)[\\s(]*)?)?)?(?:\\\\\\s*)?(?:#.*)?");
+    private static final Pattern PYTHON_BASE_INITIALIZER_CALL = Pattern.compile("super\\s*\\([^()]*\\)\\s*\\.\\s*__init__\\s*\\(");
+    private static final Pattern PYTHON_INITIALIZER_HEADER = Pattern.compile("(?:async\\s+)?def\\s+__init__\\s*\\(");
     private static final Pattern DYNAMIC_PYTHON_REFERENCE = Pattern.compile(
         "\\b(?:__import__|import_module|globals|locals)\\s*\\(|@\\s*Mixin\\b"
     );
     // getattr only reaches another source when its target is an imported module; on any other
     // object it is ordinary attribute access and must not force every Python source through the
     // processor again.
-    private static final Pattern PYTHON_GETATTR = Pattern.compile("\\bgetattr\\s*\\(\\s*([A-Za-z_]\\w*)");
+    private static final Pattern PYTHON_GETATTR = Pattern.compile("\\bgetattr\\s*\\(\\s*(" + PYTHON_IDENTIFIER + ")");
     // an import may follow the colon of a compound statement on its line ("try: import a")
     private static final Pattern PYTHON_IMPORT_STATEMENT = Pattern.compile("(?m)^\\s*(?:[^\\n]*:\\s*)?import\\s+([^\\n#]+)");
     // the module, which needs no space beside a dot and may hold some ("from.a import b", "from . a import(b)"), and
     // the imported names, on one line or spread over lines inside parentheses
     private static final Pattern PYTHON_FROM_IMPORT = Pattern.compile("(?m)^\\s*(?:[^\\n]*:\\s*)?from\\b\\s*(\\S[^\\n]*?)\\s*(?<!\\w)import\\b\\s*(?:\\(([^)]*)\\)|([^\\n]+))");
-    private static final Pattern PYTHON_DEFINITION = Pattern.compile("(?:async\\s+def|def|class)\\s+([A-Za-z_]\\w*)");
+    private static final Pattern PYTHON_DEFINITION = Pattern.compile("(?:async\\s+def|def|class)\\s+(" + PYTHON_IDENTIFIER + ")");
 
     private final Path javaRoot;
     private final List<Path> pythonRoots;
@@ -106,6 +130,7 @@ final class IncrementalCompilation {
     private final List<String> processorTypes;
     private final PythonIncrementalMode pythonIncrementalMode;
     private final String globalFingerprint;
+    private @Nullable Map<String, ScannedSource> scannedSourcesCache;
 
     @SuppressWarnings({"checkstyle:ParameterNumber", "java:S107"})
     IncrementalCompilation(String javaSrc,
@@ -354,18 +379,27 @@ final class IncrementalCompilation {
     private static Map<String, SourceState> mergeCompilationTrace(Plan plan,
                                                                   IncrementalCompilationTrace compilationTrace) {
         Map<String, SourceState> result = new LinkedHashMap<>();
+        Map<String, Set<String>> emittedPythonTypes = emittedPythonTypes(compilationTrace.pythonTypeSources());
         for (SourceState source : plan.currentSources().values()) {
             Set<String> dependencies = new LinkedHashSet<>(source.dependencies());
             Set<String> types = new LinkedHashSet<>(source.types());
+            SourceState previous = plan.previous() == null ? null : plan.previous().sources().get(source.key());
+            boolean unchanged = previous != null && previous.hash().equals(source.hash());
             if (compilationTrace.analyzedSources().contains(source.key())) {
                 dependencies.addAll(compilationTrace.dependencies().getOrDefault(source.key(), Set.of()));
                 types.addAll(compilationTrace.declaredTypes().getOrDefault(source.key(), Set.of()));
-            } else if (plan.previous() != null) {
-                SourceState previous = plan.previous().sources().get(source.key());
-                if (previous != null && previous.hash().equals(source.hash())) {
-                    dependencies.addAll(previous.dependencies());
-                    types.addAll(previous.types());
-                }
+            } else if (unchanged) {
+                dependencies.addAll(previous.dependencies());
+                types.addAll(previous.types());
+            }
+            if (source.language() == Language.PYTHON) {
+                // the types of an unchanged source were settled by the processing that recorded them
+                types = pythonSourceTypes(
+                    source.key(),
+                    unchanged ? previous.types() : source.types(),
+                    emittedPythonTypes,
+                    compilationTrace.pythonTypeSources().keySet()
+                );
             }
             result.put(source.key(), new SourceState(
                 source.key(),
@@ -381,7 +415,58 @@ final class IncrementalCompilation {
         return result;
     }
 
+    /**
+     * The Java types Python processing generated, by the key of the source each is built from.
+     */
+    private static Map<String, Set<String>> emittedPythonTypes(Map<String, String> pythonTypeSources) {
+        Map<String, Set<String>> emitted = new HashMap<>();
+        pythonTypeSources.forEach((type, source) ->
+            emitted.computeIfAbsent(pythonSourceKey(source), ignored -> new LinkedHashSet<>()).add(type));
+        return emitted;
+    }
+
+    /**
+     * The types of a Python source. The processing knows which source each generated type is built from, and that
+     * is the source the class files of the type belong to: a type the text scan of the source predicts but the
+     * processing builds from another source ({@code WidgetModule}, predicted for a {@code widget.py} defining
+     * {@code Widget} but generated for {@code widget_module.py}) is dropped, and a type the processing builds from
+     * the source is added. The scan remains the prediction for the types the processing did not report, such as
+     * those of a compilation that did not run it.
+     *
+     * @param sourceKey The source
+     * @param predictedTypes The types the scan, or the state of an unchanged source, records for it
+     * @param emittedTypes The types the processing generated, by source
+     * @param emittedTypeNames The names of all the types the processing generated
+     * @return The types of the source
+     */
+    private static Set<String> pythonSourceTypes(String sourceKey,
+                                                 Set<String> predictedTypes,
+                                                 Map<String, Set<String>> emittedTypes,
+                                                 Set<String> emittedTypeNames) {
+        Set<String> emitted = emittedTypes.getOrDefault(sourceKey, Set.of());
+        Set<String> types = new LinkedHashSet<>(predictedTypes);
+        types.removeIf(type -> emittedTypeNames.contains(type) && !emitted.contains(type));
+        types.addAll(emitted);
+        return types;
+    }
+
+    private static String pythonSourceKey(String path) {
+        Path source;
+        try {
+            source = Path.of(path);
+        } catch (java.nio.file.InvalidPathException e) {
+            // not a file system path, so it cannot be the key of a scanned source either
+            return path;
+        }
+        try {
+            return normalizeSourcePath(source).toString();
+        } catch (IOException e) {
+            return source.toAbsolutePath().normalize().toString();
+        }
+    }
+
     void invalidate() {
+        scannedSourcesCache = null;
         try {
             Files.deleteIfExists(cacheDirectory.resolve(STATE_FILE));
         } catch (IOException ignored) {
@@ -587,8 +672,9 @@ final class IncrementalCompilation {
     private static String logicalStatements(String content) {
         // one scan over the whole source, so a string literal spanning lines is one literal: its
         // contents are blanked (an import-looking line inside it is not an import), comments are
-        // dropped, and a top-level ';' ends a statement like a newline does
-        return new StatementScanner(content.replace("\\\r\n", " ").replace("\\\n", " ")).scan();
+        // dropped, a backslash ending a line of code joins the next one to it (one ending a comment
+        // does not: Python ignores it there), and a top-level ';' ends a statement like a newline does
+        return new StatementScanner(content).scan();
     }
 
     static Set<String> pythonImports(String content) {
@@ -781,30 +867,39 @@ final class IncrementalCompilation {
     }
 
     private Map<String, ScannedSource> scanSources() {
+        if (scannedSourcesCache != null) {
+            return scannedSourcesCache;
+        }
         Map<String, ScannedSource> sources = new LinkedHashMap<>();
         if (javaRoot != null && Files.isDirectory(javaRoot)) {
-            scanRoot(javaRoot, JAVA_EXTENSION, Language.JAVA, sources);
+            scanRoot(javaRoot, JAVA_EXTENSION, Language.JAVA, sources, path -> true);
         }
         for (Path pythonRoot : pythonRoots) {
             if (Files.isDirectory(pythonRoot)) {
-                scanRoot(pythonRoot, ".py", Language.PYTHON, sources);
+                // a root nested in this one owns its sources, which are scanned once, relative to it
+                List<Path> nested = pythonRoots.stream().filter(other -> !other.equals(pythonRoot) && other.startsWith(pythonRoot)).toList();
+                scanRoot(pythonRoot, ".py", Language.PYTHON, sources, path -> nested.stream().noneMatch(path::startsWith));
             }
         }
+        scannedSourcesCache = sources;
         return sources;
     }
 
     private static void scanRoot(Path root,
                                  String extension,
                                  Language language,
-                                 Map<String, ScannedSource> sources) {
+                                 Map<String, ScannedSource> sources,
+                                 Predicate<Path> owned) {
         try (Stream<Path> paths = Files.walk(root)) {
             paths.filter(Files::isRegularFile)
+                .filter(owned)
                 .filter(path -> path.getFileName().toString().endsWith(extension))
                 .sorted()
                 .forEach(path -> {
                     try {
                         Path normalized = normalizeSourcePath(path);
-                        String content = Files.readString(normalized);
+                        byte[] bytes = Files.readAllBytes(normalized);
+                        String content = decodeSource(bytes, language);
                         String relative = root.relativize(normalized).toString().replace(File.separatorChar, '/');
                         Set<String> types = language == Language.JAVA
                             ? javaTypes(content)
@@ -813,7 +908,7 @@ final class IncrementalCompilation {
                             normalized.toString(),
                             language,
                             relative,
-                            hash(content.getBytes(StandardCharsets.UTF_8)),
+                            hash(bytes),
                             language == Language.PYTHON ? pythonSharedFingerprint(content) : "",
                             Set.of(),
                             Set.of(),
@@ -829,6 +924,64 @@ final class IncrementalCompilation {
         } catch (IOException e) {
             throw new PyronautCompilerException("Failed to scan source directory " + root + ": " + e.getMessage());
         }
+    }
+
+    /**
+     * Decodes a source for scanning, which only matches names and statements against the text: a Python
+     * source in the encoding its coding declaration (PEP 263) names, otherwise UTF-8, falling back to
+     * ISO-8859-1 (which decodes every byte) rather than failing on a source the compiler itself accepts.
+     *
+     * @param content The bytes of the source
+     * @param language The language of the source
+     * @return The text of the source
+     */
+    private static String decodeSource(byte[] content, Language language) {
+        Charset charset = StandardCharsets.UTF_8;
+        if (language == Language.PYTHON) {
+            Charset declared = declaredPythonEncoding(content);
+            if (declared != null) {
+                charset = declared;
+            }
+        }
+        try {
+            return charset.newDecoder()
+                .onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT)
+                .decode(ByteBuffer.wrap(content))
+                .toString();
+        } catch (CharacterCodingException e) {
+            return new String(content, StandardCharsets.ISO_8859_1);
+        }
+    }
+
+    private static Charset declaredPythonEncoding(byte[] content) {
+        // the declaration is on one of the first two lines, which are ASCII whatever the encoding
+        String head = new String(content, 0, Math.min(content.length, 512), StandardCharsets.ISO_8859_1);
+        List<String> lines = head.lines().limit(2).toList();
+        for (String line : lines) {
+            Matcher matcher = PYTHON_CODING_DECLARATION.matcher(line);
+            if (matcher.find()) {
+                return charset(matcher.group(1));
+            }
+            if (!line.isBlank() && !line.stripLeading().startsWith("#")) {
+                // the second line only declares the encoding after a comment or blank first line
+                return null;
+            }
+        }
+        return null;
+    }
+
+    private static Charset charset(String name) {
+        // Python spells some names differently (latin-1 for latin1)
+        for (String candidate : List.of(name, name.replace("-", "").replace("_", ""))) {
+            try {
+                return Charset.forName(candidate);
+            } catch (IllegalArgumentException e) {
+                // try the next spelling
+            }
+        }
+        // the compiler reports an unknown encoding; scanning decodes the source without it
+        return null;
     }
 
     private static Map<String, SourceState> createSourceStates(Map<String, ScannedSource> sources) {
@@ -893,7 +1046,7 @@ final class IncrementalCompilation {
         return relativePath.substring(0, relativePath.length() - ".py".length()).replace('/', '.');
     }
 
-    private static String pythonSharedFingerprint(String content) {
+    static String pythonSharedFingerprint(String content) {
         MessageDigest digest = digest();
         ArrayDeque<PythonScope> scopes = new ArrayDeque<>();
         boolean continuation = false;
@@ -910,7 +1063,14 @@ final class IncrementalCompilation {
                 boolean functionHeader = stripped.startsWith("def ") || stripped.startsWith("async def ");
                 boolean classHeader = stripped.startsWith("class ");
                 boolean insideFunction = scopes.stream().anyMatch(PythonScope::function);
-                boolean sharedInput = continuation || (!insideFunction && (
+                PythonScope enclosing = scopes.peek();
+                // the initializer of a class is a body, but what it assigns on self and passes to
+                // super().__init__ is part of the class others see
+                boolean initializerDeclaration = enclosing != null && enclosing.initializer()
+                    && (PYTHON_SELF_ASSIGNMENT.matcher(stripped).matches()
+                        || (PYTHON_SELF_ASSIGNMENT_CONTINUED.matcher(stripped).matches() && (bracketDelta(stripped) > 0 || stripped.endsWith("\\")))
+                        || PYTHON_BASE_INITIALIZER_CALL.matcher(stripped).lookingAt());
+                boolean sharedInput = continuation || initializerDeclaration || (!insideFunction && (
                     stripped.startsWith("@")
                         || classHeader
                         || functionHeader
@@ -919,7 +1079,8 @@ final class IncrementalCompilation {
                         || PYTHON_DECLARATION.matcher(stripped).lookingAt()
                 ));
                 if (sharedInput) {
-                    update(digest, stripped);
+                    // how deep in the initializer: only its direct assignments are properties
+                    update(digest, initializerDeclaration && enclosing != null ? (indentation - enclosing.indentation()) + ":" + stripped : stripped);
                     bracketDepth += bracketDelta(stripped);
                     continuation = bracketDepth > 0 || stripped.endsWith("\\");
                     if (!continuation) {
@@ -927,14 +1088,23 @@ final class IncrementalCompilation {
                     }
                 }
                 if (classHeader || functionHeader) {
-                    scopes.addFirst(new PythonScope(indentation, functionHeader));
+                    // a class defined in a function is a body like any other, its initializer too
+                    boolean initializer = functionHeader && !insideFunction && enclosing != null && !enclosing.function()
+                        && PYTHON_INITIALIZER_HEADER.matcher(stripped).lookingAt();
+                    scopes.addFirst(new PythonScope(indentation, functionHeader, initializer));
                 }
             }
         }
         return HexFormat.of().formatHex(digest.digest());
     }
 
-    private static int bracketDelta(String line) {
+    /**
+     * The change in bracket depth over a line.
+     *
+     * @param line The line
+     * @return The number of brackets it opens less the number it closes
+     */
+    static int bracketDelta(String line) {
         int delta = 0;
         for (int i = 0; i < line.length(); i++) {
             delta += switch (line.charAt(i)) {
@@ -961,16 +1131,47 @@ final class IncrementalCompilation {
         return Set.copyOf(types);
     }
 
-    private static Set<String> pythonTypes(String content, String relativePath) {
+    /**
+     * The types a Python source declares: its classes, and the Java class of the module itself.
+     * The module's Java name depends on the module's top-level classes ({@link ScriptDef#toJavaClassName(String, Collection)}),
+     * which are taken as the processor takes them: the {@code class} statements of the module body, the
+     * statements at column 0 once string literals and comments are blanked by {@link #logicalStatements}. A
+     * {@code class Widget:} line inside a docstring is not a class, and a class under {@code if TYPE_CHECKING:}
+     * or {@code try:} is not one the processor generates either, so neither renames the module.
+     * <p>The renamed {@code <Name>Module} type is recorded only when the module may generate a Java class of its
+     * own ({@link PythonModuleClassScan#mayGenerateModuleClass}): a {@code widget.py} defining just {@code class Widget} has none, and
+     * must not claim the {@code WidgetModule} class generated for a sibling {@code widget_module.py}.</p>
+     * <p>This is a prediction made before compiling, for the dependencies between the sources. Once Python
+     * processing has run, the types it reports generating from each source decide which source owns their class
+     * files ({@link #pythonSourceTypes}), so a type predicted for the wrong source does not take the outputs of
+     * the source that generates it.</p>
+     *
+     * @param content The source
+     * @param relativePath The path of the source relative to its source root
+     * @return The qualified names of the types
+     */
+    static Set<String> pythonTypes(String content, String relativePath) {
         String packageName = pythonPackage(relativePath);
         Set<String> types = new LinkedHashSet<>();
         Matcher matcher = PYTHON_TYPE.matcher(content);
         while (matcher.find()) {
-            types.add(packageName + '.' + matcher.group(1));
+            // Python reads identifiers in NFKC form (class Ｗidget defines Widget), the name the processor gives the class
+            types.add(packageName + '.' + Normalizer.normalize(matcher.group(1), Normalizer.Form.NFKC));
         }
         String fileName = Path.of(relativePath).getFileName().toString();
         String scriptName = fileName.substring(0, fileName.length() - ".py".length());
-        types.add(packageName + '.' + ScriptDef.toJavaClassName(scriptName));
+        String statements = logicalStatements(content);
+        Set<String> topLevelTypes = new LinkedHashSet<>();
+        Matcher topLevelMatcher = PYTHON_TOP_LEVEL_TYPE.matcher(statements);
+        while (topLevelMatcher.find()) {
+            // Python reads identifiers in NFKC form, so the class name the processor reports is normalized
+            topLevelTypes.add(Normalizer.normalize(topLevelMatcher.group(1), Normalizer.Form.NFKC));
+        }
+        // named like the processor names it: widget.py defining Widget is generated as WidgetModule
+        String moduleType = ScriptDef.toJavaClassName(scriptName, topLevelTypes);
+        if (moduleType.equals(ScriptDef.toJavaClassName(scriptName)) || PythonModuleClassScan.mayGenerateModuleClass(statements)) {
+            types.add(packageName + '.' + moduleType);
+        }
         return Set.copyOf(types);
     }
 
@@ -1383,7 +1584,14 @@ final class IncrementalCompilation {
         update(digest, "application-class=" + applicationClass);
         update(digest, "python-bytecode=" + compilePythonBytecode);
         update(digest, "python-incremental-mode=" + pythonIncrementalMode);
-        compilerOptions.forEach(option -> update(digest, "option=" + option));
+        compilerOptions.forEach(option -> {
+            update(digest, "option=" + option);
+            // the rewriting depends on the pytest the option names, which installing or upgrading pytest changes
+            if (option.startsWith(PYTEST_PATH_OPTION_PREFIX)) {
+                update(digest, "pytest=" + PytestAssertionRewriting.environment(
+                    PytestAssertionRewriting.roots(option.substring(PYTEST_PATH_OPTION_PREFIX.length()))));
+            }
+        });
         processorTypes.forEach(type -> update(digest, "processor=" + type));
         hashEntries(digest, "classpath", classpath);
         hashEntries(digest, "bootclasspath", bootclasspath);
@@ -1399,43 +1607,19 @@ final class IncrementalCompilation {
             if (!Files.exists(path)) {
                 update(digest, "missing");
             } else if (Files.isRegularFile(path)) {
-                updateFile(digest, path);
+                IncrementalFileDigests.updateFile(digest, path);
             } else if (Files.isDirectory(path)) {
                 try (Stream<Path> paths = Files.walk(path)) {
                     paths.filter(Files::isRegularFile)
                         .sorted()
                         .forEach(file -> {
                             update(digest, path.relativize(file).toString());
-                            updateFile(digest, file);
+                            IncrementalFileDigests.updateFile(digest, file);
                         });
                 } catch (IOException e) {
                     throw new PyronautCompilerException("Failed to fingerprint classpath directory " + path + ": " + e.getMessage());
                 }
             }
-        }
-    }
-
-    private static void updateFile(MessageDigest digest, Path file) {
-        try {
-            Path normalized = file.toAbsolutePath().normalize();
-            long size = Files.size(normalized);
-            long modified = Files.getLastModifiedTime(normalized).to(TimeUnit.NANOSECONDS);
-            FileDigest cached = GLOBAL_FILE_DIGESTS.get(normalized);
-            String value;
-            if (cached != null && cached.size() == size && cached.modified() == modified) {
-                value = cached.digest();
-            } else {
-                MessageDigest fileDigest = digest();
-                fileDigest.update(Files.readAllBytes(normalized));
-                value = HexFormat.of().formatHex(fileDigest.digest());
-                if (GLOBAL_FILE_DIGESTS.size() >= MAX_GLOBAL_FILE_DIGESTS) {
-                    GLOBAL_FILE_DIGESTS.clear();
-                }
-                GLOBAL_FILE_DIGESTS.put(normalized, new FileDigest(size, modified, value));
-            }
-            update(digest, value);
-        } catch (IOException e) {
-            throw new PyronautCompilerException("Failed to fingerprint " + file + ": " + e.getMessage());
         }
     }
 
@@ -1630,13 +1814,20 @@ final class IncrementalCompilation {
                                Set<String> types) {
     }
 
-    private record FileDigest(long size, long modified, String digest) {
-    }
-
     private record ScannedSource(SourceState state, String content) {
     }
 
-    private record PythonScope(int indentation, boolean function) {
+    /**
+     * An open block of a Python source.
+     *
+     * @param indentation The indentation of its header
+     * @param function Whether the block is a function
+     * @param initializer Whether the block is the {@code __init__} of a class
+     */
+    record PythonScope(int indentation, boolean function, boolean initializer) {
+        PythonScope(int indentation, boolean function) {
+            this(indentation, function, false);
+        }
     }
 
     /**
@@ -1731,7 +1922,8 @@ final class IncrementalCompilation {
 
         private void insideString(char c) {
             if (c == '\\' && position < source.length()) {
-                position++;
+                // an escape, or a line continuation (CRLF counts as one line end)
+                position += source.startsWith("\r\n", position) ? 2 : 1;
             } else if (c == quote && (!triple || source.startsWith(String.valueOf(quote).repeat(3), position - 1))) {
                 if (triple) {
                     position += 2;
@@ -1770,7 +1962,23 @@ final class IncrementalCompilation {
                     statements.append(c);
                 }
                 case ';' -> statements.append(depth == 0 ? '\n' : c);
+                case '\\' -> continuation();
                 default -> statements.append(c);
+            }
+        }
+
+        /**
+         * A backslash in code: before a line end it joins the next line to this one.
+         */
+        private void continuation() {
+            if (source.startsWith("\n", position)) {
+                position++;
+                statements.append(' ');
+            } else if (source.startsWith("\r\n", position)) {
+                position += 2;
+                statements.append(' ');
+            } else {
+                statements.append('\\');
             }
         }
     }

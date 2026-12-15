@@ -55,7 +55,7 @@ val petclinicDependencies = listOf(
     "io.micronaut.cache:micronaut-cache-core",
     "io.micronaut.data:micronaut-data-jdbc",
     "io.micronaut.serde:micronaut-serde-jackson",
-    "com.fasterxml.jackson.core:jackson-databind:2.23.0",
+    "com.fasterxml.jackson.core:jackson-databind:2.23.1",
     "io.micronaut.validation:micronaut-validation",
     "io.micronaut.views:micronaut-views-jinjava",
     "io.micronaut:micronaut-context-python",

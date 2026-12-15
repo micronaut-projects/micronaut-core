@@ -43,7 +43,9 @@ import java.util.function.Predicate;
  *     <li>a read of a constant of a generated class;</li>
  *     <li>rendering, comparing or hashing a value whose type names a generated class
  *     or {@code Object}: its
- *     {@code toString}, {@code equals} or {@code hashCode} may be the Python object's.</li>
+ *     {@code toString}, {@code equals} or {@code hashCode} may be the Python object's;</li>
+ *     <li>handing such a value to a Java method or constructor, which may render, compare or hash it or
+ *     call a method of its generated class.</li>
  * </ul>
  *
  * A read of an attribute fixed at construction is allowed: the stub primes its slot when it takes its
@@ -68,6 +70,11 @@ public final class EventLoopSafety {
     );
 
     private static final String OBJECT = "java.lang.Object";
+
+    /**
+     * The methods of {@code Object} the generated class of a Python class answers through its Python object.
+     */
+    private static final Set<String> OBJECT_METHODS = Set.of("toString", "equals", "hashCode");
 
     private EventLoopSafety() {
     }
@@ -124,15 +131,18 @@ public final class EventLoopSafety {
     }
 
     /**
-     * @param body        A compiled body
-     * @param pythonClass Whether a Java type name is a generated class of a Python class of the compilation
+     * @param body      A compiled body
+     * @param generated Whether a Java type name is a generated class of a Python class of the compilation:
+     *                  its constructors and constants are the planner's or Python's
+     * @param python    Whether a value of a Java type may be a Python object: a generated class, or a Java
+     *                  type a Python class of the compilation extends or implements
      * @return What in the body enters Python by itself, or {@code null} when nothing does
      */
-    public static @Nullable String pythonEntry(Ir.CompiledBody body, Predicate<String> pythonClass) {
-        return scan(body.body(), pythonClass);
+    public static @Nullable String pythonEntry(Ir.CompiledBody body, Predicate<String> generated, Predicate<String> python) {
+        return scan(body.body(), new PythonClasses(generated, python));
     }
 
-    private static @Nullable String scan(List<? extends Ir> nodes, Predicate<String> pythonClass) {
+    private static @Nullable String scan(List<? extends Ir> nodes, PythonClasses pythonClass) {
         for (Ir node : nodes) {
             String found = scan(node, pythonClass);
             if (found != null) {
@@ -142,7 +152,7 @@ public final class EventLoopSafety {
         return null;
     }
 
-    private static @Nullable String scan(@Nullable Ir node, Predicate<String> pythonClass) {
+    private static @Nullable String scan(@Nullable Ir node, PythonClasses pythonClass) {
         if (node == null) {
             return null;
         }
@@ -169,7 +179,15 @@ public final class EventLoopSafety {
             case Ir.SelfProperty property -> property.accessor() || !property.fixed()
                 ? "reads [self." + property.property() + "] from the Python object"
                 : null;
-            case Ir.InvokeJava call -> first(scan(call.receiver(), pythonClass), scan(call.arguments(), pythonClass));
+            case Ir.InvokeJava call -> {
+                // Java code handed a Python object may render, compare or hash it, or call a method of its
+                // generated class: each runs Python
+                if (call.receiver() != null && OBJECT_METHODS.contains(call.name()) && mentions(call.receiver().type(), pythonClass)) {
+                    yield "calls [" + call.name() + "] of a Python object";
+                }
+                String handed = handsPythonObject(call.owner() + "." + call.name(), call.arguments(), pythonClass);
+                yield handed != null ? handed : first(scan(call.receiver(), pythonClass), scan(call.arguments(), pythonClass));
+            }
             case Ir.InvokeSibling call -> "python".equals(call.dispatch())
                 ? "calls [" + call.name() + "] through the Python object"
                 : scan(call.arguments(), pythonClass);
@@ -179,9 +197,17 @@ public final class EventLoopSafety {
             case Ir.NewPythonException construction -> construction.lazy()
                 ? scan(construction.arguments(), pythonClass)
                 : "raises [" + construction.type() + "], which its Python class creates";
-            // a construction of a generated class is the planner's: its constructor may create the Python object
-            case Ir.NewJava construction -> scan(construction.arguments(), pythonClass);
-            case Ir.StaticField field -> pythonClass.test(erased(field.owner()))
+            // a construction of a generated class is the planner's: its constructor may create the Python object,
+            // or only assign fields. A Java constructor may render, compare or hash an argument, or call its
+            // methods, as a method may
+            case Ir.NewJava construction -> {
+                // a Java class a Python class extends is constructed by its own Java constructor
+                String handed = pythonClass.generated().test(erased(construction.type()))
+                    ? null
+                    : handsPythonObject(construction.type(), construction.arguments(), pythonClass);
+                yield handed != null ? handed : scan(construction.arguments(), pythonClass);
+            }
+            case Ir.StaticField field -> pythonClass.generated().test(erased(field.owner()))
                 ? "reads the constant [" + field.name() + "] of [" + field.owner() + "], a Python class"
                 : null;
             case Ir.Field field -> scan(field.receiver(), pythonClass);
@@ -231,10 +257,23 @@ public final class EventLoopSafety {
     }
 
     /**
+     * What an argument handed to a Java method or constructor may run: a value whose type mentions a
+     * generated class or {@code Object}.
+     */
+    private static @Nullable String handsPythonObject(String callee, List<Ir.Expression> arguments, PythonClasses pythonClass) {
+        for (Ir.Expression argument : arguments) {
+            if (mentions(argument.type(), pythonClass)) {
+                return "hands a Python object to [" + callee + "]";
+            }
+        }
+        return null;
+    }
+
+    /**
      * Whether a Java type, or one of its type arguments or its element type, is a generated class, or
      * {@code Object}, which may hold the object of one (a parameter hinted {@code object}, a mixed literal).
      */
-    private static boolean mentions(String type, Predicate<String> pythonClass) {
+    private static boolean mentions(String type, PythonClasses pythonClass) {
         for (String name : type.split("[<>,\\[\\]\\s]+")) {
             if (!name.isEmpty() && (pythonClass.test(name) || OBJECT.equals(name) || "?".equals(name))) {
                 return true;
@@ -246,5 +285,19 @@ public final class EventLoopSafety {
     private static String erased(String type) {
         int generic = type.indexOf('<');
         return generic < 0 ? type : type.substring(0, generic);
+    }
+
+    /**
+     * The Python classes of a compilation, as Java type names.
+     *
+     * @param generated Whether a type is a generated class of a Python class
+     * @param python    Whether a value of a type may be a Python object
+     */
+    private record PythonClasses(Predicate<String> generated, Predicate<String> python) implements Predicate<String> {
+
+        @Override
+        public boolean test(String type) {
+            return python.test(type);
+        }
     }
 }

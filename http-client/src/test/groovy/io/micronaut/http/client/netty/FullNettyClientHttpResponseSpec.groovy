@@ -1,16 +1,28 @@
 package io.micronaut.http.client.netty
 
 import io.micronaut.context.ApplicationContext
+import io.micronaut.context.annotation.Prototype
+import io.micronaut.context.annotation.Replaces
 import io.micronaut.context.annotation.Requires
+import io.micronaut.core.convert.ConversionContext
 import io.micronaut.core.convert.ConversionService
+import io.micronaut.core.convert.DefaultMutableConversionService
+import io.micronaut.core.convert.MutableConversionService
+import io.micronaut.core.convert.TypeConverter
+import io.micronaut.core.convert.TypeConverterRegistrar
+import io.micronaut.core.type.Argument
+import io.micronaut.http.body.MessageBodyHandlerRegistry
 import io.micronaut.http.HttpRequest
 import io.micronaut.http.HttpResponse
+import io.micronaut.http.MediaType
 import io.micronaut.http.annotation.Controller
 import io.micronaut.http.annotation.Get
 import io.micronaut.http.client.BlockingHttpClient
 import io.micronaut.http.client.HttpClient
+import io.micronaut.http.client.annotation.Client
 import io.micronaut.http.cookie.Cookie
 import io.micronaut.http.cookie.Cookies
+import io.micronaut.http.server.netty.converters.NettyConverters
 import io.micronaut.runtime.server.EmbeddedServer
 import io.netty.buffer.ByteBuf
 import io.netty.buffer.Unpooled
@@ -111,6 +123,163 @@ class FullNettyClientHttpResponseSpec extends Specification {
         response2.getBody(String.class).get() == "foo bar"
     }
 
+    void "a list of buffers still contains the original buffers"() {
+        given:
+        ByteBuf content = Unpooled.copiedBuffer("hello", Charset.defaultCharset())
+        FullHttpResponse source = new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.OK, content)
+        var response = new FullNettyClientHttpResponse(source, null, null, false, ConversionService.SHARED)
+
+        when:
+        def buffers = response.getBody(Argument.listOf(ByteBuf))
+
+        then:
+        buffers.isPresent()
+        buffers.get().size() == 1
+        buffers.get().get(0) instanceof ByteBuf
+        ((ByteBuf) buffers.get().get(0)).toString(Charset.defaultCharset()) == "hello"
+
+        cleanup:
+        source.release()
+    }
+
+    void "text fallback uses the response charset"() {
+        given:
+        var conversions = new DefaultMutableConversionService()
+        conversions.addConverter(String, CapturedText, new TypeConverter<String, CapturedText>() {
+            @Override
+            Optional<CapturedText> convert(String object, Class<CapturedText> targetType, ConversionContext context) {
+                Optional.of(new CapturedText(object, context.getCharset()))
+            }
+        })
+        Charset iso = Charset.forName("ISO-8859-1")
+        FullHttpResponse source = new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.OK,
+                Unpooled.copiedBuffer("café", iso))
+        source.headers().set(HttpHeaderNames.CONTENT_TYPE, contentTypeHeader)
+        def registry = Stub(MessageBodyHandlerRegistry)
+        registry.findReader(_, _) >> Optional.empty()
+        var response = new FullNettyClientHttpResponse(source, registry, null, false, conversions)
+
+        when:
+        def captured = response.getBody(CapturedText)
+
+        then:
+        captured.isPresent()
+        captured.get().text == "café"
+        captured.get().charset == iso
+
+        cleanup:
+        source.release()
+
+        where:
+        contentTypeHeader << [
+                "text/html;charset=ISO-8859-1",
+                "Text/HTML;charset=ISO-8859-1",
+                "Application/Vnd.Api+JSON;charset=ISO-8859-1",
+        ]
+    }
+
+    void "text fallback is limited to textual media types"() {
+        given:
+        var conversions = new DefaultMutableConversionService()
+        conversions.addConverter(String, CapturedText, new TypeConverter<String, CapturedText>() {
+            @Override
+            Optional<CapturedText> convert(String object, Class<CapturedText> targetType, ConversionContext context) {
+                Optional.of(new CapturedText(object, context.getCharset()))
+            }
+        })
+        FullHttpResponse source = new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.OK,
+                Unpooled.copiedBuffer(new byte[]{0, 1, 2, (byte) 0xff}))
+        source.headers().set(HttpHeaderNames.CONTENT_TYPE, MediaType.APPLICATION_OCTET_STREAM)
+        def registry = Stub(MessageBodyHandlerRegistry)
+        registry.findReader(_, _) >> Optional.empty()
+        var response = new FullNettyClientHttpResponse(source, registry, null, false, conversions)
+
+        when:
+        def captured = response.getBody(CapturedText)
+
+        then:
+        !captured.isPresent()
+
+        cleanup:
+        source.release()
+    }
+
+    static class CapturedText {
+        final String text
+        final Charset charset
+
+        CapturedText(String text, Charset charset) {
+            this.text = text
+            this.charset = charset
+        }
+    }
+
+    void "a declarative client reads an HTML body through a String type converter"() {
+        given:
+        EmbeddedServer server = ApplicationContext.run(EmbeddedServer, ['spec.name': FullNettyClientHttpResponseSpec.simpleName])
+        // The client runs in a context of its own, without the server's ByteBuf -> Object converter,
+        // so only the client's text fallback can produce the body.
+        ApplicationContext clientContext = ApplicationContext.run([
+                'spec.name'       : FullNettyClientHttpResponseSpec.simpleName,
+                'spec.client-only': true,
+                'spec.html-url'   : server.URL.toString(),
+        ])
+        HtmlClient client = clientContext.getBean(HtmlClient)
+
+        ByteBuf probe = Unpooled.wrappedBuffer('<h1>hello</h1>'.bytes)
+
+        expect: 'no converter in the client context turns a buffer into the body type'
+        clientContext.getBean(ConversionService).convert(probe, ByteBuf, Argument.of(CustomHtml)).isEmpty()
+
+        when:
+        CustomHtml result = client.html()
+
+        then:
+        result.text == '<h1>hello</h1>'
+
+        cleanup:
+        probe?.release()
+        clientContext?.close()
+        server?.close()
+    }
+
+    @Requires(property = "spec.name", value = "FullNettyClientHttpResponseSpec")
+    @Client('${spec.html-url}')
+    static interface HtmlClient {
+        @Get(value = '/html', consumes = MediaType.TEXT_HTML)
+        CustomHtml html()
+    }
+
+    /**
+     * Stands in for the server's {@link NettyConverters} in the client-only context: it leaves out the
+     * {@code ByteBuf -> Object} converter, as a classpath without the Netty server would.
+     */
+    @Requires(property = "spec.client-only", value = "true")
+    @Replaces(NettyConverters)
+    @Prototype
+    static class ClientOnlyConverters implements TypeConverterRegistrar {
+        @Override
+        void register(MutableConversionService conversionService) {
+        }
+    }
+
+    @Requires(property = "spec.name", value = "FullNettyClientHttpResponseSpec")
+    @Singleton
+    static class HtmlStringConverter implements TypeConverter<String, CustomHtml> {
+        @Override
+        Optional<CustomHtml> convert(String object, Class<CustomHtml> targetType, ConversionContext context) {
+            Optional.of(new CustomHtml(object))
+        }
+    }
+
+    static class CustomHtml {
+        final String text
+
+        CustomHtml(String text) {
+            this.text = text
+        }
+    }
+
     void "test concurrency FullNettyClientHttpResponse"() {
 
         given:
@@ -178,6 +347,11 @@ class FullNettyClientHttpResponseSpec extends Specification {
     @Controller
     @Singleton
     static class ExampleController {
+
+        @Get(value = "/html", produces = MediaType.TEXT_HTML)
+        HttpResponse<String> html() {
+            HttpResponse.ok('<h1>hello</h1>').contentType(MediaType.TEXT_HTML)
+        }
 
         @Get("/someGet")
         HttpResponse<String> exampleGet() {

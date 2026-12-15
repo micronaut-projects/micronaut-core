@@ -19,6 +19,7 @@ import com.github.stefanbirkner.systemlambda.SystemLambda
 import io.micronaut.context.ApplicationContext
 import io.micronaut.context.ApplicationContextConfiguration
 import io.micronaut.context.exceptions.ConfigurationException
+import io.micronaut.core.io.ResourceLoader
 import io.micronaut.core.naming.NameUtils
 import io.micronaut.core.order.OrderUtil
 import io.micronaut.core.util.StringUtils
@@ -1748,5 +1749,103 @@ micronaut:
         assert executor.awaitTermination(5, TimeUnit.SECONDS)
         task.get(0, TimeUnit.MILLISECONDS)
         env.stop()
+    }
+
+    void "test property source loader filter: #scenario"() {
+        given:
+        Path root = Files.createTempDirectory("property-source-loader-filter")
+        Path services = root.resolve("META-INF/services/" + PropertySourceLoader.name)
+        Files.createDirectories(services.parent)
+        Files.writeString(services, loaderType.name + "\n")
+        Files.writeString(root.resolve("application.yml"), "loader-filter.yaml: from-yaml\n")
+        Files.writeString(root.resolve("application.properties"), "loader-filter.properties=from-properties\n")
+        def classLoader = new URLClassLoader([root.toUri().toURL()] as URL[], DefaultEnvironmentSpec.classLoader)
+        def locations = ["file:" + root.toString()]
+        def configuration = allowed == null
+                ? new LoaderFilterConfiguration(classLoader, locations)
+                : new FilteredLoaderConfiguration(classLoader, locations, allowed, !expected)
+
+        when:
+        Environment env = Environment.create(configuration)
+        env.start()
+
+        then:
+        env.getProperty("loader-filter.custom", String).orElse(null) == (expected ? "from-custom" : null)
+        env.getRequiredProperty("loader-filter.yaml", String) == "from-yaml"
+        env.getRequiredProperty("loader-filter.properties", String) == "from-properties"
+
+        cleanup:
+        env?.close()
+        classLoader?.close()
+        root?.toFile()?.deleteDir()
+
+        where:
+        scenario                         | allowed | loaderType               || expected
+        "default allows the loader"      | null    | FilterTestLoader         || true
+        "filter allows the loader"       | true    | FilterTestLoader         || true
+        "filter rejects the loader"      | false   | FilterTestLoader         || false
+        "accepted loader disables itself" | true   | DisabledFilterTestLoader || false
+    }
+
+    private static class LoaderFilterConfiguration implements ApplicationContextConfiguration {
+        final ClassLoader classLoader
+        final List<String> overrideConfigLocations
+
+        LoaderFilterConfiguration(ClassLoader classLoader, List<String> overrideConfigLocations) {
+            this.classLoader = classLoader
+            this.overrideConfigLocations = overrideConfigLocations
+        }
+
+        @Override
+        List<String> getEnvironments() {
+            []
+        }
+    }
+
+    private static class FilteredLoaderConfiguration extends LoaderFilterConfiguration {
+        private final boolean allowDiscoveredLoaders
+        private final boolean failIfCalled
+
+        FilteredLoaderConfiguration(ClassLoader classLoader, List<String> locations, boolean allowDiscoveredLoaders, boolean failIfCalled) {
+            super(classLoader, locations)
+            this.allowDiscoveredLoaders = allowDiscoveredLoaders
+            this.failIfCalled = failIfCalled
+        }
+
+        @Override
+        boolean isPropertySourceLoaderAllowed(PropertySourceLoader loader) {
+            if (loader instanceof FilterTestLoader) {
+                loader.failIfCalled = failIfCalled
+            }
+            allowDiscoveredLoaders
+        }
+    }
+
+    static class FilterTestLoader implements PropertySourceLoader {
+        boolean failIfCalled
+
+        @Override
+        Optional<PropertySource> load(String resourceName, ResourceLoader resourceLoader) {
+            assert !failIfCalled : "A rejected or disabled loader must not run"
+            Optional.of(PropertySource.of("loader-filter", ["loader-filter.custom": "from-custom"]))
+        }
+
+        @Override
+        Optional<PropertySource> loadEnv(String resourceName, ResourceLoader resourceLoader, ActiveEnvironment activeEnvironment) {
+            assert !failIfCalled : "A rejected or disabled loader must not run"
+            Optional.empty()
+        }
+
+        @Override
+        Map<String, Object> read(String name, InputStream input) {
+            [:]
+        }
+    }
+
+    static class DisabledFilterTestLoader extends FilterTestLoader {
+        @Override
+        boolean isEnabled() {
+            false
+        }
     }
 }

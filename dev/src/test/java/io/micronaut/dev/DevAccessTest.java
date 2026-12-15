@@ -74,7 +74,8 @@ class DevAccessTest {
             public class Application {
                 public static void main(String[] args) {
                     io.micronaut.runtime.Micronaut.build(args)
-                        .properties(java.util.Map.of("spec.name", "DevAccessTest", "micronaut.server.port", args[0], "micronaut.control-panel.path", "/admin"))
+                        .properties(java.util.Map.of("spec.name", "DevAccessTest", "micronaut.server.port", args[0], "micronaut.control-panel.path", "/admin",
+                            "micronaut.server.allowed-hosts-on-loopback", "server-listed.test"))
                         .mainClass(Application.class)
                         .start();
                 }
@@ -122,11 +123,15 @@ class DevAccessTest {
             assertEquals(List.of("Development pages: http://localhost:" + port + "/admin?token=" + token),
                 notice.lines().filter(line -> line.contains(token)).toList(), notice);
 
-            // the application's own routes are left alone
-            assertEquals("200 hello", status(get("/hello", "rebind.attacker.example:" + port, "")));
+            // the server, bound to the loopback address, refuses a rebound host on the application's own routes too
+            String misdirected = get("/hello", "rebind.attacker.example:" + port, "");
+            assertTrue(misdirected.startsWith("HTTP/1.1 421 "), misdirected);
+            // one list of hosts: the server's, answered by the application's routes and the development pages
+            assertEquals("200 hello", status(get("/hello", "server-listed.test:" + port, "")));
+            assertEquals("200 panel", status(get("/admin", "server-listed.test:" + port, header(token))));
 
             // a page of a site whose name was made to resolve to this machine, even with the token
-            assertTrue(get("/admin", "rebind.attacker.example:" + port, header(token)).startsWith("HTTP/1.1 403 "));
+            assertTrue(get("/admin", "rebind.attacker.example:" + port, header(token)).startsWith("HTTP/1.1 421 "));
             // no token
             String refused = get("/admin", local, "");
             assertTrue(refused.startsWith("HTTP/1.1 401 "), refused);
@@ -157,7 +162,7 @@ class DevAccessTest {
             String detailed = get("/hello", local, "Accept: application/json\r\n" + header(token));
             assertTrue(detailed.startsWith("HTTP/1.1 503 "), detailed);
             assertTrue(detailed.contains("HelloController.java"), detailed);
-            assertTrue(get("/hello", "rebind.attacker.example:" + port, "").startsWith("HTTP/1.1 403 "));
+            assertTrue(get("/hello", "rebind.attacker.example:" + port, "").startsWith("HTTP/1.1 421 "));
 
             // the token survives a reload
             Files.writeString(hello, hello("again"));
@@ -214,12 +219,13 @@ class DevAccessTest {
 
         DevRuntime runtime = new MicronautDevMain().launch(DevManifest.load(manifestFile), new String[] {String.valueOf(port)});
         try {
-            // no development endpoint and no Control Panel: nothing is guarded, without the token or from another host
+            // no development endpoint and no Control Panel: nothing is guarded by the token. A host other than the
+            // loopback names is refused by the server's own host check, as for every route of a loopback-bound server
             String local = "localhost:" + port;
             assertEquals("200 own dev", status(get("/dev", local, "")));
             assertEquals("200 own status", status(get("/dev/status", local, "")));
             assertEquals("200 own panel", status(get("/control-panel", local, "")));
-            assertEquals("200 own beans", status(get("/control-panel/api/beans", "rebind.attacker.example:" + port, "")));
+            assertEquals("200 own beans", status(get("/control-panel/api/beans", "127.0.0.1:" + port, "")));
             // the link of the startup note does not lead to the application's own page as if it were the Control Panel
             String notice = logged.list.stream().map(ILoggingEvent::getFormattedMessage).filter(message -> message.contains(DevModeNotice.HEADLINE))
                 .findFirst().orElseThrow();

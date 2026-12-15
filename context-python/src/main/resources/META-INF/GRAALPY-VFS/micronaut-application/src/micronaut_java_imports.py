@@ -227,24 +227,27 @@ class _MicronautJavaImports:
         # binary name of the Java wrapper of a Python dataclass -> (Python package, dotted class name)
         self.dataclasses = {}
         self.manifests = []
+        self._lock = _micronaut_threading.RLock()
 
     def merge(self, manifest):
-        for python_name, java_name in manifest.get('PACKAGES', {}).items():
-            self.packages.setdefault(python_name, java_name)
-        for python_name, java_name in manifest.get('TYPES', {}).items():
-            self.types.setdefault(python_name, java_name)
-        for python_name, members in manifest.get('MEMBERS', {}).items():
-            merged = self.members.setdefault(python_name, {})
-            for simple_name, member in members.items():
-                # the first compilation defining a name wins, unless it lacks the class a later one has
-                existing = merged.get(simple_name)
-                if existing is None or (existing[1] != 'annotation' and _micronaut_host_class(existing[0]) is None):
-                    merged[simple_name] = tuple(member)
-        for java_name, python_class in manifest.get('DATACLASSES', {}).items():
-            self.dataclasses.setdefault(java_name, tuple(python_class))
+        with self._lock:
+            for python_name, java_name in manifest.get('PACKAGES', {}).items():
+                self.packages.setdefault(python_name, java_name)
+            for python_name, java_name in manifest.get('TYPES', {}).items():
+                self.types.setdefault(python_name, java_name)
+            for python_name, members in manifest.get('MEMBERS', {}).items():
+                merged = self.members.setdefault(python_name, {})
+                for simple_name, member in members.items():
+                    # the first compilation defining a name wins, unless it lacks the class a later one has
+                    existing = merged.get(simple_name)
+                    if existing is None or (existing[1] != 'annotation' and _micronaut_host_class(existing[0]) is None):
+                        merged[simple_name] = tuple(member)
+            for java_name, python_class in manifest.get('DATACLASSES', {}).items():
+                self.dataclasses.setdefault(java_name, tuple(python_class))
 
     def java_name(self, python_name):
-        return self.types.get(python_name) or self.packages.get(python_name)
+        with self._lock:
+            return self.types.get(python_name) or self.packages.get(python_name)
 
     def resolve_type(self, python_name):
         """
@@ -253,27 +256,33 @@ class _MicronautJavaImports:
         code imports a meta-annotation), or a class of a recorded package on the class path. Remembered as a
         type module once found; None when the name is no Java type.
         """
-        parent, _, name = python_name.rpartition('.')
-        if not parent:
-            return None
-        parent_java_name = self.java_name(parent)
-        if parent_java_name is None:
-            return None
-        recorded = self.members.get(parent, {}).get(name)
-        if recorded is not None:
-            java_name = recorded[0]
-        else:
-            java_name = parent_java_name + ('$' if parent in self.types else '.') + name
-            if _micronaut_host_class(java_name) is None:
+        with self._lock:
+            existing = self.types.get(python_name)
+            if existing is not None:
+                return existing
+            parent, _, name = python_name.rpartition('.')
+            if not parent:
                 return None
-        self.types[python_name] = java_name
-        return java_name
+            parent_java_name = self.java_name(parent)
+            if parent_java_name is None:
+                return None
+            recorded = self.members.get(parent, {}).get(name)
+            if recorded is not None:
+                java_name = recorded[0]
+            else:
+                java_name = parent_java_name + ('$' if parent in self.types else '.') + name
+                if _micronaut_host_class(java_name) is None:
+                    return None
+            self.types[python_name] = java_name
+            return java_name
 
     def subpackages(self, python_name):
         prefix = python_name + '.'
+        with self._lock:
+            names = [*self.packages, *self.types]
         return sorted({
             name[len(prefix):]
-            for name in [*self.packages, *self.types]
+            for name in names
             if name.startswith(prefix) and '.' not in name[len(prefix):]
         })
 

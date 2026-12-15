@@ -417,12 +417,24 @@ public final class StaticDelegation {
             if (width == null || !Ir.LONG.equals(cast.operand().type())) {
                 return false;
             }
+            if (cast.operand() instanceof Ir.Const constant && constant.value() instanceof Number n && fitsWidth(n.longValue(), width)) {
+                return false;
+            }
             Integer held = switch (cast.operand()) {
                 case Ir.Param param -> NARROW_TYPES.get(param.parameterType());
                 case Ir.Cast widened -> NARROW_TYPES.get(widened.operand().type());
                 default -> null;
             };
             return held == null || held > width;
+        }
+
+        private static boolean fitsWidth(long value, int width) {
+            return switch (width) {
+                case 8 -> value >= Byte.MIN_VALUE && value <= Byte.MAX_VALUE;
+                case 16 -> value >= Short.MIN_VALUE && value <= Short.MAX_VALUE;
+                case 32 -> value >= Integer.MIN_VALUE && value <= Integer.MAX_VALUE;
+                default -> false;
+            };
         }
 
         void visit(@Nullable Ir node) {
@@ -624,12 +636,54 @@ public final class StaticDelegation {
                 case Ir.Local local -> visit(local.value(), false);
                 case Ir.Assign assign -> visit(assign.value(), false);
                 case Ir.Eval eval -> visit(eval.expression(), true);
-                case Ir.Const _, Ir.Param _, Ir.SelfProperty _, Ir.StaticField _, Ir.ModuleAttribute _ -> {
+                case Ir.PutSelf put -> visit(put.value(), false);
+                case Ir.While loop -> {
+                    visit(loop.test(), true);
+                    visit(loop.body(), false);
+                }
+                case Ir.ForRange loop -> {
+                    visit(loop.start(), false);
+                    visit(loop.stop(), false);
+                    visit(loop.step(), false);
+                    visit(loop.body(), false);
+                }
+                case Ir.ForEach loop -> {
+                    visit(loop.iterable(), false);
+                    visit(loop.body(), false);
+                }
+                case Ir.Throw thrown -> visit(thrown.exception(), false);
+                case Ir.Try attempt -> {
+                    visit(attempt.body(), false);
+                    for (Ir.Catch handler : attempt.catches()) {
+                        visit(handler.body(), false);
+                    }
+                    visit(attempt.finallyBody(), false);
+                }
+                case Ir.Field field -> visit(field.receiver(), false);
+                case Ir.PythonMember member -> visit(member.receiver(), false);
+                case Ir.InvokeJava call -> {
+                    visit(call.receiver(), false);
+                    visit(call.arguments(), false);
+                }
+                case Ir.InvokeSibling call -> visit(call.arguments(), false);
+                case Ir.InvokePython call -> {
+                    visit(call.receiver(), false);
+                    visit(call.arguments(), false);
+                }
+                case Ir.NewJava construction -> visit(construction.arguments(), false);
+                case Ir.NewPythonException construction -> visit(construction.arguments(), false);
+                case Ir.Binary binary -> {
+                    visit(binary.left(), false);
+                    visit(binary.right(), false);
+                }
+                case Ir.Unary unary -> visit(unary.operand(), false);
+                case Ir.StrJoin join -> visit(join.parts(), false);
+                case Ir.Const _, Ir.Param _, Ir.SelfProperty _, Ir.StaticField _, Ir.ModuleAttribute _, Ir.Break _, Ir.Continue _ -> {
                     // no local
                 }
                 default -> {
                     // any other use may keep the local: every local it holds escapes
-                    escapes |= String.valueOf(node).contains("LocalRef[name=" + name + ",");
+                    escapes = true;
                 }
             }
         }

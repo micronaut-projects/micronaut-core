@@ -68,7 +68,9 @@ public final class StaticLineMap {
     private static final String COMPILED_FROM = "Compiled from ";
     private static final Pattern MARKER = Pattern.compile(
         "^([ \\t]*)(?:java\\.lang\\.)?Object\\." + MARKER_METHOD + "(\\d+)\\(\\);[ \\t]*$", Pattern.MULTILINE);
-    private static final Pattern COMPILED_FROM_LINE = Pattern.compile("^\\s*\\* " + COMPILED_FROM + "(.+):(\\d+):(\\d+)\\s*$");
+    // the location may be followed by a note, as the shared entry of a body taking collections has
+    // (", working on the caller's collections"); a path cannot end in ":line:column,"
+    private static final Pattern COMPILED_FROM_LINE = Pattern.compile("^\\s*\\* " + COMPILED_FROM + "(.+?):(\\d+):(\\d+)(?:,.*)?\\s*$");
     private static final Pattern LINE_COMMENT = Pattern.compile("^(\\s*)// Python line (\\d+)\\s*$");
     // a resolver that knows no class: the class files are rewritten without computing stack maps,
     // which would need the class hierarchy of the compilation; when they cannot be kept, the class
