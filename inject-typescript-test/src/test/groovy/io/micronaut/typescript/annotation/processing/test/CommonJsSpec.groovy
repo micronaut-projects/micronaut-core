@@ -194,6 +194,9 @@ exports.extra = require("old/extra.js").version;
 exports.short = require("old/extra").version;
 exports.sub = require("old/sub").version;
 exports.plain = require("old/plain").version;
+exports.feature = require("old/feature").version;
+exports.featureDirectory = require("old/feature/").version;
+exports.module = require("old/module.mjs").version;
 try { require("old/absent.js"); exports.absent = "loaded"; } catch (e) { exports.absent = e.code; }
 ''')
         write("old/package.json", '{"name": "old", "version": "1.0.0", "exports": {".": "./one.js", "./extra.js": "./extra.js", "./absent.js": "./extra.js"}}')
@@ -205,6 +208,10 @@ try { require("old/absent.js"); exports.absent = "loaded"; } catch (e) { exports
         write("tools/node_modules/old/sub/package.json", '{"main": "entry.js"}')
         write("tools/node_modules/old/sub/entry.js", 'exports.version = "sub below";')
         write("tools/node_modules/old/plain", 'exports.version = "plain below";')
+        write("tools/node_modules/old/feature.js", 'exports.version = "feature file";')
+        write("tools/node_modules/old/feature/index.js", 'exports.version = "feature directory";')
+        write("tools/node_modules/old/module.mjs", 'export { version } from "./helper.mjs";')
+        write("tools/node_modules/old/helper.mjs", 'export const version = "module below";')
 
         expect: "what require returns is the nearer copy's, and a file that copy lacks is not taken from the other"
         call('''
@@ -215,7 +222,7 @@ export class Main {
         return JSON.stringify(tools);
     }
 }
-''') == '{"main":"below","extra":"extra below","short":"extra below","sub":"sub below","plain":"plain below","absent":"MODULE_NOT_FOUND"}'
+''') == '{"main":"below","extra":"extra below","short":"extra below","sub":"sub below","plain":"plain below","feature":"feature file","featureDirectory":"feature directory","module":"module below","absent":"MODULE_NOT_FOUND"}'
         warnings == ["tools: /node_modules/tools/index.js requires old/absent.js, which the copy installed for it does not have: such a call fails if the file makes it"]
     }
 

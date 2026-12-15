@@ -366,13 +366,23 @@ final class CommonJsModules {
     // the name by what the main of its package.json names, and then by its index
     private @Nullable Path resolve(Path named) {
         Path file = resolve(named, FILE_ENDINGS);
-        if (file != null) {
-            return file;
-        }
+        return file != null ? file : resolveDirectory(named);
+    }
+
+    /**
+     * @param target A directory of the package, which a name with a slash at its end names
+     * @return The file it stands for as Node.js finds it, by the main of its package.json and then by its index, or
+     *     null if there is none
+     */
+    @Nullable Path resolveDirectory(String target) {
+        return resolveDirectory(directory.resolve(target));
+    }
+
+    private @Nullable Path resolveDirectory(Path named) {
         Path manifest = named.normalize().resolve("package.json");
         String main = manifest.startsWith(directory) && Files.isRegularFile(manifest) ? NpmPackages.mainOf(manifest) : null;
         if (main != null) {
-            file = resolve(named.resolve(main), FILE_ENDINGS);
+            Path file = resolve(named.resolve(main), FILE_ENDINGS);
             if (file == null) {
                 file = resolve(named.resolve(main), INDEX_ENDINGS);
             }

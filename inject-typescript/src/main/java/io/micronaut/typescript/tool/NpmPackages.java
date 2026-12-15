@@ -113,6 +113,9 @@ public final class NpmPackages {
     private final Set<String> sealed = new HashSet<>();
     // the names of the packages by their paths to the run time
     private final Map<String, String> packageNames = new LinkedHashMap<>();
+    // the ECMAScript modules of packages whose entries are in the CommonJS format, by the paths of the packages: they
+    // are copied once a file in that format requires one of them, with the modules they import
+    private final Map<String, Map<String, Path>> uncopied = new HashMap<>();
     // the directories of the packages by their paths to the run time
     private final Map<String, Path> directories = new HashMap<>();
     private final List<String> leftOut = new ArrayList<>();
@@ -598,7 +601,8 @@ public final class NpmPackages {
         if (modules == null) {
             modules = new CommonJsModules(packageNames.getOrDefault(base, packageNamed(specifier)), directory, base);
         }
-        Path file = modules.resolve(subpath.substring(1));
+        // a subpath that ends with a slash names a directory, as Node.js reads it, and not a file of the name
+        Path file = subpath.endsWith("/") ? modules.resolveDirectory(subpath.substring(1)) : modules.resolve(subpath.substring(1));
         if (file == null) {
             return null;
         }
@@ -617,17 +621,23 @@ public final class NpmPackages {
         // an ECMAScript module, which the run time loads as it is, and whose imports are written as those of the
         // other modules of the copy
         String path = base + directory.relativize(file).toString().replace('\\', '/');
+        // with the other modules of the copy, which it may import
+        Map<String, Path> others = uncopied.remove(base);
+        if (others != null) {
+            others.forEach(files::putIfAbsent);
+        }
         files.putIfAbsent(path, file);
         return path;
     }
 
     // Whether a subpath of a specifier names a file below the package: none of its names empty, . or .., nor with a
-    // backslash or a character a path cannot hold
+    // backslash or a character a path cannot hold. A slash at its end names a directory.
     private static boolean staysInside(String subpath) {
-        if (!subpath.startsWith("/")) {
+        if (!subpath.startsWith("/") || subpath.equals("/")) {
             return false;
         }
-        for (String name : subpath.substring(1).split("/", -1)) {
+        String names = subpath.endsWith("/") ? subpath.substring(1, subpath.length() - 1) : subpath.substring(1);
+        for (String name : names.split("/", -1)) {
             if (name.isEmpty() || name.equals(".") || name.equals("..") || name.indexOf('\\') >= 0 || name.indexOf('\0') >= 0) {
                 return false;
             }
@@ -832,6 +842,12 @@ public final class NpmPackages {
             }
         }
         if (taken == 0) {
+            // its modules, which a file in the CommonJS format may require, are copied if one does
+            Map<String, Path> modules = new LinkedHashMap<>();
+            for (String file : moduleFiles) {
+                modules.put(base + file, directory.resolve(file));
+            }
+            uncopied.put(base, modules);
             if (!addCommonJs(name, directory, description, base, names)) {
                 leftOut.add(name + ": no entry in a module format");
             }
