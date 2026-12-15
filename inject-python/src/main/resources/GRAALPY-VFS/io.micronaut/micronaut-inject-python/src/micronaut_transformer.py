@@ -1841,6 +1841,7 @@ class MicronautTransformer(ast.NodeTransformer):
         # The bindings of the imported Java classes take the place of the import, so an import guarded by
         # ``try:`` / ``except ImportError:`` keeps its guard; the generated decorators are hoisted to the module
         bindings = []
+        decorator_aliases = []
         for alias in node.names:
             if alias.name == '*':
                 # Handle star imports - scan the entire package
@@ -1857,6 +1858,8 @@ class MicronautTransformer(ast.NodeTransformer):
                     transformed_any = True
                     if isinstance(binding, ast.stmt):
                         bindings.append(ast.copy_location(binding, node))
+                    else:
+                        decorator_aliases.append(alias)
                 elif java_io_package:
                     # ``from io.swagger.v3.oas import annotations as oas`` imports a Java package, not a class:
                     # the processor resolves ``oas.Operation`` through the import, which therefore stays.
@@ -1868,7 +1871,12 @@ class MicronautTransformer(ast.NodeTransformer):
                     self._check_unresolved_java_import(node.module, java_module, alias.name)
 
         if transformed_any and not imports_java_package:
-            # The generated decorators and java.type() assignments replace the import
+            # The generated decorators and java.type() assignments replace the import. Inside a function, the import
+            # of an annotation stays as well: the processor, which only reads this source, then sees which name the
+            # function binds to the annotation and from which statement on
+            if decorator_aliases and self.function_depth > 0:
+                kept = ast.copy_location(ast.ImportFrom(module=node.module, names=decorator_aliases, level=node.level), node)
+                return [kept] + bindings
             return bindings or None
 
         return [node] + bindings if bindings else node
