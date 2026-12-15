@@ -7,8 +7,7 @@ micronautBuild {
         usesMicronautTest()
     }
     binaryCompatibility {
-        // no released version to compare against yet: the baseline lookup fails for 5.3.0
-        enabled = false
+        enabledAfter("5.3.0")
     }
 }
 
