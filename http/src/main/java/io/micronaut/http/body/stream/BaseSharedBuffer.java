@@ -798,8 +798,9 @@ public abstract class BaseSharedBuffer implements BufferConsumer {
                     callbackFailure = failFullSubscriber(fullSubscriber, Objects.requireNonNull(overflow), callbackFailure);
                 }
             }
-            if (terminal instanceof Failed) {
-                // an overflow callback failed the body, which told the streaming readers: they
+            Terminal afterCallbacks = terminal;
+            if (afterCallbacks instanceof Failed || afterCallbacks instanceof Complete) {
+                // an overflow callback ended the body, which told the streaming readers: they
                 // get no bytes after that
                 if (single != null) {
                     single.close();

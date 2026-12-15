@@ -142,6 +142,22 @@ class SharedBufferReentrantTerminationTest {
     }
 
     @Test
+    void streamingReadersGetNoChunkAfterAnOverflowCallbackCompletesTheBody() {
+        BaseSharedBuffer buffer = buffer(new BodySizeLimits(Long.MAX_VALUE, 4));
+        buffer.reserve0();
+        buffer.reserve0();
+        DelayedExecutionFlow<ReadBuffer> full = DelayedExecutionFlow.create();
+        full.onComplete((data, error) -> buffer.complete());
+        buffer.subscribeFull0(full, UPSTREAM, false);
+        Recording streaming = new Recording();
+        buffer.subscribe0(streaming, UPSTREAM);
+
+        buffer.add(bytes("12345678"));
+
+        assertEquals(List.of("complete"), streaming.events);
+    }
+
+    @Test
     void streamingReadersAreCompletedWhenAFullReaderFailsTheBodyFromItsCompletion() {
         BaseSharedBuffer buffer = buffer(BodySizeLimits.UNLIMITED);
         buffer.reserve0();
