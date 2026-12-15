@@ -798,6 +798,19 @@ public abstract class BaseSharedBuffer implements BufferConsumer {
                     callbackFailure = failFullSubscriber(fullSubscriber, Objects.requireNonNull(overflow), callbackFailure);
                 }
             }
+            if (terminal instanceof Failed) {
+                // an overflow callback failed the body, which told the streaming readers: they
+                // get no bytes after that
+                if (single != null) {
+                    single.close();
+                } else if (copies != null) {
+                    for (ReadBuffer copy : copies) {
+                        copy.close();
+                    }
+                }
+                single = null;
+                copies = null;
+            }
             try {
                 if (single != null) {
                     // ownership of the copy passes to the consumer with the call, even if it throws
@@ -809,7 +822,7 @@ public abstract class BaseSharedBuffer implements BufferConsumer {
                 callbackFailure = addCallbackFailure(callbackFailure, e);
             }
             if (callbackFailure != null) {
-                if (deferred == null) {
+                if (!completeAfter) {
                     ExceptionUtils.sneakyThrow(callbackFailure);
                 }
                 // addAndComplete still completes the streaming readers with the copies, then

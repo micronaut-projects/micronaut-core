@@ -108,6 +108,40 @@ class SharedBufferReentrantTerminationTest {
     }
 
     @Test
+    void addAndCompleteCompletesTheTrailersWhenAnOverflowCallbackThrows() {
+        BaseSharedBuffer buffer = buffer(new BodySizeLimits(Long.MAX_VALUE, 4));
+        buffer.reserve0();
+        var thrown = new AssertionError("overflow callback");
+        DelayedExecutionFlow<ReadBuffer> full = DelayedExecutionFlow.create();
+        full.onComplete((data, error) -> {
+            throw thrown;
+        });
+        buffer.subscribeFull0(full, UPSTREAM, false);
+
+        assertSame(thrown, assertThrows(AssertionError.class, () -> buffer.addAndComplete(bytes("12345678"))));
+        assertTrue(buffer.getTrailers().toCompletableFuture().isDone());
+    }
+
+    @Test
+    void streamingReadersGetNoChunkAfterAnOverflowCallbackFailsTheBody() {
+        BaseSharedBuffer buffer = buffer(new BodySizeLimits(Long.MAX_VALUE, 4));
+        buffer.reserve0();
+        buffer.reserve0();
+        var thrown = new AssertionError("overflow callback");
+        DelayedExecutionFlow<ReadBuffer> full = DelayedExecutionFlow.create();
+        full.onComplete((data, error) -> {
+            buffer.error(new IllegalArgumentException("failed by the reader"));
+            throw thrown;
+        });
+        buffer.subscribeFull0(full, UPSTREAM, false);
+        Recording streaming = new Recording();
+        buffer.subscribe0(streaming, UPSTREAM);
+
+        assertSame(thrown, assertThrows(AssertionError.class, () -> buffer.add(bytes("12345678"))));
+        assertEquals(List.of("error IllegalArgumentException"), streaming.events);
+    }
+
+    @Test
     void streamingReadersAreCompletedWhenAFullReaderFailsTheBodyFromItsCompletion() {
         BaseSharedBuffer buffer = buffer(BodySizeLimits.UNLIMITED);
         buffer.reserve0();
