@@ -801,13 +801,9 @@ public abstract class BaseSharedBuffer implements BufferConsumer {
             try {
                 if (single != null) {
                     // ownership of the copy passes to the consumer with the call, even if it throws
-                    ReadBuffer toDeliver = single;
-                    single = null;
-                    Objects.requireNonNull(targets).get(0).add(toDeliver);
+                    Objects.requireNonNull(targets).get(0).add(single);
                 } else if (copies != null) {
-                    List<ReadBuffer> toDeliver = copies;
-                    copies = null;
-                    deliver(Objects.requireNonNull(targets), toDeliver);
+                    deliver(Objects.requireNonNull(targets), copies);
                 }
             } catch (Throwable e) {
                 callbackFailure = addCallbackFailure(callbackFailure, e);
