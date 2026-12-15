@@ -685,6 +685,7 @@ public abstract class BaseSharedBuffer implements BufferConsumer {
     }
 
     @Nullable
+    @SuppressWarnings("java:S1181") // every reader is served before the collected failure is rethrown
     private List<ReadBuffer> add0(ReadBuffer rb, boolean completeAfter) {
         List<ReadBuffer> deferred = null;
         List<DelayedExecutionFlow<ReadBuffer>> failedFullSubscribers = null;
