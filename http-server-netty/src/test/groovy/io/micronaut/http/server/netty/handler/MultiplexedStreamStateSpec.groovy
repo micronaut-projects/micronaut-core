@@ -259,9 +259,15 @@ class MultiplexedStreamStateSpec extends Specification {
             case 'head': stream.writeHeadResponse(response()); content.release(); break
             case 'abort': stream.abort(); content.release(); break
         }
-        loop.submit({ stream.abort() } as Runnable).get(10, TimeUnit.SECONDS)
+        // the off-loop call itself cleans up, before an abort on the loop could
+        int disposedBeforeAbort = loop.submit({
+            int disposed = requests.disposed.size()
+            stream.abort()
+            disposed
+        } as java.util.concurrent.Callable<Integer>).get(10, TimeUnit.SECONDS)
 
         then:
+        disposedBeforeAbort == 1
         requests.disposed.size() == 1
         content.refCnt() == 0
 
