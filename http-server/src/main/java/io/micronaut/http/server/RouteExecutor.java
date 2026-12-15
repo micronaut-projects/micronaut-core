@@ -76,6 +76,7 @@ import io.micronaut.web.router.Router;
 import io.micronaut.web.router.UriRouteInfo;
 import io.micronaut.web.router.UriRouteMatch;
 import io.micronaut.web.router.builder.HandlerMethod;
+import io.micronaut.web.router.resource.StaticResourceResolver;
 import io.micronaut.web.router.exceptions.UnsatisfiedRouteException;
 import jakarta.inject.Singleton;
 import org.jspecify.annotations.Nullable;
@@ -124,6 +125,7 @@ public final class RouteExecutor {
     final BeanContext beanContext;
     final RequestArgumentSatisfier requestArgumentSatisfier;
     final HttpServerConfiguration serverConfiguration;
+    final boolean multipartEnabled;
     final ErrorResponseProcessor<?> errorResponseProcessor;
     /**
      * Whether the Reactor context of the subscriber has to reach suspended routes as a {@code ReactorContext}.
@@ -151,6 +153,15 @@ public final class RouteExecutor {
      */
     private final RouteResult dynamicResult;
     /**
+     * The resolver of the configured static resources, if there is one, set before
+     * {@link #staticResourceResolverFound}.
+     */
+    private volatile @Nullable StaticResourceResolver staticResourceResolver; // NOSONAR java:S3077 a thread-safe singleton bean, published once
+    /**
+     * Whether the resolver was looked up.
+     */
+    private volatile boolean staticResourceResolverFound;
+    /**
      * Executes any route, reading the route on every request, e.g. a route of a custom router.
      */
     private final RouteExecution compatibility;
@@ -175,6 +186,8 @@ public final class RouteExecutor {
         this.beanContext = beanContext;
         this.requestArgumentSatisfier = requestArgumentSatisfier;
         this.serverConfiguration = serverConfiguration;
+        Optional<Boolean> isMultiPartEnabled = serverConfiguration.getMultipart().getEnabled();
+        this.multipartEnabled = isMultiPartEnabled.isEmpty() || isMultiPartEnabled.get();
         this.errorResponseProcessor = errorResponseProcessor;
         this.executorSelector = executorSelector;
         this.coroutineHelper = beanContext.findBean(CoroutineHelper.class);
@@ -993,4 +1006,16 @@ public final class RouteExecutor {
         return response;
     }
 
+
+    /**
+     * @return The resolver of the configured static resources, or {@code null} if there is none
+     */
+    @Nullable StaticResourceResolver staticResourceResolver() {
+        if (!staticResourceResolverFound) {
+            // looked up once; a concurrent first request looks it up too, and finds the same bean
+            staticResourceResolver = beanContext.findBean(StaticResourceResolver.class).orElse(null);
+            staticResourceResolverFound = true;
+        }
+        return staticResourceResolver;
+    }
 }

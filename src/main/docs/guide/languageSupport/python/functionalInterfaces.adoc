@@ -12,7 +12,7 @@ names.sort(lambda left, right: (left > right) - (left < right))  # <1>
 
 <1> `sort` takes a `Comparator`; the lambda becomes the `compare` implementation.
 
-=== Overloaded Functional Parameters
+== Overloaded Functional Parameters
 
 Some Java methods are overloaded on functional interfaces of different arities, for example `exitCondition(Predicate<Scope>)` and `exitCondition(BiPredicate<Scope, Integer>)`. A Python callable does not declare which interface it implements, so Micronaut selects the overload by the number of positional parameters of the callable:
 
@@ -44,7 +44,7 @@ person_repository.deleteAll([denis, josh])  # <2>
 
 An interface of a library counts as a functional interface when it has a single abstract method, whether or not it is annotated: a lambda passed to a method overloaded on `Iterable<String>` and `org.reactivestreams.Publisher<String>` implements `subscribe(Subscriber)` and selects the `Publisher` overload, while a list selects the `Iterable` one.
 
-=== Adapting a Callable Explicitly
+== Adapting a Callable Explicitly
 
 For overloads on functional interfaces of the same arity, or on an interface the compiler did not see because it is only reachable through objects obtained at run time, adapt the callable to the interface with api:context.python.PythonInterop[PythonInterop] before passing it:
 

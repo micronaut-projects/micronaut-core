@@ -38,6 +38,7 @@ import io.micronaut.http.server.RequestLifecycle;
 import io.micronaut.http.server.RouteExecutor;
 import io.micronaut.http.server.netty.NettyEmbeddedServices;
 import io.micronaut.http.server.netty.NettyHttpRequest;
+import io.micronaut.http.server.netty.NettyLoopbackHostCheck;
 import io.micronaut.http.server.netty.RoutingInBoundHandler;
 import io.micronaut.http.server.netty.configuration.NettyHttpServerConfiguration;
 import io.micronaut.http.server.netty.handler.OutboundAccess;
@@ -173,6 +174,9 @@ public final class NettyServerWebSocketUpgradeHandler implements RequestHandler 
     public void accept(ChannelHandlerContext ctx, io.netty.handler.codec.http.HttpRequest request, CloseableByteBody body, OutboundAccess outboundAccess) {
         // a request whose head failed to decode is answered like any other request: 400 and close
         if (isWebSocketUpgrade(request) && !request.decoderResult().isFailure()) {
+            if (NettyLoopbackHostCheck.refuse(ctx, request, body, outboundAccess, serverConfiguration)) {
+                return;
+            }
             final NettyHttpRequest<?> msg;
             try {
                 msg = new NettyHttpRequest<>(request, body, ctx, conversionService, serverConfiguration);
@@ -664,6 +668,12 @@ public final class NettyServerWebSocketUpgradeHandler implements RequestHandler 
             RouteAttributes.setRouteInfo(response, routeMatch.getRouteInfo());
             proceed = response;
             return ExecutionFlow.just(response);
+        }
+
+        @Override
+        protected @Nullable HttpResponse<?> checkLoopbackHost(HttpRequest<?> request) {
+            // checked as it arrived, with the configuration of its server: see NettyLoopbackHostCheck
+            return null;
         }
 
         ExecutionFlow<HttpResponse<?>> handle(NettyHttpRequest<?> request) {

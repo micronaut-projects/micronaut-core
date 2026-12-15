@@ -14,10 +14,6 @@ micronautBuild {
     javaVersion.set(25)
 }
 
-repositories {
-    mavenCentral()
-}
-
 configurations.all {
     resolutionStrategy.cacheChangingModulesFor 0, 'seconds'
     resolutionStrategy.cacheDynamicVersionsFor 0, 'seconds'

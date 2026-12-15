@@ -290,13 +290,28 @@ languageSupport:
   title: Language Support
   python:
     title: Micronaut for Python
+    pythonRuntime: Runtime Requirements
     pythonThreading: Python Threading
+    decorators: Annotations as Decorators
+    sourceRoots: Main and Test Sources
+    pytestAssertions: Pytest Assertion Rewriting
     typeOrdering: Type Ordering and Forward References
+    interfaces: Interfaces and Introduction Advice
     standardTypes: Standard Library Type Conversions
+    javaCollections: Java Collections and Serialization
+    runtimeTypes: Python Classes and Objects at Run Time
+    javaImports: Importing Java Types
     keywords: Python Keywords in Java APIs
     overloads: Java Overloads and Variadic Parameters
+    nestedTypes: Nested Java Types
     pythonExceptions: Python Exceptions Extending Java Exceptions
+    functionalInterfaces: Python Callables as Functional Interfaces
+    javaInterfaces: Implementing Java Interfaces
+    generatedClasses: Generated Java Classes
+    aopProxies: AOP Proxies
     extendingJavaClasses: Extending Java Classes
+    typeChecking: Type Checking
+    staticCompilation: Static Compilation
     moduleScripts:
       title: Module Scripts
       testing: JUnit 5 Module Tests
@@ -305,6 +320,7 @@ languageSupport:
       title: Async/Await
       asyncioRuntime: Netty-Backed Asyncio Runtime
       asyncioNetworking: Asyncio Networking and TLS
+      asyncioStreaming: Python-Native Streaming
       asyncioUnsupported: Unsupported Asyncio APIs
   graal:
     title: Micronaut for GraalVM

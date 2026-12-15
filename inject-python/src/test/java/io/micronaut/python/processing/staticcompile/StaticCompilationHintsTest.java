@@ -102,6 +102,8 @@ class StaticCompilationHintsTest {
         assertNotEquals(StaticCompilationHints.hint("sibling-call", ""), keywords);
         assertEquals(StaticCompilationHints.hint("python-arity", ""), StaticCompilationHints.hint("unknown-method", ""), "the rules of the type checker share a hint");
         assertTrue(paths.contains("Return a value on every path"), paths);
+        assertTrue(StaticCompilationHints.hint("unknown-type", "a plain function of the module is a static Java method; the injected [clock] is held by the module's bean")
+            .startsWith("Pass the bean the function needs as a parameter"));
         assertEquals("Pass a default to dict.get (d.get(key, 0)), or hint the values of the dict as objects.",
             StaticCompilationHints.hint("python-builtin-not-lowered", "dict.get without a default may answer None, which a [long] cannot hold"));
         assertEquals("Write the hint as T | None instead of Optional[T].", StaticCompilationHints.hint("unsupported-expression", "an Optional hint has no static lowering yet"));

@@ -17,15 +17,18 @@ package io.micronaut.context;
 
 import org.junit.jupiter.api.Test;
 
+import java.lang.reflect.Array;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.lang.reflect.Proxy;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ApplicationContextConfigurationDelegateTest {
@@ -41,12 +44,14 @@ class ApplicationContextConfigurationDelegateTest {
     @Test
     void forwardsEveryConfigurationMethodToTheDelegate() throws Exception {
         List<String> forwarded = new ArrayList<>();
+        List<Object[]> forwardedArguments = new ArrayList<>();
         ApplicationContextConfiguration target = (ApplicationContextConfiguration) Proxy.newProxyInstance(
             getClass().getClassLoader(),
             new Class<?>[]{ApplicationContextConfiguration.class},
             (proxy, method, args) -> {
-                forwarded.add(method.getName());
-                return method.getReturnType() == boolean.class ? Boolean.FALSE : null;
+                forwarded.add(signature(method));
+                forwardedArguments.add(args == null ? new Object[0] : args);
+                return defaultValue(method.getReturnType());
             });
         ApplicationContextConfiguration delegate = new ApplicationContextConfigurationDelegate(target);
 
@@ -58,16 +63,59 @@ class ApplicationContextConfigurationDelegateTest {
         }
         assertFalse(methods.isEmpty());
         for (Method method : methods) {
-            assertEquals(0, method.getParameterCount(), method::toString);
-            Method override = ApplicationContextConfigurationDelegate.class.getDeclaredMethod(method.getName());
+            Method override = ApplicationContextConfigurationDelegate.class.getDeclaredMethod(method.getName(), method.getParameterTypes());
             assertEquals(ApplicationContextConfigurationDelegate.class, override.getDeclaringClass(), method::toString);
+            Object[] arguments = arguments(method);
             forwarded.clear();
+            forwardedArguments.clear();
             try {
-                method.invoke(delegate);
+                method.invoke(delegate, arguments);
             } catch (InvocationTargetException e) {
                 throw new AssertionError("Invoking " + method + " failed", e.getCause());
             }
-            assertEquals(List.of(method.getName()), forwarded, () -> method + " is not forwarded to the delegate");
+            assertEquals(List.of(signature(method)), forwarded, () -> method + " is not forwarded to the delegate");
+            Object[] received = forwardedArguments.get(0);
+            assertEquals(arguments.length, received.length, () -> method + " forwards the wrong number of arguments");
+            for (int i = 0; i < arguments.length; i++) {
+                assertSame(arguments[i], received[i], method + " does not forward argument " + i);
+            }
         }
+    }
+
+    /**
+     * Builds the arguments a configuration method is invoked with: a distinct instance for each interface parameter,
+     * so that forwarding can be checked by identity, and the default value for any other type.
+     */
+    private Object[] arguments(Method method) {
+        Class<?>[] types = method.getParameterTypes();
+        Object[] arguments = new Object[types.length];
+        for (int i = 0; i < types.length; i++) {
+            Class<?> type = types[i];
+            if (type.isInterface()) {
+                arguments[i] = Proxy.newProxyInstance(
+                    getClass().getClassLoader(),
+                    new Class<?>[]{type},
+                    (proxy, m, args) -> switch (m.getName()) {
+                        case "equals" -> proxy == args[0];
+                        case "hashCode" -> System.identityHashCode(proxy);
+                        case "toString" -> "argument of type " + type.getName();
+                        default -> defaultValue(m.getReturnType());
+                    });
+            } else {
+                arguments[i] = defaultValue(type);
+            }
+        }
+        return arguments;
+    }
+
+    private static String signature(Method method) {
+        return method.getName() + Arrays.toString(method.getParameterTypes());
+    }
+
+    private static Object defaultValue(Class<?> type) {
+        if (!type.isPrimitive() || type == void.class) {
+            return null;
+        }
+        return Array.get(Array.newInstance(type, 1), 0);
     }
 }

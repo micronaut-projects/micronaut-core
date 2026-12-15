@@ -16,6 +16,7 @@
 package io.micronaut.dev.http;
 
 import io.micronaut.core.annotation.Internal;
+import io.micronaut.core.io.socket.LoopbackHosts;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -96,8 +97,8 @@ public final class DevServerSockets implements AutoCloseable {
      */
     public DevServerSockets() {
         this(host -> {
-            String name = host == null ? null : io.micronaut.dev.DevAccess.hostName(host);
-            return name != null && io.micronaut.dev.DevAccess.isLoopback(name);
+            String name = LoopbackHosts.hostName(host);
+            return name != null && LoopbackHosts.isLoopbackName(name);
         });
     }
 

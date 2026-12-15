@@ -619,7 +619,7 @@ class Pair:
         ctx?.close()
     }
 
-    void "ordinary Python methods keep bare list and map elements as host bridges"() {
+    void "ordinary Python methods receive a dataclass argument as its Python object and keep bare list and map elements as host bridges"() {
         given:
         String py = '''
 from dataclasses import dataclass
@@ -635,8 +635,9 @@ class Item:
 @Introspected
 class Consumer:
     def describe(self, item: Item, items: list[Item], items_by_name: dict[str, Item]) -> str:
+        assert type(item) is Item
         return ":".join((
-            item.getName(),
+            item.name,
             items[0].getName(),
             items_by_name.get("primary").getName(),
         ))
@@ -651,6 +652,83 @@ class Consumer:
 
         expect:
         consumer.describe(item, [item], [primary: item]) == 'one:one:one'
+
+        cleanup:
+        ctx?.close()
+    }
+
+    void "an object handed over from a Java list reports its writes to its wrapper, but not a copy's or a write-only property's"() {
+        given:
+        String py = '''
+import copy
+from dataclasses import dataclass
+from micronaut.core.annotation import Introspected
+
+
+@dataclass
+@Introspected
+class Note:
+    title: str
+
+    def _remember(self, value):
+        self.__dict__["remembered"] = value
+
+    hint = property(None, _remember)
+
+
+@Introspected
+class Editor:
+    def rename(self, notes: list[Note]) -> None:
+        notes[0].title = "renamed"
+
+    def copy_of(self, notes: list[Note]) -> Note:
+        copied = copy.copy(notes[0])
+        copied.title = "copied"
+        return copied
+
+    def edit(self, notes: list[Note]) -> str:
+        note = notes[0]
+        note.title = note.title + "!"
+        note.hint = "write-only"
+        copied = copy.copy(note)
+        copied.title = "copy"
+        deep = copy.deepcopy(note)
+        deep.title = "deep copy"
+        # the back-reference is kept outside the object
+        hidden = "__micronaut_value_coercible_host__" in vars(note)
+        return ":".join((type(note).__name__, note.remembered, note.getTitle(), copied.title, deep.title, str(hidden)))
+
+
+'''
+        ApplicationContext ctx = buildContext(py, true)
+        Class<?> noteClass = ctx.classLoader.loadClass('python.Note')
+        Class<?> editorClass = ctx.classLoader.loadClass('python.Editor')
+        def note = noteClass.getDeclaredConstructor(String).newInstance('one')
+        // the member a pooled instance's owner sets (PythonPooledInstance.attachOwner) before the object is first handed over
+        def owned = noteClass.getDeclaredConstructor(String).newInstance('two')
+        ((ValueCoercible) owned).asPolyglotValue().putMember(ValueCoercible.HOST_OBJECT_MEMBER, new ValueCoercible.HostObjectReference(owned))
+        def editor = editorClass.getDeclaredConstructor().newInstance()
+
+        when:
+        editor.rename([owned])
+
+        then:
+        owned.getTitle() == 'renamed'
+
+        when: 'a modified shallow copy of it goes back to Java'
+        def copied = editor.copy_of([owned])
+
+        then: 'it is not taken for the original'
+        !copied.is(owned)
+        copied.getTitle() == 'copied'
+        owned.getTitle() == 'renamed'
+
+        when:
+        String edited = editor.edit([note])
+
+        then:
+        edited == 'Note:write-only:one!:copy:deep copy:False'
+        note.getTitle() == 'one!'
 
         cleanup:
         ctx?.close()
