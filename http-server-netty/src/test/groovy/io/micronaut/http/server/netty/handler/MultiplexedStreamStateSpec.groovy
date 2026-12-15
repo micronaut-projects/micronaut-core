@@ -545,7 +545,7 @@ class MultiplexedStreamStateSpec extends Specification {
         Http2Error.CANCEL     | 'fails'
     }
 
-    def 'discard on an open stream preserves window accounting until close'() {
+    def 'discard on an open stream returns the buffered bytes to flow control'() {
         given:
         def h2 = new H2()
         def stream = h2.headers()
@@ -553,21 +553,21 @@ class MultiplexedStreamStateSpec extends Specification {
         def packet = h2.read()
         assert h2.unconsumed() == 5
 
-        when: 'discard releases the buffered body without acknowledging it again'
+        when: 'discard releases the buffered body and returns its bytes to the window'
         h2.requests.accepted.getFirst().body.close()
 
         then:
         packet.refCnt() == 0
-        h2.unconsumed() == 5
+        h2.unconsumed() == 0
 
         when: 'subsequent discarded data is consumed immediately while the stream stays open'
         h2.data(stream, 'later')
         h2.read()
 
         then:
-        h2.unconsumed() == 5
+        h2.unconsumed() == 0
 
-        when: 'Netty settles the remaining bytes on reset'
+        when: 'the reset leaves nothing to settle'
         h2.client.writeOutbound(new DefaultHttp2ResetFrame(Http2Error.CANCEL).stream(stream))
         h2.read()
 
