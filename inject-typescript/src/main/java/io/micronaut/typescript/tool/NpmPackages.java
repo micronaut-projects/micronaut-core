@@ -74,6 +74,7 @@ public final class NpmPackages {
 
     private static final String MODULE = "module";
     private static final String JSON_ENDING = ".json";
+    private static final String MANIFEST = "package.json";
     private static final String EXPORTS = "exports";
     private static final String TYPES_SCOPE = "@types/";
     // a warning of a file that needs modules of Node.js: the package, the file, and the modules, which are named last
@@ -375,7 +376,7 @@ public final class NpmPackages {
         List<String> missing = new ArrayList<>();
         for (String name : names) {
             // declarations are for the compiler: they are not looked for, and so not missed
-            if (!name.startsWith(TYPES_SCOPE) && !Files.isRegularFile(nodeModules.resolve(name).resolve("package.json"))) {
+            if (!name.startsWith(TYPES_SCOPE) && !Files.isRegularFile(nodeModules.resolve(name).resolve(MANIFEST))) {
                 missing.add(name);
             }
         }
@@ -645,7 +646,7 @@ public final class NpmPackages {
             return false;
         }
         for (Path directory = file.getParent(); directory != null && directory.startsWith(packageDirectory); directory = directory.getParent()) {
-            Path manifest = directory.resolve("package.json");
+            Path manifest = directory.resolve(MANIFEST);
             if (Files.isRegularFile(manifest)) {
                 try {
                     JsonNode description = manifest(directory);
@@ -752,7 +753,7 @@ public final class NpmPackages {
     }
 
     private static @Nullable JsonNode manifest(Path directory) throws IOException {
-        Path manifest = directory.resolve("package.json");
+        Path manifest = directory.resolve(MANIFEST);
         if (!Files.isRegularFile(manifest)) {
             return null;
         }
