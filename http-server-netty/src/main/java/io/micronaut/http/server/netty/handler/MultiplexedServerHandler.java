@@ -340,6 +340,7 @@ abstract class MultiplexedServerHandler {
          * listener), so the writer resumes in a separate task: data written synchronously here
          * would be queued while the protocol is still writing.
          */
+        @SuppressWarnings("resource") // the event loop belongs to the connection, it is not closed here
         final void onOutboundWritable() {
             if (outboundWritableScheduled) {
                 return;
@@ -703,6 +704,7 @@ abstract class MultiplexedServerHandler {
          * the event that abandoned the stream: a callback may answer the request, which the
          * closed stream drops.
          */
+        @SuppressWarnings("resource") // the event loop belongs to the connection, it is not closed here
         private void abandon() {
             List<Runnable> callbacks;
             synchronized (this) {
@@ -722,6 +724,7 @@ abstract class MultiplexedServerHandler {
             }
         }
 
+        @SuppressWarnings("resource") // the event loop belongs to the connection, it is not closed here
         @Override
         public final Runnable whenAbandoned(Runnable callback) {
             // the request of a stream is abandoned with the stream, not with the connection
@@ -781,6 +784,7 @@ abstract class MultiplexedServerHandler {
             return true;
         }
 
+        @SuppressWarnings("resource") // the event loop belongs to the connection, it is not closed here
         @Override
         public void write(HttpResponse response, ByteBody body) {
             body.touch();
@@ -939,6 +943,7 @@ abstract class MultiplexedServerHandler {
             writeTrailers(trailers, endPromise(response));
         }
 
+        @SuppressWarnings("resource") // the event loop belongs to the connection, it is not closed here
         @Override
         public void writeHeadResponse(HttpResponse response) {
             if (!connection.ctx().executor().inEventLoop()) {
@@ -955,6 +960,7 @@ abstract class MultiplexedServerHandler {
             writeFull(response, Unpooled.EMPTY_BUFFER);
         }
 
+        @SuppressWarnings("resource") // the event loop belongs to the connection, it is not closed here
         private void writeFull(HttpResponse response, ByteBuf content) {
             assert connection.ctx().executor().inEventLoop();
             if (output == OutputState.FINISHED) {
@@ -1019,6 +1025,7 @@ abstract class MultiplexedServerHandler {
             flush();
         }
 
+        @SuppressWarnings("resource") // the event loop belongs to the connection, it is not closed here
         @Override
         public final void abort() {
             if (!connection.ctx().executor().inEventLoop()) {
@@ -1214,6 +1221,7 @@ abstract class MultiplexedServerHandler {
                 dest.setKeepInitialBytes();
             }
 
+            @SuppressWarnings("resource") // the event loop belongs to the connection, it is not closed here
             @Override
             public void start() {
                 EventLoop eventLoop = connection.eventLoop();
@@ -1244,6 +1252,7 @@ abstract class MultiplexedServerHandler {
                 flush();
             }
 
+            @SuppressWarnings("resource") // the event loop belongs to the connection, it is not closed here
             @Override
             public void onBytesConsumed(long bytesConsumed) {
                 if (bytesConsumed < 0) {
@@ -1316,6 +1325,7 @@ abstract class MultiplexedServerHandler {
                 unacknowledged = Long.MIN_VALUE;
             }
 
+            @SuppressWarnings("resource") // the event loop belongs to the connection, it is not closed here
             @Override
             public void disregardBackpressure() {
                 EventLoop eventLoop = connection.eventLoop();
@@ -1329,6 +1339,7 @@ abstract class MultiplexedServerHandler {
                 releaseUnacknowledged();
             }
 
+            @SuppressWarnings("resource") // the event loop belongs to the connection, it is not closed here
             @Override
             public void add(ReadBuffer buf) {
                 assert connection.eventLoop().inEventLoop();
