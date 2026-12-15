@@ -974,13 +974,15 @@ public abstract class AbstractNettyWebSocketHandler extends SimpleChannelInbound
             try {
                 ctx.executor().execute(this);
             } catch (RejectedExecutionException ignored) {
-                // the event loop is shutting down. The held frames and the read state belong to
-                // it and are released with the channel: only the payload is released here, as
-                // this may be a worker thread
+                // the event loop is shutting down, or its task queue is full. The held frames and
+                // the read state belong to it: off the loop only the payload is released here, and
+                // the connection is closed, as the frames held for this message would otherwise
+                // wait forever. They are released with the channel
                 if (ctx.executor().inEventLoop()) {
                     run();
                 } else {
                     release();
+                    ctx.channel().close();
                 }
             }
         }

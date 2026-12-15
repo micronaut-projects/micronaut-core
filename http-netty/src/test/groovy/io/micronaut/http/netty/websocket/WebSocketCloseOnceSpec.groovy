@@ -16,6 +16,10 @@ import io.micronaut.websocket.CloseReason
 import io.micronaut.websocket.context.WebSocketBean
 import io.netty.buffer.ByteBuf
 import io.netty.channel.ChannelHandlerContext
+import io.netty.channel.EventLoop
+import io.netty.util.concurrent.AbstractEventExecutor
+import io.netty.util.concurrent.Future
+import java.util.concurrent.RejectedExecutionException
 import io.netty.channel.ChannelOutboundHandlerAdapter
 import io.netty.channel.ChannelPromise
 import io.netty.channel.embedded.EmbeddedChannel
@@ -205,6 +209,78 @@ class WebSocketCloseOnceSpec extends Specification {
 
         then:
         handler.messages.get() == 3
+    }
+
+    void 'a completion rejected by a live event loop closes the connection'() {
+        given:
+        def handler = handler(true)
+        def delayed = DelayedExecutionFlow.create()
+        handler.messageFlow = delayed
+        def executor = new RejectingExecutor(channel.eventLoop())
+        channel.pipeline().addLast(executor, handler)
+        def frame = new TextWebSocketFrame('payload')
+        frame.retain()
+
+        when:
+        channel.writeInbound(frame)
+        executor.rejectNext.set(true)
+        def worker = Thread.start { delayed.complete(null) }
+        worker.join(5000)
+        channel.runPendingTasks()
+
+        then:
+        !channel.open
+        frame.refCnt() == 1
+
+        cleanup:
+        frame.release()
+    }
+
+    /**
+     * Delegates to the channel's event loop, but rejects the next task once told to, as a full
+     * task queue of a live loop does.
+     */
+    static class RejectingExecutor extends AbstractEventExecutor {
+        final EventLoop delegate
+        // the embedded loop runs on the test thread, but says every thread is its own
+        final Thread loopThread = Thread.currentThread()
+        final java.util.concurrent.atomic.AtomicBoolean rejectNext = new java.util.concurrent.atomic.AtomicBoolean()
+
+        RejectingExecutor(EventLoop delegate) {
+            this.delegate = delegate
+        }
+
+        @Override
+        void execute(Runnable task) {
+            if (rejectNext.compareAndSet(true, false)) {
+                throw new RejectedExecutionException('task queue full')
+            }
+            delegate.execute(task)
+        }
+
+        @Override
+        boolean inEventLoop(Thread thread) { thread == loopThread }
+
+        @Override
+        boolean isShuttingDown() { false }
+
+        @Override
+        Future<?> shutdownGracefully(long quietPeriod, long timeout, TimeUnit unit) { terminationFuture() }
+
+        @Override
+        Future<?> terminationFuture() { delegate.terminationFuture() }
+
+        @Override
+        void shutdown() {}
+
+        @Override
+        boolean isShutdown() { false }
+
+        @Override
+        boolean isTerminated() { false }
+
+        @Override
+        boolean awaitTermination(long timeout, TimeUnit unit) { true }
     }
 
     private TestHandler handler(boolean withMessage = false, boolean withClose = true, NettyWebSocketSession target = session, boolean withError = false) {
