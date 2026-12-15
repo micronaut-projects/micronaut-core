@@ -2,6 +2,7 @@ package io.micronaut.http.netty.websocket
 
 import io.micronaut.core.bind.BoundExecutable
 import io.micronaut.core.convert.ConversionService
+import io.micronaut.core.execution.DelayedExecutionFlow
 import io.micronaut.core.execution.ExecutionFlow
 import io.micronaut.core.type.Argument
 import io.micronaut.http.HttpRequest
@@ -181,7 +182,32 @@ class WebSocketCloseOnceSpec extends Specification {
         frame.release()
     }
 
-    private TestHandler handler(boolean withMessage = false, boolean withClose = true, NettyWebSocketSession target = session) {
+    void 'a frame waits for a delayed handler started after a synchronous completion failure'() {
+        given:
+        def handler = handler(true, true, session, true)
+        handler.failMessage = 1
+        def delayed = DelayedExecutionFlow.create()
+        handler.flows[2] = delayed
+        channel.pipeline().addLast(handler)
+
+        when: 'the first completion fails synchronously and @OnError keeps the session open'
+        // one read: the queued completion of the first message runs after the other frames
+        channel.writeInbound(new TextWebSocketFrame('first'), new TextWebSocketFrame('second'), new TextWebSocketFrame('third'))
+        channel.runPendingTasks()
+
+        then: 'the third frame waits for the delayed second handler'
+        session.open
+        handler.messages.get() == 2
+
+        when:
+        delayed.complete(null)
+        channel.runPendingTasks()
+
+        then:
+        handler.messages.get() == 3
+    }
+
+    private TestHandler handler(boolean withMessage = false, boolean withClose = true, NettyWebSocketSession target = session, boolean withError = false) {
         ExecutableMethod executable = Stub() {
             getArguments() >> ([Argument.of(ByteBuf)] as Argument[])
         }
@@ -198,7 +224,7 @@ class WebSocketCloseOnceSpec extends Specification {
             messageMethod() >> (withMessage ? Optional.of(message) : Optional.empty())
             closeMethod() >> (withClose ? Optional.of(close) : Optional.empty())
             openMethod() >> Optional.empty()
-            errorMethod() >> Optional.empty()
+            errorMethod() >> (withError ? Optional.of(close) : Optional.empty())
         }
         ConversionService conversion = Stub() {
             convert(_, _, _) >> { value, sourceType, targetType -> Optional.of(value) }
@@ -212,6 +238,8 @@ class WebSocketCloseOnceSpec extends Specification {
         final AtomicInteger closes = new AtomicInteger()
         final AtomicInteger messages = new AtomicInteger()
         boolean failAfterMessage
+        int failMessage
+        final Map<Integer, ExecutionFlow<?>> flows = [:]
         ExecutionFlow<?> messageFlow
 
         TestHandler(NettyWebSocketSession session, WebSocketBean bean, MethodExecutionHandle closeMethod,
@@ -235,7 +263,10 @@ class WebSocketCloseOnceSpec extends Specification {
             if (method.is(closeMethod)) {
                 closes.incrementAndGet()
             } else {
-                messages.incrementAndGet()
+                int index = messages.incrementAndGet()
+                if (flows.containsKey(index)) {
+                    return flows[index]
+                }
                 if (messageFlow != null) {
                     return messageFlow
                 }
@@ -245,7 +276,7 @@ class WebSocketCloseOnceSpec extends Specification {
 
         @Override
         protected void messageHandled(ChannelHandlerContext ctx, Object message) {
-            if (failAfterMessage) {
+            if (failAfterMessage || messages.get() == failMessage) {
                 throw new IllegalStateException('completion failed')
             }
         }

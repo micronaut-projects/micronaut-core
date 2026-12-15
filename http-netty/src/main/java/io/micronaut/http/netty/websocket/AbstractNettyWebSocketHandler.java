@@ -581,7 +581,11 @@ public abstract class AbstractNettyWebSocketHandler extends SimpleChannelInbound
                         if (handedOver != null) {
                             handedOver.release();
                         }
-                        messageInFlight = false;
+                        if (!payload.isCompletionQueued()) {
+                            // else the queued completion advances the frames: a handler started
+                            // before it runs must not have its flag cleared by it
+                            messageInFlight = false;
+                        }
                         messageProcessingException(ctx, e);
                     }
 
@@ -937,6 +941,11 @@ public abstract class AbstractNettyWebSocketHandler extends SimpleChannelInbound
     private final class MessagePayload extends AtomicReference<@Nullable ReferenceCounted> implements BiConsumer<Object, Throwable>, Runnable {
         private final transient ChannelHandlerContext ctx;
         private final transient Object data;
+        /**
+         * Whether the completion that advances the held frames was queued. Read on the event
+         * loop after a synchronous completion only.
+         */
+        private transient boolean completionQueued;
 
         MessagePayload(ChannelHandlerContext ctx, Object data, @Nullable ReferenceCounted owned) {
             super(owned);
@@ -955,12 +964,23 @@ public abstract class AbstractNettyWebSocketHandler extends SimpleChannelInbound
             }
         }
 
-        private void runLaterOnEventLoop(ChannelHandlerContext ctx, Runnable task) {
+        boolean isCompletionQueued() {
+            return completionQueued;
+        }
+
+        private void completeOnEventLoop() {
+            completionQueued = true;
             try {
-                ctx.executor().execute(task);
+                ctx.executor().execute(this);
             } catch (RejectedExecutionException ignored) {
-                // the event loop is shutting down
-                task.run();
+                // the event loop is shutting down. The held frames and the read state belong to
+                // it and are released with the channel: only the payload is released here, as
+                // this may be a worker thread
+                if (ctx.executor().inEventLoop()) {
+                    run();
+                } else {
+                    release();
+                }
             }
         }
 
@@ -1007,7 +1027,7 @@ public abstract class AbstractNettyWebSocketHandler extends SimpleChannelInbound
             } finally {
                 // queued after the tasks messageHandled may have scheduled, so that they still
                 // see the payload
-                runLaterOnEventLoop(ctx, this);
+                completeOnEventLoop();
             }
         }
 

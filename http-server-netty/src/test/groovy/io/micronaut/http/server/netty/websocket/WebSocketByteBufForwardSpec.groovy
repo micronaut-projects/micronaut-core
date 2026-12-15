@@ -168,13 +168,15 @@ class WebSocketByteBufForwardSpec extends Specification {
         new PollingConditions(timeout: 10).eventually {
             assert readServer.lengths == [LARGE.length, LARGE.length]
         }
-        settle(pipelines)
-        frames.size() == 2
         // the handler runs within the read of the frame: it saw the reference of the pipeline,
         // the one the framework holds for it, and the one the test holds
         readServer.refCounts == [3, 3]
-        // the pipeline and the framework each released their reference, and only that one
-        frames*.refCnt() == [1, 1]
+        // the pipeline and the framework each released their reference, and only that one. The
+        // lengths are recorded before the handler returns, so the release is polled for
+        new PollingConditions(timeout: 10).eventually {
+            assert frames.size() == 2
+            assert frames*.refCnt() == [1, 1]
+        }
 
         cleanup:
         frames?.each { if (it.refCnt() > 0) it.release() }
