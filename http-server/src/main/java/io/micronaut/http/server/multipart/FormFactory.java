@@ -25,6 +25,7 @@ import io.micronaut.core.io.file.TemporaryFileResource;
 import io.micronaut.http.BasicHttpAttributes;
 import io.micronaut.http.HttpRequest;
 import io.micronaut.http.HttpStatus;
+import io.micronaut.http.body.AvailableByteBody;
 import io.micronaut.http.body.InternalByteBody;
 import io.micronaut.http.body.stream.ReadBufferCoalescing;
 import io.micronaut.http.exceptions.ContentLengthExceededException;
@@ -59,6 +60,7 @@ import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.Executor;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -190,6 +192,27 @@ public final class FormFactory {
         if (formField.metadata().fileName() == null) {
             formField.close();
             return ExecutionFlow.error(new HttpStatusException(HttpStatus.BAD_REQUEST, "Field [" + formField.metadata().name() + "] was expected to be a file upload, but is missing a file name"));
+        }
+        if (formField.byteBody() instanceof AvailableByteBody abb) {
+            var mc = configuration.getMultipart();
+            long length = abb.length();
+            if (length > mc.getMaxFileSize()) {
+                formField.close();
+                return ExecutionFlow.error(new ContentLengthExceededException("The part named [" + formField.metadata().name() + "] exceeds the maximum allowed content length [" + mc.getMaxFileSize() + "]"));
+            }
+            if (!mc.isDisk() && (!mc.isMixed() || length <= mc.getThreshold())) {
+                CompletedFileUpload cfu = CompletedFileUpload.ofMemory(formField.metadata(), abb.toReadBuffer());
+                AtomicBoolean closed = new AtomicBoolean();
+                request.addDisposalResource(() -> {
+                    if (closed.compareAndSet(false, true)) {
+                        cfu.closeAsync(diskWriteExecutor);
+                    }
+                });
+                if (closed.get()) {
+                    return ExecutionFlow.error(new IllegalStateException(CONCURRENT_CLOSE_MESSAGE));
+                }
+                return ExecutionFlow.just(cfu);
+            }
         }
         ToDiskSubscriber tds = new ToDiskSubscriber(formField.metadata(), request.byteBodyFactory().readBufferFactory());
         // register the cleanup before subscribing: the upload may complete synchronously, and

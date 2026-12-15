@@ -352,5 +352,71 @@ class CompiledPythonClassImportTest(unittest.TestCase):
         self.assertEqual(["lib.greeting.Greeter", "lib.Greeter"], asked)
 
 
+class EnumBaseBindingsTest(unittest.TestCase):
+    SOURCE = (
+        "import enum\n"
+        "from enum import Enum, IntEnum\n"
+        + "".join(f"name{index} = {index}\n" for index in range(50))
+        + "class Plain:\n"
+        "    class Inner(IntEnum):\n"
+        "        A = 1\n"
+        "class Status(Enum, metaclass=Meta):\n"
+        "    OK = 1\n"
+        "class Kind(enum.Enum, helper(name3)):\n"
+        "    A = 1\n"
+    )
+
+    def test_a_class_records_only_the_bindings_of_the_names_its_bases_read(self):
+        visitor, _ = visit(self.SOURCE)
+        records = {node.name: bindings for node, bindings in visitor._enum_bindings_cache[1].values()}
+        self.assertNotIn("Plain", records)
+        self.assertEqual({"IntEnum": "enum.IntEnum"}, records["Inner"])
+        self.assertEqual({"Enum": "enum.Enum"}, records["Status"])
+        self.assertEqual({"enum": "enum", "name3": ""}, records["Kind"])
+
+    def test_blocks_that_may_stop_anywhere_keep_every_binding_they_may_make(self):
+        visitor, _ = visit(
+            "from contextlib import suppress\n"
+            "from enum import Enum as Base\n"
+            "with suppress(ImportError):\n"
+            "    from enum import StrEnum as Base\n"
+            "class Suppressed(Base):\n"
+            "    A = 'a'\n"
+            "Other = int\n"
+            "with suppress(ImportError):\n"
+            "    from enum import StrEnum as Other\n"
+            "class Unsuppressed(Other):\n"
+            "    A = 'a'\n"
+            "for index in range(2):\n"
+            "    from enum import IntEnum as Looped\n"
+            "    class InLoop(Looped):\n"
+            "        A = 1\n"
+            "class AfterLoop(Looped, index):\n"
+            "    A = 1\n"
+            "try:\n"
+            "    from enum import StrEnum as Group\n"
+            "except* ImportError:\n"
+            "    from enum import Enum as Group\n"
+            "except* OSError:\n"
+            "    pass\n"
+            "class Grouped(Group):\n"
+            "    A = 'a'\n"
+            "try:\n"
+            "    from enum import StrEnum as Caught\n"
+            "except ImportError as Caught:\n"
+            "    pass\n"
+            "class Deleted(Caught):\n"
+            "    A = 'a'\n"
+        )
+        records = {node.name: bindings for node, bindings in visitor._enum_bindings_cache[1].values()}
+        self.assertEqual({"Base": "enum.*"}, records["Suppressed"])
+        self.assertEqual({"Other": ""}, records["Unsuppressed"])
+        self.assertEqual({"Looped": "enum.IntEnum"}, records["InLoop"])
+        self.assertEqual({"Looped": "enum.IntEnum", "index": ""}, records["AfterLoop"])
+        self.assertEqual({"Group": "enum.*"}, records["Grouped"])
+        # the handler deletes the name it binds: a path through it leaves Caught unbound
+        self.assertEqual({"Caught": "enum.StrEnum"}, records["Deleted"])
+
+
 if __name__ == "__main__":
     unittest.main()

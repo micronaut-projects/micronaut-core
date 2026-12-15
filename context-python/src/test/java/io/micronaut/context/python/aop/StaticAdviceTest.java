@@ -40,6 +40,11 @@ class StaticAdviceTest {
         assertThrows(ClassCastException.class, () -> StaticAdvice.result(2.5, "int"));
         assertThrows(ClassCastException.class, () -> StaticAdvice.result(1L << 40, "int"));
         assertThrows(ClassCastException.class, () -> StaticAdvice.result((1L << 53) + 1, "double"));
+        // the boundaries a saturating cast maps onto Long.MAX_VALUE and back
+        assertThrows(ClassCastException.class, () -> StaticAdvice.result(0x1p63, "long"));
+        assertThrows(ClassCastException.class, () -> StaticAdvice.result(Long.MAX_VALUE, "double"));
+        assertEquals(Long.MIN_VALUE, StaticAdvice.result(-0x1p63, "long"));
+        assertEquals(-0x1p63, StaticAdvice.result(Long.MIN_VALUE, "double"));
         assertThrows(ClassCastException.class, () -> StaticAdvice.result("4", "int"));
         assertThrows(ClassCastException.class, () -> StaticAdvice.result(1L, "boolean"));
         assertThrows(ClassCastException.class, () -> StaticAdvice.result("xy", "char"));
@@ -120,6 +125,23 @@ class StaticAdviceTest {
         assertEquals("price(int)", single.proceed("price", new String[]{"java.lang.Integer"}, new Object[]{1}));
     }
 
+    @Test
+    @SuppressWarnings("unchecked")
+    void prebuiltInterceptorChainsAndIndexedExecutableMethodsExecuteRepeatedly() {
+        List<String> calls = new java.util.ArrayList<>();
+        ExecutableMethod<Object, Object> target = overload("compute", String.class);
+        Interceptor<Object, Object> recording = context -> {
+            calls.add(String.valueOf(context.getParameterValues()[0]));
+            return context.proceed();
+        };
+        RuntimeProxyDefinition.InterceptedMethod<Object> entry = new RuntimeProxyDefinition.InterceptedMethod<>(
+            target, new Interceptor[]{recording});
+        StaticAdvice<Object> advice = new StaticAdvice<>(advised(List.of(entry), List.of(target)), Object::new);
+        assertEquals("compute(java.lang.String)", advice.proceed("compute", new String[]{"java.lang.String"}, new Object[]{"first"}));
+        assertEquals("compute(java.lang.String)", advice.proceed("compute", new String[]{"java.lang.String"}, new Object[]{"second"}));
+        assertEquals(List.of("first", "second"), calls);
+    }
+
     private static ExecutableMethod<Object, Object> executableMethod(String name, boolean isAbstract) {
         return executableMethod(name, isAbstract, false);
     }
@@ -170,6 +192,10 @@ class StaticAdviceTest {
         return (ExecutableMethod<Object, Object>) Proxy.newProxyInstance(StaticAdviceTest.class.getClassLoader(), new Class<?>[]{ExecutableMethod.class}, (self, method, args) -> switch (method.getName()) {
             case "getMethodName" -> name;
             case "getArguments" -> arguments;
+            case "isAbstract" -> false;
+            case "getAnnotationMetadata" -> io.micronaut.core.annotation.AnnotationMetadata.EMPTY_METADATA;
+            case "getDeclaringType" -> Object.class;
+            case "getReturnType" -> io.micronaut.core.type.ReturnType.of(Object.class);
             case "invoke" -> signature;
             case "hashCode" -> System.identityHashCode(self);
             case "equals" -> self == args[0];

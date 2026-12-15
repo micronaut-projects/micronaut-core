@@ -20,7 +20,11 @@ dependencies {
     implementation(projects.micronautHttpServerNetty)
     implementation(libs.managed.netty.resolver.dns)
 
+    testAnnotationProcessor(projects.micronautInjectJava)
     testImplementation(projects.micronautInject)
+    // the HTTP/2 server tests
+    testImplementation(projects.micronautHttpClient)
+    testImplementation(projects.micronautJacksonDatabind)
     testImplementation(projects.micronautInjectJavaTest)
     testImplementation(libs.managed.netty.pkitesting)
     // the transport tests run over every native transport available on the machine

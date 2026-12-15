@@ -48,9 +48,79 @@ import java.util.stream.Collectors;
  */
 public interface ConvertibleValues<V> extends ValueResolver<CharSequence>, Iterable<Map.Entry<String, V>>, ConversionServiceProvider {
 
-    // EMPTY must stay a ConvertibleValuesMap, a public class that another thread can initialize first
-    @SuppressWarnings("ClassInitializationDeadlock")
-    ConvertibleValues EMPTY = new ConvertibleValuesMap<>(Collections.emptyMap());
+    /**
+     * The empty values. They are equal to an empty {@link ConvertibleValuesMap}, but are not one: use
+     * {@link ConvertibleValuesMap#empty()} for an empty map.
+     */
+    // Not a ConvertibleValuesMap: initializing one initializes this interface, so a thread initializing a map class
+    // while another initializes this interface would deadlock. Only this interface's initialization reaches this class.
+    ConvertibleValues EMPTY = new ConvertibleValues<Object>() {
+        @Override
+        public Set<String> names() {
+            return Collections.emptySet();
+        }
+
+        @Override
+        public Collection<Object> values() {
+            return Collections.emptyList();
+        }
+
+        @Override
+        public <T> Optional<T> get(CharSequence name, ArgumentConversionContext<T> conversionContext) {
+            return Optional.empty();
+        }
+
+        @Override
+        public <T> Optional<T> get(CharSequence name, Class<T> requiredType) {
+            return Optional.empty();
+        }
+
+        @Override
+        public boolean isEmpty() {
+            return true;
+        }
+
+        @Override
+        public boolean contains(String name) {
+            return false;
+        }
+
+        @Override
+        public @Nullable Object getValue(CharSequence name) {
+            return null;
+        }
+
+        @Override
+        public Class<Object> getValueType() {
+            return Object.class;
+        }
+
+        @Override
+        public void forEach(BiConsumer<String, Object> action) {
+            // No values. A null action is not rejected, as the ConvertibleValuesMap this replaced did not reject one
+        }
+
+        @Override
+        public Iterator<Map.Entry<String, Object>> iterator() {
+            return Collections.emptyIterator();
+        }
+
+        @Override
+        public boolean equals(@Nullable Object o) {
+            // Equal to an empty ConvertibleValuesMap, as when EMPTY was one
+            return o == this || o != null && o.getClass() == ConvertibleValuesMap.class && ((ConvertibleValuesMap<?>) o).map.isEmpty();
+        }
+
+        @Override
+        public int hashCode() {
+            return ConvertibleValuesMap.EMPTY_HASH_CODE;
+        }
+
+        @Override
+        public String toString() {
+            return "ConvertibleValues.EMPTY";
+        }
+    };
 
     /**
      * @return The names of the values

@@ -69,6 +69,10 @@ public final class PythonExceptions {
         return suppressed != null && TRUFFLE_LAZY_STACK_TRACE.equals(suppressed.getClass().getName());
     }
 
+    private static boolean isBookkeeping(Throwable suppressed) {
+        return isTruffleStackTrace(suppressed) || suppressed instanceof GraalPyExceptionHandler.PythonCallSite;
+    }
+
     /**
      * The exceptions the application suppressed on a throwable that crossed Python.
      * <p>
@@ -77,7 +81,9 @@ public final class PythonExceptions {
      * throwable: {@link Throwable#addSuppressed(Throwable)} and {@link Throwable#getSuppressed()} are
      * final, there is no removal, and the field behind them is in {@code java.base/java.lang}, which is
      * not open. This is the view of the suppressed exceptions without it, for code that reports or
-     * serializes them; the genuine entries keep their order.
+     * serializes them; the genuine entries keep their order. The Python call site Micronaut records on a
+     * Java exception thrown below Python code is left out as well: it is there for logs, not an
+     * exception the application suppressed.
      *
      * @param throwable The throwable
      * @return The suppressed exceptions of the application
@@ -87,7 +93,7 @@ public final class PythonExceptions {
         Throwable[] all = throwable.getSuppressed();
         int genuine = 0;
         for (Throwable suppressed : all) {
-            if (!isTruffleStackTrace(suppressed)) {
+            if (!isBookkeeping(suppressed)) {
                 genuine++;
             }
         }
@@ -100,7 +106,7 @@ public final class PythonExceptions {
         Throwable[] kept = new Throwable[genuine];
         int index = 0;
         for (Throwable suppressed : all) {
-            if (!isTruffleStackTrace(suppressed)) {
+            if (!isBookkeeping(suppressed)) {
                 kept[index++] = suppressed;
             }
         }

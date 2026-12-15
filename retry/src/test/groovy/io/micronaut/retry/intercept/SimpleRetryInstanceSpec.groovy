@@ -239,4 +239,57 @@ class SimpleRetryInstanceSpec extends Specification {
         long delay3 = retryContext.nextDelay()
         delay3 >= 3000 && delay3 <= 5000
     }
+
+    void "a retry with Integer.MAX_VALUE attempts retries"() {
+        given:
+        SimpleRetry retryContext = new SimpleRetry(Integer.MAX_VALUE, 1, Duration.ZERO, 0)
+        RuntimeException r = new RuntimeException("bad")
+
+        expect:
+        (1..3).every { retryContext.canRetry(r) }
+        retryContext.currentAttempt() == 3
+        retryContext.nextDelay() == 0
+    }
+
+    void "a retry with Integer.MAX_VALUE attempts stops after its last attempt, and does not wrap around"() {
+        given: "a retry two attempts before its last"
+        SimpleRetry retryContext = new SimpleRetry(Integer.MAX_VALUE, 1, Duration.ZERO, 0)
+        retryContext.@attemptNumber.set(Integer.MAX_VALUE - 2)
+        RuntimeException r = new RuntimeException("bad")
+
+        expect: "the last two attempts are allowed"
+        retryContext.canRetry(r)
+        retryContext.currentAttempt() == Integer.MAX_VALUE - 1
+        retryContext.canRetry(r)
+        retryContext.currentAttempt() == Integer.MAX_VALUE
+
+        and: "the next ones are refused, and the count stays at the maximum"
+        !retryContext.canRetry(r)
+        !retryContext.canRetry(r)
+        retryContext.currentAttempt() == Integer.MAX_VALUE
+    }
+
+    void "a retry with Integer.MAX_VALUE attempts stops at its maximum overall delay"() {
+        given:
+        SimpleRetry retryContext = new SimpleRetry(Integer.MAX_VALUE, 1, Duration.ofMillis(10), Duration.ofMillis(15), null, 0)
+        RuntimeException r = new RuntimeException("bad")
+
+        expect:
+        retryContext.canRetry(r)
+        retryContext.nextDelay() == 10
+        retryContext.canRetry(r)
+        retryContext.nextDelay() == 10
+        !retryContext.canRetry(r)
+    }
+
+    void "a retry stops after its last attempt"() {
+        given:
+        SimpleRetry retryContext = new SimpleRetry(2, 1, Duration.ZERO, 0)
+        RuntimeException r = new RuntimeException("bad")
+
+        expect:
+        retryContext.canRetry(r)
+        retryContext.canRetry(r)
+        !retryContext.canRetry(r)
+    }
 }

@@ -11,6 +11,9 @@ import reactor.core.publisher.Flux
 import reactor.core.publisher.Mono
 import spock.lang.Specification
 
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+
 import static io.micronaut.core.async.propagation.ReactorPropagation.addPropagatedContext
 
 class ReactivePropagationSpec extends Specification {
@@ -137,7 +140,7 @@ class ReactivePropagationSpec extends Specification {
         @Override
         void subscribe(Subscriber<? super T> subscriber) {
             context.propagate(() -> {
-                subscriber.onSubscribe(null)
+                subscriber.onSubscribe(new RecordingSubscription())
                 subscriber.onNext(null)
                 subscriber.onError(null)
                 subscriber.onComplete()
@@ -246,6 +249,100 @@ class ReactivePropagationSpec extends Specification {
 
         @Override
         void onComplete() {
+        }
+    }
+
+    def "a subscriber that cancels a second subscription keeps the first"() {
+        given:
+        PropagatedContext context = PropagatedContext.empty().plus(new PropagatedElement())
+        List<Subscription> handles = []
+        Subscriber<Object> subscriber = new EmptySubscriber<Object>() {
+            @Override
+            void onSubscribe(Subscription s) {
+                handles << s
+            }
+        }
+        Subscriber<Object> propagating = ReactivePropagation.propagate(context, subscriber)
+        RecordingSubscription first = new RecordingSubscription()
+        RecordingSubscription second = new RecordingSubscription()
+
+        when:
+        propagating.onSubscribe(first)
+        propagating.onSubscribe(second)
+        // rule 2.5: the second subscription is cancelled, the first is still used
+        handles[1].cancel()
+        handles[0].request(3)
+
+        then:
+        handles.size() == 2
+        second.cancelled
+        second.requested == 0
+        !first.cancelled
+        first.requested == 3
+
+        when:
+        handles[0].cancel()
+
+        then:
+        first.cancelled
+    }
+
+    def "a null subscription is refused"() {
+        given:
+        Subscriber<Object> propagating = ReactivePropagation.propagate(PropagatedContext.empty(), new EmptySubscriber<Object>())
+
+        when:
+        propagating.onSubscribe(null)
+
+        then:
+        thrown(NullPointerException)
+    }
+
+    def "subscriptions that arrive at once each keep their own upstream"() {
+        given:
+        PropagatedContext context = PropagatedContext.empty().plus(new PropagatedElement())
+        def pool = Executors.newFixedThreadPool(2)
+
+        expect:
+        (1..500).every {
+            List<Subscription> handles = Collections.synchronizedList([])
+            Subscriber<Object> propagating = ReactivePropagation.propagate(context, new EmptySubscriber<Object>() {
+                @Override
+                void onSubscribe(Subscription s) {
+                    handles << s
+                }
+            })
+            def first = new RecordingSubscription()
+            def second = new RecordingSubscription()
+            def start = new CountDownLatch(1)
+            def a = pool.submit { start.await(); propagating.onSubscribe(first) }
+            def b = pool.submit { start.await(); propagating.onSubscribe(second) }
+            start.countDown()
+            a.get()
+            b.get()
+            // cancelling every handle cancels each upstream exactly once
+            handles.each { it.cancel() }
+            handles.size() == 2 && first.cancels == 1 && second.cancels == 1
+        }
+
+        cleanup:
+        pool.shutdownNow()
+    }
+
+    static class RecordingSubscription implements Subscription {
+        long requested
+        boolean cancelled
+        int cancels
+
+        @Override
+        void request(long n) {
+            requested += n
+        }
+
+        @Override
+        synchronized void cancel() {
+            cancelled = true
+            cancels++
         }
     }
 

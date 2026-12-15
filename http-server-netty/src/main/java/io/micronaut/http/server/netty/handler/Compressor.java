@@ -114,19 +114,36 @@ public final class Compressor {
             // already encoded
             return null;
         }
-        // check the request accepts a compression we can do before inspecting the content type
+        if (code == 206 || response.headers().contains(HttpHeaderNames.CONTENT_RANGE)) {
+            // the Content-Range describes the bytes of the representation as it is
+            return null;
+        }
         if (!request.headers().contains(HttpHeaderNames.ACCEPT_ENCODING)) {
             // without the header there is nothing to iterate
+            return null;
+        }
+        // The default strategy compares the length with its threshold before it looks at any header,
+        // so it goes first: a body below the threshold, as most responses of an API are, is then
+        // turned down without parsing what the request accepts.
+        boolean defaultStrategy = strategy instanceof DefaultHttpCompressionStrategy;
+        if (defaultStrategy && !((DefaultHttpCompressionStrategy) strategy).shouldCompress(response, contentLength)) {
             return null;
         }
         Algorithm encoding = determineEncoding(request.headers().valueStringIterator(HttpHeaderNames.ACCEPT_ENCODING));
         if (encoding == null) {
             return null;
         }
-        if (strategy instanceof DefaultHttpCompressionStrategy def ? !def.shouldCompress(response, contentLength) : !strategy.shouldCompress(response)) {
+        // a custom strategy may do more work, so it is asked only once the request accepts a compression we can do
+        if (!defaultStrategy && !strategy.shouldCompress(response)) {
             return null;
         }
         response.headers().add(HttpHeaderNames.CONTENT_ENCODING, encoding.contentEncoding);
+        String entityTag = response.headers().get(HttpHeaderNames.ETAG);
+        if (entityTag != null && !entityTag.startsWith("W/")) {
+            // a strong entity tag names the bytes as they are: the compressed bytes are only a
+            // semantically equivalent representation, as with the gzip module of nginx
+            response.headers().set(HttpHeaderNames.ETAG, "W/" + entityTag);
+        }
         Supplier<ChannelHandler> handler = switch (encoding) {
             case BR -> zlibCodecFactory::newBrotliEncoder;
             case ZSTD -> () -> zlibCodecFactory.newZstdEncoder(strategy.getCompressionLevel(), strategy.getMaxZstdEncodeSize());

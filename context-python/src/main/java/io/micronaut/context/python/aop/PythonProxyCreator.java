@@ -29,8 +29,10 @@ import io.micronaut.context.python.PythonCoercion;
 import io.micronaut.context.python.PythonConversion;
 import io.micronaut.context.python.PooledValueCoercible;
 import io.micronaut.context.python.PythonInvocation;
-import io.micronaut.context.python.PythonPublishers;
 import io.micronaut.context.python.PythonAsyncioRuntime;
+import io.micronaut.context.python.PythonPublishers;
+import io.micronaut.context.BeanContext;
+import io.micronaut.context.python.GraalPyHostAccessFactory;
 import io.micronaut.context.python.TargetTypeMapping;
 import io.micronaut.context.python.ValueCoercible;
 import io.micronaut.context.python.ValueCoercibles;
@@ -47,6 +49,7 @@ import io.micronaut.inject.FieldInjectionPoint;
 import jakarta.inject.Singleton;
 import org.graalvm.polyglot.Context;
 import org.graalvm.polyglot.Value;
+import org.graalvm.polyglot.proxy.ProxyArray;
 import org.graalvm.polyglot.proxy.ProxyExecutable;
 import org.jspecify.annotations.NullMarked;
 import org.jspecify.annotations.Nullable;
@@ -54,22 +57,27 @@ import org.reactivestreams.Publisher;
 
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Array;
+import java.lang.reflect.Constructor;
 import java.lang.reflect.InvocationTargetException;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.function.Supplier;
-import java.util.stream.Stream;
 
 import static io.micronaut.aop.Adapter.InternalAttributes.ADAPTED_BEAN;
 
@@ -93,12 +101,34 @@ public final class PythonProxyCreator implements RuntimeProxyCreator {
     private static final String IS_COROUTINE_FUNCTION = "__micronaut_is_coroutine_function";
     private static final String IS_ASYNC_GENERATOR_FUNCTION = "__micronaut_is_async_generator_function";
     private static final String AWAIT_STAGE = "__micronaut_await_stage";
+    private static final String LIST_OF = "__micronaut_list_of";
     private static final String INTERCEPTED_CALL = "__micronaut_intercepted_call";
 
-    private final Collection<TargetTypeMapping<?>> targetTypeMappings;
+    /**
+     * The {@code (Value)} constructor of a generated wrapper type, or empty for any other type, looked
+     * up once per class: every argument and result of an advised call is boxed, and most target types
+     * ({@code String}, {@code Long}, {@code Object}, ...) have no such constructor.
+     */
+    private static final ClassValue<Optional<Constructor<?>>> VALUE_CONSTRUCTORS = new ClassValue<>() {
+        @Override
+        protected Optional<Constructor<?>> computeValue(Class<?> type) {
+            try {
+                return Optional.of(type.getDeclaredConstructor(Value.class));
+            } catch (NoSuchMethodException e) {
+                return Optional.empty();
+            }
+        }
+    };
 
-    public PythonProxyCreator(Collection<TargetTypeMapping<?>> targetTypeMappings) {
-        this.targetTypeMappings = targetTypeMappings;
+    private final Map<Class<?>, TargetTypeMapping<?>> targetTypeMappings;
+
+    public PythonProxyCreator(Collection<TargetTypeMapping<?>> targetTypeMappings, BeanContext beanContext) {
+        Map<Class<?>, TargetTypeMapping<?>> byType = new HashMap<>();
+        for (TargetTypeMapping<?> mapping : GraalPyHostAccessFactory.mergeTargetTypeMappings(targetTypeMappings, beanContext.getClassLoader())) {
+            // the first mapping of a type wins, as it did when the mappings were scanned in order
+            byType.putIfAbsent(mapping.targetType(), mapping);
+        }
+        this.targetTypeMappings = byType;
     }
 
     @Override
@@ -417,6 +447,9 @@ public final class PythonProxyCreator implements RuntimeProxyCreator {
             return proxyValue;
         });
         T proxy = newPooledWrapper(type, perContext);
+        if (proxy instanceof StaticAdviceTarget advised) {
+            advised.bindStaticAdvice(new StaticAdvice<>(proxyDefinition, () -> target));
+        }
         wrapper.set(proxy);
         return proxy;
     }
@@ -601,6 +634,9 @@ public final class PythonProxyCreator implements RuntimeProxyCreator {
                 interceptors = Arrays.copyOfRange(interceptors, interceptors.length - 1, interceptors.length);
             }
             Object[] javaArgs = fromPolyglotArray(args, executableMethod.getArguments());
+            // the chain writes replaced arguments into javaArgs: keep what was boxed to tell them apart
+            BoxedValue[] boxedArgs = BoxedValue.ofArguments(javaArgs, args, packsVarargs(args, executableMethod.getArguments()));
+            OriginalResult originalResult = new OriginalResult();
             @SuppressWarnings("unchecked")
             T tb;
             if (targetBeanSupplier != null) {
@@ -627,21 +663,65 @@ public final class PythonProxyCreator implements RuntimeProxyCreator {
                     Value executable = bindOriginalFunction
                         ? PythonInvocation.bindPythonDescriptor(originalFunction, tb, owner)
                         : originalFunction;
-                    Value result = executable.execute(
-                        toPolyglotArray(invocationContext.getParameterValues(), executable.getContext())
+                    @Nullable Object[] parameterValues = invocationContext.getParameterValues();
+                    Object[] passed = toPolyglotArray(
+                        args,
+                        boxedArgs,
+                        parameterValues,
+                        executableMethod.getArguments(),
+                        executable.getContext()
                     );
+                    Runnable follow = () -> followPassedArguments(args, boxedArgs, parameterValues, executableMethod.getArguments(), passed);
+                    Value result;
+                    boolean returned = false;
+                    try {
+                        result = executable.execute(passed);
+                        returned = true;
+                    } finally {
+                        if (!returned) {
+                            // the function may have changed the caller's objects before it raised
+                            follow.run();
+                        }
+                    }
+                    boolean deferred = coroutineFunction || asyncGeneratorFunction;
+                    if (!deferred || executableMethod.getReturnType().getType() == void.class) {
+                        follow.run();
+                    }
                     if (executableMethod.getReturnType().getType() == void.class) {
                         return null;
                     }
                     if (coroutineFunction
                         && Publisher.class.isAssignableFrom(executableMethod.getReturnType().getType())) {
-                        return PythonAsyncioRuntime.toPublisher(result);
+                        // once, on the computation the subscriptions share, before any of them receives its result
+                        return PythonAsyncioRuntime.toPublisher(result, started -> followStage(started, follow));
                     }
                     if (asyncGeneratorFunction
                         && Publisher.class.isAssignableFrom(executableMethod.getReturnType().getType())) {
-                        return PythonAsyncioRuntime.generatorToPublisher(result);
+                        return PythonPublishers.doOnTerminate(generatorPublisher(result), follow);
                     }
-                    return box(executableMethod.getReturnType().asArgument(), result);
+                    Argument<?> returnType = executableMethod.getReturnType().asArgument();
+                    Value source = result;
+                    boolean consumed = boxesElements(returnType) && result.isIterator();
+                    Object boxed;
+                    if (consumed) {
+                        // boxing consumes the iterator: the caller then reads the elements taken from it
+                        List<Object> taken = new ArrayList<>();
+                        try {
+                            boxed = boxTaken(returnType, result, taken);
+                        } finally {
+                            // a generator runs its body as it is consumed: the arguments take what it did, however it finished
+                            follow.run();
+                        }
+                        source = PythonContextRuntime.helper(result.getContext(), LIST_OF).execute(ProxyArray.fromList(taken));
+                    } else {
+                        boxed = box(returnType, source);
+                    }
+                    if (deferred) {
+                        // calling the function only created the coroutine: its body changes the arguments as it runs
+                        boxed = followOnCompletion(boxed, follow);
+                    }
+                    originalResult.set(boxed, source, consumed);
+                    return boxed;
                 };
             }
             Object result = new MethodInterceptorChain(finalInterceptors, tb, executableMethod, javaArgs).proceed();
@@ -653,8 +733,116 @@ public final class PythonProxyCreator implements RuntimeProxyCreator {
             if (asyncGeneratorFunction && result instanceof Publisher<?> publisher) {
                 return PythonAsyncioRuntime.asyncioHelper(Context.getCurrent(), "as_async_iterable").execute(publisher);
             }
-            return unbox(owner.getContext(), result);
+            // the caller may run in another context than the one the proxy was created in, as above
+            return originalResult.toPython(result, Context.getCurrent());
         };
+    }
+
+    /**
+     * Whether {@link #box(Argument, Value)} reads the elements of a value of the type into a new Java
+     * collection or array, which consumes an iterator or a generator.
+     */
+    private static boolean boxesElements(Argument<?> argument) {
+        Class<?> type = argument.getType();
+        if (Iterable.class.isAssignableFrom(type)) {
+            return argument.getFirstTypeVariable().orElse(Argument.OBJECT_ARGUMENT) != Argument.OBJECT_ARGUMENT;
+        }
+        return type.isArray() && type != byte[].class;
+    }
+
+    /**
+     * Box the elements of an iterator or a generator into the Java collection or array of the type, one
+     * by one as they are taken: an element is boxed before the iterator advances, as a generator may
+     * change the object it yielded once it resumes ({@code row[0] = 2; yield row}), so the copy holds
+     * what the element held when it was yielded.
+     *
+     * @param argument The type, one {@link #boxesElements(Argument)} holds for
+     * @param iterator The iterator
+     * @param taken Receives the Python elements taken, in order; an inner iterator boxing consumes is received as an
+     *              iterator over the elements taken from it
+     * @return The boxed collection or array
+     */
+    private Object boxTaken(Argument<?> argument, Value iterator, List<Object> taken) {
+        Class<?> type = argument.getType();
+        Argument<?> elementType = type.isArray()
+            ? argument.getFirstTypeVariable().orElseGet(() -> Argument.of(type.getComponentType()))
+            : argument.getFirstTypeVariable().orElse(Argument.OBJECT_ARGUMENT);
+        List<@Nullable Object> values = new ArrayList<>();
+        while (iterator.hasIteratorNextElement()) {
+            Value element = iterator.getIteratorNextElement();
+            if (boxesElements(elementType) && element.isIterator()) {
+                // boxing consumes an inner iterator too (iter(['a']) yielded for an Iterable[Iterable[str]]): the
+                // caller reads an iterator over the elements taken from it, not the exhausted one
+                List<Object> takenElements = new ArrayList<>();
+                values.add(boxTaken(elementType, element, takenElements));
+                taken.add(PythonContextRuntime.helper(element.getContext(), LIST_OF).execute(ProxyArray.fromList(takenElements)).getIterator());
+            } else {
+                taken.add(element);
+                values.add(box(elementType, element));
+            }
+        }
+        if (type.isArray()) {
+            Object array = Array.newInstance(type.getComponentType(), values.size());
+            for (int i = 0; i < values.size(); i++) {
+                Array.set(array, i, values.get(i));
+            }
+            return array;
+        }
+        if (Set.class.isAssignableFrom(type)) {
+            return new LinkedHashSet<>(values);
+        }
+        return values;
+    }
+
+    /**
+     * The result of the original Python function of an advised method, as the terminal interceptor of
+     * one call boxed it, to hand the Python value back when the chain returns it unchanged.
+     */
+    private static final class OriginalResult {
+        @Nullable
+        private BoxedValue boxed;
+        @Nullable
+        private Value python;
+        /**
+         * Whether the function returned an iterator that boxing consumed, and {@link #python} is the
+         * list of the elements taken from it, the Python objects themselves.
+         */
+        private boolean consumed;
+
+        void set(@Nullable Object boxed, Value python, boolean consumed) {
+            this.boxed = BoxedValue.of(boxed);
+            this.python = python;
+            this.consumed = consumed;
+        }
+
+        /**
+         * The value the Python caller receives for the result of the chain: the value the original
+         * function returned when no interceptor replaced it, so the caller gets what it would without
+         * advice (the same object, a {@code dict} in its order, {@code None}), or an iterator over the
+         * elements of the iterator or generator it returned when boxing consumed that, the objects it
+         * yielded; an iterator over the elements of the collection the interceptors changed or returned
+         * instead when boxing consumed one, as the caller of a generator reads one; a generated wrapper
+         * as the host object it is, as Java hands one to Python, so writes reach the state Java holds;
+         * anything else converted to the context of the caller.
+         */
+        Object toPython(@Nullable Object result, Context context) {
+            Value original = python;
+            BoxedValue boxedResult = boxed;
+            if (original != null && boxedResult != null && boxedResult.isUnchanged(result)
+                && context.equals(original.getContext())) {
+                return consumed ? original.getIterator() : original;
+            }
+            if (result instanceof ValueCoercible) {
+                return result;
+            }
+            if (consumed && result != null && (result instanceof Iterable<?> || result.getClass().isArray())) {
+                // the function returned an iterator, and so does the call: over the elements the interceptors
+                // left in the boxed collection, or put in the one they returned instead
+                Value elements = context.asValue(PythonCoercion.coerceAdvisedValue(result, context, null));
+                return elements.hasIterator() ? elements.getIterator() : elements;
+            }
+            return PythonCoercion.coerceAdvisedValue(result, context, null);
+        }
     }
 
     /**
@@ -670,6 +858,71 @@ public final class PythonProxyCreator implements RuntimeProxyCreator {
             .execute(stage, (ProxyExecutable) ignored -> PythonAsyncioRuntime.toAwaitable(context, stage));
     }
 
+    @SuppressWarnings("unchecked")
+    private static Publisher<Object> generatorPublisher(Value generator) {
+        return PythonAsyncioRuntime.generatorToPublisher(generator);
+    }
+
+    /**
+     * The result of an {@code async def} whose arguments follow what its body did to the caller's
+     * objects once it finished: the stage completes, or the publisher terminates, only after the copies
+     * the interceptors hold were brought up to date, so an interceptor reading them in a completion
+     * callback sees the changes. Cancelling the returned stage cancels the coroutine, as cancelling the
+     * stage of the coroutine does.
+     *
+     * @param result The result the terminal interceptor boxed
+     * @param follow Brings the copies of the arguments up to date
+     * @return The result to hand to the interceptors
+     */
+    private static @Nullable Object followOnCompletion(@Nullable Object result, Runnable follow) {
+        if (result instanceof CompletionStage<?> stage) {
+            return followStage(stage, follow);
+        }
+        if (result instanceof Publisher<?> publisher) {
+            return PythonPublishers.doOnTerminate(publisher, follow);
+        }
+        follow.run();
+        return result;
+    }
+
+    /**
+     * A stage that completes as the given one does, once the copies of the arguments were brought up
+     * to date. When that fails, the stage fails with the failure, or, when the operation failed too,
+     * with the failure of the operation, the other suppressed in it.
+     *
+     * @param stage The operation of the coroutine
+     * @param follow Brings the copies of the arguments up to date
+     * @return The stage
+     */
+    @SuppressWarnings("java:S1181") // the stage must complete whatever the refresh throws
+    static PythonAsyncioRuntime.PythonCompletableFuture followStage(CompletionStage<?> stage, Runnable follow) {
+        PythonAsyncioRuntime.PythonCompletableFuture followed = new PythonAsyncioRuntime.PythonCompletableFuture();
+        if (stage instanceof Future<?> future) {
+            followed.setCancelCallback(() -> future.cancel(true));
+        }
+        stage.whenComplete((value, failure) -> {
+            try {
+                follow.run();
+            } catch (Throwable e) {
+                if (failure == null) {
+                    followed.completeExceptionally(e);
+                } else {
+                    if (failure != e) {
+                        failure.addSuppressed(e);
+                    }
+                    followed.completeExceptionally(failure);
+                }
+                return;
+            }
+            if (failure != null) {
+                followed.completeExceptionally(failure);
+            } else {
+                followed.complete(value);
+            }
+        });
+        return followed;
+    }
+
     private <T> ProxyExecutable createProxiedPropertySetter(
         Supplier<T> targetBeanSupplier,
         String propertyName,
@@ -679,6 +932,7 @@ public final class PythonProxyCreator implements RuntimeProxyCreator {
             RuntimeProxyDefinition.InterceptedMethod<T> interceptedMethod = methodSelector.find(args);
             ExecutableMethod<T, ?> executableMethod = interceptedMethod.executableMethod();
             Object[] javaArgs = fromPolyglotArray(args, executableMethod.getArguments());
+            BoxedValue[] boxedArgs = BoxedValue.ofArguments(javaArgs, args, packsVarargs(args, executableMethod.getArguments()));
             T targetBean = targetBeanSupplier.get();
             if (targetBean == null) {
                 throw new IllegalStateException("Target bean has not been initialized yet");
@@ -687,12 +941,18 @@ public final class PythonProxyCreator implements RuntimeProxyCreator {
             Interceptor<T, ?>[] finalInterceptors = Arrays.copyOf(interceptors, interceptors.length + 1, Interceptor[].class);
             finalInterceptors[finalInterceptors.length - 1] = invocationContext -> {
                 Value targetValue = asValue(targetBean);
-                Object value = invocationContext.getParameterValues()[0];
-                targetValue.putMember(propertyName, PythonCoercion.coerceToContext(value, targetValue.getContext()));
+                Object[] values = toPolyglotArray(
+                    args,
+                    boxedArgs,
+                    invocationContext.getParameterValues(),
+                    executableMethod.getArguments(),
+                    targetValue.getContext()
+                );
+                targetValue.putMember(propertyName, values[0]);
                 return null;
             };
             Object result = new MethodInterceptorChain(finalInterceptors, targetBean, executableMethod, javaArgs).proceed();
-            return unbox(asValue(targetBean).getContext(), result);
+            return result instanceof ValueCoercible ? result : PythonCoercion.coerceAdvisedValue(result, Context.getCurrent(), null);
         };
     }
 
@@ -769,55 +1029,6 @@ public final class PythonProxyCreator implements RuntimeProxyCreator {
         return new OverloadedMethodSelector<>(methodName, methods, overloadedMethodsByArity);
     }
 
-    @Nullable
-    private Object unbox(Context context, @Nullable Object result) {
-        return switch (result) {
-            case null -> null;
-            case Value value -> value;
-            case ValueCoercible valueCoercible -> valueCoercible;
-            case List<?> list -> {
-                List<@Nullable Object> newList = new ArrayList<>(list.size());
-                for (Object o : list) {
-                    newList.add(unbox(context, o));
-                }
-                yield newList;
-            }
-            case Set<?> set -> {
-                Set<@Nullable Object> newSet = new LinkedHashSet<>(set.size());
-                for (Object o : set) {
-                    newSet.add(unbox(context, o));
-                }
-                yield newSet;
-            }
-            case Map<?, ?> map -> {
-                Map<Object, Object> newMap = new java.util.HashMap<>(map.size());
-                for (Map.Entry<?, ?> entry : map.entrySet()) {
-                    newMap.put(unbox(context, entry.getKey()), unbox(context, entry.getValue()));
-                }
-                yield newMap;
-            }
-            case Object[] array -> {
-                Object[] newArray = new Object[array.length];
-                for (int i = 0; i < array.length; i++) {
-                    newArray[i] = unbox(context, array[i]);
-                }
-                yield newArray;
-            }
-            case Collection<?> collection -> {
-                List<Object> newList = new ArrayList<>(collection.size());
-                for (Object o : collection) {
-                    newList.add(unbox(context, o));
-                }
-                yield newList;
-            }
-            case Stream<?> stream -> stream.map(value -> unbox(context, value));
-            case Optional<?> optional -> optional.map(value -> unbox(context, value));
-            case CompletionStage<?> completionStage -> completionStage;
-            case Publisher<?> publisher -> PythonPublishers.map(publisher, value -> unbox(context, value));
-            default -> result;
-        };
-    }
-
     private <T> @Nullable T box(Class<T> type, Value value) {
         if (value.isNull()) {
             return null;
@@ -845,10 +1056,14 @@ public final class PythonProxyCreator implements RuntimeProxyCreator {
         if (mappedValue != null) {
             return mappedValue;
         }
-        try {
-            return type.getDeclaredConstructor(Value.class).newInstance(value);
-        } catch (NoSuchMethodException | IllegalAccessException e) {
+        Constructor<?> constructor = VALUE_CONSTRUCTORS.get(type).orElse(null);
+        if (constructor == null) {
             // not a generated wrapper: let the polyglot conversion decide
+            return value.as(type);
+        }
+        try {
+            return type.cast(constructor.newInstance(value));
+        } catch (IllegalAccessException e) {
             return value.as(type);
         } catch (InstantiationException | InvocationTargetException e) {
             Throwable cause = e instanceof InvocationTargetException invocation && invocation.getCause() != null ? invocation.getCause() : e;
@@ -858,12 +1073,8 @@ public final class PythonProxyCreator implements RuntimeProxyCreator {
 
     @SuppressWarnings("unchecked")
     private <T> @Nullable T mapTargetType(Class<T> type, Value value) {
-        for (TargetTypeMapping<?> targetTypeMapping : targetTypeMappings) {
-            if (targetTypeMapping.targetType().equals(type)) {
-                return (T) targetTypeMapping.convert(value);
-            }
-        }
-        return null;
+        TargetTypeMapping<?> targetTypeMapping = targetTypeMappings.get(type);
+        return targetTypeMapping == null ? null : (T) targetTypeMapping.convert(value);
     }
 
     @Nullable
@@ -899,6 +1110,11 @@ public final class PythonProxyCreator implements RuntimeProxyCreator {
             }
             return values;
         }
+        if (type == byte[].class) {
+            // a Python bytes, bytearray or memoryview is a buffer, not an array of Python ints that fit a
+            // byte: the host access mapping reads it, and a Java byte[] comes back as the same array
+            return value.as(byte[].class);
+        }
         if (type.isArray()) {
             Class<?> componentType = type.getComponentType();
             long size = value.getArraySize();
@@ -912,13 +1128,505 @@ public final class PythonProxyCreator implements RuntimeProxyCreator {
         return box(type, value);
     }
 
-    private Object[] toPolyglotArray(Object[] in, Context context) {
-        Object[] out = new Object[in.length];
-        for (int i = 0; i < in.length; i++) {
-            Object parameterValue = in[i];
-            out[i] = context.asValue(parameterValue);
+    /**
+     * The arguments the original Python function of an advised method is called with.
+     * <p>
+     * An argument no interceptor replaced is the Python value the caller passed, so the function sees
+     * what it would see without advice: the same object (an instance of its own class, not the Java
+     * wrapper of one), the same list (an item it appends reaches the caller) and values of the standard
+     * library types rather than the Java types they were boxed to. An argument an interceptor replaced
+     * is converted to the context as a bridge argument is. The trailing values that were packed into a
+     * Java varargs array are passed as separate positional arguments again.
+     *
+     * @param pythonArgs The arguments the proxy was called with
+     * @param boxedArgs The Java arguments boxed from them, as they were boxed
+     * @param parameterValues The arguments at the end of the interceptor chain
+     * @param arguments The arguments of the method
+     * @param context The context of the original function
+     * @return The arguments of the Python call
+     */
+    private static Object[] toPolyglotArray(Value[] pythonArgs,
+                                            BoxedValue[] boxedArgs,
+                                            @Nullable Object[] parameterValues,
+                                            Argument<?>[] arguments,
+                                            Context context) {
+        boolean packed = packsVarargs(pythonArgs, arguments);
+        int fixed = packed ? arguments.length - 1 : parameterValues.length;
+        List<Object> out = new ArrayList<>(pythonArgs.length);
+        for (int i = 0; i < fixed; i++) {
+            out.add(pythonArgument(pythonArgs[i], boxedArgs[i], parameterValues[i], arguments[i].getType(), context));
         }
-        return out;
+        if (packed) {
+            @Nullable Object varargs = parameterValues[fixed];
+            Class<?> componentType = arguments[fixed].getType().getComponentType();
+            BoxedValue boxedVarargs = boxedArgs[fixed];
+            if (varargs != null && varargs == boxedVarargs.value() && Array.getLength(varargs) == pythonArgs.length - fixed) {
+                // the array the arguments were packed into: an element no interceptor changed is the caller's own value
+                for (int i = 0; i < pythonArgs.length - fixed; i++) {
+                    Object element = Array.get(varargs, i);
+                    Value pythonArg = pythonArgs[fixed + i];
+                    out.add(boxedVarargs.isElementUnchanged(i, element) && passesAsItself(pythonArg, context)
+                        ? pythonArg
+                        : PythonCoercion.coerceAdvisedValue(element, context, componentType));
+                }
+            } else if (varargs != null) {
+                for (Object element : PythonInvocation.withVarargs(new Object[0], varargs)) {
+                    out.add(PythonCoercion.coerceAdvisedValue(element, context, componentType));
+                }
+            }
+        }
+        return out.toArray();
+    }
+
+    private static Object pythonArgument(Value pythonArg, BoxedValue boxed, @Nullable Object value, Class<?> declaredType, Context context) {
+        if (boxed.isUnchanged(value) && passesAsItself(pythonArg, context)) {
+            return pythonArg;
+        }
+        return PythonCoercion.coerceAdvisedValue(value, context, declaredType);
+    }
+
+    /**
+     * Whether a Python argument can stand for the value boxed from it: it belongs to the context, and
+     * boxing did not consume it, as copying a generator or another iterator into a Java collection does.
+     */
+    private static boolean passesAsItself(Value pythonArg, Context context) {
+        return !pythonArg.isIterator() && PythonCoercion.isValueInContext(pythonArg, context);
+    }
+
+    /**
+     * After the original function ran, the copies the interceptors hold of the arguments it received
+     * as the caller's own objects take what the function did to those objects ({@code items.append(x)}),
+     * as an interceptor of a Java bean sees what the method did to the argument they share. The elements
+     * of a varargs array passed as separate arguments follow theirs one by one. A value the declared type
+     * cannot hold leaves the copy as it was. It runs when the function returns or raises, and when the
+     * operation of an {@code async def} completes.
+     */
+    private void followPassedArguments(Value[] pythonArgs,
+                                       BoxedValue[] boxedArgs,
+                                       @Nullable Object[] parameterValues,
+                                       Argument<?>[] arguments,
+                                       Object[] passed) {
+        boolean packed = packsVarargs(pythonArgs, arguments);
+        int fixed = packed ? arguments.length - 1 : parameterValues.length;
+        for (int i = 0; i < fixed; i++) {
+            // passed as itself: the copy is the value boxed, unchanged when the function was called
+            BoxedValue boxed = boxedArgs[i];
+            if (passed[i] == pythonArgs[i] && boxed.isCopy() && follow(arguments[i], boxed, pythonArgs[i])) {
+                // a later proceed() passes the caller's object again, which now holds what the copy holds
+                boxedArgs[i] = BoxedValue.of(boxed.value(), pythonArgs[i]);
+            }
+        }
+        if (packed && passed.length == pythonArgs.length) {
+            BoxedValue boxedVarargs = boxedArgs[fixed];
+            Argument<?> componentArgument = componentArgument(arguments[fixed]);
+            for (int i = fixed; i < pythonArgs.length; i++) {
+                BoxedValue element = boxedVarargs.nested(i - fixed);
+                if (element != null && passed[i] == pythonArgs[i] && follow(componentArgument, element, pythonArgs[i])) {
+                    // only this element is snapshotted again: another may hold what an interceptor put there,
+                    // which a later proceed() must still pass rather than the caller's own value
+                    boxedVarargs.renewNested(i - fixed, pythonArgs[i]);
+                }
+            }
+        }
+    }
+
+    /**
+     * Bring the copy of an argument passed as the caller's own object up to date with that object.
+     *
+     * @param argument The declared argument
+     * @param boxed The copy, as boxed
+     * @param python The caller's object
+     * @return Whether the copy holds what the caller's object holds now, and must be snapshotted again
+     */
+    private boolean follow(Argument<?> argument, BoxedValue boxed, Value python) {
+        try {
+            Object current = box(argument, python);
+            // boxing returned the caller's own object (a Java list for an Object parameter): it holds the changes already
+            return current != null && (current == boxed.value() || boxed.refresh(current, python));
+        } catch (RuntimeException e) {
+            // a value the declared type cannot hold leaves the copy as it was
+            return false;
+        }
+    }
+
+    /**
+     * A value boxed from Python, and the elements it was boxed with when boxing copied the Python value
+     * into a new Java collection or array (a typed {@code list} or {@code set} parameter, an array).
+     * <p>
+     * The Python value stands for the boxed one only while an interceptor has neither replaced it nor
+     * changed the copy in place ({@code list.add}, an array element set): the copy is a Java object of
+     * its own, and the Python value would not have the change. Other boxed values are the Python value
+     * itself or write through to it (a view of a {@code dict}, a wrapper), so the reference alone tells.
+     * Keeping the elements costs a shallow copy of each copied collection or array per call, and the
+     * check an identity comparison of its elements.
+     */
+    private static final class BoxedValue {
+        /**
+         * The boxed value.
+         */
+        private final @Nullable Object value;
+        /**
+         * The elements of a copy as boxed, or {@code null} when the value is not a copy.
+         */
+        private final @Nullable Object elements;
+        /**
+         * The values boxed of the elements that are copies themselves, by index, or {@code null} when none is.
+         */
+        private final @Nullable BoxedValue @Nullable [] nested;
+        /**
+         * The Python value the copy was boxed from, when known.
+         */
+        private final @Nullable Value source;
+
+        private BoxedValue(@Nullable Object value, @Nullable Object elements, @Nullable BoxedValue @Nullable [] nested, @Nullable Value source) {
+            this.value = value;
+            this.elements = elements;
+            this.nested = nested;
+            this.source = source;
+        }
+
+        static BoxedValue of(@Nullable Object value) {
+            return of(value, null, null, 0, null);
+        }
+
+        static BoxedValue of(@Nullable Object value, Value source) {
+            return of(value, source, null, 0, null);
+        }
+
+        /**
+         * The boxed arguments of a call.
+         *
+         * @param values The Java arguments
+         * @param pythonArgs The Python arguments they were boxed from
+         * @param packed Whether the trailing Python arguments were packed into the last Java argument
+         * @return The boxed arguments
+         */
+        static BoxedValue[] ofArguments(@Nullable Object[] values, Value[] pythonArgs, boolean packed) {
+            BoxedValue[] boxed = new BoxedValue[values.length];
+            int fixed = packed ? values.length - 1 : values.length;
+            for (int i = 0; i < fixed; i++) {
+                boxed[i] = of(values[i], pythonArgs[i]);
+            }
+            if (packed) {
+                boxed[fixed] = ofVarargs(values[fixed], pythonArgs, fixed);
+            }
+            return boxed;
+        }
+
+        /**
+         * The boxed varargs array the trailing Python arguments were packed into.
+         *
+         * @param array The array
+         * @param pythonArgs The Python arguments
+         * @param fixed The index of the first packed argument
+         * @return The boxed array
+         */
+        static BoxedValue ofVarargs(@Nullable Object array, Value[] pythonArgs, int fixed) {
+            return of(array, null, pythonArgs, fixed, null);
+        }
+
+        /**
+         * @param value The boxed value
+         * @param source The Python value it was boxed from, or {@code null}
+         * @param elementSources The Python values its elements were boxed from, from {@code offset}, or {@code null} for the elements of {@code source}
+         * @param offset The index of the Python value of the first element in {@code elementSources}
+         * @param containers The copies snapshotted so far, by identity, or {@code null} when none is
+         */
+        private static BoxedValue of(@Nullable Object value,
+                                     @Nullable Value source,
+                                     Value @Nullable [] elementSources,
+                                     int offset,
+                                     @Nullable Set<Object> containers) {
+            Object elements = elementsOfCopy(value);
+            @Nullable BoxedValue[] nested = value != null && elements instanceof Object[] snapshot
+                ? nestedCopies(value, snapshot, source, elementSources, offset, containers)
+                : null;
+            return new BoxedValue(value, elements, nested, source);
+        }
+
+        private static boolean isCopyType(Object value) {
+            Class<?> type = value.getClass();
+            return type == ArrayList.class || type == LinkedHashSet.class || type.isArray();
+        }
+
+        /**
+         * The elements of a value that boxing copied: {@code box(Argument, Value)} builds an
+         * {@link ArrayList} or a {@link LinkedHashSet} for a typed collection, and a new array.
+         */
+        private static @Nullable Object elementsOfCopy(@Nullable Object value) {
+            if (value == null) {
+                return null;
+            }
+            Class<?> type = value.getClass();
+            if (type == ArrayList.class || type == LinkedHashSet.class) {
+                return ((Collection<?>) value).toArray();
+            }
+            return switch (value) {
+                case Object[] array -> array.clone();
+                case int[] array -> array.clone();
+                case long[] array -> array.clone();
+                case double[] array -> array.clone();
+                case float[] array -> array.clone();
+                case boolean[] array -> array.clone();
+                case byte[] array -> array.clone();
+                case short[] array -> array.clone();
+                case char[] array -> array.clone();
+                default -> null;
+            };
+        }
+
+        /**
+         * The copies among the elements of a copy ({@code list[list[str]]}), which an interceptor may
+         * change in place as well; {@code null} when there are none, the usual case. A container met
+         * again (a Java list holding itself, passed to an {@code Object} parameter) is snapshotted once.
+         */
+        private static @Nullable BoxedValue @Nullable [] nestedCopies(Object container,
+                                                                      @Nullable Object[] snapshot,
+                                                                      @Nullable Value source,
+                                                                      Value @Nullable [] elementSources,
+                                                                      int offset,
+                                                                      @Nullable Set<Object> containers) {
+            @Nullable BoxedValue[] nested = null;
+            Set<Object> seen = containers;
+            for (int i = 0; i < snapshot.length; i++) {
+                Object element = snapshot[i];
+                if (element != null && isCopyType(element)) {
+                    if (seen == null) {
+                        seen = Collections.newSetFromMap(new IdentityHashMap<>());
+                        seen.add(container);
+                    }
+                    if (seen.add(element)) {
+                        Value elementSource = elementSources != null
+                            ? elementSources[offset + i]
+                            : arrayElement(source, i, snapshot.length);
+                        nested = nested == null ? new BoxedValue[snapshot.length] : nested;
+                        nested[i] = of(element, elementSource, null, 0, seen);
+                    }
+                }
+            }
+            return nested;
+        }
+
+        /**
+         * The element of a Python sequence an element of its copy was boxed from, by position.
+         */
+        private static @Nullable Value arrayElement(@Nullable Value source, int index, int size) {
+            if (source == null || !source.hasArrayElements() || source.getArraySize() != size) {
+                return null;
+            }
+            return source.getArrayElement(index);
+        }
+
+        @Nullable Object value() {
+            return value;
+        }
+
+        /**
+         * @param index The index of an element
+         * @return The value boxed of the element when it is a copy itself
+         */
+        @Nullable BoxedValue nested(int index) {
+            @Nullable BoxedValue[] copies = nested;
+            return copies == null || index >= copies.length ? null : copies[index];
+        }
+
+        /**
+         * Snapshot an element that is a copy itself again, once it was brought up to date with its
+         * Python value: a later {@code proceed()} passes that value again, which now holds what the
+         * copy holds.
+         *
+         * @param index The index of the element
+         * @param source The Python value of the element
+         */
+        void renewNested(int index, Value source) {
+            @Nullable BoxedValue[] copies = nested;
+            if (copies == null || index >= copies.length) {
+                return;
+            }
+            BoxedValue inner = copies[index];
+            if (inner != null) {
+                copies[index] = of(inner.value, source);
+            }
+        }
+
+        /**
+         * @return Whether boxing copied the value into a new Java collection or array
+         */
+        boolean isCopy() {
+            return elements != null;
+        }
+
+        /**
+         * Bring the copy up to date with what the Python value it was boxed from holds now, in place.
+         * An inner copy whose Python value is still an element, at any position, takes its changes in
+         * place as well and stays, so an interceptor holding it ({@code rows[0]}) sees them after the
+         * method appended to the row and reordered the rows.
+         *
+         * @param current The Python value boxed again
+         * @param python The Python value
+         * @return Whether the copy holds what the Python value holds
+         */
+        @SuppressWarnings("unchecked")
+        boolean refresh(Object current, Value python) {
+            Object copy = value;
+            if (copy instanceof Collection<?> && current instanceof Collection<?> currentElements) {
+                List<@Nullable Object> values = new ArrayList<>(currentElements);
+                keepNestedCopies(values, python);
+                Collection<@Nullable Object> target = (Collection<@Nullable Object>) copy;
+                target.clear();
+                target.addAll(values);
+                return true;
+            }
+            if (copy == null || !copy.getClass().isArray() || current.getClass() != copy.getClass()
+                || Array.getLength(current) != Array.getLength(copy)) {
+                return false;
+            }
+            if (current instanceof Object[] array) {
+                // the list writes through to the array
+                keepNestedCopies(Arrays.asList(array), python);
+            }
+            for (int index = 0; index < Array.getLength(copy); index++) {
+                Array.set(copy, index, Array.get(current, index));
+            }
+            return true;
+        }
+
+        private void keepNestedCopies(List<@Nullable Object> values, Value python) {
+            @Nullable BoxedValue[] copies = nested;
+            if (copies == null || !python.hasArrayElements() || python.getArraySize() != values.size()) {
+                return;
+            }
+            // the indexes of the copies by the Python object each was boxed from (identity), wherever the
+            // method moved it (rows.reverse()); one object may have been boxed into several copies ([row, row])
+            Map<Value, List<Integer>> bySource = new HashMap<>();
+            for (int c = 0; c < copies.length; c++) {
+                BoxedValue inner = copies[c];
+                if (inner != null && inner.source != null) {
+                    bySource.computeIfAbsent(inner.source, ignored -> new ArrayList<>()).add(c);
+                }
+            }
+            if (bySource.isEmpty()) {
+                return;
+            }
+            boolean[] kept = new boolean[copies.length];
+            Map<Value, Object> current = new HashMap<>();
+            for (int i = 0; i < values.size(); i++) {
+                Object fresh = values.get(i);
+                if (fresh == null || !isCopyType(fresh)) {
+                    continue;
+                }
+                Value element = python.getArrayElement(i);
+                List<Integer> candidates = bySource.get(element);
+                if (candidates != null) {
+                    // the copy boxed at this position when the object is still there, else another of it
+                    int chosen = candidates.contains(i) && !kept[i] ? i : -1;
+                    for (int c = 0; chosen < 0 && c < candidates.size(); c++) {
+                        chosen = kept[candidates.get(c)] ? -1 : candidates.get(c);
+                    }
+                    if (candidates.size() > 1) {
+                        // taken before the refresh, which may change it in place
+                        current.putIfAbsent(element, shallowCopy(fresh));
+                    }
+                    BoxedValue inner = chosen < 0 ? null : copies[chosen];
+                    if (inner != null) {
+                        kept[chosen] = true;
+                        if (fresh != inner.value && inner.refresh(fresh, element)) {
+                            values.set(i, inner.value);
+                        }
+                    }
+                }
+            }
+            // a copy of an object the method left in the sequence fewer times ([row, row] to [[], row]) is no
+            // longer an element, but an interceptor may hold it: it takes the object's changes too
+            for (Map.Entry<Value, List<Integer>> entry : bySource.entrySet()) {
+                Object fresh = current.get(entry.getKey());
+                for (int c : entry.getValue()) {
+                    BoxedValue inner = copies[c];
+                    if (fresh != null && !kept[c] && inner != null) {
+                        inner.refresh(shallowCopy(fresh), entry.getKey());
+                    }
+                }
+            }
+        }
+
+        /**
+         * A copy of a collection or array boxed again, for a refresh that changes it in place.
+         */
+        private static Object shallowCopy(Object value) {
+            if (value instanceof Collection<?> collection) {
+                return new ArrayList<>(collection);
+            }
+            // an array: cloned as its own type
+            Object copy = elementsOfCopy(value);
+            return copy != null ? copy : value;
+        }
+
+        /**
+         * Whether a value is the boxed value, unchanged.
+         *
+         * @param current The value at the end of the chain
+         * @return {@code true} when it is the boxed value and its elements are those it was boxed with
+         */
+        boolean isUnchanged(@Nullable Object current) {
+            if (current != value) {
+                return false;
+            }
+            Object boxedElements = elements;
+            if (boxedElements instanceof Object[] snapshot) {
+                if (current instanceof Collection<?> collection) {
+                    return sameElements(collection, snapshot);
+                }
+                if (current instanceof Object[] array) {
+                    return sameElements(Arrays.asList(array), snapshot);
+                }
+            }
+            // not a copy, or a primitive array: its elements are values, compared as such
+            return boxedElements == null || Objects.deepEquals(current, boxedElements);
+        }
+
+        /**
+         * Whether an element of the boxed array is the one it was boxed with, unchanged.
+         *
+         * @param index The index of the element
+         * @param current The element at the end of the chain
+         * @return {@code true} when it is
+         */
+        boolean isElementUnchanged(int index, @Nullable Object current) {
+            Object boxedElements = elements;
+            if (boxedElements instanceof Object[] snapshot) {
+                return current == snapshot[index] && isNestedUnchanged(index, current);
+            }
+            // a primitive array: its elements are values
+            return boxedElements != null && Objects.equals(Array.get(boxedElements, index), current);
+        }
+
+        private boolean sameElements(Collection<?> current, @Nullable Object[] snapshot) {
+            if (current.size() != snapshot.length) {
+                return false;
+            }
+            int i = 0;
+            for (Object element : current) {
+                if (element != snapshot[i] || !isNestedUnchanged(i, element)) {
+                    return false;
+                }
+                i++;
+            }
+            return true;
+        }
+
+        private boolean isNestedUnchanged(int index, @Nullable Object element) {
+            @Nullable BoxedValue[] copies = nested;
+            BoxedValue copy = copies == null ? null : copies[index];
+            return copy == null || copy.isUnchanged(element);
+        }
+    }
+
+    /**
+     * The argument of the elements of a varargs array.
+     */
+    private static Argument<?> componentArgument(Argument<?> varargs) {
+        Class<?> componentType = varargs.getType().getComponentType();
+        return varargs.getFirstTypeVariable().orElseGet(() -> Argument.of(componentType));
     }
 
     private Object[] fromPolyglotArray(Value[] in, Argument<?>[] arguments) {
@@ -931,9 +1639,8 @@ public final class PythonProxyCreator implements RuntimeProxyCreator {
                 out[i] = box(arguments[i], in[i]);
             }
             Argument<?> varargs = arguments[fixed];
-            Class<?> componentType = varargs.getType().getComponentType();
-            Argument<?> componentArgument = varargs.getFirstTypeVariable().orElseGet(() -> Argument.of(componentType));
-            Object array = Array.newInstance(componentType, in.length - fixed);
+            Argument<?> componentArgument = componentArgument(varargs);
+            Object array = Array.newInstance(varargs.getType().getComponentType(), in.length - fixed);
             for (int i = fixed; i < in.length; i++) {
                 Array.set(array, i - fixed, box(componentArgument, in[i]));
             }

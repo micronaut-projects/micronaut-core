@@ -18,6 +18,7 @@ package io.micronaut.context;
 import io.micronaut.context.env.ConfigImportPropertySourcesLocator;
 import io.micronaut.context.env.EnvironmentNamesDeducer;
 import io.micronaut.context.env.EnvironmentPackagesDeducer;
+import io.micronaut.context.env.PropertySourceLoader;
 import io.micronaut.context.env.PropertySourcesLocator;
 import io.micronaut.core.convert.MutableConversionService;
 import io.micronaut.core.io.ResourceLoadStrategy;
@@ -145,7 +146,19 @@ public interface ApplicationContextConfiguration extends BeanContextConfiguratio
      * @return The classpath resource loader
      */
     default ClassPathResourceLoader getResourceLoader() {
-        return ClassPathResourceLoader.defaultLoader(getClassLoader());
+        return ClassPathResourceLoader.defaultLoader(getClassLoader(), isEnvironmentLoggingEnabled());
+    }
+
+    /**
+     * Whether logging is enabled for the environment and its built-in property and resource loaders.
+     * Disable this when creating an environment during annotation processing to avoid initializing SLF4J.
+     * Custom loaders and locators control their own logging.
+     *
+     * @return Whether environment logging is enabled
+     * @since 5.2.24
+     */
+    default boolean isEnvironmentLoggingEnabled() {
+        return true;
     }
 
     /**
@@ -227,6 +240,19 @@ public interface ApplicationContextConfiguration extends BeanContextConfiguratio
      * @since 5.0
      */
     default boolean isConfigImportEnabled() {
+        return true;
+    }
+
+    /**
+     * Whether the default environment may use a discovered property source loader.
+     * The environment instantiates discovered loaders before calling this method, so rejecting
+     * a loader prevents it from reading configuration but does not prevent its constructor from running.
+     * Built-in loaders bypass this check.
+     *
+     * @param loader the discovered loader
+     * @return {@code true} if allowed
+     */
+    default boolean isPropertySourceLoaderAllowed(PropertySourceLoader loader) {
         return true;
     }
 

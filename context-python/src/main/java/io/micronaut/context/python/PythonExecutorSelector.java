@@ -90,6 +90,12 @@ final class PythonExecutorSelector extends DefaultExecutorSelector {
         // @ExecuteOn names the executor of a Python method as it does for a Java one
         if (isPythonMethod(method) && !Objects.requireNonNull(method).hasStereotype(ExecuteOn.class)) {
             TypeInformation<?> returnType = method.getReturnType();
+            if (returnType.isWrapperType()) {
+                // HttpResponse<Publisher<T>> streams as Publisher<T> does, as DefaultExecutorSelector decides:
+                // a Python publisher in the body is driven by the event loop's Python loop, which the IO
+                // executor has none of
+                returnType = returnType.getFirstTypeVariable().<TypeInformation<?>>map(a -> a).orElse(returnType);
+            }
             if (!returnType.isAsyncOrReactive()) {
                 if (eventLoop && method.hasAnnotation(EventLoopSafe.class) && eventLoopBeans.createdAtStartup(method.getDeclaringType())) {
                     // a compiled body that runs no Python runs where a Java method runs, once its bean exists
