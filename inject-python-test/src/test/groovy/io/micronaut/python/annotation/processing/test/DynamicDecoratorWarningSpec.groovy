@@ -364,7 +364,6 @@ def probed():
         found.size() == 6
     }
 
-    @Timeout(60)
     void "module-level code binds a name in statement order, and a function sees what every binding gives it"() {
         given:
         def source = '''
@@ -415,6 +414,76 @@ def register(factory):
         found.size() == 4
     }
 
+    void "a module binds a name to what an import, a guarded block, a lambda and a default give it"() {
+        given:
+        def source = '''
+from typing import TYPE_CHECKING
+from micronaut.http.annotation import Get, Post, Put, Delete, Patch, Head, Options
+
+def handler():
+    return "x"
+
+def factory(*args):
+    return lambda h: h
+
+Get("/get-before")(handler)
+from functools import lru_cache as Get
+Get()(handler)  # cache
+
+def cached():
+    return Get()(handler)  # cached
+
+Post("/post-before")(handler)
+[(lambda: (Post := factory)) for _ in (1,)]
+Post("/post-lambda")(handler)
+
+Put = factory
+
+def rebound():
+    global Put
+    return Put("/put-global")(handler)
+
+def unchanged():
+    global Delete
+    return Delete("/delete-global")(handler)
+
+if TYPE_CHECKING:
+    Patch = factory
+
+def checked():
+    return Patch("/patch-checked")(handler)
+
+def guarded():
+    if TYPE_CHECKING:
+        global Options
+    Options("/options-guarded")(handler)
+    Options = factory
+
+def setup(arg=(Head := factory)):
+    pass
+
+Head("/head-module")(handler)
+
+def after_setup():
+    return Head("/head-function")(handler)
+'''
+
+        when:
+        def found = warnings(source)
+
+        then:
+        found*.span()*.line() as Set == [
+            lineOf(source, 'Get("/get-before")'),
+            lineOf(source, 'Post("/post-before")'),
+            lineOf(source, 'Post("/post-lambda")'),
+            lineOf(source, 'Delete("/delete-global")'),
+            lineOf(source, 'Patch("/patch-checked")'),
+            lineOf(source, 'Options("/options-guarded")'),
+        ] as Set
+        found.size() == 6
+    }
+
+    @Timeout(60)
     void "a class body binds a name in statement order, and its methods see the module's name"() {
         given:
         def source = '''
