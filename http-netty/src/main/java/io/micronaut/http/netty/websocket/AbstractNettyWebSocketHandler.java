@@ -137,15 +137,15 @@ public abstract class AbstractNettyWebSocketHandler extends SimpleChannelInbound
     private CompositeByteBuf frameBuffer;
     private final int maxPayloadLength;
     /**
-     * Data frames read while a message is being handled. They are handled in order once the
-     * handler of the message completes, and reading is paused once they add up to a message.
-     * Control frames are not queued. Only accessed on the event loop.
-     */
-    /**
      * The longest delay between two submissions of a message completion that the event loop
      * rejected.
      */
     private static final long MAX_COMPLETION_RETRY_DELAY_MILLIS = 100;
+    /**
+     * Data frames read while a message is being handled. They are handled in order once the
+     * handler of the message completes, and reading is paused once they add up to a message.
+     * Control frames are not queued. Only accessed on the event loop.
+     */
     private final ArrayDeque<WebSocketFrame> pendingFrames = new ArrayDeque<>();
     private long pendingBytes;
     private boolean messageInFlight;
