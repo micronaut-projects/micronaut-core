@@ -1669,6 +1669,8 @@ class MicronautAstVisitor(ast.NodeVisitor):
             branch.dead = getattr(local_names, "dead", False)
             branch.initial = getattr(local_names, "initial", {})
             branch.enclosing = getattr(local_names, "enclosing", None)
+            branch.module = getattr(local_names, "module", False)
+            branch.globals = getattr(local_names, "globals", {})
             return branch
 
         def outside_class(local_names):
@@ -1952,29 +1954,42 @@ class MicronautAstVisitor(ast.NodeVisitor):
                 else [comprehension.elt]
             for element in elements:
                 visit(element, scope, inner)
+            # an assignment expression binds in the function or module the comprehension is in, if it runs at all: a
+            # generator expression runs whenever it is iterated, so from here on the name may hold either value
+            for named in ast.walk(comprehension):
+                if isinstance(named, ast.NamedExpr) and isinstance(named.target, ast.Name) \
+                        and named.target.id in local_names.own:
+                    local_names[named.target.id] = single({local_names.get(named.target.id), None})
 
         def rebind(child, local_names):
-            # a function body is read in order: an import or assignment changes the name from that statement on
+            # a function body is read in order: an import or assignment changes the name from that statement on; in
+            # module-level code an import, or a statement the transformer generated (the decorators an import of an
+            # annotation becomes), binds what the processor read from it
             own = local_names.own
-            if isinstance(child, ast.Import):
+            module = getattr(local_names, "module", False)
+            if (module and getattr(child, "_mn_generated", False) and isinstance(child, ast.Name)
+                    and isinstance(child.ctx, ast.Store) and child.id in own):
+                local_names[child.id] = _OUTER
+            elif isinstance(child, ast.Import):
                 for alias in child.names:
                     name = alias.asname or alias.name.split('.')[0]
                     if name in own:
-                        local_names[name] = alias.name if alias.asname else name
+                        local_names[name] = _OUTER if module else alias.name if alias.asname else name
             elif isinstance(child, ast.ImportFrom):
                 for alias in child.names:
                     name = alias.asname or alias.name
                     if name in own:
-                        local_names[name] = f"{child.module}.{alias.name}" \
+                        local_names[name] = _OUTER if module else f"{child.module}.{alias.name}" \
                             if child.level == 0 and child.module and alias.name != '*' else None
             elif isinstance(child, ast.Name) and isinstance(child.ctx, (ast.Store, ast.Del)) and child.id in own:
                 local_names[child.id] = None if isinstance(child.ctx, ast.Store) \
                     else getattr(local_names, "initial", {}).get(child.id, _UNBOUND)
 
         def bind_definition(definition, local_names):
-            # a def or class binds its name once its decorators have run
+            # a def or class binds its name once its decorators have run; in module-level code, the definition the
+            # processor read
             if definition.name in local_names.own:
-                local_names[definition.name] = None
+                local_names[definition.name] = _OUTER if getattr(local_names, "module", False) else None
 
         def visit_loop(loop, scope, local_names):
             is_while = isinstance(loop, ast.While)
@@ -2185,7 +2200,7 @@ class MicronautAstVisitor(ast.NodeVisitor):
             for node in nodes:
                 visit(node, scope, local_names)
 
-        walk(module, None, _FunctionScope())
+        walk(module, None, _module_scope(module))
 
     def _names_annotation(self, node):
         """Whether an expression names an annotation: a generated or Python-defined decorator, or a qualified one."""
@@ -4516,7 +4531,9 @@ def _function_scope(function, enclosing):
     values = {argument.arg: {None} for argument in (*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs)}
     values.update((argument.arg, {None}) for argument in (arguments.vararg, arguments.kwarg) if argument is not None)
     if isinstance(function, ast.Lambda):
-        return _FunctionScope({**inherited, **{name: None for name in values}})
+        scope = _FunctionScope({**inherited, **{name: None for name in values}})
+        scope.globals = getattr(enclosing, "globals", {})
+        return scope
     declared, declared_global = _bound_names(function.body, values)
     scope = _FunctionScope((name, value) for name, value in inherited.items() if name not in declared_global)
     scope.own = frozenset(name for name in values if name not in declared)
@@ -4524,48 +4541,76 @@ def _function_scope(function, enclosing):
                                                 arguments.vararg, arguments.kwarg) if argument is not None}
     scope.update((name, None if name in parameters else _UNBOUND) for name in scope.own)
     scope.closure = {name: next(iter(values[name])) if len(values[name]) == 1 else None for name in scope.own}
+    scope.globals = getattr(enclosing, "globals", {})
+    return scope
+
+
+def _module_scope(module):
+    """
+    The names module-level code binds, read in order as _report_dynamic_decorators reads a function body. An import, a
+    def, a class or a statement the transformer generated binds what the processor read from it (``_OUTER``), as does
+    a name the code has not bound yet; any other binding a value that is not known. A function body sees the value
+    every binding of the module gives a name (``closure``), since it runs when the function is called, after any of
+    them, and so does a class body defined in a function, for the names it binds itself (``globals``).
+    """
+    values = {}
+    _bound_names(module.body, values, module=True)
+    scope = _FunctionScope((name, _OUTER) for name in values)
+    scope.own = frozenset(values)
+    scope.closure = {name: next(iter(bound)) if len(bound) == 1 else None for name, bound in values.items()}
+    scope.globals = scope.closure
+    scope.module = True
     return scope
 
 
 def _class_scope(definition, enclosing):
     """
     The names visible in a class body, read in order as _report_dynamic_decorators reads a function body. A name the
-    body binds (``own``) holds, until it does, what the enclosing scope gives it, or ``_OUTER`` for the module's
-    binding. The functions, lambdas and comprehensions of the body do not see its names: they see ``enclosing``.
+    body binds (``own``) holds, until it does, the module's binding, as Python looks it up there and not in an
+    enclosing function: in a class body at module level, what the module holds at that point, and in a class body
+    defined in a function, the value every binding of the module gives it (``globals``), or ``_OUTER``. The functions,
+    lambdas and comprehensions of the body do not see its names: they see ``enclosing``.
     """
     values = {}
     declared, declared_global = _bound_names(definition.body, values)
     scope = _FunctionScope((name, value) for name, value in enclosing.items() if name not in declared_global)
     scope.own = frozenset(name for name in values if name not in declared)
-    scope.initial = {name: scope.get(name, _OUTER) for name in scope.own}
+    module = enclosing if getattr(enclosing, "module", False) else getattr(enclosing, "globals", {})
+    scope.initial = {name: module.get(name, _OUTER) for name in scope.own}
     scope.update(scope.initial)
     scope.closure = getattr(enclosing, "closure", {})
+    scope.globals = getattr(enclosing, "globals", {})
     scope.enclosing = enclosing
     return scope
 
 
-def _bound_names(body, values):
+def _bound_names(body, values, module=False):
     """
     Add to values each name the statements of a function or class body bind, with the dotted names it may import or
     ``None``, leaving out the bodies of the functions and classes they define; return the names the body declares
-    ``global`` or ``nonlocal``, and those it declares ``global``.
+    ``global`` or ``nonlocal``, and those it declares ``global``. For the body of a module, an import, a def, a class
+    or a statement the transformer generated binds ``_OUTER``, what the processor read from it.
     """
 
+    generated = [False]
+
     def bind(name, value):
-        values.setdefault(name, set()).add(value)
+        values.setdefault(name, set()).add(_OUTER if generated[0] else value)
 
     declared_global = set()
     declared = set()
     pending = list(body)
     while pending:
         node = pending.pop()
+        # a statement the transformer generated in a module binds what the processor read from it
+        generated[0] = module and getattr(node, "_mn_generated", False)
         if isinstance(node, (ast.Global, ast.Nonlocal)):
             declared.update(node.names)
             if isinstance(node, ast.Global):
                 declared_global.update(node.names)
             continue
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            bind(node.name, None)
+            bind(node.name, _OUTER if module else None)
             continue
         if isinstance(node, ast.Lambda):
             continue
@@ -4585,12 +4630,12 @@ def _bound_names(body, values):
         elif isinstance(node, ast.Import):
             for alias in node.names:
                 name = alias.asname or alias.name.split('.')[0]
-                bind(name, alias.name if alias.asname else name)
+                bind(name, _OUTER if module else alias.name if alias.asname else name)
         elif isinstance(node, ast.ImportFrom):
             for alias in node.names:
                 if alias.name != '*':
-                    bind(alias.asname or alias.name,
-                         f"{node.module}.{alias.name}" if node.level == 0 and node.module else None)
+                    bind(alias.asname or alias.name, _OUTER if module
+                         else f"{node.module}.{alias.name}" if node.level == 0 and node.module else None)
         elif isinstance(node, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)) and node.name:
             bind(node.name, None)
         elif isinstance(node, ast.MatchMapping) and node.rest:
@@ -4611,10 +4656,13 @@ class _FunctionScope(dict):
     them; ``own`` are those the function or class binds itself, whose value changes as the body is read in order, and
     ``closure`` the value each of them holds for the functions defined in the body. ``dead`` marks a path that
     returned, raised, broke or continued. In a class body, ``initial`` is the value each of its own names holds until
-    the body binds it, and ``enclosing`` the scope its functions, lambdas and comprehensions see.
+    the body binds it, and ``enclosing`` the scope its functions, lambdas and comprehensions see. ``module`` marks
+    module-level code, and ``globals`` is the value every binding of the module gives each name it binds.
     """
     own = frozenset()
     closure = {}
     dead = False
     initial = {}
     enclosing = None
+    module = False
+    globals = {}

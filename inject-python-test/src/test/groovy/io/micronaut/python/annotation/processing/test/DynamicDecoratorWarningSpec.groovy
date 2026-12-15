@@ -365,6 +365,56 @@ def probed():
     }
 
     @Timeout(60)
+    void "module-level code binds a name in statement order, and a function sees what every binding gives it"() {
+        given:
+        def source = '''
+from micronaut.http.annotation import Get, Post
+from micronaut.http.annotation import Get as route
+
+def handler():
+    return "x"
+
+def factory(*args):
+    return lambda h: h
+
+Get("/before")(handler)
+Get = factory
+Get("/rebound")(handler)
+
+class Body:
+    rebound = Get("/class-body")(handler)
+
+def later():
+    return Get("/in-function")(handler)
+
+Post("/post")(handler)
+Post = factory
+Post("/post-rebound")(handler)
+
+route("/walrus-before")(handler)
+[(route := factory) for _ in (1,)]
+route("/walrus-after")(handler)
+
+def register(factory):
+    from micronaut.http.annotation import Get as local
+    local("/local-before")(handler)
+    [(local := factory) for _ in (1,)]
+    local("/local-after")(handler)
+'''
+
+        when:
+        def found = warnings(source)
+
+        then:
+        found*.span()*.line() as Set == [
+            lineOf(source, 'Get("/before")'),
+            lineOf(source, 'Post("/post")'),
+            lineOf(source, 'route("/walrus-before")'),
+            lineOf(source, 'local("/local-before")'),
+        ] as Set
+        found.size() == 4
+    }
+
     void "a class body binds a name in statement order, and its methods see the module's name"() {
         given:
         def source = '''
@@ -389,9 +439,12 @@ class Cache:
     class Nested:
         nested = Get()(handler)  # nested
 
+Route = lru_cache
+
 def build():
     from micronaut.http.annotation import Get as Route
     class Local:
+        # Python looks a name the class body binds up in the module, where it is lru_cache, not in build
         early = Route()(handler)  # early
         Route = lru_cache
         late = Route()(handler)
@@ -405,7 +458,7 @@ def build():
         def found = warnings(source)
 
         then:
-        found*.span()*.line() as Set == ['# before', '# listed', '# method', '# nested', '# early', '# local method']
+        found*.span()*.line() as Set == ['# before', '# listed', '# method', '# nested', '# local method']
             .collect { lineOf(source, it) } as Set
         found.every { it.message().contains('is called as a function') }
     }
