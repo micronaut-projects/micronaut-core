@@ -968,6 +968,7 @@ public abstract class AbstractNettyWebSocketHandler extends SimpleChannelInbound
             return completionQueued;
         }
 
+        @SuppressWarnings("resource") // the event loop belongs to the connection, it is not closed here
         private void completeOnEventLoop() {
             completionQueued = true;
             try {
