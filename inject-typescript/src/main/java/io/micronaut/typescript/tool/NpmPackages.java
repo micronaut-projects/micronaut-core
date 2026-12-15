@@ -631,10 +631,14 @@ public final class NpmPackages {
     }
 
     // Whether a subpath of a specifier names a file below the package: none of its names empty, . or .., nor with a
-    // backslash or a character a path cannot hold. A slash at its end names a directory.
+    // backslash or a character a path cannot hold. A slash at its end names a directory, and a slash alone the directory
+    // of the package.
     private static boolean staysInside(String subpath) {
-        if (!subpath.startsWith("/") || subpath.equals("/")) {
+        if (!subpath.startsWith("/")) {
             return false;
+        }
+        if (subpath.equals("/")) {
+            return true;
         }
         String names = subpath.endsWith("/") ? subpath.substring(1, subpath.length() - 1) : subpath.substring(1);
         for (String name : names.split("/", -1)) {

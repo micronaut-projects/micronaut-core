@@ -190,6 +190,7 @@ export class Main {
         write("tools/package.json", '{"name": "tools", "main": "index.js", "dependencies": {"old": "2"}}')
         write("tools/index.js", '''\
 exports.main = require("old").version;
+exports.root = require("old/").version;
 exports.extra = require("old/extra.js").version;
 exports.short = require("old/extra").version;
 exports.sub = require("old/sub").version;
@@ -222,7 +223,7 @@ export class Main {
         return JSON.stringify(tools);
     }
 }
-''') == '{"main":"below","extra":"extra below","short":"extra below","sub":"sub below","plain":"plain below","feature":"feature file","featureDirectory":"feature directory","module":"module below","absent":"MODULE_NOT_FOUND"}'
+''') == '{"main":"below","root":"below","extra":"extra below","short":"extra below","sub":"sub below","plain":"plain below","feature":"feature file","featureDirectory":"feature directory","module":"module below","absent":"MODULE_NOT_FOUND"}'
         warnings == ["tools: /node_modules/tools/index.js requires old/absent.js, which the copy installed for it does not have: such a call fails if the file makes it"]
     }
 
