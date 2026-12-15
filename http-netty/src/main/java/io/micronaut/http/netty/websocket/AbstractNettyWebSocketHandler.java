@@ -66,6 +66,8 @@ import io.netty.handler.codec.http.websocketx.TextWebSocketFrame;
 import io.netty.handler.codec.http.websocketx.WebSocketFrame;
 import io.netty.handler.codec.http.websocketx.WebSocketVersion;
 import io.netty.util.ReferenceCounted;
+import io.netty.util.concurrent.EventExecutor;
+import io.netty.util.concurrent.GlobalEventExecutor;
 import io.netty.util.concurrent.ScheduledFuture;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
@@ -139,6 +141,11 @@ public abstract class AbstractNettyWebSocketHandler extends SimpleChannelInbound
      * handler of the message completes, and reading is paused once they add up to a message.
      * Control frames are not queued. Only accessed on the event loop.
      */
+    /**
+     * The longest delay between two submissions of a message completion that the event loop
+     * rejected.
+     */
+    private static final long MAX_COMPLETION_RETRY_DELAY_MILLIS = 100;
     private final ArrayDeque<WebSocketFrame> pendingFrames = new ArrayDeque<>();
     private long pendingBytes;
     private boolean messageInFlight;
@@ -976,15 +983,37 @@ public abstract class AbstractNettyWebSocketHandler extends SimpleChannelInbound
             } catch (RejectedExecutionException ignored) {
                 // the event loop is shutting down, or its task queue is full. The held frames and
                 // the read state belong to it: off the loop only the payload is released here, and
-                // the connection is closed, as the frames held for this message would otherwise
-                // wait forever. They are released with the channel
+                // the completion is submitted again once the queue has room, as the frames held
+                // for this message would otherwise wait forever
                 if (ctx.executor().inEventLoop()) {
                     run();
                 } else {
                     release();
-                    ctx.channel().close();
+                    retryOnEventLoop(1);
                 }
             }
+        }
+
+        /**
+         * Submit the completion to the event loop again after the given delay, backing off while
+         * its task queue stays full. A loop that shuts down releases the held frames with the
+         * channel.
+         *
+         * @param delayMillis The delay
+         */
+        @SuppressWarnings("resource") // the event loop belongs to the connection, it is not closed here
+        private void retryOnEventLoop(long delayMillis) {
+            EventExecutor loop = ctx.executor();
+            if (loop.isShuttingDown()) {
+                return;
+            }
+            GlobalEventExecutor.INSTANCE.schedule(() -> {
+                try {
+                    loop.execute(this);
+                } catch (RejectedExecutionException ignored) {
+                    retryOnEventLoop(Math.min(delayMillis * 2, MAX_COMPLETION_RETRY_DELAY_MILLIS));
+                }
+            }, delayMillis, TimeUnit.MILLISECONDS);
         }
 
         /**
