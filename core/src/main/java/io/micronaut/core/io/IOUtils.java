@@ -340,6 +340,11 @@ public class IOUtils {
      * own lookup policy, such as hiding a resource or asking only its parent, so its answer is kept. An answer without
      * a resource of the image came from the class loaders themselves, and is returned as it is.</p>
      *
+     * <p>A subclass of {@link URLClassLoader} that inherits {@code getResources} gets the same answer of the image
+     * alone, and its resources are not added either: without reflection it cannot be told apart from a subclass that
+     * overrides {@code getResources} to ask only its parent, whose answer is the same. Such a subclass can override
+     * {@code getResources} to add the results of its own {@code findResources}.</p>
+     *
      * @param classLoader The class loader
      * @param name        The name of the resource
      * @return The resources
