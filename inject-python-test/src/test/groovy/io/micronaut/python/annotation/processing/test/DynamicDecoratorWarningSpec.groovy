@@ -483,6 +483,43 @@ def after_setup():
         found.size() == 6
     }
 
+    void "an import binds the name it imports, resolved against the package where it is relative"() {
+        given:
+        def source = '''
+from micronaut.http.annotation import Get, Post
+from helpers import Get as other
+
+def handler():
+    return "x"
+
+other("/other")(handler)
+Get("/get")(handler)
+Post("/post-before")(handler)
+from .helpers import wrap as Post
+Post("/post-relative")(handler)
+
+def later():
+    return Post("/post-later")(handler)
+
+def local():
+    from micronaut.http.annotation import Put as put
+    put("/put-before")(handler)
+    from .helpers import wrap as put
+    put("/put-after")(handler)
+'''
+
+        when:
+        def found = warnings(source)
+
+        then:
+        found*.span()*.line() as Set == [
+            lineOf(source, 'Get("/get")'),
+            lineOf(source, 'Post("/post-before")'),
+            lineOf(source, 'put("/put-before")'),
+        ] as Set
+        found.size() == 3
+    }
+
     @Timeout(60)
     void "a class body binds a name in statement order, and its methods see the module's name"() {
         given:

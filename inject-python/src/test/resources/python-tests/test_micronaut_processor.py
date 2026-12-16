@@ -418,5 +418,44 @@ class EnumBaseBindingsTest(unittest.TestCase):
         self.assertEqual({"Caught": "enum.StrEnum"}, records["Deleted"])
 
 
+class ScopeRelativeImportTest(unittest.TestCase):
+    def test_a_nested_function_sees_a_relative_import_of_the_functions_around_it_resolved(self):
+        module = ast.parse(
+            "def outer():\n"
+            "    from .routes import Get\n"
+            "    def inner():\n"
+            "        from ..shared import Post\n"
+            "        def innermost():\n"
+            "            return Get, Post\n"
+            "        return innermost\n"
+            "    return inner\n"
+        )
+        outer = module.body[0]
+        inner = outer.body[1]
+        innermost = inner.body[1]
+
+        def relative(level, module_name, imported_name):
+            return f"{'app.web' if level == 1 else 'app'}.{module_name}.{imported_name}"
+
+        outer_scope = processor._function_scope(outer, processor._module_scope(module, relative=relative))
+        inner_scope = processor._function_scope(inner, outer_scope)
+        innermost_scope = processor._function_scope(innermost, inner_scope)
+        self.assertEqual("app.web.routes.Get", inner_scope["Get"])
+        self.assertEqual("app.web.routes.Get", innermost_scope["Get"])
+        self.assertEqual("app.shared.Post", innermost_scope["Post"])
+
+    def test_without_a_resolver_a_relative_import_is_not_known(self):
+        module = ast.parse(
+            "def outer():\n"
+            "    from .routes import Get\n"
+            "    def inner():\n"
+            "        return Get\n"
+            "    return inner\n"
+        )
+        outer = module.body[0]
+        inner_scope = processor._function_scope(outer.body[1], processor._function_scope(outer, processor._module_scope(module)))
+        self.assertIsNone(inner_scope["Get"])
+
+
 if __name__ == "__main__":
     unittest.main()

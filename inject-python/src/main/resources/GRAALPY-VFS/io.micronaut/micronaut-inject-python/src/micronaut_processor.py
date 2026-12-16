@@ -1651,7 +1651,12 @@ class MicronautAstVisitor(ast.NodeVisitor):
                     return self._names_annotation(expression)
                 if imported is None or imported is _UNBOUND:
                     return False
-                full_name = self._resolve_dotted_name(imported.split('.') + parts)
+                # the name the import gave, as it is: its last part is not read again as a name of this module
+                full_name = ".".join([imported, *parts])
+                if full_name.startswith(("micronaut.", "io.micronaut.")):
+                    full_name = self._to_java_import_module(full_name)
+                if full_name.startswith("micronaut."):
+                    full_name = f"io.{full_name}"
                 return find_known_decorator_by_annotation_name(self, full_name) is not None
             return self._names_annotation(expression)
 
@@ -1671,6 +1676,7 @@ class MicronautAstVisitor(ast.NodeVisitor):
             branch.enclosing = getattr(local_names, "enclosing", None)
             branch.module = getattr(local_names, "module", False)
             branch.globals = getattr(local_names, "globals", {})
+            branch.relative = getattr(local_names, "relative", None)
             return branch
 
         def outside_class(local_names):
@@ -1976,7 +1982,8 @@ class MicronautAstVisitor(ast.NodeVisitor):
                 for alias in child.names:
                     name = alias.asname or (alias.name.split('.')[0] if isinstance(child, ast.Import) else alias.name)
                     if name in own and alias.name != '*':
-                        local_names[name] = _OUTER if generated else _imported(child, alias, module)
+                        local_names[name] = _OUTER if generated \
+                            else _imported(child, alias, self._resolve_relative_import)
             elif isinstance(child, ast.Name) and isinstance(child.ctx, (ast.Store, ast.Del)) and child.id in own:
                 local_names[child.id] = None if isinstance(child.ctx, ast.Store) \
                     else getattr(local_names, "initial", {}).get(child.id, _UNBOUND)
@@ -2196,7 +2203,7 @@ class MicronautAstVisitor(ast.NodeVisitor):
             for node in nodes:
                 visit(node, scope, local_names)
 
-        walk(module, None, _module_scope(module, self._is_type_checking_guard))
+        walk(module, None, _module_scope(module, self._is_type_checking_guard, self._resolve_relative_import))
 
     def _names_annotation(self, node):
         """Whether an expression names an annotation: a generated or Python-defined decorator, or a qualified one."""
@@ -4520,18 +4527,20 @@ def _function_scope(function, enclosing):
     them. Names the function declares ``global`` start with what every binding of the module gives them
     (``globals``), and where the function binds them too, are read in order as its own names are; names it declares
     ``nonlocal`` keep the enclosing binding. A comprehension's own variables are left out: they are bound in its own
-    scope.
+    scope. A relative import is resolved as the enclosing scope resolves one (``relative``).
     """
     enclosing_closure = getattr(enclosing, "closure", {})
     inherited = {name: enclosing_closure.get(name, value) for name, value in enclosing.items()}
     arguments = function.args
     values = {argument.arg: {None} for argument in (*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs)}
     values.update((argument.arg, {None}) for argument in (arguments.vararg, arguments.kwarg) if argument is not None)
+    relative = getattr(enclosing, "relative", None)
     if isinstance(function, ast.Lambda):
         scope = _FunctionScope({**inherited, **{name: None for name in values}})
         scope.globals = getattr(enclosing, "globals", {})
+        scope.relative = relative
         return scope
-    declared, declared_global = _bound_names(function.body, values)
+    declared, declared_global = _bound_names(function.body, values, relative=relative)
     scope = _FunctionScope((name, value) for name, value in inherited.items() if name not in declared_global)
     module_names = getattr(enclosing, "globals", {})
     scope.update((name, module_names.get(name)) for name in declared_global if name in values or name in module_names)
@@ -4545,25 +4554,27 @@ def _function_scope(function, enclosing):
     scope.closure = {name: next(iter(values[name])) if len(values[name]) == 1 and name in local else None
                      for name in scope.own}
     scope.globals = getattr(enclosing, "globals", {})
+    scope.relative = relative
     return scope
 
 
-def _module_scope(module, type_checking=None):
+def _module_scope(module, type_checking=None, relative=None):
     """
     The names module-level code binds, read in order as _report_dynamic_decorators reads a function body. A def, a
-    class, a relative import or a statement the transformer generated binds what the processor read from it
-    (``_OUTER``), as does a name the code has not bound yet; an import the dotted name it imports, and any other
-    binding a value that is not known. A function body sees the value
+    class or a statement the transformer generated binds what the processor read from it (``_OUTER``), as does a
+    name the code has not bound yet; an import the dotted name it imports, a relative one resolved by ``relative``
+    against the package of the module, and any other binding a value that is not known. A function body sees the value
     every binding of the module gives a name (``closure``), since it runs when the function is called, after any of
     them, and so does a class body defined in a function, for the names it binds itself (``globals``).
     """
     values = {}
-    _bound_names(module.body, values, module=True, type_checking=type_checking)
+    _bound_names(module.body, values, module=True, type_checking=type_checking, relative=relative)
     scope = _FunctionScope((name, _OUTER) for name in values)
     scope.own = frozenset(values)
     scope.closure = {name: next(iter(bound)) if len(bound) == 1 else None for name, bound in values.items()}
     scope.globals = scope.closure
     scope.module = True
+    scope.relative = relative
     return scope
 
 
@@ -4576,7 +4587,8 @@ def _class_scope(definition, enclosing):
     lambdas and comprehensions of the body do not see its names: they see ``enclosing``.
     """
     values = {}
-    declared, declared_global = _bound_names(definition.body, values)
+    relative = getattr(enclosing, "relative", None)
+    declared, declared_global = _bound_names(definition.body, values, relative=relative)
     scope = _FunctionScope((name, value) for name, value in enclosing.items() if name not in declared_global)
     scope.own = frozenset(name for name in values if name not in declared)
     module = enclosing if getattr(enclosing, "module", False) else getattr(enclosing, "globals", {})
@@ -4585,18 +4597,20 @@ def _class_scope(definition, enclosing):
     scope.closure = getattr(enclosing, "closure", {})
     scope.globals = getattr(enclosing, "globals", {})
     scope.enclosing = enclosing
+    scope.relative = relative
     return scope
 
 
-def _bound_names(body, values, module=False, type_checking=None):
+def _bound_names(body, values, module=False, type_checking=None, relative=None):
     """
     Add to values each name the statements of a function or class body bind, with the dotted names it may import or
     ``None``, leaving out the bodies of the functions, classes and lambdas they define but not their decorators and
-    defaults; return the names the body declares ``global`` or ``nonlocal``, and those it declares ``global``. For the
-    body of a module, a def, a class, a relative import or a statement the transformer generated binds ``_OUTER``,
-    what the processor read from it, and the body of an ``if TYPE_CHECKING:`` block, as ``type_checking`` tells it,
-    binds nothing, since it never runs. A function body keeps the names such a block binds or declares: they are
-    local, global or nonlocal to the whole function all the same.
+    defaults; return the names the body declares ``global`` or ``nonlocal``, and those it declares ``global``. A
+    relative import is resolved by ``relative``, where it is given. For the body of a module, a def, a class or a
+    statement the transformer generated binds ``_OUTER``, what the processor read from it, and the body of an
+    ``if TYPE_CHECKING:`` block, as ``type_checking`` tells it, binds nothing, since it never runs. A function body
+    keeps the names such a block binds or declares: they are local, global or nonlocal to the whole function all
+    the same.
     """
 
     generated = [False]
@@ -4641,11 +4655,11 @@ def _bound_names(body, values, module=False, type_checking=None):
             bind(node.id, None)
         elif isinstance(node, ast.Import):
             for alias in node.names:
-                bind(alias.asname or alias.name.split('.')[0], _imported(node, alias, module))
+                bind(alias.asname or alias.name.split('.')[0], _imported(node, alias, relative))
         elif isinstance(node, ast.ImportFrom):
             for alias in node.names:
                 if alias.name != '*':
-                    bind(alias.asname or alias.name, _imported(node, alias, module))
+                    bind(alias.asname or alias.name, _imported(node, alias, relative))
         elif isinstance(node, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)) and node.name:
             bind(node.name, None)
         elif isinstance(node, ast.MatchMapping) and node.rest:
@@ -4654,16 +4668,18 @@ def _bound_names(body, values, module=False, type_checking=None):
     return declared, declared_global
 
 
-def _imported(statement, alias, module):
+def _imported(statement, alias, relative=None):
     """
-    What an import binds a name to: the dotted name it imports, or where that is not known, as of a relative import,
-    ``None``, or in module-level code ``_OUTER``, what the processor read from it.
+    What an import binds a name to: the dotted name it imports, that of a relative import as ``relative`` resolves it
+    against the package of the module, or where that is not known, ``None``.
     """
     if isinstance(statement, ast.Import):
         return alias.name if alias.asname else alias.name.split('.')[0]
     if statement.level == 0 and statement.module:
         return f"{statement.module}.{alias.name}"
-    return _OUTER if module else None
+    if statement.level > 0 and relative is not None:
+        return relative(statement.level, statement.module, alias.name)
+    return None
 
 
 def _enclosing_expressions(definition):
@@ -4710,6 +4726,7 @@ class _FunctionScope(dict):
     returned, raised, broke or continued. In a class body, ``initial`` is the value each of its own names holds until
     the body binds it, and ``enclosing`` the scope its functions, lambdas and comprehensions see. ``module`` marks
     module-level code, and ``globals`` is the value every binding of the module gives each name it binds.
+    ``relative`` resolves a relative import against the package of the module, where it is known.
     """
     own = frozenset()
     closure = {}
@@ -4718,3 +4735,4 @@ class _FunctionScope(dict):
     enclosing = None
     module = False
     globals = {}
+    relative = None
