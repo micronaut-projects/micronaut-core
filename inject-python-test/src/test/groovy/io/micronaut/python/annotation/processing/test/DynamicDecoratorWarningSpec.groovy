@@ -653,6 +653,40 @@ from .markers import Mark
 def helper(value=(Mark := (lambda: (lambda target: target)))):
     return value
 '''
+        // a star import in a block that may run may replace the annotation imported before it
+        new File(packageDir, "maybe.py").text = '''\
+import os
+from .markers import Mark
+
+if os.environ.get("ENABLED"):
+    from .helpers import *
+'''
+        // a star import may rebind an alias of typing's flag: the block then runs
+        new File(packageDir, "flags.py").text = '''\
+CHECK = True
+'''
+        new File(packageDir, "aliased.py").text = '''\
+from typing import TYPE_CHECKING as CHECK
+from .markers import Mark
+from .flags import *
+
+if CHECK:
+    Mark = lambda: (lambda target: target)
+'''
+        // an __all__ imported from another module is not read: what a star import binds is not known
+        new File(packageDir, "names.py").text = '''\
+__all__ = ["helper"]
+'''
+        new File(packageDir, "listing.py").text = '''\
+from .names import __all__
+
+def Mark():
+    return lambda target: target
+'''
+        new File(packageDir, "relisting.py").text = '''\
+from .markers import Mark
+from .listing import *
+'''
         new File(packageDir, "flagged.py").text = '''\
 from micronaut.core.bind.annotation import Bindable
 from app import config
@@ -709,6 +743,9 @@ from .relisted import Mark as relisted
 from .privexport import _Mark as private
 from .shadowed import Mark as shadowed
 from .defaulted import Mark as defaulted
+from .maybe import Mark as maybe
+from .aliased import Mark as aliased
+from .relisting import Mark as relisting
 
 @Bindable
 def Mark():
@@ -737,6 +774,9 @@ relisted()(handler)
 private()(handler)  # private
 shadowed()(handler)  # shadowed
 defaulted()(handler)
+maybe()(handler)
+aliased()(handler)
+relisting()(handler)
 
 def later():
     wrap()(handler)

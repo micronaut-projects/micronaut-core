@@ -525,8 +525,9 @@ class MicronautAstVisitor(ast.NodeVisitor):
             else:
                 bound = {}
                 _bound_names([statement], bound, module=True, type_checking=guard)
-                # an annotation alone records the name without a value: it binds nothing
-                if bound.get(name):
+                # an annotation alone records the name without a value: it binds nothing; a star import in a block
+                # that may or may not run may bind any name
+                if bound.get(name) or _has_star_import(statement, guard):
                     deleted = isinstance(statement, ast.Delete)
                     value = _NOT_BOUND if deleted else None
         if value is not _OUTER:
@@ -4801,6 +4802,8 @@ def _type_checking_guard(tree):
                     modules.add(alias.asname or alias.name)
                     typing_imports.add(id(alias))
     rebound = _names_bound_anywhere(tree, typing_imports)
+    if "*" in rebound:
+        flags, modules = set(), set()
     flags -= rebound
     modules -= rebound
 
@@ -4813,6 +4816,22 @@ def _type_checking_guard(tree):
 
 
 _TYPING_MODULES = ("typing", "typing_extensions")
+
+
+def _has_star_import(statement, guard):
+    """Whether a statement has a star import in it that runs, as in a block that may or may not run."""
+    pending = [statement]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, ast.ImportFrom) and any(alias.name == "*" for alias in node.names):
+            return True
+        if isinstance(node, ast.If) and guard(node.test):
+            pending.extend(node.orelse)
+            continue
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+            continue
+        pending.extend(ast.iter_child_nodes(node))
+    return False
 
 
 def _names_bound_anywhere(tree, ignored_aliases):
@@ -4847,7 +4866,8 @@ def _names_bound_anywhere(tree, ignored_aliases):
                 if id(alias) in ignored_aliases:
                     continue
                 if alias.name == "*":
-                    names.update(("TYPE_CHECKING", "typing", "typing_extensions"))
+                    # it may bind any name, the guard's aliases among them
+                    names.add("*")
                 else:
                     names.add(alias.asname or alias.name.split('.')[0])
         pending.extend(ast.iter_child_nodes(node))
@@ -4869,6 +4889,9 @@ def _declared_all(tree):
     ``_UNKNOWN_ALL`` where ``__all__`` is anything but one list or tuple of strings assigned once in the module's own
     code, as where it is added to, changed or built.
     """
+    if any(isinstance(node, ast.alias) and (node.asname or node.name) == "__all__" for node in ast.walk(tree)):
+        # bound by an import: what it lists is another module's
+        return _UNKNOWN_ALL
     uses = [node for node in ast.walk(tree)
             if (isinstance(node, ast.Name) and node.id == "__all__")
             or (isinstance(node, (ast.Global, ast.Nonlocal)) and "__all__" in node.names)]
