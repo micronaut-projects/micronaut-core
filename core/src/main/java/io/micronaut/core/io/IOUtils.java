@@ -332,10 +332,13 @@ public class IOUtils {
      * then lost when the image has the same name, as it has for a directory such as {@code META-INF/micronaut/}.</p>
      *
      * <p>Only for that collision, when the answer at image run time holds a resource of the image (a
-     * {@code resource:} URL), the resources of every {@link URLClassLoader} of the chain are added from
-     * {@link URLClassLoader#findResources(String)}, after those of its parents as the JVM orders them, and a resource
-     * found twice is listed once. An answer without a resource of the image came from the class loaders themselves,
-     * and is returned as it is, so that a class loader that filters its resources keeps doing so.</p>
+     * {@code resource:} URL), the resources of the class loader and of its parents are added from
+     * {@link URLClassLoader#findResources(String)}, after those of their parents as the JVM orders them, and a
+     * resource found twice is listed once. They are added only for the class loaders of the chain, from the given one
+     * up, that are exactly {@link URLClassLoader}, whose {@code getResources} is the one the image answers for, and up
+     * to the first class loader of another class. A class loader that overrides {@code getResources} answers with its
+     * own lookup policy, such as hiding a resource or asking only its parent, so its answer is kept. An answer without
+     * a resource of the image came from the class loaders themselves, and is returned as it is.</p>
      *
      * @param classLoader The class loader
      * @param name        The name of the resource
@@ -359,10 +362,8 @@ public class IOUtils {
         }
         if (imageResource) {
             List<URLClassLoader> urlClassLoaders = new ArrayList<>();
-            for (ClassLoader loader = classLoader; loader != null; loader = loader.getParent()) {
-                if (loader instanceof URLClassLoader urlClassLoader) {
-                    urlClassLoaders.add(urlClassLoader);
-                }
+            for (ClassLoader loader = classLoader; loader != null && loader.getClass() == URLClassLoader.class; loader = loader.getParent()) {
+                urlClassLoaders.add((URLClassLoader) loader);
             }
             for (int i = urlClassLoaders.size() - 1; i >= 0; i--) {
                 Enumeration<URL> own = urlClassLoaders.get(i).findResources(name);

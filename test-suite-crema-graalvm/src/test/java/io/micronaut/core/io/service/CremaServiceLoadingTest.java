@@ -136,6 +136,16 @@ class CremaServiceLoadingTest {
     }
 
     @Test
+    void classLoaderThatAsksOnlyItsParentForAServiceFileKeepsItsOwnHidden() throws IOException {
+        // the parent answers with the service file of the image, and the class loader's own file stays hidden
+        System.setProperty(IMAGE_SINGLETONS_ENABLED, "false");
+        String parentOnly = SoftServiceLoader.META_INF_SERVICES + '/' + SharedScanService.class.getName();
+        try (URLClassLoader parentOnlyClassLoader = new ParentOnlyClassLoader(newRuntimeClassLoader(), parentOnly)) {
+            assertEquals(Set.of(IMAGE_SHARED_SCAN_SERVICE), presentNames(SoftServiceLoader.load(SharedScanService.class, parentOnlyClassLoader)));
+        }
+    }
+
+    @Test
     void classLoadedAtRunTimeRunsInImageCodeAndGetsTheStaticServiceTable() throws Exception {
         RuntimeProbeResults.clear();
         try (URLClassLoader runtimeClassLoader = newRuntimeClassLoader()) {
@@ -174,6 +184,35 @@ class CremaServiceLoadingTest {
         @Override
         public Enumeration<URL> getResources(String name) throws IOException {
             return hidden.equals(name) ? Collections.emptyEnumeration() : super.getResources(name);
+        }
+
+        @Override
+        public void close() throws IOException {
+            try {
+                super.close();
+            } finally {
+                delegate.close();
+            }
+        }
+    }
+
+    /**
+     * A class loader with the class path of the run time classes that asks only its parent for one resource name.
+     */
+    private static final class ParentOnlyClassLoader extends URLClassLoader {
+
+        private final URLClassLoader delegate;
+        private final String parentOnly;
+
+        ParentOnlyClassLoader(URLClassLoader delegate, String parentOnly) {
+            super(delegate.getURLs(), CremaServiceLoadingTest.class.getClassLoader());
+            this.delegate = delegate;
+            this.parentOnly = parentOnly;
+        }
+
+        @Override
+        public Enumeration<URL> getResources(String name) throws IOException {
+            return parentOnly.equals(name) ? getParent().getResources(name) : super.getResources(name);
         }
 
         @Override
