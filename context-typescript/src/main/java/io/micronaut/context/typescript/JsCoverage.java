@@ -26,6 +26,7 @@ import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.TreeMap;
@@ -148,8 +149,14 @@ final class JsCoverage {
         Source current = null;
         JsSourceLines table = null;
         Provided provided = Provided.NONE;
+        // Functions of one name are told apart by the order they come in: the n-th FN of a name in a record and its
+        // n-th FNDA are one function, as two methods named alike of two classes of a source are two
+        Map<String, Integer> declaredOfName = new HashMap<>();
+        Map<String, Integer> calledOfName = new HashMap<>();
         for (String line : javaScript.split("\\R")) {
             if (line.startsWith(SOURCE_FILE)) {
+                declaredOfName.clear();
+                calledOfName.clear();
                 String path = line.substring(SOURCE_FILE.length()).strip();
                 table = lines.apply(path);
                 current = table == null ? null : sources.computeIfAbsent(table.source(), source -> new Source());
@@ -173,14 +180,19 @@ final class JsCoverage {
                     if (line.startsWith(":", comma + 1)) {
                         continue;
                     }
-                    current.calls.merge(line.substring(comma + 1), Long.parseLong(line, FUNCTION_DATA.length(), comma, 10), Math::max);
+                    current.calls.merge(Source.function(line.substring(comma + 1), calledOfName), Long.parseLong(line, FUNCTION_DATA.length(), comma, 10), Math::max);
                 } else if (line.startsWith(FUNCTION)) {
                     int comma = line.indexOf(',');
                     int emitted = Integer.parseInt(line, FUNCTION.length(), comma, 10);
                     int[] declared = table.sources(emitted);
                     // what the engine names with a colon is none a source declares: the body of a module, an initializer
-                    if (declared.length > 0 && !line.startsWith(":", comma + 1) && !provided.method(emitted)) {
-                        current.functions.putIfAbsent(line.substring(comma + 1), declared[0]);
+                    if (line.startsWith(":", comma + 1)) {
+                        continue;
+                    }
+                    // counted where it is left out as well, so that the calls of the next of its name are its own
+                    String function = Source.function(line.substring(comma + 1), declaredOfName);
+                    if (declared.length > 0 && !provided.method(emitted)) {
+                        current.functions.putIfAbsent(function, declared[0]);
                     }
                 }
             }
@@ -192,12 +204,12 @@ final class JsCoverage {
             }
             report.append("TN:\n").append(SOURCE_FILE).append(source).append('\n');
             // a function the build wrote, which is at no line of the source, is none of the source's
-            counted.functions.forEach((name, line) -> report.append(FUNCTION).append(line).append(',').append(name).append('\n'));
+            counted.functions.forEach((function, line) -> report.append(FUNCTION).append(line).append(',').append(Source.name(function)).append('\n'));
             long called = 0;
-            for (String name : counted.functions.keySet()) {
-                long count = counted.calls.getOrDefault(name, 0L);
+            for (String function : counted.functions.keySet()) {
+                long count = counted.calls.getOrDefault(function, 0L);
                 called += count > 0 ? 1 : 0;
-                report.append(FUNCTION_DATA).append(count).append(',').append(name).append('\n');
+                report.append(FUNCTION_DATA).append(count).append(',').append(Source.name(function)).append('\n');
             }
             report.append("FNF:").append(counted.functions.size()).append('\n').append("FNH:").append(called).append('\n');
             counted.lines.forEach((line, count) -> report.append(LINE_DATA).append(line).append(',').append(count).append('\n'));
@@ -279,7 +291,16 @@ final class JsCoverage {
 
     private static final class Source {
         final Map<Integer, Long> lines = new TreeMap<>();
+        // by the name of a function and how many of its name came before it in its record
         final Map<String, Integer> functions = new LinkedHashMap<>();
         final Map<String, Long> calls = new LinkedHashMap<>();
+
+        static String function(String name, Map<String, Integer> ofName) {
+            return name + '\0' + ofName.merge(name, 1, Integer::sum);
+        }
+
+        static String name(String function) {
+            return function.substring(0, function.lastIndexOf('\0'));
+        }
     }
 }

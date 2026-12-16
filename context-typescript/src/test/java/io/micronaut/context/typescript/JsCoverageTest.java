@@ -149,6 +149,39 @@ class JsCoverageTest {
     }
 
     @Test
+    void functionsOfOneNameAreTwoFunctionsOfTheReport() {
+        // two classes of a source each with a method get: the first is called, the second is not
+        JsSourceLines table = JsSourceLines.parse("shop/repositories.ts\n0:2\n0:3\n0:6\n0:7\n");
+        String report = JsCoverage.typeScript("""
+            TN:
+            SF:/shop/repositories.js
+            FN:1,get
+            FN:3,get
+            FNDA:5,get
+            FNDA:0,get
+            DA:2,5
+            DA:4,0
+            end_of_record
+            """, path -> table, path -> null);
+
+        assertEquals("""
+            TN:
+            SF:shop/repositories.ts
+            FN:2,get
+            FN:6,get
+            FNDA:5,get
+            FNDA:0,get
+            FNF:2
+            FNH:1
+            DA:3,5
+            DA:7,0
+            LF:2
+            LH:1
+            end_of_record
+            """, report);
+    }
+
+    @Test
     void aLineOfTheSourceRanWhereAnyLineEmittedForItDid() {
         JsSourceLines table = JsSourceLines.parse("shop/orders.ts\n0:4\n0:4 20:5\n\n4:7\n4:7\n");
         String report = JsCoverage.typeScript("""
