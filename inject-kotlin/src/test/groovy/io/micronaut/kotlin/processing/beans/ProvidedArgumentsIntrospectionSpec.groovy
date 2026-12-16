@@ -344,4 +344,46 @@ class Holder private constructor(val name: String?, val size: Int) {
         built.name == null
         built.size == 3
     }
+
+    void "a JvmStatic companion creator and an internal constructor with defaults"() {
+        given:
+        BeanIntrospection introspection = buildBeanIntrospection('test.Holder', source)
+
+        when:
+        def omitted = introspection.instantiateProvided(true, [null, null] as Object[], [false, false] as boolean[])
+        def explicitNull = introspection.instantiateProvided(true, [null, null] as Object[], [true, false] as boolean[])
+        def noArgs = introspection.instantiate()
+
+        then:
+        omitted.name == 'guest'
+        omitted.size == 3
+        explicitNull.name == null
+        explicitNull.size == 3
+        noArgs.name == 'guest'
+        noArgs.size == 3
+
+        where:
+        source << ['''
+package test
+
+import io.micronaut.core.annotation.Creator
+import io.micronaut.core.annotation.Introspected
+
+@Introspected
+class Holder private constructor(val name: String?, val size: Int) {
+    companion object {
+        @JvmStatic
+        @Creator
+        fun create(name: String? = "guest", size: Int = 3): Holder = Holder(name, size)
+    }
+}
+''', '''
+package test
+
+import io.micronaut.core.annotation.Introspected
+
+@Introspected
+class Holder internal constructor(val name: String? = "guest", val size: Int = 3)
+''']
+    }
 }
