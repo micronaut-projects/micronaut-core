@@ -20,7 +20,7 @@ import io.micronaut.core.beans.BeanIntrospection
 import io.micronaut.core.reflect.exception.InstantiationException
 
 /**
- * {@link BeanIntrospection#instantiate(boolean, Object[], boolean[])} gives an argument that was not provided the Kotlin
+ * {@link BeanIntrospection#instantiateProvided(boolean, Object[], boolean[])} gives an argument that was not provided the Kotlin
  * default of its parameter, and passes a provided {@code null} as {@code null}.
  */
 class ProvidedArgumentsIntrospectionSpec extends AbstractKotlinCompilerSpec {
@@ -45,7 +45,7 @@ class Person(
         BeanIntrospection introspection = buildBeanIntrospection('test.Person', PERSON)
 
         when:
-        def person = introspection.instantiate(true, [null, null, null, null, null] as Object[], [false, false, false, false, false] as boolean[])
+        def person = introspection.instantiateProvided(true, [null, null, null, null, null] as Object[], [false, false, false, false, false] as boolean[])
 
         then:
         person.name == 'anonymous'
@@ -60,7 +60,7 @@ class Person(
         BeanIntrospection introspection = buildBeanIntrospection('test.Person', PERSON)
 
         when:
-        def person = introspection.instantiate(true, ['Fred', null, 7, 'fred@example.com', false] as Object[], [true, false, true, true, true] as boolean[])
+        def person = introspection.instantiateProvided(true, ['Fred', null, 7, 'fred@example.com', false] as Object[], [true, false, true, true, true] as boolean[])
 
         then:
         person.name == 'Fred'
@@ -75,7 +75,7 @@ class Person(
         BeanIntrospection introspection = buildBeanIntrospection('test.Person', PERSON)
 
         when:
-        def person = introspection.instantiate(true, ['ignored', 'ignored', 99, null, false] as Object[], [false, false, false, false, false] as boolean[])
+        def person = introspection.instantiateProvided(true, ['ignored', 'ignored', 99, null, false] as Object[], [false, false, false, false, false] as boolean[])
 
         then:
         person.name == 'anonymous'
@@ -89,7 +89,7 @@ class Person(
         BeanIntrospection introspection = buildBeanIntrospection('test.Person', PERSON)
 
         when:
-        def person = introspection.instantiate(true, ['Fred', null, null, null, null] as Object[], [true, true, false, false, false] as boolean[])
+        def person = introspection.instantiateProvided(true, ['Fred', null, null, null, null] as Object[], [true, true, false, false, false] as boolean[])
 
         then:
         person.name == 'Fred'
@@ -97,7 +97,7 @@ class Person(
         person.age == 42
 
         when: 'the null is not marked as provided, or instantiate cannot tell'
-        def withDefault = introspection.instantiate(true, ['Fred', null, null, null, null] as Object[], [true, false, false, false, false] as boolean[])
+        def withDefault = introspection.instantiateProvided(true, ['Fred', null, null, null, null] as Object[], [true, false, false, false, false] as boolean[])
         def legacy = introspection.instantiate(true, ['Fred', null, 42, null, true] as Object[])
 
         then:
@@ -110,7 +110,7 @@ class Person(
         BeanIntrospection introspection = buildBeanIntrospection('test.Person', PERSON)
 
         when: 'a parameter with a default counts as nullable to the introspection, so Kotlin checks it'
-        introspection.instantiate(strict, [null, null, null, null, null] as Object[], [true, false, false, false, false] as boolean[])
+        introspection.instantiateProvided(strict, [null, null, null, null, null] as Object[], [true, false, false, false, false] as boolean[])
 
         then:
         def e = thrown(NullPointerException)
@@ -125,7 +125,7 @@ class Person(
         BeanIntrospection introspection = buildBeanIntrospection('test.Person', PERSON)
 
         when:
-        introspection.instantiate(true, [null, null, null, null, null] as Object[], [false, false] as boolean[])
+        introspection.instantiateProvided(true, [null, null, null, null, null] as Object[], [false, false] as boolean[])
 
         then:
         thrown(InstantiationException)
@@ -158,7 +158,7 @@ class Wide(
         provided[66] = true
 
         when:
-        def wide = introspection.instantiate(true, arguments, provided)
+        def wide = introspection.instantiateProvided(true, arguments, provided)
 
         then:
         wide.p0 == 'd0'
@@ -186,7 +186,7 @@ class Plain(val name: String, val nickname: String?, val age: Int)
 ''')
 
         when:
-        def plain = introspection.instantiate(true, ['Fred', null, 7] as Object[], [true, true, true] as boolean[])
+        def plain = introspection.instantiateProvided(true, ['Fred', null, 7] as Object[], [true, true, true] as boolean[])
 
         then:
         plain.name == 'Fred'
@@ -194,13 +194,13 @@ class Plain(val name: String, val nickname: String?, val age: Int)
         plain.age == 7
 
         when: 'an argument that was not provided is passed as null'
-        def omitted = introspection.instantiate(true, ['Fred', 'ignored', 7] as Object[], [true, false, true] as boolean[])
+        def omitted = introspection.instantiateProvided(true, ['Fred', 'ignored', 7] as Object[], [true, false, true] as boolean[])
 
         then:
         omitted.nickname == null
 
         when:
-        introspection.instantiate(true, [null, null, 7] as Object[], [true, true, true] as boolean[])
+        introspection.instantiateProvided(true, [null, null, 7] as Object[], [true, true, true] as boolean[])
 
         then:
         thrown(InstantiationException)
@@ -218,8 +218,8 @@ data class Settings(val host: String = "localhost", val port: Int = 8080, val pa
 ''')
 
         when:
-        def omitted = introspection.instantiate(true, [null, null, null] as Object[], [false, false, false] as boolean[])
-        def nullPath = introspection.instantiate(true, [null, 9000, null] as Object[], [false, true, true] as boolean[])
+        def omitted = introspection.instantiateProvided(true, [null, null, null] as Object[], [false, false, false] as boolean[])
+        def nullPath = introspection.instantiateProvided(true, [null, 9000, null] as Object[], [false, true, true] as boolean[])
 
         then:
         omitted.host == 'localhost'

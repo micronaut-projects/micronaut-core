@@ -263,7 +263,7 @@ final class BeanIntrospectionWriter implements OriginatingElements, Buildable<Li
 
     private static final java.lang.reflect.Method INSTANTIATE_INTERNAL_PROVIDED_METHOD = ReflectionUtils.getRequiredInternalMethod(
             AbstractInitializableBeanIntrospection.class,
-        "instantiateInternal", Object[].class, boolean[].class
+        "instantiateProvidedInternal", Object[].class, boolean[].class
     );
 
     private static final java.lang.reflect.Method HAS_BUILDER_METHOD = ReflectionUtils.getRequiredMethod(
@@ -1544,7 +1544,7 @@ final class BeanIntrospectionWriter implements OriginatingElements, Buildable<Li
     }
 
     /**
-     * Builds the override of {@code instantiateInternal(Object[], boolean[])}: the presence of each
+     * Builds the override of {@code instantiateProvidedInternal(Object[], boolean[])}: the presence of each
      * argument comes from the second parameter instead of from the value not being {@code null}, so an
      * argument that was not provided takes its parameter's default and a provided {@code null} stays
      * {@code null}.

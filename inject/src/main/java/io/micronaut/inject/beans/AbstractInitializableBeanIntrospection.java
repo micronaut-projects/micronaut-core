@@ -254,7 +254,7 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
      */
     @Internal
     @UsedByGeneratedCode
-    protected B instantiateInternal(@Nullable Object[] arguments, boolean[] provided) {
+    protected B instantiateProvidedInternal(@Nullable Object[] arguments, boolean[] provided) {
         if (hasBuilder() && !hasConstructor()) {
             return instantiateWithBuilder(arguments, provided);
         }
@@ -920,7 +920,7 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
     }
 
     @Override
-    public B instantiate(boolean strictNullable, @Nullable Object[] arguments, boolean[] provided) throws InstantiationException {
+    public B instantiateProvided(boolean strictNullable, @Nullable Object[] arguments, boolean[] provided) throws InstantiationException {
         ArgumentUtils.requireNonNull("arguments", arguments);
         ArgumentUtils.requireNonNull("provided", provided);
         if (provided.length != arguments.length) {
@@ -942,7 +942,7 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
                 values[i] = null;
             }
         }
-        return instantiateInternal(values, provided);
+        return instantiateProvidedInternal(values, provided);
     }
 
     private void validateArguments(boolean strictNullable, @Nullable Object[] arguments, boolean @Nullable [] provided) {
@@ -1395,7 +1395,7 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
 
     private static final class IntrospectionBuilder<B> implements Builder<B> {
         private static final Object[] NULL_ARG = { null };
-        private final Object[] params;
+        private final @Nullable Object[] params;
         // the arguments set to null with withNull, created once presence is tracked: by the first such call,
         // or by instantiate with provided arguments
         private boolean @Nullable [] explicitNulls;
@@ -1577,7 +1577,7 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
                 if (constructorLength == params.length) {
                     return instantiate(params, constructorLength);
                 } else {
-                    Object[] constructorParams = new Object[constructorLength];
+                    @Nullable Object[] constructorParams = new Object[constructorLength];
                     System.arraycopy(params, 0, constructorParams, 0, constructorLength);
                     B bean = instantiate(constructorParams, constructorLength);
                     UnsafeBeanProperty<Object, Object>[] writeableProperties = builderData.writeableProperties;
@@ -1593,7 +1593,7 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
             }
         }
 
-        private B instantiate(Object[] constructorParams, int constructorLength) {
+        private B instantiate(@Nullable Object[] constructorParams, int constructorLength) {
             boolean[] nulls = explicitNulls;
             if (nulls == null) {
                 return introspection.instantiateInternal(constructorParams);
@@ -1603,7 +1603,7 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
             for (int i = 0; i < constructorLength; i++) {
                 provided[i] = constructorParams[i] != null || nulls[i];
             }
-            return introspection.instantiateInternal(constructorParams, provided);
+            return introspection.instantiateProvidedInternal(constructorParams, provided);
         }
     }
 

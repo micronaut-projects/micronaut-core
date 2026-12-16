@@ -169,7 +169,7 @@ public interface BeanIntrospection<T> extends AnnotationMetadataDelegate, BeanIn
      * @throws InstantiationException If the bean cannot be instantiated, or {@code provided} and {@code arguments} differ in length
      * @since 5.3.3
      */
-    default T instantiate(boolean strictNullable, @Nullable Object[] arguments, boolean[] provided) throws InstantiationException {
+    default T instantiateProvided(boolean strictNullable, @Nullable Object[] arguments, boolean[] provided) throws InstantiationException {
         ArgumentUtils.requireNonNull("arguments", arguments);
         ArgumentUtils.requireNonNull("provided", provided);
         if (provided.length != arguments.length) {
@@ -666,7 +666,7 @@ public interface BeanIntrospection<T> extends AnnotationMetadataDelegate, BeanIn
          * <p>{@link #with(String, Object)} with a {@code null} value leaves the argument unset, so a
          * constructor parameter that declares a default, such as a Kotlin default value, takes its
          * default. An argument set with this method is passed as {@code null} instead, as
-         * {@link BeanIntrospection#instantiate(boolean, Object[], boolean[])} passes a provided
+         * {@link BeanIntrospection#instantiateProvided(boolean, Object[], boolean[])} passes a provided
          * {@code null}. Setting a value with {@code with} afterwards replaces the {@code null}.</p>
          *
          * <p>Once this method is called, a type created by a builder of its own (see

@@ -51,9 +51,9 @@ class ProvidedArgumentsBuilderTest {
 
     @Test
     void instantiateWithProvidedArguments() {
-        Contact omitted = introspection.instantiate(true, new Object[] {"Fred", null}, new boolean[] {true, false});
-        Contact explicit = introspection.instantiate(true, new Object[] {"Fred", null}, new boolean[] {true, true});
-        Contact nameOmitted = introspection.instantiate(true, new Object[] {null, "Freddy"}, new boolean[] {false, true});
+        Contact omitted = introspection.instantiateProvided(true, new Object[] {"Fred", null}, new boolean[] {true, false});
+        Contact explicit = introspection.instantiateProvided(true, new Object[] {"Fred", null}, new boolean[] {true, true});
+        Contact nameOmitted = introspection.instantiateProvided(true, new Object[] {null, "Freddy"}, new boolean[] {false, true});
 
         assertEquals("Fred", omitted.getName());
         assertEquals("nick", omitted.getNickname());

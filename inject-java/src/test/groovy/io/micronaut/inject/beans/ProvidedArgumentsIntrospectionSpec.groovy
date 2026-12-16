@@ -41,8 +41,8 @@ record Person(String name, @Nullable String nickname, int age) {
         BeanIntrospection introspection = buildBeanIntrospection('test.Person', PERSON)
 
         when:
-        def person = introspection.instantiate(true, ['Fred', null, 7] as Object[], [true, true, true] as boolean[])
-        def omitted = introspection.instantiate(true, ['Fred', 'ignored', 7] as Object[], [true, false, true] as boolean[])
+        def person = introspection.instantiateProvided(true, ['Fred', null, 7] as Object[], [true, true, true] as boolean[])
+        def omitted = introspection.instantiateProvided(true, ['Fred', 'ignored', 7] as Object[], [true, false, true] as boolean[])
 
         then:
         person.name() == 'Fred'
@@ -51,7 +51,7 @@ record Person(String name, @Nullable String nickname, int age) {
         omitted.nickname() == null
 
         when:
-        introspection.instantiate(true, [null, null, 7] as Object[], [true, true, true] as boolean[])
+        introspection.instantiateProvided(true, [null, null, 7] as Object[], [true, true, true] as boolean[])
 
         then:
         thrown(InstantiationException)
