@@ -316,7 +316,7 @@ public class IOUtils {
             }
             // on GraalVM there are spurious extra resources that end with # and then a number
             // we ignore this extra ones
-            if (!("resource".equals(scheme) && uri.toString().contains("#"))) {
+            if (!(IMAGE_RESOURCE_PROTOCOL.equals(scheme) && uri.toString().contains("#"))) {
                 uris.add(uri);
             }
         }
