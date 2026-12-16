@@ -59,6 +59,10 @@ import java.util.stream.Stream;
  */
 @SuppressWarnings("java:S1118")
 public class IOUtils {
+
+    // the protocol of the URL of a resource of a native image
+    private static final String IMAGE_RESOURCE_PROTOCOL = "resource";
+
     // Do NOT introduce a static logger into this class, as it is used
     // by our features at image build time: this will prevent the native
     // images from building. If you need a logger, introduce it for debugging
@@ -325,10 +329,13 @@ public class IOUtils {
      * <p>In a native image, {@link ClassLoader#getResources(String)} answers with the resources of the image alone
      * when the image has a resource with the name, and does not ask the class loader that it is called on. The
      * resources of a {@link URLClassLoader} created at run time, in an image with runtime class loading (Crema), are
-     * then lost when the image has the same name, as it has for a directory such as {@code META-INF/micronaut/}. At
-     * image run time, the resources of every {@link URLClassLoader} of the chain are added from
+     * then lost when the image has the same name, as it has for a directory such as {@code META-INF/micronaut/}.</p>
+     *
+     * <p>Only for that collision, when the answer at image run time holds a resource of the image (a
+     * {@code resource:} URL), the resources of every {@link URLClassLoader} of the chain are added from
      * {@link URLClassLoader#findResources(String)}, after those of its parents as the JVM orders them, and a resource
-     * found twice is listed once.</p>
+     * found twice is listed once. An answer without a resource of the image came from the class loaders themselves,
+     * and is returned as it is, so that a class loader that filters its resources keeps doing so.</p>
      *
      * @param classLoader The class loader
      * @param name        The name of the resource
@@ -342,26 +349,27 @@ public class IOUtils {
         if (!NativeImageUtils.inImageRuntimeCode()) {
             return resources;
         }
-        List<URLClassLoader> urlClassLoaders = new ArrayList<>();
-        for (ClassLoader loader = classLoader; loader != null; loader = loader.getParent()) {
-            if (loader instanceof URLClassLoader urlClassLoader) {
-                urlClassLoaders.add(urlClassLoader);
-            }
-        }
-        if (urlClassLoaders.isEmpty()) {
-            return resources;
-        }
         // keyed by the external form: URL.equals and URL.hashCode can resolve the host
         Map<String, URL> found = new LinkedHashMap<>();
+        boolean imageResource = false;
         while (resources.hasMoreElements()) {
             URL url = resources.nextElement();
+            imageResource |= IMAGE_RESOURCE_PROTOCOL.equals(url.getProtocol());
             found.putIfAbsent(url.toExternalForm(), url);
         }
-        for (int i = urlClassLoaders.size() - 1; i >= 0; i--) {
-            Enumeration<URL> own = urlClassLoaders.get(i).findResources(name);
-            while (own.hasMoreElements()) {
-                URL url = own.nextElement();
-                found.putIfAbsent(url.toExternalForm(), url);
+        if (imageResource) {
+            List<URLClassLoader> urlClassLoaders = new ArrayList<>();
+            for (ClassLoader loader = classLoader; loader != null; loader = loader.getParent()) {
+                if (loader instanceof URLClassLoader urlClassLoader) {
+                    urlClassLoaders.add(urlClassLoader);
+                }
+            }
+            for (int i = urlClassLoaders.size() - 1; i >= 0; i--) {
+                Enumeration<URL> own = urlClassLoaders.get(i).findResources(name);
+                while (own.hasMoreElements()) {
+                    URL url = own.nextElement();
+                    found.putIfAbsent(url.toExternalForm(), url);
+                }
             }
         }
         return Collections.enumeration(found.values());
