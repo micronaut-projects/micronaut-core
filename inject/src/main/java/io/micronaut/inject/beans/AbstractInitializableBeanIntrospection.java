@@ -237,6 +237,31 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
     }
 
     /**
+     * Reflection free bean instantiation implementation for the given arguments, stating which of
+     * them the caller provided. An argument that was not provided takes the default value its
+     * constructor parameter declares, and a provided {@code null} is passed as {@code null}.
+     *
+     * <p>The compiler overrides this method for a constructor whose parameters declare defaults. A
+     * type built by a builder passes a provided {@code null} with {@link Builder#withNull(int)}.
+     * Otherwise, and in introspections generated before this method existed, the arguments go to
+     * {@link #instantiateInternal(Object[])}, which cannot tell a provided {@code null} apart from an
+     * argument that was not provided.</p>
+     *
+     * @param arguments The arguments, {@code null} where not provided
+     * @param provided  Whether each argument was provided
+     * @return The bean
+     * @since 5.3.3
+     */
+    @Internal
+    @UsedByGeneratedCode
+    protected B instantiateInternal(@Nullable Object[] arguments, boolean[] provided) {
+        if (hasBuilder() && !hasConstructor()) {
+            return instantiateWithBuilder(arguments, provided);
+        }
+        return instantiateInternal(arguments);
+    }
+
+    /**
      * Reflection free bean instantiation implementation for the given arguments.
      *
      * @param arguments The arguments
@@ -246,23 +271,30 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
     @UsedByGeneratedCode
     protected B instantiateInternal(@Nullable Object @Nullable [] arguments) {
         if (hasBuilder() && arguments != null) {
-            Builder<B> b = builder();
-            Argument<?>[] args = b.getBuilderArguments();
-            for (int i = 0; i < args.length; i++) {
-                Argument<Object> arg = (Argument<Object>) args[i];
-                Object val = arguments[i];
-                b.with(i, arg, val);
-            }
-            Argument<?>[] buildMethodArguments = b.getBuildMethodArguments();
-            if (buildMethodArguments.length == 0) {
-                return b.build();
-            } else {
-                Object @Nullable [] buildParams = Arrays.copyOfRange(arguments, args.length, arguments.length);
-                return b.build(buildParams);
-            }
-
+            return instantiateWithBuilder(arguments, null);
         } else {
             throw new InstantiationException("Type [" + getBeanType() + "] defines no accessible constructor");
+        }
+    }
+
+    private B instantiateWithBuilder(@Nullable Object[] arguments, boolean @Nullable [] provided) {
+        Builder<B> b = builder();
+        Argument<?>[] args = b.getBuilderArguments();
+        for (int i = 0; i < args.length; i++) {
+            Argument<Object> arg = (Argument<Object>) args[i];
+            Object val = arguments[i];
+            if (val == null && provided != null && provided[i]) {
+                b.withNull(i);
+            } else {
+                b.with(i, arg, val);
+            }
+        }
+        Argument<?>[] buildMethodArguments = b.getBuildMethodArguments();
+        if (buildMethodArguments.length == 0) {
+            return b.build();
+        } else {
+            Object @Nullable [] buildParams = Arrays.copyOfRange(arguments, args.length, arguments.length);
+            return b.build(buildParams);
         }
     }
 
@@ -880,12 +912,47 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
             return instantiate();
         }
 
+        validateArguments(strictNullable, arguments, null);
+        return instantiateInternal(arguments);
+    }
+
+    @Override
+    public B instantiate(boolean strictNullable, @Nullable Object[] arguments, boolean[] provided) throws InstantiationException {
+        ArgumentUtils.requireNonNull("arguments", arguments);
+        ArgumentUtils.requireNonNull("provided", provided);
+        if (provided.length != arguments.length) {
+            throw new InstantiationException("Provided flag count [" + provided.length + "] doesn't match argument count: " + arguments.length);
+        }
+
+        if (arguments.length == 0) {
+            return instantiate();
+        }
+
+        validateArguments(strictNullable, arguments, provided);
+        @Nullable Object[] values = arguments;
+        for (int i = 0; i < provided.length; i++) {
+            if (!provided[i] && values[i] != null) {
+                // the value of an argument that was not provided is ignored
+                if (values == arguments) {
+                    values = arguments.clone();
+                }
+                values[i] = null;
+            }
+        }
+        return instantiateInternal(values, provided);
+    }
+
+    private void validateArguments(boolean strictNullable, @Nullable Object[] arguments, boolean @Nullable [] provided) {
         final Argument<?>[] constructorArguments = getConstructorArguments();
         if (constructorArguments.length != arguments.length) {
             throw new InstantiationException("Argument count [" + arguments.length + "] doesn't match required argument count: " + constructorArguments.length);
         }
 
         for (int i = 0; i < constructorArguments.length; i++) {
+            if (provided != null && !provided[i]) {
+                // the value is ignored: the parameter takes its default
+                continue;
+            }
             Argument<?> constructorArgument = constructorArguments[i];
             final Object specified = arguments[i];
             if (specified == null) {
@@ -899,8 +966,6 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
                 throw new InstantiationException("Invalid argument [" + specified + "] specified for argument: " + constructorArgument);
             }
         }
-
-        return instantiateInternal(arguments);
     }
 
     @Override
@@ -1327,6 +1392,8 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
     private static final class IntrospectionBuilder<B> implements Builder<B> {
         private static final Object[] NULL_ARG = { null };
         private final Object[] params;
+        // the arguments set to null with withNull, created by the first such call
+        private boolean @Nullable [] explicitNulls;
         private final IntrospectionBuilderData builderData;
         private final AbstractInitializableBeanIntrospection<B> introspection;
 
@@ -1373,8 +1440,41 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
                     throw new IllegalArgumentException("Invalid value [" + value + "] specified for argument [" + argument + "]");
                 }
                 params[index] = value;
+                clearExplicitNull(index);
             }
             return this;
+        }
+
+        @Override
+        public Builder<B> withNull(String name) {
+            int i = indexOf(name);
+            if (i != -1) {
+                withNull(i);
+            }
+            return this;
+        }
+
+        @Override
+        public Builder<B> withNull(int index) {
+            if (index < 0 || index >= params.length) {
+                throw new IndexOutOfBoundsException("No argument at index [" + index + "]");
+            }
+            params[index] = null;
+            if (explicitNulls == null) {
+                explicitNulls = new boolean[params.length];
+            }
+            explicitNulls[index] = true;
+            return this;
+        }
+
+        private void clearExplicitNull(int index) {
+            if (explicitNulls != null) {
+                explicitNulls[index] = false;
+            }
+        }
+
+        private boolean isExplicitNull(int index) {
+            return explicitNulls != null && explicitNulls[index];
         }
 
         @Override
@@ -1385,6 +1485,7 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
                     value = conversionService.convertRequired(value, conversionContext);
                 }
                 params[index] = value;
+                clearExplicitNull(index);
             }
             return this;
         }
@@ -1444,7 +1545,7 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
                         if (param != null) {
                             r = m.invoke(b, param);
                         } else {
-                            if (builderData.arguments[i].isDeclaredNullable()) {
+                            if (builderData.arguments[i].isDeclaredNullable() || isExplicitNull(i)) {
                                 r = m.invoke(b, NULL_ARG);
                             }
                         }
@@ -1461,11 +1562,11 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
             } else {
                 int constructorLength = builderData.constructorLength;
                 if (constructorLength == params.length) {
-                    return introspection.instantiateInternal(params);
+                    return instantiate(params, constructorLength);
                 } else {
                     Object[] constructorParams = new Object[constructorLength];
                     System.arraycopy(params, 0, constructorParams, 0, constructorLength);
-                    B bean = introspection.instantiateInternal(constructorParams);
+                    B bean = instantiate(constructorParams, constructorLength);
                     UnsafeBeanProperty<Object, Object>[] writeableProperties = builderData.writeableProperties;
                     if (writeableProperties != null) {
                         for (int i = constructorLength; i < builderData.arguments.length; i++) {
@@ -1477,6 +1578,19 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
                     return bean;
                 }
             }
+        }
+
+        private B instantiate(Object[] constructorParams, int constructorLength) {
+            boolean[] nulls = explicitNulls;
+            if (nulls == null) {
+                return introspection.instantiateInternal(constructorParams);
+            }
+            // an argument is provided if it has a value or was set to null with withNull
+            boolean[] provided = new boolean[constructorLength];
+            for (int i = 0; i < constructorLength; i++) {
+                provided[i] = constructorParams[i] != null || nulls[i];
+            }
+            return introspection.instantiateInternal(constructorParams, provided);
         }
     }
 
