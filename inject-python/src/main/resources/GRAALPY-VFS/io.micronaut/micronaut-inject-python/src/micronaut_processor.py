@@ -455,14 +455,12 @@ class MicronautAstVisitor(ast.NodeVisitor):
 
         return f"{base_pkg}.{imported_name}" if base_pkg else imported_name
 
-    def _import_target(self, level, module_name, imported_name, following=None):
+    def _import_target(self, level, module_name, imported_name):
         """
         What ``from <module> import <name>`` binds the name to, as the warning of a dynamic decorator matches it: the
         dotted name it imports, a relative one resolved against the package of the module. The name of an annotation
-        declared in Python leaves its module out, so where the module is a source of the project, what the module
-        binds the name to when it runs decides: an annotation the compiler reads it as declaring, if the module binds
-        the name to nothing else, or what it imports the name from, followed as far as the project's sources go; any
-        other value is not one (``None``). ``following`` holds the modules being followed, against a cycle.
+        declared in Python leaves its module out, so where the module is a source of the project, what that module
+        binds the name to when it has run decides (_module_export); a name it does not bind is not known (``None``).
         """
         if level > 0:
             target = self._resolve_relative_import(level, module_name, imported_name)
@@ -471,35 +469,92 @@ class MicronautAstVisitor(ast.NodeVisitor):
         source_file = self._source_file_for_import(level, module_name)
         if source_file is None:
             return target
-        following = set() if following is None else following
-        key = (os.path.realpath(source_file), imported_name)
-        if key in following:
-            return None
+        exported = self._module_export(source_file, imported_name)
+        return None if exported is _NOT_BOUND else exported
+
+    def _module_export(self, source_file, name):
+        """
+        What a module of the project's sources binds ``name`` to once it has run, as the warning of a dynamic
+        decorator matches it, or ``_NOT_BOUND`` where it binds nothing to it. Each module and name is read once for
+        the compilation, and a cycle of imports back to one being read finds nothing known (``None``).
+        """
+        cache = self._caches.setdefault("module_exports", {})
+        key = (os.path.realpath(source_file), name)
+        if key in cache:
+            return cache[key]
+        cache[key] = None
+        cache[key] = exported = self._read_module_export(source_file, name)
+        return exported
+
+    def _read_module_export(self, source_file, name):
+        """
+        Reads a module's statements in order, the last binding of ``name`` winning: a def or class the module
+        defines, what an import gives it, a star import of a module of the project as that module exports it, and
+        any other value as not an annotation (``None``). A block that may or may not run, and a star import of a
+        module outside the project, leave the name unknown if they may bind it; a block only type checkers read
+        binds nothing. A def is an annotation only where the compiler reads the module as declaring one by the
+        name and the module defines nothing else by it.
+        """
         try:
             tree = _parsed_module_ast(self, source_file)
         except (OSError, SyntaxError, ValueError):
-            return target
-        following.add(key)
+            return None
+        module = self._source_module_visitor(source_file)
+        guard = _type_checking_guard(tree)
+        value = _NOT_BOUND
+        definitions = 0
+        for statement in _statements_that_run(tree.body, guard):
+            if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                # its decorators, defaults and bases run first, and an assignment expression among them binds here
+                if any(name in _assignment_expression_targets(expression)
+                       for expression in _enclosing_expressions(statement)):
+                    value = None
+                if statement.name == name:
+                    value = _OUTER
+                    definitions += 1
+            elif isinstance(statement, ast.Import):
+                for alias in statement.names:
+                    if (alias.asname or alias.name.split('.')[0]) == name:
+                        value = _imported(statement, alias)
+            elif isinstance(statement, ast.ImportFrom):
+                for alias in statement.names:
+                    if alias.name == '*':
+                        value = module._star_import_export(statement, name, value)
+                    elif (alias.asname or alias.name) == name:
+                        value = module._import_target(statement.level, statement.module, alias.name)
+            else:
+                bound = {}
+                _bound_names([statement], bound, module=True, type_checking=guard)
+                # an annotation alone records the name without a value: it binds nothing
+                if bound.get(name):
+                    deleted = isinstance(statement, ast.Delete)
+                    value = _NOT_BOUND if deleted else None
+        if value is not _OUTER:
+            return value
+        if definitions != 1:
+            return None
+        package_name = module.package_name or "python"
+        return local_annotation_decorators(self, source_file, f"{package_name}.{name}").get(name)
+
+    def _star_import_export(self, statement, name, value):
+        """
+        What ``from <module> import *`` leaves ``name`` bound to, ``value`` before it: what a module of the project
+        exports by the name, if it exports it, and for any other module, not known (``None``).
+        """
+        star_file = self._source_file_for_import(statement.level, statement.module)
+        if star_file is None:
+            return None
         try:
-            module = self._source_module_visitor(source_file)
-            values = {}
-            _bound_names(tree.body, values, module=True, type_checking=_is_type_checking_test,
-                         resolve=lambda lvl, name, imported: module._import_target(lvl, name, imported, following))
-        finally:
-            following.discard(key)
-        bound = values.get(imported_name)
-        if not bound:
-            # bound by a star import, or not at all: what it is is not known
+            exported_names = _declared_all(_parsed_module_ast(self, star_file))
+        except (OSError, SyntaxError, ValueError):
             return None
-        if _OUTER not in bound:
-            # imported from elsewhere: what that import gives it
-            return next(iter(bound)) if len(bound) == 1 else None
-        if bound != {_OUTER} or _module_definitions(tree, imported_name) != 1:
+        if exported_names is _UNKNOWN_ALL:
             return None
-        # a def or a class: an annotation only if the compiler reads the module as declaring one by that name, which
-        # is named by its package
-        declared = target if level > 0 else (self._resolve_top_level_import(module_name, imported_name) or target)
-        return local_annotation_decorators(self, source_file, declared).get(imported_name)
+        # without __all__ a star import binds the names that do not start with an underscore
+        if name not in exported_names if exported_names is not None else name.startswith('_'):
+            return value
+        exported = self._module_export(star_file, name)
+        return value if exported is _NOT_BOUND else exported
 
     def _source_module_visitor(self, source_file):
         """A visitor of a module of the project's sources, for resolving the imports of that module."""
@@ -4726,34 +4781,112 @@ def _bound_names(body, values, module=False, type_checking=None, resolve=None):
     return declared, declared_global
 
 
-def _is_type_checking_test(test):
+def _type_checking_guard(tree):
     """
-    Whether an if tests ``TYPE_CHECKING``, by that name or read from a module, as ``typing.TYPE_CHECKING`` or
-    ``t.TYPE_CHECKING`` with typing imported as t: its body never runs.
+    The test of an if whose body only type checkers read, as a module imports it: ``TYPE_CHECKING`` imported from
+    typing or typing_extensions, by name or by a star import, or read from either as the module imports it; a flag
+    of the project is not one, nor a name the module binds to anything else as well.
     """
-    return (isinstance(test, ast.Name) and test.id == "TYPE_CHECKING") or (
-        isinstance(test, ast.Attribute) and test.attr == "TYPE_CHECKING" and isinstance(test.value, ast.Name))
+    flags, modules = set(), set()
+    typing_imports = set()
+    for statement in tree.body:
+        if isinstance(statement, ast.ImportFrom) and statement.level == 0 and statement.module in _TYPING_MODULES:
+            for alias in statement.names:
+                if alias.name in ("*", "TYPE_CHECKING"):
+                    flags.add(alias.asname or "TYPE_CHECKING")
+                    typing_imports.add(id(alias))
+        elif isinstance(statement, ast.Import):
+            for alias in statement.names:
+                if alias.name in _TYPING_MODULES:
+                    modules.add(alias.asname or alias.name)
+                    typing_imports.add(id(alias))
+    rebound = _names_bound_anywhere(tree, typing_imports)
+    flags -= rebound
+    modules -= rebound
+
+    def guard(test):
+        if isinstance(test, ast.Name):
+            return test.id in flags
+        return (isinstance(test, ast.Attribute) and test.attr == "TYPE_CHECKING" and isinstance(test.value, ast.Name)
+                and test.value.id in modules)
+    return guard
 
 
-def _module_definitions(tree, name):
+_TYPING_MODULES = ("typing", "typing_extensions")
+
+
+def _names_bound_anywhere(tree, ignored_aliases):
     """
-    The defs and classes of a module's own code that bind ``name``: not those of their bodies, nor those of a block
-    only type checkers read.
+    The names a module binds in its own scope, wherever in its code, and those a ``global`` declares in any of its
+    functions, but the import aliases ``ignored_aliases`` holds the ids of. A star import of another module may bind
+    any name, so it gives the names of typing's flag and modules.
     """
-    count = 0
+    names = {name for node in ast.walk(tree) if isinstance(node, ast.Global) for name in node.names}
     pending = list(tree.body)
     while pending:
         node = pending.pop()
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            count += node.name == name
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+            # its body is a scope of its own; what runs where it is defined is the module's
+            if not isinstance(node, ast.Lambda):
+                names.add(node.name)
+            for expression in _enclosing_expressions(node):
+                names.update(_assignment_expression_targets(expression))
+                pending.append(expression)
             continue
-        if isinstance(node, ast.Lambda):
+        if isinstance(node, (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)):
+            names.update(_assignment_expression_targets(node))
             continue
-        if isinstance(node, ast.If) and _is_type_checking_test(node.test):
-            pending.extend(node.orelse)
-            continue
+        if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
+            names.add(node.id)
+        elif isinstance(node, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)) and node.name:
+            names.add(node.name)
+        elif isinstance(node, ast.MatchMapping) and node.rest:
+            names.add(node.rest)
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            for alias in node.names:
+                if id(alias) in ignored_aliases:
+                    continue
+                if alias.name == "*":
+                    names.update(("TYPE_CHECKING", "typing", "typing_extensions"))
+                else:
+                    names.add(alias.asname or alias.name.split('.')[0])
         pending.extend(ast.iter_child_nodes(node))
-    return count
+    return names
+
+
+def _statements_that_run(body, guard):
+    """A module's statements in order, with the else of an if only type checkers read in place of the if."""
+    for statement in body:
+        if isinstance(statement, ast.If) and guard(statement.test):
+            yield from _statements_that_run(statement.orelse, guard)
+        else:
+            yield statement
+
+
+def _declared_all(tree):
+    """
+    The names a module lists in ``__all__``, which a star import of it binds: ``None`` where it lists none, and
+    ``_UNKNOWN_ALL`` where ``__all__`` is anything but one list or tuple of strings assigned once in the module's own
+    code, as where it is added to, changed or built.
+    """
+    uses = [node for node in ast.walk(tree)
+            if (isinstance(node, ast.Name) and node.id == "__all__")
+            or (isinstance(node, (ast.Global, ast.Nonlocal)) and "__all__" in node.names)]
+    if not uses:
+        return None
+    assigned = [statement for statement in tree.body
+                if isinstance(statement, ast.Assign) and len(statement.targets) == 1
+                and isinstance(statement.targets[0], ast.Name) and statement.targets[0].id == "__all__"]
+    if (len(uses) != 1 or len(assigned) != 1 or assigned[0].targets[0] is not uses[0]
+            or not isinstance(assigned[0].value, (ast.List, ast.Tuple))
+            or not all(isinstance(element, ast.Constant) and isinstance(element.value, str)
+                       for element in assigned[0].value.elts)):
+        return _UNKNOWN_ALL
+    return {element.value for element in assigned[0].value.elts}
+
+
+# an __all__ the processor does not read (_declared_all)
+_UNKNOWN_ALL = object()
 
 
 def _imported(statement, alias, resolve=None):
@@ -4802,6 +4935,8 @@ def _assignment_expression_targets(expression):
 
 # the value of a name a function has not bound yet on a path
 _UNBOUND = object()
+# a name a module of the project does not bind (_module_export)
+_NOT_BOUND = object()
 # the value of a name a class body has not bound yet, where the enclosing scope is the module: the module's binding
 _OUTER = object()
 

@@ -570,9 +570,101 @@ def Mark():
 if True:
     Mark = lambda: (lambda target: target)
 '''
-        // a module re-exports the annotation of markers.py
+        // a module re-exports the annotation of markers.py: its last import of the name wins
         new File(packageDir, "exports.py").text = '''\
+from .helpers import Mark
 from .markers import Mark
+'''
+        // a star import of a module that exports an ordinary Mark replaces the annotation imported before it
+        new File(packageDir, "overwritten.py").text = '''\
+from .markers import Mark
+from .helpers import *
+'''
+        // a flag of the project named TYPE_CHECKING is not typing's: the block runs and rebinds the name
+        new File(packageDir, "config.py").text = '''\
+TYPE_CHECKING = True
+'''
+        // typing's flag read by a star import of typing is typing's: the block does not run
+        new File(packageDir, "starguarded.py").text = '''\
+from typing import *
+from micronaut.core.bind.annotation import Bindable
+
+@Bindable
+def Mark():
+    def decorator(target):
+        return target
+    return decorator
+
+if TYPE_CHECKING:
+    Mark = lambda: (lambda target: target)
+'''
+        // typing's flag rebound before the block is not typing's any more: the block runs
+        new File(packageDir, "reassigned.py").text = '''\
+from typing import TYPE_CHECKING as CHECK
+from micronaut.core.bind.annotation import Bindable
+
+@Bindable
+def Mark():
+    def decorator(target):
+        return target
+    return decorator
+
+CHECK = True
+if CHECK:
+    Mark = lambda: (lambda target: target)
+'''
+        // an __all__ the module builds is not read: what a star import of it binds is not known
+        new File(packageDir, "listed.py").text = '''\
+__all__ = []
+__all__ += ["Mark"]
+
+def Mark():
+    return lambda target: target
+'''
+        new File(packageDir, "relisted.py").text = '''\
+from .markers import Mark
+from .listed import *
+'''
+        // a private name listed in __all__ is one a star import binds
+        new File(packageDir, "privates.py").text = '''\
+from .markers import Mark as _Mark
+
+__all__ = ["_Mark"]
+'''
+        new File(packageDir, "privexport.py").text = '''\
+from .privates import *
+'''
+        // a function's own TYPE_CHECKING is not the module's: the module's block still only type checkers read
+        new File(packageDir, "shadowed.py").text = '''\
+from typing import TYPE_CHECKING
+from .markers import Mark
+
+def local():
+    TYPE_CHECKING = False
+    return TYPE_CHECKING
+
+if TYPE_CHECKING:
+    Mark = lambda: (lambda target: target)
+'''
+        // a default of a def runs where it is defined: its assignment expression rebinds the name
+        new File(packageDir, "defaulted.py").text = '''\
+from .markers import Mark
+
+def helper(value=(Mark := (lambda: (lambda target: target)))):
+    return value
+'''
+        new File(packageDir, "flagged.py").text = '''\
+from micronaut.core.bind.annotation import Bindable
+from app import config
+
+@Bindable
+def Mark():
+    def decorator(target):
+        return target
+    return decorator
+
+if config.TYPE_CHECKING:
+    Mark = lambda: (lambda target: target)
 '''
         // a star import of an ordinary function of the same name says nothing of an annotation
         new File(packageDir, "starred.py").text = '''\
@@ -609,6 +701,14 @@ from .rebound import Mark as rebound
 from app.exports import Mark as exported
 from .guarded import Mark as guarded
 from .starred import Mark as starred
+from .overwritten import Mark as overwritten
+from .flagged import Mark as flagged
+from .starguarded import Mark as starguarded
+from .reassigned import Mark as reassigned
+from .relisted import Mark as relisted
+from .privexport import _Mark as private
+from .shadowed import Mark as shadowed
+from .defaulted import Mark as defaulted
 
 @Bindable
 def Mark():
@@ -629,6 +729,14 @@ rebound()(handler)
 exported()(handler)  # exported
 guarded()(handler)  # guarded
 starred()(handler)
+overwritten()(handler)
+flagged()(handler)
+starguarded()(handler)  # star guarded
+reassigned()(handler)
+relisted()(handler)
+private()(handler)  # private
+shadowed()(handler)  # shadowed
+defaulted()(handler)
 
 def later():
     wrap()(handler)
@@ -660,11 +768,14 @@ def looped():
             lineOf(routes, '# marked'),
             lineOf(routes, '# exported'),
             lineOf(routes, '# guarded'),
+            lineOf(routes, '# star guarded'),
+            lineOf(routes, '# private'),
+            lineOf(routes, '# shadowed'),
             lineOf(routes, '# later route'),
             lineOf(routes, '# before loop'),
             lineOf(routes, '# in loop'),
         ] as Set
-        found.size() == 8
+        found.size() == 11
 
         cleanup:
         sourceDir?.deleteDir()
