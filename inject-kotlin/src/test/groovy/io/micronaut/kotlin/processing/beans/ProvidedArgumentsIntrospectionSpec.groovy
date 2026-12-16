@@ -259,6 +259,13 @@ data class Settings(val host: String = "localhost", val port: Int = 8080, val pa
         replaced.name == 'anonymous'
         replaced.nickname == 'Freddy'
 
+        when: 'a null copied from an existing bean stays null once presence is tracked'
+        def copied = introspection.builder().with(explicit).withNull('email').build()
+
+        then:
+        copied.name == 'Fred'
+        copied.nickname == null
+
         when: 'by index'
         def builder = introspection.builder()
         def byIndex = builder.withNull(builder.indexOf('nickname')).build()

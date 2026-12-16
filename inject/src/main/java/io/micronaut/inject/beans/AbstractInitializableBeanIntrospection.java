@@ -1428,9 +1428,11 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
     private static final class IntrospectionBuilder<B> implements Builder<B> {
         private static final Object[] NULL_ARG = { null };
         private final @Nullable Object[] params;
-        // the arguments set to null with withNull, created once presence is tracked: by the first such call,
-        // or by instantiate with provided arguments
-        private boolean @Nullable [] explicitNulls;
+        // the arguments set to null: with withNull, or copied as null by with(existing) for a nullable argument
+        private boolean @Nullable [] nulls;
+        // whether an argument set to null is told apart from one left unset: once withNull is called, or by
+        // instantiate with provided arguments
+        private boolean presenceTracked;
         private final IntrospectionBuilderData builderData;
         private final AbstractInitializableBeanIntrospection<B> introspection;
 
@@ -1477,7 +1479,7 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
                     throw new IllegalArgumentException("Invalid value [" + value + "] specified for argument [" + argument + "]");
                 }
                 params[index] = value;
-                clearExplicitNull(index);
+                clearNull(index);
             }
             return this;
         }
@@ -1496,28 +1498,35 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
             if (index < 0 || index >= params.length) {
                 throw new IndexOutOfBoundsException("No argument at index [" + index + "]");
             }
-            params[index] = null;
-            trackPresence()[index] = true;
+            setNull(index);
+            presenceTracked = true;
             return this;
         }
 
         /**
          * Starts telling an argument set to {@code null} apart from one left unset, for every argument.
-         *
-         * @return The flags of the arguments set to {@code null}
          */
-        private boolean[] trackPresence() {
-            boolean[] nulls = explicitNulls;
-            if (nulls == null) {
-                nulls = new boolean[params.length];
-                explicitNulls = nulls;
-            }
-            return nulls;
+        private void trackPresence() {
+            presenceTracked = true;
         }
 
-        private void clearExplicitNull(int index) {
-            if (explicitNulls != null) {
-                explicitNulls[index] = false;
+        private void setNull(int index) {
+            params[index] = null;
+            boolean[] flags = nulls;
+            if (flags == null) {
+                flags = new boolean[params.length];
+                nulls = flags;
+            }
+            flags[index] = true;
+        }
+
+        private boolean isSetNull(int index) {
+            return nulls != null && nulls[index];
+        }
+
+        private void clearNull(int index) {
+            if (nulls != null) {
+                nulls[index] = false;
             }
         }
 
@@ -1529,7 +1538,7 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
                     value = conversionService.convertRequired(value, conversionContext);
                 }
                 params[index] = value;
-                clearExplicitNull(index);
+                clearNull(index);
             }
             return this;
         }
@@ -1542,7 +1551,14 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
                     if (!property.isWriteOnly() && property.hasSetterOrConstructorArgument()) {
                         int i = indexOf(property.getName());
                         if (i > -1) {
-                            with(i, (Argument<Object>) builderData.arguments[i], property.get(existing));
+                            Argument<Object> argument = (Argument<Object>) builderData.arguments[i];
+                            Object value = property.get(existing);
+                            if (value == null && argument.isDeclaredNullable()) {
+                                // a copied null is a value: it stays null once presence is tracked
+                                setNull(i);
+                            } else {
+                                with(i, argument, value);
+                            }
                         }
                     }
                 }
@@ -1590,7 +1606,7 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
                             r = m.invoke(b, param);
                         } else if (m.getArguments().length != 0) {
                             // a method without parameters is a flag, called only for an explicit true
-                            if (explicitNulls == null ? builderData.arguments[i].isDeclaredNullable() : explicitNulls[i]) {
+                            if (presenceTracked ? isSetNull(i) : builderData.arguments[i].isDeclaredNullable()) {
                                 // once presence is tracked, an unset argument keeps the builder's own default
                                 r = m.invoke(b, NULL_ARG);
                             }
@@ -1627,14 +1643,13 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
         }
 
         private B instantiate(@Nullable Object[] constructorParams, int constructorLength) {
-            boolean[] nulls = explicitNulls;
-            if (nulls == null) {
+            if (!presenceTracked) {
                 return introspection.instantiateInternal(constructorParams);
             }
-            // an argument is provided if it has a value or was set to null with withNull
+            // an argument is provided if it has a value or was set to null
             boolean[] provided = new boolean[constructorLength];
             for (int i = 0; i < constructorLength; i++) {
-                provided[i] = constructorParams[i] != null || nulls[i];
+                provided[i] = constructorParams[i] != null || isSetNull(i);
             }
             return introspection.instantiateProvidedInternal(constructorParams, provided);
         }

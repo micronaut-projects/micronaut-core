@@ -73,4 +73,18 @@ class ProvidedArgumentsBuilderTest {
         assertFalse(tracers.builder().with("enableTracing", false).withNull("name").build().isTracing());
         assertTrue(tracers.builder().with("enableTracing", true).build().isTracing());
     }
+
+    @Test
+    void aNullCopiedFromAnExistingBeanStaysNullOncePresenceIsTracked() {
+        BeanIntrospection<Card> cards = BeanIntrospection.getIntrospection(Card.class);
+        Card existing = new Card("Fred", null);
+
+        Card copied = cards.builder().with(existing).build();
+        Card tracked = cards.builder().with(existing).withNull("name").build();
+
+        assertEquals("Fred", copied.getName());
+        assertNull(copied.getNickname());
+        assertNull(tracked.getName());
+        assertNull(tracked.getNickname());
+    }
 }
