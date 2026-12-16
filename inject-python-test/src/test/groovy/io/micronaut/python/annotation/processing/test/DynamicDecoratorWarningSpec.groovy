@@ -520,6 +520,156 @@ def local():
         found.size() == 3
     }
 
+    void "an import of a name from a module of the project is only the annotation the module binds it to"() {
+        given:
+        def sourceDir = File.createTempDir("dynamic-decorator-sibling", "")
+        def packageDir = new File(sourceDir, "app")
+        packageDir.mkdirs()
+        new File(packageDir, "markers.py").text = '''\
+from typing import Callable
+from micronaut.core.bind.annotation import Bindable
+
+@Bindable
+def Mark():
+    def decorator(target):
+        return target
+    return decorator
+
+# neither binds the name again
+Mark.__doc__ = "a mark"
+Mark: Callable
+'''
+        // a module of the same package binds the same name to an ordinary function
+        new File(packageDir, "helpers.py").text = '''\
+def Mark():
+    def decorator(target):
+        return target
+    return decorator
+'''
+        // the module declares an annotation Mark of its own, named app.Mark as the one markers.py declares
+        // an ordinary decorator does not make a function an annotation
+        new File(packageDir, "cached.py").text = '''\
+from functools import lru_cache
+
+@lru_cache
+def Mark():
+    def decorator(target):
+        return target
+    return decorator
+'''
+        // the module rebinds the annotation's name in a block, so importing the name gives what it rebinds it to
+        new File(packageDir, "rebound.py").text = '''\
+from micronaut.core.bind.annotation import Bindable
+
+@Bindable
+def Mark():
+    def decorator(target):
+        return target
+    return decorator
+
+if True:
+    Mark = lambda: (lambda target: target)
+'''
+        // a module re-exports the annotation of markers.py
+        new File(packageDir, "exports.py").text = '''\
+from .markers import Mark
+'''
+        // a star import of an ordinary function of the same name says nothing of an annotation
+        new File(packageDir, "starred.py").text = '''\
+from .helpers import *
+'''
+        // a block that only type checkers read does not rebind the annotation
+        new File(packageDir, "guarded.py").text = '''\
+import typing as t
+from typing import TYPE_CHECKING, Callable
+from micronaut.core.bind.annotation import Bindable
+
+@Bindable
+def Mark():
+    def decorator(target):
+        return target
+    return decorator
+
+if TYPE_CHECKING:
+    Mark: Callable = lambda: (lambda target: target)
+
+if t.TYPE_CHECKING:
+    class Mark:
+        pass
+'''
+        def routes = '''\
+from micronaut.core.bind.annotation import Bindable
+from micronaut.http.annotation import Get
+from .markers import Mark as route
+from .helpers import Mark as wrap
+from app.markers import Mark as marked
+from app.helpers import Mark as plain
+from .cached import Mark as cached
+from .rebound import Mark as rebound
+from app.exports import Mark as exported
+from .guarded import Mark as guarded
+from .starred import Mark as starred
+
+@Bindable
+def Mark():
+    def decorator(target):
+        return target
+    return decorator
+
+def handler():
+    return "x"
+
+Get("/get")(handler)  # get
+route()(handler)  # route
+wrap()(handler)
+marked()(handler)  # marked
+plain()(handler)
+cached()(handler)
+rebound()(handler)
+exported()(handler)  # exported
+guarded()(handler)  # guarded
+starred()(handler)
+
+def later():
+    wrap()(handler)
+    plain()(handler)
+    route()(handler)  # later route
+
+def looped():
+    from .markers import Mark as again
+    again()(handler)  # before loop
+    for _ in range(2):
+        again()(handler)  # in loop
+        from .markers import Mark as again
+'''
+        new File(packageDir, "routes.py").text = routes
+
+        when:
+        List<PythonDiagnostic> diagnostics = []
+        PyronautCompiler.builder()
+            .pythonSrc(sourceDir.absolutePath)
+            .pythonDiagnosticCallback { diagnostics.add(it) }
+            .build()
+            .buildClassLoader()
+        def found = diagnostics.findAll { it.rule() == 'dynamic-decorator' && it.span()?.path()?.endsWith("routes.py") }
+
+        then:
+        found*.span()*.line() as Set == [
+            lineOf(routes, '# get'),
+            lineOf(routes, '# route'),
+            lineOf(routes, '# marked'),
+            lineOf(routes, '# exported'),
+            lineOf(routes, '# guarded'),
+            lineOf(routes, '# later route'),
+            lineOf(routes, '# before loop'),
+            lineOf(routes, '# in loop'),
+        ] as Set
+        found.size() == 8
+
+        cleanup:
+        sourceDir?.deleteDir()
+    }
+
     @Timeout(60)
     void "a class body binds a name in statement order, and its methods see the module's name"() {
         given:

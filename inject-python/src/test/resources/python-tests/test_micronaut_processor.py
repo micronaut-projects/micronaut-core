@@ -437,7 +437,7 @@ class ScopeRelativeImportTest(unittest.TestCase):
         def relative(level, module_name, imported_name):
             return f"{'app.web' if level == 1 else 'app'}.{module_name}.{imported_name}"
 
-        outer_scope = processor._function_scope(outer, processor._module_scope(module, relative=relative))
+        outer_scope = processor._function_scope(outer, processor._module_scope(module, resolve=relative))
         inner_scope = processor._function_scope(inner, outer_scope)
         innermost_scope = processor._function_scope(innermost, inner_scope)
         self.assertEqual("app.web.routes.Get", inner_scope["Get"])
