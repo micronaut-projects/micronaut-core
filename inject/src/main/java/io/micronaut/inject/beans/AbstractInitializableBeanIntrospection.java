@@ -932,11 +932,15 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
         }
 
         validateArguments(strictNullable, arguments, provided);
-        // a copy of the actual type Object[]: the caller's array may be of a narrower component type
-        @Nullable Object[] values = Arrays.copyOf(arguments, arguments.length, Object[].class);
+        @Nullable Object[] values = arguments;
         Argument<?>[] constructorArguments = getConstructorArguments();
         for (int i = 0; i < provided.length; i++) {
             if (!provided[i]) {
+                if (values == arguments) {
+                    // copied on the first absent argument, into an actual Object[]: the caller's array may be
+                    // of a narrower component type
+                    values = Arrays.copyOf(arguments, arguments.length, Object[].class);
+                }
                 // the value of an argument that was not provided is ignored
                 values[i] = absentValue(constructorArguments[i]);
             }
@@ -1553,8 +1557,9 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
                         if (i > -1) {
                             Argument<Object> argument = (Argument<Object>) builderData.arguments[i];
                             Object value = property.get(existing);
-                            if (value == null && argument.isDeclaredNullable()) {
-                                // a copied null is a value: it stays null once presence is tracked
+                            if (value == null && argument.isDeclaredNullable() && params[i] == null) {
+                                // a copied null for an argument with no value yet is a value: it stays null
+                                // once presence is tracked; a value set earlier is kept, as before
                                 setNull(i);
                             } else {
                                 with(i, argument, value);

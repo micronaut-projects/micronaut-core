@@ -30,6 +30,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 
 /**
  * {@link BeanIntrospection#instantiateProvided(boolean, Object[], boolean[])} with introspections that do not override
@@ -74,6 +75,18 @@ class ProvidedArgumentsCompatibilityTest {
 
         assertArrayEquals(new Object[] {"Fred", 0, null}, received.get());
         assertEquals(Object[].class, received.get().getClass());
+    }
+
+    @Test
+    void allArgumentsProvidedPassesTheArrayAsIs() {
+        Argument<?>[] arguments = {Argument.of(String.class, "name"), Argument.of(int.class, "port")};
+        AtomicReference<Object[]> received = new AtomicReference<>();
+        BeanIntrospection<Holder> introspection = proxy(arguments, received);
+        Object[] values = {"Fred", 1};
+
+        introspection.instantiateProvided(true, values, new boolean[] {true, true});
+
+        assertSame(values, received.get());
     }
 
     private static <T> Argument<T> nullable(Argument<T> argument) {

@@ -176,11 +176,15 @@ public interface BeanIntrospection<T> extends AnnotationMetadataDelegate, BeanIn
         if (provided.length != arguments.length) {
             throw new InstantiationException("Provided flag count [" + provided.length + "] doesn't match argument count: " + arguments.length);
         }
-        // a copy of the actual type Object[]: the caller's array may be of a narrower component type
-        @Nullable Object[] values = Arrays.copyOf(arguments, arguments.length, Object[].class);
+        @Nullable Object[] values = arguments;
         Argument<?>[] constructorArguments = getConstructorArguments();
         for (int i = 0; i < provided.length; i++) {
             if (!provided[i]) {
+                if (values == arguments) {
+                    // copied on the first absent argument, into an actual Object[]: the caller's array may be
+                    // of a narrower component type
+                    values = Arrays.copyOf(arguments, arguments.length, Object[].class);
+                }
                 values[i] = i < constructorArguments.length ? absentValue(constructorArguments[i]) : null;
             }
         }

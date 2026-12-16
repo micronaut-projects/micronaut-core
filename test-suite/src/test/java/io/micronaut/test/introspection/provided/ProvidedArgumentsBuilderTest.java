@@ -87,4 +87,18 @@ class ProvidedArgumentsBuilderTest {
         assertNull(tracked.getName());
         assertNull(tracked.getNickname());
     }
+
+    @Test
+    void aValueSetBeforeCopyingAnExistingBeanIsKeptForACopiedNull() {
+        BeanIntrospection<Card> cards = BeanIntrospection.getIntrospection(Card.class);
+        Card existing = new Card("Fred", null);
+
+        Card kept = cards.builder().with("nickname", "chosen").with(existing).build();
+        Card keptTracked = cards.builder().with("nickname", "chosen").with(existing).withNull("name").build();
+
+        assertEquals("Fred", kept.getName());
+        assertEquals("chosen", kept.getNickname());
+        assertNull(keptTracked.getName());
+        assertEquals("chosen", keptTracked.getNickname());
+    }
 }
