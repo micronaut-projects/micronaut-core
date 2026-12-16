@@ -16,6 +16,8 @@
 package io.micronaut.core.io;
 
 import io.micronaut.core.annotation.Blocking;
+import io.micronaut.core.annotation.Internal;
+import io.micronaut.core.util.NativeImageUtils;
 import org.jspecify.annotations.Nullable;
 import io.micronaut.core.util.IOExceptionBiFunction;
 import org.slf4j.Logger;
@@ -28,6 +30,7 @@ import java.io.Reader;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.net.URL;
+import java.net.URLClassLoader;
 import java.nio.file.FileSystem;
 import java.nio.file.FileSystemNotFoundException;
 import java.nio.file.FileSystems;
@@ -40,6 +43,7 @@ import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Enumeration;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -267,7 +271,7 @@ public class IOUtils {
      * @since 4.7
      */
     public static List<URI> getResources(ClassLoader classLoader, final String path) throws IOException {
-        final Enumeration<URL> micronautResources = classLoader.getResources(path);
+        final Enumeration<URL> micronautResources = getClassLoaderResources(classLoader, path);
         Set<URI> uniqueURIs = new LinkedHashSet<>();
         while (micronautResources.hasMoreElements()) {
             URL url = micronautResources.nextElement();
@@ -313,6 +317,54 @@ public class IOUtils {
             }
         }
         return uris;
+    }
+
+    /**
+     * Finds the resources of a class loader with a name, as {@link ClassLoader#getResources(String)} does.
+     *
+     * <p>In a native image, {@link ClassLoader#getResources(String)} answers with the resources of the image alone
+     * when the image has a resource with the name, and does not ask the class loader that it is called on. The
+     * resources of a {@link URLClassLoader} created at run time, in an image with runtime class loading (Crema), are
+     * then lost when the image has the same name, as it has for a directory such as {@code META-INF/micronaut/}. At
+     * image run time, the resources of every {@link URLClassLoader} of the chain are added from
+     * {@link URLClassLoader#findResources(String)}, after those of its parents as the JVM orders them, and a resource
+     * found twice is listed once.</p>
+     *
+     * @param classLoader The class loader
+     * @param name        The name of the resource
+     * @return The resources
+     * @throws IOException If the resources cannot be found
+     * @since 5.3.2
+     */
+    @Internal
+    public static Enumeration<URL> getClassLoaderResources(ClassLoader classLoader, String name) throws IOException {
+        Enumeration<URL> resources = classLoader.getResources(name);
+        if (!NativeImageUtils.inImageRuntimeCode()) {
+            return resources;
+        }
+        List<URLClassLoader> urlClassLoaders = new ArrayList<>();
+        for (ClassLoader loader = classLoader; loader != null; loader = loader.getParent()) {
+            if (loader instanceof URLClassLoader urlClassLoader) {
+                urlClassLoaders.add(urlClassLoader);
+            }
+        }
+        if (urlClassLoaders.isEmpty()) {
+            return resources;
+        }
+        // keyed by the external form: URL.equals and URL.hashCode can resolve the host
+        Map<String, URL> found = new LinkedHashMap<>();
+        while (resources.hasMoreElements()) {
+            URL url = resources.nextElement();
+            found.putIfAbsent(url.toExternalForm(), url);
+        }
+        for (int i = urlClassLoaders.size() - 1; i >= 0; i--) {
+            Enumeration<URL> own = urlClassLoaders.get(i).findResources(name);
+            while (own.hasMoreElements()) {
+                URL url = own.nextElement();
+                found.putIfAbsent(url.toExternalForm(), url);
+            }
+        }
+        return Collections.enumeration(found.values());
     }
 
     @Nullable
