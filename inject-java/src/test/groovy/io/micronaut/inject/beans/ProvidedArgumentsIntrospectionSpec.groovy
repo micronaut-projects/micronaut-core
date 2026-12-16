@@ -58,6 +58,13 @@ record Person(String name, @Nullable String nickname, int age) {
         noAge.age() == 0
         ignoredAge.age() == 0
 
+        when: 'the arguments come in an array of a narrower type'
+        def fromStrings = introspection.instantiateProvided(true, ['Fred', null, null] as String[], [true, true, false] as boolean[])
+
+        then:
+        fromStrings.name() == 'Fred'
+        fromStrings.age() == 0
+
         when:
         introspection.instantiateProvided(true, [null, null, 7] as Object[], [true, true, true] as boolean[])
 

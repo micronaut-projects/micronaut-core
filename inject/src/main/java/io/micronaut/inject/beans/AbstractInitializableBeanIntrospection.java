@@ -932,30 +932,30 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
         }
 
         validateArguments(strictNullable, arguments, provided);
-        @Nullable Object[] values = arguments;
+        // a copy of the actual type Object[]: the caller's array may be of a narrower component type
+        @Nullable Object[] values = Arrays.copyOf(arguments, arguments.length, Object[].class);
         Argument<?>[] constructorArguments = getConstructorArguments();
         for (int i = 0; i < provided.length; i++) {
             if (!provided[i]) {
-                // the value of an argument that was not provided is ignored: a parameter with a default takes
-                // the default, one without receives null or the zero value of its primitive type
-                if (values == arguments) {
-                    values = arguments.clone();
-                }
-                values[i] = absentValue(constructorArguments[i].getType());
+                // the value of an argument that was not provided is ignored
+                values[i] = absentValue(constructorArguments[i]);
             }
         }
         return instantiateProvidedInternal(values, provided);
     }
 
     /**
-     * The value a parameter of the given type receives when its argument is not provided and it
-     * declares no default: the zero value of a primitive type, otherwise {@code null}.
+     * The value passed for an argument that was not provided: {@code null}, which generated code
+     * reads as "take the default", except for a primitive parameter that is not declared nullable.
+     * Such a parameter declares no default (one with a default is reported nullable), so it receives
+     * the zero value of its type, which it cannot receive as {@code null}.
      *
-     * @param type The parameter type
+     * @param argument The constructor argument
      * @return The value
      */
-    private static @Nullable Object absentValue(Class<?> type) {
-        if (!type.isPrimitive()) {
+    private static @Nullable Object absentValue(Argument<?> argument) {
+        Class<?> type = argument.getType();
+        if (!type.isPrimitive() || argument.isDeclaredNullable()) {
             return null;
         } else if (type == boolean.class) {
             return false;

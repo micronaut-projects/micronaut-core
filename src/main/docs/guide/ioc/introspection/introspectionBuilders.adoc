@@ -33,6 +33,8 @@ Settings noPath = introspection.builder()
 
 The `instantiateProvided(strictNullable, arguments, provided)` method of api:core.beans.BeanIntrospection[] does the same for direct instantiation. Each entry of the `provided` array states whether the argument at that index was provided. An argument that was not provided takes its default, and one that was provided is passed as given, `null` included.
 
+NOTE: For a Python dataclass, an explicit `None` can still select the default of a field whose default only Python can apply, such as `field(default_factory=...)`, an enum member or a call, and of an `Optional` field with a default. The constructor of the Python class treats a `None` for such a field as omitted. Omitting the field works as described.
+
 For a type created by a builder of its own, as `Person` above is, the builder decides what an unset argument becomes. Without `withNull`, a nullable argument left unset is passed to its builder method as `null`. Once `withNull` is called, or `instantiateProvided` is used, only the arguments that were set reach the builder, so an argument left unset keeps the value the builder starts with:
 
 [source,java]
