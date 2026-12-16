@@ -279,6 +279,9 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
 
     private B instantiateWithBuilder(@Nullable Object[] arguments, boolean @Nullable [] provided) {
         Builder<B> b = builder();
+        if (provided != null && b instanceof IntrospectionBuilder<B> introspectionBuilder) {
+            introspectionBuilder.trackPresence();
+        }
         Argument<?>[] args = b.getBuilderArguments();
         for (int i = 0; i < args.length; i++) {
             Argument<Object> arg = (Argument<Object>) args[i];
@@ -1393,7 +1396,8 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
     private static final class IntrospectionBuilder<B> implements Builder<B> {
         private static final Object[] NULL_ARG = { null };
         private final Object[] params;
-        // the arguments set to null with withNull, created by the first such call
+        // the arguments set to null with withNull, created once presence is tracked: by the first such call,
+        // or by instantiate with provided arguments
         private boolean @Nullable [] explicitNulls;
         private final IntrospectionBuilderData builderData;
         private final AbstractInitializableBeanIntrospection<B> introspection;
@@ -1461,21 +1465,28 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
                 throw new IndexOutOfBoundsException("No argument at index [" + index + "]");
             }
             params[index] = null;
-            if (explicitNulls == null) {
-                explicitNulls = new boolean[params.length];
-            }
-            explicitNulls[index] = true;
+            trackPresence()[index] = true;
             return this;
+        }
+
+        /**
+         * Starts telling an argument set to {@code null} apart from one left unset, for every argument.
+         *
+         * @return The flags of the arguments set to {@code null}
+         */
+        private boolean[] trackPresence() {
+            boolean[] nulls = explicitNulls;
+            if (nulls == null) {
+                nulls = new boolean[params.length];
+                explicitNulls = nulls;
+            }
+            return nulls;
         }
 
         private void clearExplicitNull(int index) {
             if (explicitNulls != null) {
                 explicitNulls[index] = false;
             }
-        }
-
-        private boolean isExplicitNull(int index) {
-            return explicitNulls != null && explicitNulls[index];
         }
 
         @Override
@@ -1546,7 +1557,8 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
                         if (param != null) {
                             r = m.invoke(b, param);
                         } else {
-                            if (builderData.arguments[i].isDeclaredNullable() || isExplicitNull(i)) {
+                            if (explicitNulls == null ? builderData.arguments[i].isDeclaredNullable() : explicitNulls[i]) {
+                                // once presence is tracked, an unset argument keeps the builder's own default
                                 r = m.invoke(b, NULL_ARG);
                             }
                         }

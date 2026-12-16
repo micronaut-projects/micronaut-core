@@ -669,6 +669,11 @@ public interface BeanIntrospection<T> extends AnnotationMetadataDelegate, BeanIn
          * {@link BeanIntrospection#instantiate(boolean, Object[], boolean[])} passes a provided
          * {@code null}. Setting a value with {@code with} afterwards replaces the {@code null}.</p>
          *
+         * <p>Once this method is called, a type created by a builder of its own (see
+         * {@code Introspected.IntrospectionBuilder}) is passed only the arguments that were set, values
+         * and {@code null}s set with this method, so an argument left unset keeps that builder's
+         * default. Without it a nullable argument left unset is passed as {@code null}.</p>
+         *
          * <p>A builder that cannot tell the two apart, such as one that does not override this method,
          * treats it as {@code with(name, null)}.</p>
          *
