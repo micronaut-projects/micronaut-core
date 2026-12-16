@@ -1317,7 +1317,8 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
             boolean[] requires = new boolean[constructorLength + writeableProperties.length];
             for (int i = 0; i < constructorLength; i++) {
                 Argument<?> argument = constructorArguments[i];
-                requires[i] = argument.getType().isPrimitive() || argument.isDeclaredNonNull();
+                // a primitive parameter declared nullable is a Kotlin one with a default: it may be left unset
+                requires[i] = argument.getType().isPrimitive() && !argument.isDeclaredNullable() || argument.isDeclaredNonNull();
             }
             for (int i = constructorLength; i < requires.length; i++) {
                 UnsafeBeanProperty<Object, Object> writeableProperty = writeableProperties[i - constructorLength];
