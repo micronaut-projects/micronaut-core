@@ -526,8 +526,10 @@ class MicronautAstVisitor(ast.NodeVisitor):
                 bound = {}
                 _bound_names([statement], bound, module=True, type_checking=guard)
                 # an annotation alone records the name without a value: it binds nothing; a star import in a block
-                # that may or may not run may bind any name
-                if bound.get(name) or _has_star_import(statement, guard):
+                # that may or may not run binds what the module it imports exports by the name, if it may be other
+                # than what the name was
+                starred = (module._star_import_export(star, name, _NOT_BOUND) for star in _star_imports(statement, guard))
+                if bound.get(name) or any(exported is not _NOT_BOUND and exported != value for exported in starred):
                     deleted = isinstance(statement, ast.Delete)
                     value = _NOT_BOUND if deleted else None
         if value is not _OUTER:
@@ -4784,93 +4786,122 @@ def _bound_names(body, values, module=False, type_checking=None, resolve=None):
 
 def _type_checking_guard(tree):
     """
-    The test of an if whose body only type checkers read, as a module imports it: ``TYPE_CHECKING`` imported from
-    typing or typing_extensions, by name or by a star import, or read from either as the module imports it; a flag
-    of the project is not one, nor a name the module binds to anything else as well.
+    The test of an if whose body only type checkers read, as the module binds the names of the test where the if is:
+    ``TYPE_CHECKING`` imported from typing or typing_extensions, by name or by a star import, or read from either as
+    the module imports it, where nothing the module ran since has bound the name to anything else. A flag of the
+    project is not one, nor is a name a function may bind with ``global``, a star import of another module may bind
+    any name, and a block that may or may not run, or run again, may bind what it binds anywhere in it.
     """
+    tests = set()
+    declared_global = {name for node in ast.walk(tree) if isinstance(node, ast.Global) for name in node.names}
     flags, modules = set(), set()
-    typing_imports = set()
-    for statement in tree.body:
-        if isinstance(statement, ast.ImportFrom) and statement.level == 0 and statement.module in _TYPING_MODULES:
-            for alias in statement.names:
-                if alias.name in ("*", "TYPE_CHECKING"):
-                    flags.add(alias.asname or "TYPE_CHECKING")
-                    typing_imports.add(id(alias))
-        elif isinstance(statement, ast.Import):
-            for alias in statement.names:
-                if alias.name in _TYPING_MODULES:
-                    modules.add(alias.asname or alias.name)
-                    typing_imports.add(id(alias))
-    rebound = _names_bound_anywhere(tree, typing_imports)
-    if "*" in rebound:
-        flags, modules = set(), set()
-    flags -= rebound
-    modules -= rebound
 
-    def guard(test):
+    def unbind(names):
+        if "*" in names:
+            flags.clear()
+            modules.clear()
+        flags.difference_update(names)
+        modules.difference_update(names)
+
+    def is_guard(test):
         if isinstance(test, ast.Name):
             return test.id in flags
         return (isinstance(test, ast.Attribute) and test.attr == "TYPE_CHECKING" and isinstance(test.value, ast.Name)
                 and test.value.id in modules)
-    return guard
+
+    def walk(body, certain):
+        for statement in body:
+            if isinstance(statement, ast.If):
+                if is_guard(statement.test):
+                    tests.add(id(statement.test))
+                    walk(statement.orelse, certain)
+                else:
+                    unbind(_module_scope_names([statement.test]))
+                    walk(statement.body, False)
+                    walk(statement.orelse, False)
+            elif isinstance(statement, ast.ImportFrom) and statement.level == 0 and statement.module in _TYPING_MODULES:
+                for alias in statement.names:
+                    flag = alias.name in ("*", "TYPE_CHECKING")
+                    name = alias.asname or ("TYPE_CHECKING" if alias.name == "*" else alias.name)
+                    unbind({name})
+                    if flag and certain and name not in declared_global:
+                        flags.add(name)
+            elif isinstance(statement, ast.Import):
+                for alias in statement.names:
+                    name = alias.asname or alias.name.split('.')[0]
+                    unbind({name})
+                    if alias.name in _TYPING_MODULES and certain and name not in declared_global:
+                        modules.add(name)
+            elif isinstance(statement, _BLOCKS):
+                # it may run, or run again: what it binds anywhere in it may be bound at any if in it, and after it
+                unbind(_module_scope_names([statement]))
+                for block in _blocks_of(statement):
+                    walk(block, False)
+            else:
+                unbind(_module_scope_names([statement]))
+
+    walk(tree.body, True)
+    return lambda test: id(test) in tests
 
 
 _TYPING_MODULES = ("typing", "typing_extensions")
 
+_BLOCKS = tuple(getattr(ast, name) for name in ("For", "AsyncFor", "While", "Try", "TryStar", "With", "AsyncWith", "Match")
+                if hasattr(ast, name))
 
-def _has_star_import(statement, guard):
-    """Whether a statement has a star import in it that runs, as in a block that may or may not run."""
+
+def _blocks_of(statement):
+    """The bodies of a compound statement other than an if: its own, its handlers', its cases', its else and finally."""
+    blocks = [getattr(statement, field, None) for field in ("body", "orelse", "finalbody")]
+    blocks += [handler.body for handler in getattr(statement, "handlers", ())]
+    blocks += [case.body for case in getattr(statement, "cases", ())]
+    return [block for block in blocks if block]
+
+
+def _star_imports(statement, guard):
+    """The star imports in a statement that run, as in a block that may or may not run."""
     pending = [statement]
     while pending:
         node = pending.pop()
         if isinstance(node, ast.ImportFrom) and any(alias.name == "*" for alias in node.names):
-            return True
-        if isinstance(node, ast.If) and guard(node.test):
+            yield node
+        elif isinstance(node, ast.If) and guard(node.test):
             pending.extend(node.orelse)
-            continue
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
-            continue
-        pending.extend(ast.iter_child_nodes(node))
-    return False
+        elif not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+            pending.extend(ast.iter_child_nodes(node))
 
 
-def _names_bound_anywhere(tree, ignored_aliases):
+def _module_scope_nodes(statements):
     """
-    The names a module binds in its own scope, wherever in its code, and those a ``global`` declares in any of its
-    functions, but the import aliases ``ignored_aliases`` holds the ids of. A star import of another module may bind
-    any name, so it gives the names of typing's flag and modules.
+    The nodes of statements that run in the module's scope: not the bodies of their defs, classes and lambdas, whose
+    decorators, defaults and bases are, nor those of their comprehensions.
     """
-    names = {name for node in ast.walk(tree) if isinstance(node, ast.Global) for name in node.names}
-    pending = list(tree.body)
+    pending = list(statements)
     while pending:
         node = pending.pop()
+        yield node
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
-            # its body is a scope of its own; what runs where it is defined is the module's
-            if not isinstance(node, ast.Lambda):
-                names.add(node.name)
-            for expression in _enclosing_expressions(node):
-                names.update(_assignment_expression_targets(expression))
-                pending.append(expression)
-            continue
-        if isinstance(node, (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)):
+            pending.extend(_enclosing_expressions(node))
+        elif not isinstance(node, (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)):
+            pending.extend(ast.iter_child_nodes(node))
+
+
+def _module_scope_names(statements):
+    """The names statements bind in the module's scope; ``*`` where a star import in them may bind any name."""
+    names = set()
+    for node in _module_scope_nodes(statements):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            names.add(node.name)
+        elif isinstance(node, (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)):
             names.update(_assignment_expression_targets(node))
-            continue
-        if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
+        elif isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
             names.add(node.id)
         elif isinstance(node, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)) and node.name:
             names.add(node.name)
         elif isinstance(node, ast.MatchMapping) and node.rest:
             names.add(node.rest)
         elif isinstance(node, (ast.Import, ast.ImportFrom)):
-            for alias in node.names:
-                if id(alias) in ignored_aliases:
-                    continue
-                if alias.name == "*":
-                    # it may bind any name, the guard's aliases among them
-                    names.add("*")
-                else:
-                    names.add(alias.asname or alias.name.split('.')[0])
-        pending.extend(ast.iter_child_nodes(node))
+            names.update("*" if alias.name == "*" else alias.asname or alias.name.split('.')[0] for alias in node.names)
     return names
 
 
@@ -4887,14 +4918,18 @@ def _declared_all(tree):
     """
     The names a module lists in ``__all__``, which a star import of it binds: ``None`` where it lists none, and
     ``_UNKNOWN_ALL`` where ``__all__`` is anything but one list or tuple of strings assigned once in the module's own
-    code, as where it is added to, changed or built.
+    code, as where it is added to, changed, built, imported or bound by a function with ``global``.
     """
-    if any(isinstance(node, ast.alias) and (node.asname or node.name) == "__all__" for node in ast.walk(tree)):
+    if any(isinstance(node, ast.Global) and "__all__" in node.names for node in ast.walk(tree)):
+        # a function may bind it whenever it is called
+        return _UNKNOWN_ALL
+    # what the module's own scope does with it: a function's names of its own are its
+    nodes = list(_module_scope_nodes(tree.body))
+    if any(isinstance(node, (ast.Import, ast.ImportFrom)) and any((alias.asname or alias.name.split('.')[0]) == "__all__"
+                                                                for alias in node.names) for node in nodes):
         # bound by an import: what it lists is another module's
         return _UNKNOWN_ALL
-    uses = [node for node in ast.walk(tree)
-            if (isinstance(node, ast.Name) and node.id == "__all__")
-            or (isinstance(node, (ast.Global, ast.Nonlocal)) and "__all__" in node.names)]
+    uses = [node for node in nodes if isinstance(node, ast.Name) and node.id == "__all__"]
     if not uses:
         return None
     assigned = [statement for statement in tree.body

@@ -679,13 +679,53 @@ __all__ = ["helper"]
 '''
         new File(packageDir, "listing.py").text = '''\
 from .names import __all__
+from .markers import Mark
+
+def helper():
+    return None
+'''
+        new File(packageDir, "relisting.py").text = '''\
+def Mark():
+    return lambda target: target
+
+from .listing import *
+'''
+        // typing's flag imported after a star import is typing's where the if reads it: the block does not run
+        new File(packageDir, "ordered.py").text = '''\
+from .flags import *
+from typing import TYPE_CHECKING as CHECK
+from .markers import Mark
+
+if CHECK:
+    Mark = lambda: (lambda target: target)
+'''
+        // a star import in a block of a module whose __all__ leaves the name out does not rebind it
+        new File(packageDir, "only_helper.py").text = '''\
+__all__ = ["helper"]
+
+def helper():
+    return None
 
 def Mark():
     return lambda target: target
 '''
-        new File(packageDir, "relisting.py").text = '''\
+        new File(packageDir, "conditional.py").text = '''\
+import os
 from .markers import Mark
-from .listing import *
+
+if os.environ.get("ENABLED"):
+    from .only_helper import *
+'''
+        // an __all__ a function imports is the function's: the module lists none, and a star import of it binds Mark
+        new File(packageDir, "public.py").text = '''\
+from .markers import Mark
+
+def names():
+    from .names import __all__
+    return __all__
+'''
+        new File(packageDir, "pubstar.py").text = '''\
+from .public import *
 '''
         new File(packageDir, "flagged.py").text = '''\
 from micronaut.core.bind.annotation import Bindable
@@ -746,6 +786,9 @@ from .defaulted import Mark as defaulted
 from .maybe import Mark as maybe
 from .aliased import Mark as aliased
 from .relisting import Mark as relisting
+from .ordered import Mark as ordered
+from .conditional import Mark as conditional
+from .pubstar import Mark as pub
 
 @Bindable
 def Mark():
@@ -777,6 +820,9 @@ defaulted()(handler)
 maybe()(handler)
 aliased()(handler)
 relisting()(handler)
+ordered()(handler)  # ordered guard
+conditional()(handler)  # conditional listed
+pub()(handler)  # public star
 
 def later():
     wrap()(handler)
@@ -811,11 +857,14 @@ def looped():
             lineOf(routes, '# star guarded'),
             lineOf(routes, '# private'),
             lineOf(routes, '# shadowed'),
+            lineOf(routes, '# ordered guard'),
+            lineOf(routes, '# conditional listed'),
+            lineOf(routes, '# public star'),
             lineOf(routes, '# later route'),
             lineOf(routes, '# before loop'),
             lineOf(routes, '# in loop'),
         ] as Set
-        found.size() == 11
+        found.size() == 14
 
         cleanup:
         sourceDir?.deleteDir()
