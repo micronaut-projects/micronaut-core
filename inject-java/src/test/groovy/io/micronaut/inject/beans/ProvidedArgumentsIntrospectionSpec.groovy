@@ -50,6 +50,14 @@ record Person(String name, @Nullable String nickname, int age) {
         person.age() == 7
         omitted.nickname() == null
 
+        when: 'an omitted primitive receives its zero value'
+        def noAge = introspection.instantiateProvided(true, ['Fred', null, null] as Object[], [true, true, false] as boolean[])
+        def ignoredAge = introspection.instantiateProvided(true, ['Fred', null, 99] as Object[], [true, true, false] as boolean[])
+
+        then:
+        noAge.age() == 0
+        ignoredAge.age() == 0
+
         when:
         introspection.instantiateProvided(true, [null, null, 7] as Object[], [true, true, true] as boolean[])
 

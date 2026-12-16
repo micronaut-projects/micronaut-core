@@ -300,4 +300,48 @@ class Wide(
         wide.p38 == null
         wide.p39 == 'd39'
     }
+
+    void "a companion creator with defaults"() {
+        given:
+        BeanIntrospection introspection = buildBeanIntrospection('test.Holder', '''
+package test
+
+import io.micronaut.core.annotation.Creator
+import io.micronaut.core.annotation.Introspected
+
+@Introspected
+class Holder private constructor(val name: String?, val size: Int) {
+    companion object {
+        @Creator
+        fun create(name: String? = "guest", size: Int = 3): Holder = Holder(name, size)
+    }
+}
+''')
+
+        when:
+        def omitted = introspection.instantiateProvided(true, [null, null] as Object[], [false, false] as boolean[])
+        def explicitNull = introspection.instantiateProvided(true, [null, null] as Object[], [true, false] as boolean[])
+        def given = introspection.instantiateProvided(true, ['Fred', 7] as Object[], [true, true] as boolean[])
+        def noArgs = introspection.instantiate()
+        def legacy = introspection.instantiate(true, [null, 7] as Object[])
+
+        then:
+        omitted.name == 'guest'
+        omitted.size == 3
+        explicitNull.name == null
+        explicitNull.size == 3
+        given.name == 'Fred'
+        given.size == 7
+        noArgs.name == 'guest'
+        noArgs.size == 3
+        legacy.name == 'guest'
+        legacy.size == 7
+
+        when:
+        def built = introspection.builder().withNull('name').build()
+
+        then:
+        built.name == null
+        built.size == 3
+    }
 }

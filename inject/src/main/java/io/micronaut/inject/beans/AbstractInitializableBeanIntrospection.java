@@ -933,16 +933,48 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
 
         validateArguments(strictNullable, arguments, provided);
         @Nullable Object[] values = arguments;
+        Argument<?>[] constructorArguments = getConstructorArguments();
         for (int i = 0; i < provided.length; i++) {
-            if (!provided[i] && values[i] != null) {
-                // the value of an argument that was not provided is ignored
+            if (!provided[i]) {
+                // the value of an argument that was not provided is ignored: a parameter with a default takes
+                // the default, one without receives null or the zero value of its primitive type
                 if (values == arguments) {
                     values = arguments.clone();
                 }
-                values[i] = null;
+                values[i] = absentValue(constructorArguments[i].getType());
             }
         }
         return instantiateProvidedInternal(values, provided);
+    }
+
+    /**
+     * The value a parameter of the given type receives when its argument is not provided and it
+     * declares no default: the zero value of a primitive type, otherwise {@code null}.
+     *
+     * @param type The parameter type
+     * @return The value
+     */
+    private static @Nullable Object absentValue(Class<?> type) {
+        if (!type.isPrimitive()) {
+            return null;
+        } else if (type == boolean.class) {
+            return false;
+        } else if (type == char.class) {
+            return (char) 0;
+        } else if (type == byte.class) {
+            return (byte) 0;
+        } else if (type == short.class) {
+            return (short) 0;
+        } else if (type == int.class) {
+            return 0;
+        } else if (type == long.class) {
+            return 0L;
+        } else if (type == float.class) {
+            return 0F;
+        } else if (type == double.class) {
+            return 0D;
+        }
+        return null;
     }
 
     private void validateArguments(boolean strictNullable, @Nullable Object[] arguments, boolean @Nullable [] provided) {
@@ -1556,7 +1588,8 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
                         Object r = null;
                         if (param != null) {
                             r = m.invoke(b, param);
-                        } else {
+                        } else if (m.getArguments().length != 0) {
+                            // a method without parameters is a flag, called only for an explicit true
                             if (explicitNulls == null ? builderData.arguments[i].isDeclaredNullable() : explicitNulls[i]) {
                                 // once presence is tracked, an unset argument keeps the builder's own default
                                 r = m.invoke(b, NULL_ARG);

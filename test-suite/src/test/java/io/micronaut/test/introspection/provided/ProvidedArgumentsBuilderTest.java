@@ -19,7 +19,9 @@ import io.micronaut.core.beans.BeanIntrospection;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * A type created by a builder of its own keeps the builder's default for an argument left unset once the
@@ -60,5 +62,15 @@ class ProvidedArgumentsBuilderTest {
         assertNull(explicit.getNickname());
         assertEquals("anonymous", nameOmitted.getName());
         assertEquals("Freddy", nameOmitted.getNickname());
+    }
+
+    @Test
+    void aFlagMethodIsCalledOnlyForAnExplicitTrue() {
+        BeanIntrospection<Tracer> tracers = BeanIntrospection.getIntrospection(Tracer.class);
+
+        assertFalse(tracers.builder().with("name", "t").build().isTracing());
+        assertFalse(tracers.builder().withNull("enableTracing").build().isTracing());
+        assertFalse(tracers.builder().with("enableTracing", false).withNull("name").build().isTracing());
+        assertTrue(tracers.builder().with("enableTracing", true).build().isTracing());
     }
 }

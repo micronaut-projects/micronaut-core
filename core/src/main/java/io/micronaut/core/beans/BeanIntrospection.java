@@ -176,12 +176,43 @@ public interface BeanIntrospection<T> extends AnnotationMetadataDelegate, BeanIn
             throw new InstantiationException("Provided flag count [" + provided.length + "] doesn't match argument count: " + arguments.length);
         }
         @Nullable Object[] values = arguments.clone();
+        Argument<?>[] constructorArguments = getConstructorArguments();
         for (int i = 0; i < provided.length; i++) {
             if (!provided[i]) {
-                values[i] = null;
+                values[i] = i < constructorArguments.length ? absentValue(constructorArguments[i].getType()) : null;
             }
         }
         return instantiate(strictNullable, values);
+    }
+
+    /**
+     * The value a parameter of the given type receives when its argument is not provided and it
+     * declares no default: the zero value of a primitive type, otherwise {@code null}.
+     *
+     * @param type The parameter type
+     * @return The value
+     */
+    private static @Nullable Object absentValue(Class<?> type) {
+        if (!type.isPrimitive()) {
+            return null;
+        } else if (type == boolean.class) {
+            return false;
+        } else if (type == char.class) {
+            return (char) 0;
+        } else if (type == byte.class) {
+            return (byte) 0;
+        } else if (type == short.class) {
+            return (short) 0;
+        } else if (type == int.class) {
+            return 0;
+        } else if (type == long.class) {
+            return 0L;
+        } else if (type == float.class) {
+            return 0F;
+        } else if (type == double.class) {
+            return 0D;
+        }
+        return null;
     }
 
     /**
