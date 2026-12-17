@@ -19,15 +19,38 @@ import io.micronaut.http.ssl.ClientSslConfiguration;
 import io.micronaut.http.ssl.SslConfiguration;
 import org.junit.jupiter.api.Test;
 
+import javax.net.ssl.SSLContext;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class HttpClientConfigurationCopyTest {
+    @Test
+    void copiesValuesSuppliedByOverrides() throws Exception {
+        SSLContext context = SSLContext.getDefault();
+        var original = new DefaultHttpClientConfiguration() {
+            @Override
+            public Optional<Duration> getConnectTimeout() {
+                return Optional.of(Duration.ofSeconds(2));
+            }
+        };
+        original.setSslConfiguration(new ClientSslConfiguration() {
+            @Override
+            public SSLContext getSslContext() {
+                return context;
+            }
+        });
+        var copy = original.copy();
+        assertEquals(Duration.ofSeconds(2), copy.getConnectTimeout().orElseThrow());
+        assertSame(context, copy.getSslConfiguration().getSslContext());
+    }
+
     @Test
     void changingTheCopyLeavesTheDefaultsIntact() {
         var original = new DefaultHttpClientConfiguration();

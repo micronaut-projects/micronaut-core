@@ -329,60 +329,60 @@ public abstract class HttpClientConfiguration {
      */
     public HttpClientConfiguration(@Nullable HttpClientConfiguration copy) {
         if (copy != null) {
-            this.channelOptions = copy.channelOptions;
-            this.numOfThreads = copy.numOfThreads;
-            this.connectTimeout = copy.connectTimeout;
-            this.connectTtl = copy.connectTtl;
-            this.bufferErrorBodyForStreaming = copy.bufferErrorBodyForStreaming;
-            this.defaultCharset = copy.defaultCharset;
-            this.exceptionOnErrorStatus = copy.exceptionOnErrorStatus;
-            this.decompressionEnabled = copy.decompressionEnabled;
-            this.followAltSvc = copy.followAltSvc;
-            this.followAltSvcOtherHosts = copy.followAltSvcOtherHosts;
-            this.eventLoopGroup = copy.eventLoopGroup;
-            this.followRedirects = copy.followRedirects;
-            this.redirectAlwaysFilteredHeaders = copy.redirectAlwaysFilteredHeaders;
-            this.redirectAdditionalNonPreserveBodyFilteredHeaders = copy.redirectAdditionalNonPreserveBodyFilteredHeaders;
-            this.redirectCrossOriginFilteredHeaders = copy.redirectCrossOriginFilteredHeaders;
-            this.maxRedirects = copy.maxRedirects;
-            this.logLevel = copy.logLevel;
-            this.loggerName = copy.loggerName;
-            this.maxContentLength = copy.maxContentLength;
-            this.maxHeaderSize = copy.maxHeaderSize;
-            this.maxInitialLineLength = copy.maxInitialLineLength;
-            this.maxChunkSize = copy.maxChunkSize;
-            this.proxyAddress = copy.proxyAddress;
+            this.channelOptions = copy.getChannelOptions();
+            copy.getNumOfThreads().ifPresent(threads -> this.numOfThreads = threads);
+            this.connectTimeout = copy.getConnectTimeout().orElse(null);
+            this.connectTtl = copy.getConnectTtl().orElse(null);
+            this.bufferErrorBodyForStreaming = copy.isBufferErrorBodyForStreaming();
+            this.defaultCharset = copy.getDefaultCharset();
+            this.exceptionOnErrorStatus = copy.isExceptionOnErrorStatus();
+            this.decompressionEnabled = copy.isDecompressionEnabled();
+            this.followAltSvc = copy.isFollowAltSvc();
+            this.followAltSvcOtherHosts = copy.isFollowAltSvcOtherHosts();
+            this.eventLoopGroup = copy.getEventLoopGroup();
+            this.followRedirects = copy.isFollowRedirects();
+            this.redirectAlwaysFilteredHeaders = new LinkedHashSet<>(copy.getRedirectAlwaysFilteredHeaders());
+            this.redirectAdditionalNonPreserveBodyFilteredHeaders = new LinkedHashSet<>(copy.getRedirectAdditionalNonPreserveBodyFilteredHeaders());
+            this.redirectCrossOriginFilteredHeaders = new LinkedHashSet<>(copy.getRedirectCrossOriginFilteredHeaders());
+            this.maxRedirects = copy.getMaxRedirects();
+            this.logLevel = copy.getLogLevel().orElse(null);
+            this.loggerName = copy.getLoggerName().orElse(null);
+            this.maxContentLength = copy.getMaxContentLength();
+            this.maxHeaderSize = copy.getMaxHeaderSize();
+            this.maxInitialLineLength = copy.getMaxInitialLineLength();
+            this.maxChunkSize = copy.getMaxChunkSize();
+            this.proxyAddress = copy.getProxyAddress().orElse(null);
             this.proxyPassword = copy.proxyPassword;
-            this.proxySelector = copy.proxySelector;
-            this.proxyType = copy.proxyType;
+            this.proxySelector = copy.getProxySelector().orElse(null);
+            this.proxyType = copy.getProxyType();
             this.proxyUsername = copy.proxyUsername;
-            this.proxySslConfiguration = copy.proxySslConfiguration;
-            this.requestTimeout = copy.requestTimeout;
-            this.readIdleTimeout = copy.readIdleTimeout;
-            this.connectionPoolIdleTimeout = copy.connectionPoolIdleTimeout;
-            this.readTimeout = copy.readTimeout;
-            this.expectContinueTimeout = copy.expectContinueTimeout;
-            this.handshakeTimeout = copy.handshakeTimeout;
-            this.shutdownTimeout = copy.shutdownTimeout;
-            this.shutdownQuietPeriod = copy.shutdownQuietPeriod;
-            this.sslConfiguration = copy.sslConfiguration;
-            this.threadFactory = copy.threadFactory;
-            this.httpVersion = copy.httpVersion;
+            this.proxySslConfiguration = copy.getProxySslConfiguration().orElse(null);
+            this.requestTimeout = copy.getRequestTimeout();
+            this.readIdleTimeout = copy.getReadIdleTimeout().orElse(null);
+            this.connectionPoolIdleTimeout = copy.getConnectionPoolIdleTimeout().orElse(null);
+            this.readTimeout = copy.getReadTimeout().orElse(null);
+            this.expectContinueTimeout = copy.getExpectContinueTimeout().orElse(null);
+            this.handshakeTimeout = copy.getHandshakeTimeout().orElse(null);
+            this.shutdownTimeout = copy.getShutdownTimeout().orElse(null);
+            this.shutdownQuietPeriod = copy.getShutdownQuietPeriod().orElse(null);
+            this.sslConfiguration = copy.getSslConfiguration();
+            this.threadFactory = copy.getThreadFactory().orElse(null);
+            this.httpVersion = copy.getHttpVersion();
             // these have non-null defaults, so only overwrite them when the source
             // actually carries a value
-            if (copy.plaintextMode != null) {
-                this.plaintextMode = copy.plaintextMode;
+            if (copy.getPlaintextMode() != null) {
+                this.plaintextMode = copy.getPlaintextMode();
             }
-            if (copy.alpnModes != null) {
-                this.alpnModes = new ArrayList<>(copy.alpnModes);
+            if (copy.getAlpnModes() != null) {
+                this.alpnModes = new ArrayList<>(copy.getAlpnModes());
             }
-            this.allowBlockEventLoop = copy.allowBlockEventLoop;
-            this.blockingCallerStackTrace = copy.blockingCallerStackTrace;
-            if (copy.dnsResolutionMode != null) {
-                this.dnsResolutionMode = copy.dnsResolutionMode;
+            this.allowBlockEventLoop = copy.isAllowBlockEventLoop();
+            this.blockingCallerStackTrace = copy.isBlockingCallerStackTrace();
+            if (copy.getDnsResolutionMode() != null) {
+                this.dnsResolutionMode = copy.getDnsResolutionMode();
             }
-            this.addressResolverGroupName = copy.addressResolverGroupName;
-            this.pcapLoggingPathPattern = copy.pcapLoggingPathPattern;
+            this.addressResolverGroupName = copy.getAddressResolverGroupName();
+            this.pcapLoggingPathPattern = copy.getPcapLoggingPathPattern();
         }
     }
 
@@ -391,7 +391,7 @@ public abstract class HttpClientConfiguration {
      * configurations. The proxy selector, SSL context, hostname verifier and channel option values
      * stay shared. Service discovery and implementation-specific settings are excluded.
      * @return A mutable copy of the HTTP client settings
-     * @since 5.3.0
+     * @since 5.3.3
      */
     @Experimental
     public HttpClientConfiguration copy() {
@@ -1454,18 +1454,18 @@ public abstract class HttpClientConfiguration {
          */
         protected ConnectionPoolConfiguration(@Nullable ConnectionPoolConfiguration copy) {
             if (copy != null) {
-                this.maxPendingConnections = copy.maxPendingConnections;
-                this.maxConcurrentRequestsPerHttp2Connection = copy.maxConcurrentRequestsPerHttp2Connection;
-                this.maxConcurrentHttp1Connections = copy.maxConcurrentHttp1Connections;
-                this.maxConcurrentHttp2Connections = copy.maxConcurrentHttp2Connections;
-                this.maxPendingAcquires = copy.maxPendingAcquires;
-                this.acquireTimeout = copy.acquireTimeout;
-                this.enabled = copy.enabled;
+                this.maxPendingConnections = copy.getMaxPendingConnections();
+                this.maxConcurrentRequestsPerHttp2Connection = copy.getMaxConcurrentRequestsPerHttp2Connection();
+                this.maxConcurrentHttp1Connections = copy.getMaxConcurrentHttp1Connections();
+                this.maxConcurrentHttp2Connections = copy.getMaxConcurrentHttp2Connections();
+                this.maxPendingAcquires = copy.getMaxPendingAcquires();
+                this.acquireTimeout = copy.getAcquireTimeout().orElse(null);
+                this.enabled = copy.isEnabled();
                 if (copy.connectionLocality != null) {
-                    this.connectionLocality = copy.connectionLocality;
+                    this.connectionLocality = copy.getConnectionLocality();
                 }
                 if (copy.version != null) {
-                    this.version = copy.version;
+                    this.version = copy.getVersion();
                 }
             }
         }
@@ -1806,12 +1806,12 @@ public abstract class HttpClientConfiguration {
          */
         protected Http2ClientConfiguration(@Nullable Http2ClientConfiguration copy) {
             if (copy != null) {
-                this.pingIntervalRead = copy.pingIntervalRead;
-                this.pingIntervalWrite = copy.pingIntervalWrite;
-                this.pingIntervalIdle = copy.pingIntervalIdle;
-                this.maxHeaderListSize = copy.maxHeaderListSize;
-                this.initialWindowSize = copy.initialWindowSize;
-                this.initialConnectionWindowSize = copy.initialConnectionWindowSize;
+                this.pingIntervalRead = copy.getPingIntervalRead();
+                this.pingIntervalWrite = copy.getPingIntervalWrite();
+                this.pingIntervalIdle = copy.getPingIntervalIdle();
+                this.maxHeaderListSize = copy.getMaxHeaderListSize();
+                this.initialWindowSize = copy.getInitialWindowSize();
+                this.initialConnectionWindowSize = copy.getInitialConnectionWindowSize();
             }
         }
 

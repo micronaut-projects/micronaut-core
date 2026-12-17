@@ -424,7 +424,7 @@ public class SslConfiguration implements Toggleable {
      *
      * @param source The TLS settings to copy
      * @return An independent configuration using the same SSL context and hostname verifier
-     * @since 5.3.0
+     * @since 5.3.3
      */
     @Internal
     public static SslConfiguration copyOf(SslConfiguration source) {
@@ -438,32 +438,35 @@ public class SslConfiguration implements Toggleable {
         } else {
             copy = new SslConfiguration();
         }
-        copy.enabled = source.enabled;
-        copy.port = source.port;
-        copy.buildSelfSigned = source.buildSelfSigned;
-        copy.key.password = source.key.password;
-        copy.key.alias = source.key.alias;
-        copy.keyStore.path = source.keyStore.path;
-        copy.keyStore.keyPath = source.keyStore.keyPath;
-        copy.keyStore.certificatePath = source.keyStore.certificatePath;
-        copy.keyStore.password = source.keyStore.password;
-        copy.keyStore.type = source.keyStore.type;
-        copy.keyStore.provider = source.keyStore.provider;
-        copy.trustStore.path = source.trustStore.path;
-        copy.trustStore.password = source.trustStore.password;
-        copy.trustStore.type = source.trustStore.type;
-        copy.trustStore.provider = source.trustStore.provider;
-        copy.keyName = source.keyName;
-        copy.trustName = source.trustName;
-        copy.clientAuthentication = source.clientAuthentication;
-        copy.ciphers = source.ciphers == null ? null : source.ciphers.clone();
-        copy.protocols = source.protocols == null ? null : source.protocols.clone();
-        copy.keyExchangeGroups = source.keyExchangeGroups == null ? null : source.keyExchangeGroups.clone();
-        copy.pqcPolicy = source.pqcPolicy;
-        copy.protocol = source.protocol;
-        copy.handshakeTimeout = source.handshakeTimeout;
-        copy.preferOpenssl = source.preferOpenssl;
-        copy.sslContext = source.sslContext;
+        copy.enabled = source.isEnabled();
+        copy.port = source.getPort();
+        copy.buildSelfSigned = source.buildSelfSigned();
+        KeyConfiguration key = source.getKey();
+        copy.key.password = key.getPassword().orElse(null);
+        copy.key.alias = key.getAlias().orElse(null);
+        KeyStoreConfiguration store = source.getKeyStore();
+        copy.keyStore.path = store.getPath().orElse(null);
+        copy.keyStore.keyPath = store.getKeyPath();
+        copy.keyStore.certificatePath = store.getCertificatePath();
+        copy.keyStore.password = store.getPassword().orElse(null);
+        copy.keyStore.type = store.getType().orElse(null);
+        copy.keyStore.provider = store.getProvider().orElse(null);
+        TrustStoreConfiguration trust = source.getTrustStore();
+        copy.trustStore.path = trust.getPath().orElse(null);
+        copy.trustStore.password = trust.getPassword().orElse(null);
+        copy.trustStore.type = trust.getType().orElse(null);
+        copy.trustStore.provider = trust.getProvider().orElse(null);
+        copy.keyName = source.getKeyName();
+        copy.trustName = source.getTrustName();
+        copy.clientAuthentication = source.getClientAuthentication().orElse(null);
+        copy.ciphers = source.getCiphers().map(String[]::clone).orElse(null);
+        copy.protocols = source.getProtocols().map(String[]::clone).orElse(null);
+        copy.keyExchangeGroups = source.getKeyExchangeGroups().map(String[]::clone).orElse(null);
+        copy.pqcPolicy = source.getPqcPolicy();
+        copy.protocol = source.getProtocol().orElse(DEFAULT_PROTOCOL);
+        copy.handshakeTimeout = source.getHandshakeTimeout();
+        copy.preferOpenssl = source.isPreferOpenssl();
+        copy.sslContext = source.getSslContext();
         return copy;
     }
 

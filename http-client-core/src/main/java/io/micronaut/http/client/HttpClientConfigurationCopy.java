@@ -30,9 +30,11 @@ final class HttpClientConfigurationCopy extends HttpClientConfiguration {
 
     HttpClientConfigurationCopy(HttpClientConfiguration source) {
         super(source);
-        setChannelOptions(new LinkedHashMap<>(source.getChannelOptions()));
-        setSslConfiguration(SslConfiguration.copyOf(source.getSslConfiguration()));
-        source.getProxySslConfiguration().ifPresent(ssl -> setProxySslConfiguration(SslConfiguration.copyOf(ssl)));
+        setChannelOptions(new LinkedHashMap<>(getChannelOptions()));
+        source.getProxyUsername().ifPresent(this::setProxyUsername);
+        source.getProxyPassword().ifPresent(this::setProxyPassword);
+        setSslConfiguration(SslConfiguration.copyOf(getSslConfiguration()));
+        getProxySslConfiguration().ifPresent(ssl -> setProxySslConfiguration(SslConfiguration.copyOf(ssl)));
         pool = new ConnectionPoolConfiguration(source.getConnectionPoolConfiguration());
         Http2ClientConfiguration http2Source = source.getHttp2Configuration();
         http2 = http2Source == null ? null : new Http2ClientConfiguration(http2Source);
