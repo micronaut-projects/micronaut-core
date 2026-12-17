@@ -553,6 +553,19 @@ class ExportListChangesTest(unittest.TestCase):
         self.assertIs(processor._UNKNOWN_ALL, processor._declared_all(ast.parse(
             "import typing\n__all__ = ['Mark']\ntyping.TYPE_CHECKING = True\n\n"
             "def forget():\n    if typing.TYPE_CHECKING:\n        __all__.clear()\n")))
+        self.assertEqual({"Mark"}, processor._declared_all(ast.parse(
+            "from typing import TYPE_CHECKING\n__all__ = ['Mark']\n\ndef forget():\n    if TYPE_CHECKING:\n"
+            "        __all__.clear()\n\ndef other(TYPE_CHECKING):\n    return TYPE_CHECKING\n")))
+        self.assertIs(processor._UNKNOWN_ALL, processor._declared_all(ast.parse(
+            "from typing import TYPE_CHECKING\n__all__ = ['Mark']\n\ndef outer(TYPE_CHECKING):\n"
+            "    def forget():\n        if TYPE_CHECKING:\n            __all__.clear()\n")))
+        self.assertIs(processor._UNKNOWN_ALL, processor._declared_all(ast.parse(
+            "from typing import TYPE_CHECKING\n__all__ = ['Mark']\n\ndef bind():\n    global TYPE_CHECKING\n"
+            "    TYPE_CHECKING = True\n\ndef forget():\n    if TYPE_CHECKING:\n        __all__.clear()\n")))
+        # with the flag set, neither branch is one only type checkers read, and the module binds it twice
+        self.assertIs(processor._UNKNOWN_ALL, processor._declared_all(ast.parse(
+            "import typing\ntyping.TYPE_CHECKING = True\nif typing.TYPE_CHECKING:\n    __all__ = ['Mark']\n"
+            "else:\n    __all__ = ['Other']\n")))
 
 
 if __name__ == "__main__":

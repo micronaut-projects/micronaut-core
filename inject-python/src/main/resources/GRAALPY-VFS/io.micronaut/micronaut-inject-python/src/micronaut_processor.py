@@ -4792,8 +4792,12 @@ def _type_checking_guard(tree):
     project is not one, nor is a name a function may bind with ``global``, a star import of another module may bind
     any name, and a block that may or may not run, or run again, may bind what it binds anywhere in it. An import in
     a branch or a block binds for the rest of that branch or block, which runs from its start each time, and after
-    an if, what both of its branches bind alike.
+    an if, what both of its branches bind alike. Where the module sets the flag of a module, as ``typing.TYPE_CHECKING
+    = True``, no test is one: any of them may read what it set.
     """
+    if any(isinstance(node, ast.Attribute) and node.attr == "TYPE_CHECKING" and isinstance(node.ctx, (ast.Store, ast.Del))
+           for node in ast.walk(tree)):
+        return lambda test: False
     tests = set()
     declared_global = {name for node in ast.walk(tree) if isinstance(node, ast.Global) for name in node.names}
 
@@ -4986,8 +4990,9 @@ def _guard_in_functions(tree, guard):
     """
     The test of an if only type checkers read, in the module (``guard``) or in a function: ``TYPE_CHECKING`` the
     module imports from typing or typing_extensions, or reads from either as it imports it, by a statement of its own
-    that always runs, where nothing else in it binds that name, so that a function reads what the module imported
-    whenever it is called, and where nothing sets the flag of a module.
+    that always runs, where nothing else binds that name in the module's scope, so that a function reads what the
+    module imported whenever it is called, unless it, or a function or class around it, binds the name itself; and
+    where nothing sets the flag of a module.
     """
     if any(isinstance(node, ast.Attribute) and node.attr == "TYPE_CHECKING" and isinstance(node.ctx, (ast.Store, ast.Del))
            for node in ast.walk(tree)):
@@ -5010,7 +5015,8 @@ def _guard_in_functions(tree, guard):
         return None
 
     bindings = {name: 0 for name in flags | modules}
-    for node in ast.walk(tree):
+    # what binds the names in the module's scope, and a function that binds them there with global
+    for node in _module_scope_nodes(tree.body):
         bound = []
         if isinstance(node, (ast.Import, ast.ImportFrom)):
             bound = ["*" if alias.name == "*" else (alias.asname or alias.name.split('.')[0]) for alias in node.names]
@@ -5018,22 +5024,29 @@ def _guard_in_functions(tree, guard):
             bound = [node.id]
         elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             bound = [node.name]
-        elif isinstance(node, (ast.Global, ast.Nonlocal)):
-            bound = list(node.names)
         elif isinstance(node, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)) and node.name:
             bound = [node.name]
-        elif isinstance(node, ast.arg):
-            bound = [node.arg]
         elif isinstance(node, ast.MatchMapping) and node.rest:
             bound = [node.rest]
+        elif isinstance(node, (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)):
+            bound = list(_assignment_expression_targets(node))
         for name in bound:
             if name == "*":
                 # a star import may bind any name
                 bindings = {key: 2 for key in bindings}
             elif name in bindings:
                 bindings[name] += 1
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Global):
+            for name in set(node.names) & set(bindings):
+                bindings[name] = 2
     once = {name for name, count in bindings.items() if count == 1}
-    return lambda test: guard(test) or name_of(test) in once
+    # the tests in a function or a class that binds the name itself, and so reads its own
+    shadowed = set()
+    for scope in ast.walk(tree):
+        if isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)) and _scope_locals(scope) & once:
+            shadowed.update(id(node.test) for node in ast.walk(scope) if isinstance(node, ast.If))
+    return lambda test: guard(test) or (name_of(test) in once and id(test) not in shadowed)
 
 
 def _all_changed_in_functions(tree, guard=lambda test: False):

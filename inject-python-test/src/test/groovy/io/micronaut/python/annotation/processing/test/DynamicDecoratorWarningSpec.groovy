@@ -862,6 +862,26 @@ def Mark():
 
 from .elselisted import *
 '''
+        // but not where the module sets the flag, and the if runs
+        new File(packageDir, "flagset.py").text = '''\
+import typing
+from .markers import Mark
+
+typing.TYPE_CHECKING = True
+if typing.TYPE_CHECKING:
+    __all__ = ["Other"]
+else:
+    __all__ = ["Mark"]
+
+def Other():
+    return lambda target: target
+'''
+        new File(packageDir, "flagstar.py").text = '''\
+def Mark():
+    return lambda target: target
+
+from .flagset import *
+'''
         // a class whose own __all__ a finally binds again after a handler deleted it has its own after it
         new File(packageDir, "finallybound.py").text = '''\
 from .markers import Mark
@@ -1077,6 +1097,7 @@ from .defaultstar import Mark as defaultstar
 from .finallystar import Mark as finallystar
 from .guardedstar import Mark as guardedstar
 from .elsestar import Mark as elsestar
+from .flagstar import Mark as flagstar
 from .afterbranch import Mark as afterbranch
 from .localstar import Mark as localstar
 
@@ -1127,6 +1148,7 @@ defaultstar()(handler)
 finallystar()(handler)  # finally bound
 guardedstar()(handler)  # guarded rebinding
 elsestar()(handler)  # else listed
+flagstar()(handler)
 afterbranch()(handler)
 localstar()(handler)  # local all
 
