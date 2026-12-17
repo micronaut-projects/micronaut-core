@@ -3,3 +3,14 @@ You may be familiar with https://fasterxml.github.io/jackson-databind/javadoc/2.
 If you are intentionally writing implementation-specific code, you can still use the corresponding implementation API such as Jackson's `ObjectMapper` or Micronaut Serialization's `ObjectMapper`.
 
 You can inject a bean of type `JsonMapper` or manually instantiate one via `JsonMapper.createDefault()`.
+
+To read a document with stricter rules than the rest of the application, create a reusable mapper with `mapper.cloneWithReadOptions(JsonReadOptions.strict(64))`.
+The copy rejects comments, trailing commas and extra values after the document.
+It limits nesting to 64 objects and arrays, counting the root container, and preserves any lower limit already in effect.
+It also disables implicit type conversions such as reading a number or a single-element array as a string.
+The original mapper keeps its settings.
+
+Use the api:json.JsonReadOptions[] constructor to select the nesting limit, coercion mode, syntax and trailing token checks independently.
+Apply these options before specializing the mapper for a type or view.
+Micronaut Jackson Databind supports these options with its standard JSON mapper and factory.
+Implementations that cannot enforce the requested options throw `UnsupportedOperationException`.

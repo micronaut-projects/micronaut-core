@@ -35,6 +35,7 @@ import io.micronaut.jackson.serialize.JsonNodeDeserializer;
 import io.micronaut.jackson.serialize.JsonNodeSerializer;
 import io.micronaut.json.JsonFeatures;
 import io.micronaut.json.JsonMapper;
+import io.micronaut.json.JsonReadOptions;
 import io.micronaut.json.JsonStreamConfig;
 import io.micronaut.json.JsonStreamWriter;
 import io.micronaut.json.JsonSyntaxException;
@@ -586,6 +587,14 @@ public final class JacksonDatabindMapper implements JsonMapper {
     @Override
     public void updateValueFromTree(Object value, JsonNode tree) throws IOException {
         objectMapper.readerForUpdating(value).readValue(treeAsTokens(tree));
+    }
+
+    @Override
+    public JsonMapper cloneWithReadOptions(JsonReadOptions options) {
+        if (specializedReader != null) {
+            throw new UnsupportedOperationException("Apply read options before specializing the JSON mapper");
+        }
+        return new JacksonDatabindMapper(ReadOptionsBuilder.apply(objectMapper, options), allowViews);
     }
 
     @Override

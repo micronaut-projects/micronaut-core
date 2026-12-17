@@ -410,6 +410,27 @@ public interface JsonMapper {
     }
 
     /**
+     * Create a reusable mapper with additional restrictions on single-value reads.
+     * The original mapper is unaffected. Apply the options before specializing the mapper
+     * with {@link #createSpecific} or {@link #cloneWithViewClass}.
+     *
+     * <p>For example, to read a single JSON document with at most 64 levels of nesting:
+     * {@snippet :
+     * JsonMapper strict = mapper.cloneWithReadOptions(JsonReadOptions.strict(64));
+     * JsonNode document = strict.readValue(bytes, JsonNode.class);
+     * }
+     *
+     * @param options The restrictions to apply
+     * @return A mapper configured with the requested restrictions
+     * @throws UnsupportedOperationException If this mapper cannot apply the requested restrictions
+     * @since 5.4.0
+     */
+    @Experimental
+    default JsonMapper cloneWithReadOptions(JsonReadOptions options) {
+        throw new UnsupportedOperationException("This JSON mapper does not support read options");
+    }
+
+    /**
      * Create a copy of this mapper with the given json features as returned by {@link #detectFeatures}.
      *
      * @param features The json features to configure.
