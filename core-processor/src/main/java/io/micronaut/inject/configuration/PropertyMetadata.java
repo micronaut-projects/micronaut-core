@@ -51,9 +51,14 @@ public class PropertyMetadata implements Writable {
      */
     String builderOwner;
     /**
-     * The name of the field or property of {@link #builderOwner} that holds the builder.
+     * The name of the field of {@link #builderOwner} that holds the builder, or of its accessor method when
+     * {@link #builderMemberMethod} is set.
      */
     String builderMember;
+    /**
+     * Whether {@link #builderMember} names an accessor method rather than a field.
+     */
+    boolean builderMemberMethod;
 
     /**
      * @return The type
@@ -112,23 +117,33 @@ public class PropertyMetadata implements Writable {
     }
 
     /**
-     * @return The name of the field or property that holds the configuration builder, or {@code null}
+     * @return The name of the field, or accessor method, that the configuration builder is read from, or {@code null}
      */
     String getBuilderMember() {
         return builderMember;
     }
 
     /**
-     * Records the configuration builder method that sets the property and where the builder is held, by name only.
+     * @return Whether the configuration builder is read from an accessor method rather than a field
+     */
+    boolean isBuilderMemberMethod() {
+        return builderMemberMethod;
+    }
+
+    /**
+     * Records the configuration builder method that sets the property and the member the builder is read from, by
+     * name only.
      *
-     * @param builderOwner  The type that holds the builder
-     * @param builderMember The name of the field or property that holds the builder
-     * @param builderMethod The name of the builder method
+     * @param builderOwner        The type that holds the builder
+     * @param builderMember       The name of the field, or accessor method, the builder is read from
+     * @param builderMemberMethod Whether the builder is read from an accessor method rather than a field
+     * @param builderMethod       The name of the builder method
      */
     @Internal
-    public void setBuilderMethod(String builderOwner, String builderMember, String builderMethod) {
+    public void setBuilderMethod(String builderOwner, String builderMember, boolean builderMemberMethod, String builderMethod) {
         this.builderOwner = builderOwner;
         this.builderMember = builderMember;
+        this.builderMemberMethod = builderMemberMethod;
         this.builderMethod = builderMethod;
     }
 

@@ -333,6 +333,12 @@ class EngineProps {
     @ConfigurationBuilder(value = "generic", prefixes = "")
     GenericBuilder<Integer> generic = new GenericBuilder<>();
 
+    // the builder is read through the getter, which binds Integer, not through the field of the same name
+    private GenericBuilder<String> accessed = new GenericBuilder<>();
+
+    @ConfigurationBuilder(value = "accessed", prefixes = "")
+    public GenericBuilder<Integer> getAccessed() { return new GenericBuilder<>(); }
+
     public static class GenericBuilder<T> {
         public GenericBuilder<T> limits(Map<String, T> limits) { return this; }
     }
@@ -416,6 +422,7 @@ class EngineProps {
         properties['limit-ranges']['additionalProperties'] == [type: 'array', items: [type: 'integer']]
         // the variable of a builder is read as the field that holds it binds it
         properties['generic'].get('properties')['limits']['additionalProperties'] == [type: 'integer']
+        properties['accessed'].get('properties')['limits']['additionalProperties'] == [type: 'integer']
     }
 
     void "test schema properties are written in a reproducible order"() {

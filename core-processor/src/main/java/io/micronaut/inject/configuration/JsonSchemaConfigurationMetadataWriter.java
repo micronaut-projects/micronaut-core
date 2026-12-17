@@ -553,8 +553,8 @@ public final class JsonSchemaConfigurationMetadataWriter implements Configuratio
 
     /**
      * The type of the configuration builder a property is set through, with the type arguments of the field or
-     * property that holds it, as a {@code Builder<Integer>} field binds the variable of {@code Builder}; or, when
-     * that is not found, the builder class.
+     * accessor method it is read from, as a {@code Builder<Integer>} field binds the variable of {@code Builder};
+     * or, when that is not found, the builder class.
      *
      * @param pm The property
      * @param vc The type resolver
@@ -564,13 +564,16 @@ public final class JsonSchemaConfigurationMetadataWriter implements Configuratio
         String member = pm.getBuilderMember();
         ClassElement holder = pm.getBuilderOwner() == null || member == null ? null : vc.resolve(pm.getBuilderOwner());
         if (holder != null) {
-            FieldElement field = holder.getEnclosedElement(ElementQuery.ALL_FIELDS.named(member).onlyInstance()).orElse(null);
-            if (field != null && pm.getDeclaringType().equals(field.getType().getName())) {
-                return field.getGenericType();
-            }
-            for (PropertyElement property : vc.beanProperties(holder)) {
-                if (property.getName().equals(member) && pm.getDeclaringType().equals(property.getType().getName())) {
-                    return property.getGenericType();
+            if (pm.isBuilderMemberMethod()) {
+                for (MethodElement accessor : holder.getEnclosedElements(ElementQuery.ALL_METHODS.named(member).onlyInstance())) {
+                    if (!accessor.hasParameters() && pm.getDeclaringType().equals(accessor.getReturnType().getName())) {
+                        return accessor.getGenericReturnType();
+                    }
+                }
+            } else {
+                FieldElement field = holder.getEnclosedElement(ElementQuery.ALL_FIELDS.named(member).onlyInstance()).orElse(null);
+                if (field != null && pm.getDeclaringType().equals(field.getType().getName())) {
+                    return field.getGenericType();
                 }
             }
         }

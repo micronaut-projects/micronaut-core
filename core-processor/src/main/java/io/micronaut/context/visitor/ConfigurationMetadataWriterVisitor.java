@@ -266,8 +266,20 @@ public class ConfigurationMetadataWriterVisitor implements TypeElementVisitor<Co
                 null
             );
             // the JSON schema reads the type arguments of the method's parameter, such as the value type of a map
+            // the member the builder is read from: the read method of a property if it has one, else its field
             MemberElement builderElement = builderDefinition.builderElement();
-            metadata.setBuilderMethod(builderElement.getOwningType().getName(), builderElement.getName(), method.getName());
+            MemberElement readMember = builderElement;
+            if (builderElement instanceof PropertyElement property) {
+                readMember = property.getReadMethod().<MemberElement>map(m -> m)
+                    .or(() -> property.getField().map(f -> f))
+                    .orElse(builderElement);
+            }
+            metadata.setBuilderMethod(
+                builderElement.getOwningType().getName(),
+                readMember.getName(),
+                readMember instanceof MethodElement,
+                method.getName()
+            );
         }
     }
 
