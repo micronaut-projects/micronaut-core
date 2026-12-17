@@ -37,8 +37,6 @@ import io.micronaut.http.body.ByteBodyFactory;
 import io.micronaut.http.body.ByteBody;
 import io.micronaut.http.body.CloseableByteBody;
 import io.micronaut.http.body.ReplayableByteBody;
-import io.micronaut.http.MutableByteBodyHttpResponse;
-import io.micronaut.http.UpgradedHttpResponse;
 import io.micronaut.http.client.AsyncRawHttpClient;
 import io.micronaut.http.client.HttpVersionSelection;
 import io.micronaut.http.client.LoadBalancer;

@@ -44,6 +44,8 @@ import java.util.regex.Pattern;
 @Requires(property = DiscoveryGatewayRouteLocator.Configuration.PREFIX + ".enabled", value = StringUtils.TRUE)
 @Requires(beans = DiscoveryClient.class)
 public final class DiscoveryGatewayRouteLocator implements GatewayRouteLocator {
+    private static final org.slf4j.Logger LOG = org.slf4j.LoggerFactory.getLogger(DiscoveryGatewayRouteLocator.class);
+
     private final DiscoveryClient discoveryClient;
     private final Configuration configuration;
 
@@ -55,8 +57,6 @@ public final class DiscoveryGatewayRouteLocator implements GatewayRouteLocator {
         this.discoveryClient = discoveryClient;
         this.configuration = configuration;
     }
-
-    private static final org.slf4j.Logger LOG = org.slf4j.LoggerFactory.getLogger(DiscoveryGatewayRouteLocator.class);
 
     private static boolean isPathSegment(String id) {
         if (id.isEmpty()) {

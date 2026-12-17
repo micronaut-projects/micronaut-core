@@ -97,18 +97,6 @@ public final class ProxyHandlerFactory {
     @Nullable
     private final String contextPath;
 
-    /**
-     * @return The observers of the exchanges, looked up on first use
-     */
-    List<GatewayObserver> observers() {
-        List<GatewayObserver> o = observers;
-        if (o == null) {
-            o = List.copyOf(beanLocator.getBeansOfType(GatewayObserver.class));
-            observers = o;
-        }
-        return o;
-    }
-
     ProxyHandlerFactory(RawHttpClientRegistry clientRegistry,
                         LoadBalancerResolver loadBalancerResolver,
                         BeanLocator beanLocator,
@@ -124,6 +112,18 @@ public final class ProxyHandlerFactory {
         this.circuitBreakerRegistry = circuitBreakerRegistry;
         this.retryOperationsFactory = retryOperationsFactory;
         this.contextPath = contextPath;
+    }
+
+    /**
+     * @return The observers of the exchanges, looked up on first use
+     */
+    List<GatewayObserver> observers() {
+        List<GatewayObserver> o = observers;
+        if (o == null) {
+            o = List.copyOf(beanLocator.getBeansOfType(GatewayObserver.class));
+            observers = o;
+        }
+        return o;
     }
 
     /**
