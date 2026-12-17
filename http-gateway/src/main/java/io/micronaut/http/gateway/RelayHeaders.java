@@ -239,4 +239,18 @@ final class RelayHeaders {
         int at = s.indexOf(userInfo + "@");
         return at < 0 ? s : s.substring(0, at) + "***@" + s.substring(at + userInfo.length() + 1);
     }
+
+    /**
+     * @param uri A URI of an upstream
+     * @return The URI without its user info, which may hold credentials
+     */
+    static String withoutUserInfo(URI uri) {
+        String userInfo = uri.getRawUserInfo();
+        if (userInfo == null) {
+            return uri.toString();
+        }
+        String s = uri.toString();
+        int at = s.indexOf(userInfo + "@");
+        return at < 0 ? s : s.substring(0, at) + s.substring(at + userInfo.length() + 1);
+    }
 }

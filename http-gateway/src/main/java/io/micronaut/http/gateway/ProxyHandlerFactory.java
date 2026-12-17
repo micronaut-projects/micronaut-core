@@ -152,10 +152,12 @@ public final class ProxyHandlerFactory {
     /**
      * @param uri The URI of the upstream, see {@link GatewayRoute}
      * @return A handler that relays every request to the upstream, as a route whose id is the
-     * URI
+     * URI without its user info
      */
     public ProxyHandler to(String uri) {
-        return create(GatewayRoute.builder(uri).uri(uri).build());
+        URI target = URI.create(Objects.requireNonNull(uri, "uri").strip());
+        // the id is in the errors, the logs and the observations: never the credentials of the URI
+        return create(GatewayRoute.builder(RelayHeaders.withoutUserInfo(target)).uri(target).build());
     }
 
     /**
