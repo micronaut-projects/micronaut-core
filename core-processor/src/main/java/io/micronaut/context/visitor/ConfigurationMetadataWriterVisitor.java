@@ -270,9 +270,13 @@ public class ConfigurationMetadataWriterVisitor implements TypeElementVisitor<Co
             MemberElement builderElement = builderDefinition.builderElement();
             MemberElement readMember = builderElement;
             if (builderElement instanceof PropertyElement property) {
-                readMember = property.getReadMethod().<MemberElement>map(m -> m)
-                    .or(() -> property.getField().map(f -> f))
-                    .orElse(builderElement);
+                Optional<MethodElement> readMethod = property.getReadMethod();
+                Optional<FieldElement> field = property.getField();
+                if (readMethod.isPresent()) {
+                    readMember = readMethod.get();
+                } else if (field.isPresent()) {
+                    readMember = field.get();
+                }
             }
             metadata.setBuilderMethod(
                 builderElement.getOwningType().getName(),
