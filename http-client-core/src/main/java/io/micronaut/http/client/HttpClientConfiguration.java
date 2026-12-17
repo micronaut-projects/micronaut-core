@@ -387,6 +387,18 @@ public abstract class HttpClientConfiguration {
     }
 
     /**
+     * Copy common settings, including independent pool, HTTP/2, WebSocket compression and TLS
+     * configurations. The proxy selector, SSL context, hostname verifier and channel option values
+     * stay shared. Service discovery and implementation-specific settings are excluded.
+     * @return A mutable copy of the HTTP client settings
+     * @since 5.3.0
+     */
+    @Experimental
+    public HttpClientConfiguration copy() {
+        return new HttpClientConfigurationCopy(this);
+    }
+
+    /**
      * The HTTP version to use. Defaults to {@link HttpVersion#HTTP_1_1}.
      * @return The http version
      * @deprecated There are now separate settings for HTTP and HTTPS connections. To configure

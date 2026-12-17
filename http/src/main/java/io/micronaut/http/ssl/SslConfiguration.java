@@ -16,6 +16,7 @@
 package io.micronaut.http.ssl;
 
 import io.micronaut.core.annotation.Experimental;
+import io.micronaut.core.annotation.Internal;
 import org.jspecify.annotations.Nullable;
 import io.micronaut.core.util.StringUtils;
 import io.micronaut.core.util.Toggleable;
@@ -416,6 +417,54 @@ public class SslConfiguration implements Toggleable {
     @Experimental
     public void setPreferOpenssl(boolean preferOpenssl) {
         this.preferOpenssl = preferOpenssl;
+    }
+
+    /**
+     * Copy the TLS settings of a client or its proxy, including mutable store settings.
+     *
+     * @param source The TLS settings to copy
+     * @return An independent configuration using the same SSL context and hostname verifier
+     * @since 5.3.0
+     */
+    @Internal
+    public static SslConfiguration copyOf(SslConfiguration source) {
+        SslConfiguration copy;
+        if (source instanceof AbstractClientSslConfiguration client) {
+            ClientSslConfiguration target = new ClientSslConfiguration();
+            target.setInsecureTrustAllCertificates(client.isInsecureTrustAllCertificates());
+            target.setEndpointIdentification(client.isEndpointIdentification());
+            target.setHostnameVerifier(client.getHostnameVerifier());
+            copy = target;
+        } else {
+            copy = new SslConfiguration();
+        }
+        copy.enabled = source.enabled;
+        copy.port = source.port;
+        copy.buildSelfSigned = source.buildSelfSigned;
+        copy.key.password = source.key.password;
+        copy.key.alias = source.key.alias;
+        copy.keyStore.path = source.keyStore.path;
+        copy.keyStore.keyPath = source.keyStore.keyPath;
+        copy.keyStore.certificatePath = source.keyStore.certificatePath;
+        copy.keyStore.password = source.keyStore.password;
+        copy.keyStore.type = source.keyStore.type;
+        copy.keyStore.provider = source.keyStore.provider;
+        copy.trustStore.path = source.trustStore.path;
+        copy.trustStore.password = source.trustStore.password;
+        copy.trustStore.type = source.trustStore.type;
+        copy.trustStore.provider = source.trustStore.provider;
+        copy.keyName = source.keyName;
+        copy.trustName = source.trustName;
+        copy.clientAuthentication = source.clientAuthentication;
+        copy.ciphers = source.ciphers == null ? null : source.ciphers.clone();
+        copy.protocols = source.protocols == null ? null : source.protocols.clone();
+        copy.keyExchangeGroups = source.keyExchangeGroups == null ? null : source.keyExchangeGroups.clone();
+        copy.pqcPolicy = source.pqcPolicy;
+        copy.protocol = source.protocol;
+        copy.handshakeTimeout = source.handshakeTimeout;
+        copy.preferOpenssl = source.preferOpenssl;
+        copy.sslContext = source.sslContext;
+        return copy;
     }
 
     /**

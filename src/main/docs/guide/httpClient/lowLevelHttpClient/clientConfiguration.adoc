@@ -15,6 +15,21 @@ micronaut:
 
 The above example sets the `readTimeout` property of the api:http.client.HttpClientConfiguration[] class.
 
+=== Copying client settings
+
+To customize one programmatic client while keeping the application defaults intact, call `copy()` on the injected api:http.client.HttpClientConfiguration[].
+
+[source,java]
+----
+HttpClientConfiguration configuration = defaults.copy();
+configuration.setFollowRedirects(false);
+configuration.getConnectionPoolConfiguration().setEnabled(false);
+----
+
+This copies common client settings, including the pool and TLS configurations.
+The copy retains credentials and shares external objects such as the SSL context and proxy selector.
+Service discovery and implementation-specific settings are excluded.
+
 === Client Specific Configuration
 
 To have separate configuration per-client, there are a couple of options. You can configure <<serviceDiscoveryManual, Service Discovery>> manually in your configuration file (e.g. `application.yml`) and apply per-client configuration:
