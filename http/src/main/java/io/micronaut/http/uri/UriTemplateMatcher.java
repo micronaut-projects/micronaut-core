@@ -373,66 +373,13 @@ public final class UriTemplateMatcher implements UriMatcher, Comparable<UriTempl
     }
 
     private @Nullable Map<String, Object> matchPathVariables(String uri, String[] names) {
-        int length = uri.length();
         int pos = 0;
-        if (names.length == 1) {
-            int s0 = -1;
-            int e0 = -1;
-            for (int i = 0; i < segments.length; i++) {
-                Segment segment = segments[i];
-                if (segment.type == SegmentType.LITERAL) {
-                    if (!uri.startsWith(segment.value, pos)) {
-                        return null;
-                    }
-                    pos += segment.value.length();
-                } else {
-                    int end = readText(uri, pos, i + 1 != segments.length);
-                    if (end <= pos || rejectsSegmentValue(uri, pos, end)) {
-                        return null;
-                    }
-                    s0 = pos;
-                    e0 = end;
-                    pos = end;
-                }
-            }
-            if (pos != length || s0 < 0) {
-                return null;
-            }
-            return Collections.singletonMap(names[0], uri.substring(s0, e0));
-        }
-        if (names.length == 2) {
-            int s0 = -1;
-            int e0 = -1;
-            int s1 = -1;
-            int e1 = -1;
-            for (int i = 0; i < segments.length; i++) {
-                Segment segment = segments[i];
-                if (segment.type == SegmentType.LITERAL) {
-                    if (!uri.startsWith(segment.value, pos)) {
-                        return null;
-                    }
-                    pos += segment.value.length();
-                } else {
-                    int end = readText(uri, pos, i + 1 != segments.length);
-                    if (end <= pos || rejectsSegmentValue(uri, pos, end)) {
-                        return null;
-                    }
-                    if (s0 < 0) {
-                        s0 = pos;
-                        e0 = end;
-                    } else {
-                        s1 = pos;
-                        e1 = end;
-                    }
-                    pos = end;
-                }
-            }
-            if (pos != length || s1 < 0) {
-                return null;
-            }
-            return new TwoVariableMap(names[0], uri.substring(s0, e0), names[1], uri.substring(s1, e1));
-        }
-        // allocated once a variable is reached, so that a miss on the leading literal allocates nothing
+        // the bounds of the first two variables are kept in locals, so that a template with one or
+        // two variables allocates nothing for them; the others are allocated once they are reached
+        int s0 = -1;
+        int e0 = -1;
+        int s1 = -1;
+        int e1 = -1;
         int[] bounds = null;
         int vi = 0;
         for (int i = 0; i < segments.length; i++) {
@@ -442,25 +389,42 @@ public final class UriTemplateMatcher implements UriMatcher, Comparable<UriTempl
                     return null;
                 }
                 pos += segment.value.length();
-            } else {
-                int end = readText(uri, pos, i + 1 != segments.length);
-                if (end <= pos || rejectsSegmentValue(uri, pos, end)) {
-                    return null;
-                }
-                if (bounds == null) {
-                    bounds = new int[names.length * 2];
-                }
-                bounds[vi++] = pos;
-                bounds[vi++] = end;
-                pos = end;
+                continue;
             }
+            int end = readText(uri, pos, i + 1 != segments.length);
+            if (end <= pos || rejectsSegmentValue(uri, pos, end)) {
+                return null;
+            }
+            if (vi == 0) {
+                s0 = pos;
+                e0 = end;
+            } else if (vi == 1) {
+                s1 = pos;
+                e1 = end;
+            } else if (vi < names.length) {
+                if (bounds == null) {
+                    bounds = new int[(names.length - 2) * 2];
+                }
+                bounds[(vi - 2) * 2] = pos;
+                bounds[(vi - 2) * 2 + 1] = end;
+            }
+            vi++;
+            pos = end;
         }
-        if (pos != length || bounds == null || vi != bounds.length) {
+        if (pos != uri.length() || vi != names.length) {
             return null;
         }
+        if (names.length == 1) {
+            return Collections.singletonMap(names[0], uri.substring(s0, e0));
+        }
+        if (names.length == 2) {
+            return new TwoVariableMap(names[0], uri.substring(s0, e0), names[1], uri.substring(s1, e1));
+        }
         Object[] values = new Object[names.length];
-        for (int i = 0; i < names.length; i++) {
-            values[i] = uri.substring(bounds[i * 2], bounds[i * 2 + 1]);
+        values[0] = uri.substring(s0, e0);
+        values[1] = uri.substring(s1, e1);
+        for (int i = 2; i < names.length; i++) {
+            values[i] = uri.substring(bounds[(i - 2) * 2], bounds[(i - 2) * 2 + 1]);
         }
         return new ArrayVariableMap(names, values);
     }
