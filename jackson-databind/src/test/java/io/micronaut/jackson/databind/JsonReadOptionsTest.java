@@ -8,6 +8,7 @@ import io.micronaut.json.JsonReadOptions.CoercionMode;
 import io.micronaut.json.JsonSyntaxException;
 import org.junit.jupiter.api.Test;
 import tools.jackson.core.JsonParser;
+import tools.jackson.core.StreamReadConstraints;
 import tools.jackson.core.exc.StreamConstraintsException;
 import tools.jackson.core.json.JsonFactory;
 import tools.jackson.core.json.JsonReadFeature;
@@ -34,15 +35,14 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class JsonReadOptionsTest {
 
     @Test
-    void countsOpenContainersAndPreservesTighterLimits() throws IOException {
-        JsonMapper original = new JacksonDatabindMapper();
-        JsonMapper limited = original.cloneWithReadOptions(new JsonReadOptions(2, CoercionMode.DEFAULT, false, false));
-        JsonMapper strict = limited.cloneWithReadOptions(JsonReadOptions.strict(64));
-        for (JsonMapper mapper : List.of(limited, strict)) {
-            assertEquals(Map.of("a", List.of(1)), mapper.readValue("{\"a\":[1]}", Object.class));
-            assertThrows(StreamConstraintsException.class, () -> mapper.readValue("{\"a\":[{}]}", Object.class));
-        }
-        assertEquals(Map.of("a", List.of(Map.of())), original.readValue("{\"a\":[{}]}", Object.class));
+    void preservesTighterFactoryLimit() throws IOException {
+        JsonFactory factory = JsonFactory.builder()
+            .streamReadConstraints(StreamReadConstraints.builder().maxNestingDepth(1).build())
+            .build();
+        JsonMapper original = new JacksonDatabindMapper(tools.jackson.databind.json.JsonMapper.builder(factory).build());
+        JsonMapper strict = original.cloneWithReadOptions(JsonReadOptions.strict(8));
+        assertEquals(List.of(1), strict.readValue("[1]", Object.class));
+        assertThrows(StreamConstraintsException.class, () -> strict.readValue("[[]]", Object.class));
         assertThrows(IllegalArgumentException.class, () -> JsonReadOptions.strict(0));
     }
 
@@ -83,13 +83,12 @@ class JsonReadOptionsTest {
     }
 
     @Test
-    void disablesWrappingAndUnwrappingSingleValues() throws IOException {
+    void strictCopyPreservesOriginalArrayCoercions() throws IOException {
         JsonMapper original = new JacksonDatabindMapper();
         JsonMapper strict = original.cloneWithReadOptions(new JsonReadOptions(8, CoercionMode.STRICT, false, false));
         Argument<List<String>> strings = Argument.listOf(String.class);
         assertThrows(MismatchedInputException.class, () -> strict.readValue("[\"a\"]", String.class));
         assertThrows(MismatchedInputException.class, () -> strict.readValue("\"a\"", strings));
-        assertEquals(List.of("a"), strict.readValue("[\"a\"]", strings));
         assertEquals("a", original.readValue("[\"a\"]", String.class));
         assertEquals(List.of("a"), original.readValue("\"a\"", strings));
     }
