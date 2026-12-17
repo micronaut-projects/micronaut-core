@@ -941,22 +941,20 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
         }
 
         for (int i = 0; i < constructorArguments.length; i++) {
-            if (provided != null && !provided[i]) {
-                // the value is ignored: the parameter takes its default
-                continue;
+            // the value of an argument that was not provided is ignored: the parameter takes its default
+            if (provided == null || provided[i]) {
+                validateArgument(strictNullable, constructorArguments[i], arguments[i]);
             }
-            Argument<?> constructorArgument = constructorArguments[i];
-            final Object specified = arguments[i];
-            if (specified == null) {
-                if (constructorArgument.isDeclaredNullable() || !strictNullable) {
-                    continue;
-                } else {
-                    throw new InstantiationException("Null argument specified for [" + constructorArgument.getName() + "]. If this argument is allowed to be null annotate it with @Nullable");
-                }
+        }
+    }
+
+    private static void validateArgument(boolean strictNullable, Argument<?> constructorArgument, @Nullable Object specified) {
+        if (specified == null) {
+            if (strictNullable && !constructorArgument.isDeclaredNullable()) {
+                throw new InstantiationException("Null argument specified for [" + constructorArgument.getName() + "]. If this argument is allowed to be null annotate it with @Nullable");
             }
-            if (!ReflectionUtils.getWrapperType(constructorArgument.getType()).isInstance(specified)) {
-                throw new InstantiationException("Invalid argument [" + specified + "] specified for argument: " + constructorArgument);
-            }
+        } else if (!ReflectionUtils.getWrapperType(constructorArgument.getType()).isInstance(specified)) {
+            throw new InstantiationException("Invalid argument [" + specified + "] specified for argument: " + constructorArgument);
         }
     }
 
@@ -1562,12 +1560,11 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
                         Object r = null;
                         if (param != null) {
                             r = m.invoke(b, param);
-                        } else if (m.getArguments().length != 0) {
-                            // a method without parameters is a flag, called only for an explicit true
-                            if (presenceTracked ? isSetNull(i) : builderData.arguments[i].isDeclaredNullable()) {
-                                // once presence is tracked, an unset argument keeps the builder's own default
-                                r = m.invoke(b, NULL_ARG);
-                            }
+                        } else if (m.getArguments().length != 0
+                            && (presenceTracked ? isSetNull(i) : builderData.arguments[i].isDeclaredNullable())) {
+                            // a method without parameters is a flag, called only for an explicit true; once
+                            // presence is tracked, an unset argument keeps the builder's own default
+                            r = m.invoke(b, NULL_ARG);
                         }
                         if (r != null) {
                             b = r;
