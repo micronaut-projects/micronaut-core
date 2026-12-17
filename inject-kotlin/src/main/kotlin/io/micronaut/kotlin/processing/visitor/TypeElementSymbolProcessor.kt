@@ -93,11 +93,10 @@ internal open class TypeElementSymbolProcessor(private val environment: SymbolPr
         if (loadedVisitors.isNotEmpty()) {
 
             val classDeclarations = linkedSetOf<KSClassDeclaration>()
-            resolver.getAllFiles().forEach { file: KSFile ->
-                file.declarations
-                    .filterIsInstance<KSClassDeclaration>()
-                    .forEach { collectClassDeclarations(it, file, classDeclarations) }
-            }
+            resolver.getAllFiles()
+                .flatMap { file: KSFile -> file.declarations }
+                .filterIsInstance<KSClassDeclaration>()
+                .forEach { collectClassDeclarations(it, classDeclarations) }
 
             val elements = classDeclarations
                 .asSequence()
@@ -204,14 +203,14 @@ internal open class TypeElementSymbolProcessor(private val environment: SymbolPr
 
     private fun collectClassDeclarations(
         declaration: KSClassDeclaration,
-        file: KSFile,
         declarations: MutableSet<KSClassDeclaration>
     ) {
         if (declarations.add(declaration)) {
-            visitorContext.recordSourceFile(declaration, file)
+            // the round's symbols are valid here: record the file, for outputs written in a later round
+            declaration.containingFile?.let { visitorContext.recordSourceFile(declaration, it) }
             declaration.declarations
                 .filterIsInstance<KSClassDeclaration>()
-                .forEach { collectClassDeclarations(it, file, declarations) }
+                .forEach { collectClassDeclarations(it, declarations) }
         }
     }
 
@@ -325,6 +324,9 @@ internal open class TypeElementSymbolProcessor(private val environment: SymbolPr
         return typeElementVisitors.values
     }
 
+    // the no-argument KSTopDownVisitor constructor is deprecated in favor of one taking the processor's API
+    // features, which change what KSP reports (backing fields, context parameters): moving to it is a change of its own
+    @Suppress("DEPRECATION")
     private inner class ElementVisitor(
         private val loadedVisitor: LoadedVisitor,
         private val classDeclaration: KSClassDeclaration,
