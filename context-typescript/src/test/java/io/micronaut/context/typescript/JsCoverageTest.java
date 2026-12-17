@@ -134,8 +134,8 @@ class JsCoverageTest {
         assertEquals("""
             TN:
             SF:notes/note.ts
-            FN:8,count
-            FNDA:0,count
+            FN:8,count@8
+            FNDA:0,count@8
             FNF:1
             FNH:0
             DA:3,1
@@ -167,14 +167,89 @@ class JsCoverageTest {
         assertEquals("""
             TN:
             SF:shop/repositories.ts
-            FN:2,get
-            FN:6,get
-            FNDA:5,get
-            FNDA:0,get
+            FN:2,get@2
+            FN:6,get@6
+            FNDA:5,get@2
+            FNDA:0,get@6
             FNF:2
             FNH:1
             DA:3,5
             DA:7,0
+            LF:2
+            LH:1
+            end_of_record
+            """, report);
+    }
+
+    @Test
+    void functionsOfOneNameAtOneLineOfTheSourceAreTwoFunctionsOfTheReport() {
+        // two classes written on one line of the source, each with a method get
+        JsSourceLines table = JsSourceLines.parse("shop/repositories.ts\n0:1\n0:1\n");
+        String report = JsCoverage.typeScript("""
+            TN:
+            SF:/shop/repositories.js
+            FN:1,get
+            FN:2,get
+            FNDA:0,get
+            FNDA:3,get
+            DA:1,3
+            end_of_record
+            """, path -> table, path -> null);
+
+        assertEquals("""
+            TN:
+            SF:shop/repositories.ts
+            FN:1,get@1
+            FN:1,get@1.2
+            FNDA:0,get@1
+            FNDA:3,get@1.2
+            FNF:2
+            FNH:1
+            DA:1,3
+            LF:1
+            LH:1
+            end_of_record
+            """, report);
+    }
+
+    @Test
+    void functionsOfOneNameAreAddedUpByTheLineOfTheSourceTheyAreDeclaredAt() {
+        // the source loaded as two modules, the second of which lists its two methods get the other way round: the
+        // second method is called there, and the first nowhere
+        JsSourceLines first = JsSourceLines.parse("shop/repositories.ts\n0:2\n0:3\n0:6\n0:7\n");
+        JsSourceLines second = JsSourceLines.parse("shop/repositories.ts\n0:6\n0:7\n0:2\n0:3\n");
+        String report = JsCoverage.typeScript("""
+            TN:
+            SF:/shop/repositories.js
+            FN:1,get
+            FN:3,get
+            FNDA:0,get
+            FNDA:0,get
+            DA:2,0
+            DA:4,0
+            end_of_record
+            TN:
+            SF:/shop/repositories.copy.js
+            FN:1,get
+            FN:3,get
+            FNDA:4,get
+            FNDA:0,get
+            DA:2,4
+            DA:4,0
+            end_of_record
+            """, path -> path.contains("copy") ? second : first, path -> null);
+
+        assertEquals("""
+            TN:
+            SF:shop/repositories.ts
+            FN:2,get@2
+            FN:6,get@6
+            FNDA:0,get@2
+            FNDA:4,get@6
+            FNF:2
+            FNH:1
+            DA:3,0
+            DA:7,4
             LF:2
             LH:1
             end_of_record
@@ -215,8 +290,8 @@ class JsCoverageTest {
         assertEquals("""
             TN:
             SF:shop/orders.ts
-            FN:4,place
-            FNDA:2,place
+            FN:4,place@4
+            FNDA:2,place@4
             FNF:1
             FNH:1
             DA:4,2

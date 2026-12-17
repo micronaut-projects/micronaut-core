@@ -26,8 +26,10 @@ import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.function.Function;
@@ -149,19 +151,19 @@ final class JsCoverage {
         Source current = null;
         JsSourceLines table = null;
         Provided provided = Provided.NONE;
-        // Functions of one name are told apart by the order they come in: the n-th FN of a name in a record and its
-        // n-th FNDA are one function, as two methods named alike of two classes of a source are two
-        Map<String, Integer> declaredOfName = new HashMap<>();
-        Map<String, Integer> calledOfName = new HashMap<>();
+        // The functions of a record: those of one name are told apart within the record by the order they come in,
+        // the n-th FN of a name and its n-th FNDA being one function. Records are then added up by the line of the
+        // source a function is declared at and its name, as two modules of one source may list them in other orders
+        Record record = new Record();
         for (String line : javaScript.split("\\R")) {
             if (line.startsWith(SOURCE_FILE)) {
-                declaredOfName.clear();
-                calledOfName.clear();
+                record.addTo(current);
                 String path = line.substring(SOURCE_FILE.length()).strip();
                 table = lines.apply(path);
                 current = table == null ? null : sources.computeIfAbsent(table.source(), source -> new Source());
                 provided = table == null ? Provided.NONE : Provided.in(modules.apply(path));
             } else if (line.equals(END_OF_RECORD)) {
+                record.addTo(current);
                 current = null;
                 table = null;
             } else if (current != null && table != null) {
@@ -180,7 +182,7 @@ final class JsCoverage {
                     if (line.startsWith(":", comma + 1)) {
                         continue;
                     }
-                    current.calls.merge(Source.function(line.substring(comma + 1), calledOfName), Long.parseLong(line, FUNCTION_DATA.length(), comma, 10), Math::max);
+                    record.called(line.substring(comma + 1), Long.parseLong(line, FUNCTION_DATA.length(), comma, 10));
                 } else if (line.startsWith(FUNCTION)) {
                     int comma = line.indexOf(',');
                     int emitted = Integer.parseInt(line, FUNCTION.length(), comma, 10);
@@ -190,13 +192,11 @@ final class JsCoverage {
                         continue;
                     }
                     // counted where it is left out as well, so that the calls of the next of its name are its own
-                    String function = Source.function(line.substring(comma + 1), declaredOfName);
-                    if (declared.length > 0 && !provided.method(emitted)) {
-                        current.functions.putIfAbsent(function, declared[0]);
-                    }
+                    record.declared(line.substring(comma + 1), declared.length > 0 && !provided.method(emitted) ? declared[0] : 0);
                 }
             }
         }
+        record.addTo(current);
         StringBuilder report = new StringBuilder();
         sources.forEach((source, counted) -> {
             if (counted.lines.isEmpty()) {
@@ -204,12 +204,11 @@ final class JsCoverage {
             }
             report.append("TN:\n").append(SOURCE_FILE).append(source).append('\n');
             // a function the build wrote, which is at no line of the source, is none of the source's
-            counted.functions.forEach((function, line) -> report.append(FUNCTION).append(line).append(',').append(Source.name(function)).append('\n'));
+            counted.functions.keySet().forEach(function -> report.append(FUNCTION).append(function.line()).append(',').append(function.written()).append('\n'));
             long called = 0;
-            for (String function : counted.functions.keySet()) {
-                long count = counted.calls.getOrDefault(function, 0L);
-                called += count > 0 ? 1 : 0;
-                report.append(FUNCTION_DATA).append(count).append(',').append(Source.name(function)).append('\n');
+            for (Map.Entry<Declaration, Long> function : counted.functions.entrySet()) {
+                called += function.getValue() > 0 ? 1 : 0;
+                report.append(FUNCTION_DATA).append(function.getValue()).append(',').append(function.getKey().written()).append('\n');
             }
             report.append("FNF:").append(counted.functions.size()).append('\n').append("FNH:").append(called).append('\n');
             counted.lines.forEach((line, count) -> report.append(LINE_DATA).append(line).append(',').append(count).append('\n'));
@@ -291,16 +290,52 @@ final class JsCoverage {
 
     private static final class Source {
         final Map<Integer, Long> lines = new TreeMap<>();
-        // by the name of a function and how many of its name came before it in its record
-        final Map<String, Integer> functions = new LinkedHashMap<>();
-        final Map<String, Long> calls = new LinkedHashMap<>();
+        // the functions declared in the source, by line and name, with how often the one called most often was
+        final Map<Declaration, Long> functions = new LinkedHashMap<>();
+    }
 
-        static String function(String name, Map<String, Integer> ofName) {
-            return name + '\0' + ofName.merge(name, 1, Integer::sum);
+    // A function a source declares: at a line, with a name, and how many of that name came before it at the line,
+    // as two classes written on one line may each have a method of the name
+    private record Declaration(int line, String name, int before) {
+
+        // The name it is written with: its name with its line, and with its place at the line after the first, so
+        // that each is a function of its own in the reports of every engine, which are added up by name
+        String written() {
+            return name + '@' + line + (before > 0 ? "." + (before + 1) : "");
+        }
+    }
+
+    // The functions of one record of the report of the JavaScript, until it ends
+    private static final class Record {
+        // the n-th of a name, with the line of the source it is declared at, or 0 where it is none of the report
+        private final Map<String, List<Integer>> declared = new LinkedHashMap<>();
+        private final Map<String, List<Long>> called = new HashMap<>();
+
+        void declared(String name, int line) {
+            declared.computeIfAbsent(name, n -> new ArrayList<>()).add(line);
         }
 
-        static String name(String function) {
-            return function.substring(0, function.lastIndexOf('\0'));
+        void called(String name, long count) {
+            called.computeIfAbsent(name, n -> new ArrayList<>()).add(count);
+        }
+
+        // Adds the functions of the record to the source it is of, and begins the next record
+        void addTo(@Nullable Source source) {
+            if (source != null) {
+                declared.forEach((name, lines) -> {
+                    List<Long> counts = called.getOrDefault(name, List.of());
+                    Map<Integer, Integer> atLine = new HashMap<>();
+                    for (int i = 0; i < lines.size(); i++) {
+                        int line = lines.get(i);
+                        if (line > 0) {
+                            int before = atLine.merge(line, 1, Integer::sum) - 1;
+                            source.functions.merge(new Declaration(line, name, before), i < counts.size() ? counts.get(i) : 0L, Math::max);
+                        }
+                    }
+                });
+            }
+            declared.clear();
+            called.clear();
         }
     }
 }
