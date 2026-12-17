@@ -4954,7 +4954,8 @@ def _rebound_by_functions(tree, name, guard=lambda test: False):
 def _guard_of_own_import(scope, guard):
     """
     ``guard``, and the tests of a function's ifs on ``TYPE_CHECKING`` it imports from typing or typing_extensions
-    itself, by a statement of its body before them, where nothing else in it binds that name.
+    itself, by a statement of its body before them, where nothing else in it binds that name, nor a function in it
+    by ``nonlocal``.
     """
     flags = {}
     for index, statement in enumerate(scope.body):
@@ -4966,10 +4967,11 @@ def _guard_of_own_import(scope, guard):
                     flags.setdefault(alias.asname or alias.name, index)
     if not flags:
         return guard
+    rebound_inside = {name for node in ast.walk(scope) if isinstance(node, ast.Nonlocal) for name in node.names}
     for flag, index in list(flags.items()):
         others = [statement for position, statement in enumerate(scope.body) if position != index]
         bound = _module_scope_names(others)
-        if flag in bound or "*" in bound:
+        if flag in bound or "*" in bound or flag in rebound_inside:
             del flags[flag]
     after = {flag: {id(node) for statement in scope.body[index + 1:] for node in ast.walk(statement)}
              for flag, index in flags.items()}

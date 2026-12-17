@@ -944,6 +944,24 @@ def setup():
 
 setup()
 '''
+        // while a flag a nested function sets through nonlocal is not known to be false
+        new File(packageDir, "nonlocalflag.py").text = '''\
+from .markers import Mark
+
+def setup():
+    from typing import TYPE_CHECKING as flag
+
+    def enable():
+        nonlocal flag
+        flag = True
+
+    enable()
+    global Mark
+    if flag:
+        Mark = lambda: (lambda target: target)
+
+setup()
+'''
         // a class whose own __all__ a finally binds again after a handler deleted it has its own after it
         new File(packageDir, "finallybound.py").text = '''\
 from .markers import Mark
@@ -1165,6 +1183,7 @@ from .setupbound import Mark as setupmark
 from .guardedsetup import Mark as guardedsetup
 from .guardedwrite import Mark as guardedwrite
 from .localguard import Mark as localguard
+from .nonlocalflag import Mark as nonlocalflag
 from .afterbranch import Mark as afterbranch
 from .localstar import Mark as localstar
 
@@ -1221,6 +1240,7 @@ setupmark()(handler)
 guardedsetup()(handler)  # guarded setup
 guardedwrite()(handler)  # guarded write
 localguard()(handler)  # local guard
+nonlocalflag()(handler)
 afterbranch()(handler)
 localstar()(handler)  # local all
 
