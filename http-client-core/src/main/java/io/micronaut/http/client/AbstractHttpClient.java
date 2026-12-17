@@ -934,7 +934,6 @@ public abstract class AbstractHttpClient<R extends ByteBodyHttpResponse<?>> impl
             String location = byteBodyResponse.getHeaders().get(HttpHeaders.LOCATION);
             if (code > 300 && code < 400 && followsRedirects(request) && location != null) {
                 // a permit of the concurrency limit is held until the end of the redirect chain
-                Runnable carriedEnd = reserved;
                 if (selection != null) {
                     selection.end(); // the redirect response is done; the later exchanges keep the permit
                 }
@@ -957,30 +956,30 @@ public abstract class AbstractHttpClient<R extends ByteBodyHttpResponse<?>> impl
                     }
                     int redirectCount = request.getAttribute(REDIRECT_COUNT, Integer.class).orElse(0) + 1;
                     if (redirectCount > configuration.getMaxRedirects()) {
-                        PermitHandOff.giveBack(carriedEnd);
+                        PermitHandOff.giveBack(reserved);
                         return ExecutionFlow.error(decorate(new HttpClientException("Maximum number of redirects exceeded at redirect count: " + redirectCount)));
                     }
                     redirectRequest.setAttribute(REDIRECT_COUNT, redirectCount);
                     // the per-exchange options apply to the whole exchange, redirects included
                     copyRedirectAttributes(request, redirectRequest);
                     ExecutionFlow<ResolvedTarget> redirectTarget;
-                    if (carriedEnd == null) {
+                    if (reserved == null) {
                         redirectTarget = resolveRedirectURI(request, redirectRequest);
                     } else {
                         // the redirect keeps the carried permit, or gives it back on cancellation
                         redirectRequest.setAttribute(PermitHandOff.NO_CONCURRENCY_LIMIT, true);
-                        redirectTarget = PermitHandOff.handOff(resolveRedirectURI(request, redirectRequest), carriedEnd,
+                        redirectTarget = PermitHandOff.handOff(resolveRedirectURI(request, redirectRequest), reserved,
                             target -> releaseSelection(target.selection()));
                     }
                     return redirectTarget
                         .flatMap(target -> {
                             setRedirectHeaders(request, redirectRequest.uri(target.uri()), preserveBody);
                             LoadBalancerSelection hop = target.selection();
-                            hop = PermitHandOff.carry(hop, target.uri(), carriedEnd); // ends the carried permit
+                            hop = PermitHandOff.carry(hop, target.uri(), reserved); // ends the carried permit
                             return sendRequestWithRedirects(propagatedContext, new AtomicReference<>(), blockedThread, redirectRequest.uri(target.uri()), hop, bufferedHeaders, readResponse);
                         })
                         .onErrorResume(e -> {
-                            PermitHandOff.giveBack(carriedEnd);
+                            PermitHandOff.giveBack(reserved);
                             // the body went to the server that redirected, it is not unsent
                             if (e instanceof UnprocessedRequestException unprocessed) {
                                 unprocessed.markBodySent();
@@ -988,7 +987,7 @@ public abstract class AbstractHttpClient<R extends ByteBodyHttpResponse<?>> impl
                             return ExecutionFlow.error(e);
                         });
                 } catch (RuntimeException e) {
-                    PermitHandOff.giveBack(carriedEnd); // e.g. a Location that is not a valid URI
+                    PermitHandOff.giveBack(reserved); // e.g. a Location that is not a valid URI
                     throw e;
                 }
             } else {
