@@ -25,7 +25,7 @@ import java.util.concurrent.CompletionStage;
  * fails lets the request through (fail open).
  *
  * @author Denis Stepanov
- * @since 5.3.0
+ * @since 5.4.0
  */
 @Experimental
 @FunctionalInterface

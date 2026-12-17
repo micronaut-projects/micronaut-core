@@ -43,7 +43,7 @@ import java.util.function.UnaryOperator;
  * new body again and sets its {@code Content-Length}.
  *
  * @author Denis Stepanov
- * @since 5.3.0
+ * @since 5.4.0
  */
 @Experimental
 @FunctionalInterface
@@ -81,7 +81,7 @@ public interface BodyRewriter {
      * @param <I>      The type of the body
      * @param <O>      The type of the new body
      * @return The rewriter
-     * @since 5.3.0
+     * @since 5.4.0
      */
     static <I, O> BodyRewriter typed(MessageBodyHandlerRegistry registry, Argument<I> in, Argument<O> out,
                                      BiFunction<ProxyExchange, @Nullable I, @Nullable O> rewrite) {
@@ -118,7 +118,7 @@ public interface BodyRewriter {
      * @param rewrite  The rewrite of the value
      * @param <T>      The type of the body
      * @return The rewriter
-     * @since 5.3.0
+     * @since 5.4.0
      */
     static <T> BodyRewriter typed(MessageBodyHandlerRegistry registry, Class<T> type, UnaryOperator<@Nullable T> rewrite) {
         Objects.requireNonNull(rewrite, "rewrite");

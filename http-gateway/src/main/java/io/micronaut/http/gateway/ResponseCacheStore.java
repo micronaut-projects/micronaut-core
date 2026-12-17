@@ -31,7 +31,7 @@ import java.util.concurrent.CompletionStage;
  * fails is treated as a miss: the request goes to the upstream.
  *
  * @author Denis Stepanov
- * @since 5.3.0
+ * @since 5.4.0
  */
 @Experimental
 public interface ResponseCacheStore {

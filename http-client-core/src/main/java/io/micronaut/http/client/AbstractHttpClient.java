@@ -538,7 +538,7 @@ public abstract class AbstractHttpClient<R extends ByteBodyHttpResponse<?>> impl
      * @param request  The request
      * @param instance The service instance
      * @return A flow with the resolved target
-     * @since 5.3.0
+     * @since 5.4.0
      */
     public ExecutionFlow<ResolvedTarget> resolveRequestURI(HttpRequest<?> request, ServiceInstance instance) {
         LoadBalancer balancer = loadBalancer;

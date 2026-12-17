@@ -27,7 +27,7 @@ import java.util.concurrent.CompletionStage;
  * {@link GatewayRoutes} beans and of the configuration, once the router is built.
  *
  * @author Denis Stepanov
- * @since 5.3.0
+ * @since 5.4.0
  */
 @Experimental
 public interface GatewayRouteRegistry {
@@ -51,7 +51,7 @@ public interface GatewayRouteRegistry {
      *
      * @return The stage of the number of routes of the locators, failed if the refresh failed
      * and the last routes stay
-     * @since 5.3.0
+     * @since 5.4.0
      */
     default CompletionStage<Integer> refresh() {
         return CompletableFuture.completedFuture(0);
@@ -66,7 +66,7 @@ public interface GatewayRouteRegistry {
      * @param id The id of the route
      * @return The stage of whether the route was deleted: {@code false} if the repository has no
      * such route or there is no repository
-     * @since 5.3.0
+     * @since 5.4.0
      */
     default CompletionStage<Boolean> deleteRoute(String id) {
         return CompletableFuture.completedFuture(false);

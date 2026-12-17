@@ -57,7 +57,7 @@ public interface RawHttpClientRegistry {
      * @param httpVersion The HTTP version
      * @param clientId    The client ID
      * @param path        The path (Optional)
-     * @since 5.3.0
+     * @since 5.4.0
      */
     default void disposeRawClient(HttpVersionSelection httpVersion, String clientId, @Nullable String path) {
     }

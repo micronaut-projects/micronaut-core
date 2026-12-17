@@ -36,7 +36,7 @@ import java.util.Map;
  * request.
  *
  * @author Denis Stepanov
- * @since 5.3.0
+ * @since 5.4.0
  */
 @Internal
 final class MirrorRequest extends HttpRequestWrapper<Object> implements ServerHttpRequest<Object>, DirectByteBodyAccess {

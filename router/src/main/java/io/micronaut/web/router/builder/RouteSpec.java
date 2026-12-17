@@ -535,7 +535,7 @@ public sealed interface RouteSpec<S extends RouteSpec<S>> extends RouteFilterSpe
      * status the exception has.
      *
      * @return The route or the group
-     * @since 5.3.0
+     * @since 5.4.0
      */
     S keepErrorResponses();
 

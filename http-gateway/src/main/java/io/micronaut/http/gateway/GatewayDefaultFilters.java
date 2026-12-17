@@ -23,7 +23,7 @@ import java.util.List;
  * The filters of every gateway route, {@code micronaut.gateway.default-filters}.
  *
  * @author Denis Stepanov
- * @since 5.3.0
+ * @since 5.4.0
  */
 @Internal
 public interface GatewayDefaultFilters {

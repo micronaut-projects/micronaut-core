@@ -80,7 +80,7 @@ import java.util.concurrent.atomic.AtomicReference;
  * The default {@link ProxyHandler}.
  *
  * @author Denis Stepanov
- * @since 5.3.0
+ * @since 5.4.0
  */
 @Internal
 final class DefaultProxyHandler implements ProxyHandler {

@@ -54,7 +54,7 @@ import java.util.regex.Pattern;
  * <p>Create one with {@link #of(int)} or {@link #builder(int)}.
  *
  * @author Denis Stepanov
- * @since 5.3.0
+ * @since 5.4.0
  */
 @Experimental
 public final class GatewayRetry implements GatewayFilter {

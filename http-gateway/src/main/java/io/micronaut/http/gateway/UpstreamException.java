@@ -35,7 +35,7 @@ import org.jspecify.annotations.Nullable;
  * receives is cut short.
  *
  * @author Denis Stepanov
- * @since 5.3.0
+ * @since 5.4.0
  */
 @Experimental
 public final class UpstreamException extends HttpStatusException {

@@ -57,7 +57,7 @@ import java.util.concurrent.CompletionStage;
  * changed in the code or the configuration only.
  *
  * @author Denis Stepanov
- * @since 5.3.0
+ * @since 5.4.0
  */
 @Experimental
 @Endpoint(id = GatewayEndpoint.NAME, defaultSensitive = true)

@@ -46,7 +46,7 @@ import java.util.concurrent.CompletionStage;
  * <p>Create one with {@link #of(long, long)} or {@link #builder(long, long)}.
  *
  * @author Denis Stepanov
- * @since 5.3.0
+ * @since 5.4.0
  */
 @Experimental
 public final class GatewayRateLimit implements GatewayFilter {
@@ -186,7 +186,7 @@ public final class GatewayRateLimit implements GatewayFilter {
     /**
      * @return Whether a request is let through when the limiter fails, {@code true} by default;
      * otherwise it is answered with {@code 503}
-     * @since 5.3.0
+     * @since 5.4.0
      */
     public boolean failOpen() {
         return failOpen;
@@ -392,7 +392,7 @@ public final class GatewayRateLimit implements GatewayFilter {
          * @param failOpen Whether a request is let through when the limiter fails, see
          *                 {@link GatewayRateLimit#failOpen()}
          * @return This builder
-         * @since 5.3.0
+         * @since 5.4.0
          */
         public Builder failOpen(boolean failOpen) {
             this.failOpen = failOpen;

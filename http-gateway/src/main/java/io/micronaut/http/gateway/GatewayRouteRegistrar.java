@@ -46,7 +46,7 @@ import java.util.concurrent.CompletionStage;
  * Turns the gateway routes of the {@link GatewayRoutes} beans into functional routes.
  *
  * @author Denis Stepanov
- * @since 5.3.0
+ * @since 5.4.0
  */
 @Internal
 @Singleton

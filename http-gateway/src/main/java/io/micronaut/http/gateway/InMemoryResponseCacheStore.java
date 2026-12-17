@@ -33,7 +33,7 @@ import java.util.concurrent.CompletionStage;
  * resource: an invalidation removes them without a scan of the other responses.
  *
  * @author Denis Stepanov
- * @since 5.3.0
+ * @since 5.4.0
  */
 @Experimental
 public final class InMemoryResponseCacheStore implements ResponseCacheStore {

@@ -57,7 +57,7 @@ import java.util.function.LongSupplier;
  * {@link GatewayFilters#localResponseCache(ResponseCacheStore, Duration, long)}.
  *
  * @author Denis Stepanov
- * @since 5.3.0
+ * @since 5.4.0
  */
 @Internal
 final class LocalResponseCache implements GatewayFilter {

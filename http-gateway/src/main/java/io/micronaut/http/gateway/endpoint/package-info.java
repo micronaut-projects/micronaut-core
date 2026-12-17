@@ -17,7 +17,7 @@
  * The read-only gateway endpoint, when the management module is present.
  *
  * @author Denis Stepanov
- * @since 5.3.0
+ * @since 5.4.0
  */
 @Configuration
 @Requires(classes = Endpoint.class)

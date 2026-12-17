@@ -46,7 +46,7 @@ import java.util.zip.InflaterInputStream;
  * Reads, decodes, rewrites and encodes again the body of a message for the body filters.
  *
  * @author Denis Stepanov
- * @since 5.3.0
+ * @since 5.4.0
  */
 @Internal
 final class BodyCodings {

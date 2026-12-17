@@ -35,7 +35,7 @@ import java.util.regex.Pattern;
  * settings are declared first, then {@link #handle(ProxyHandler)} adds them.
  *
  * @author Denis Stepanov
- * @since 5.3.0
+ * @since 5.4.0
  */
 @Internal
 final class GatewayRouteSpec {

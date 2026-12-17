@@ -36,7 +36,7 @@ import java.util.regex.Pattern;
  * @param variables The names of the variables, in the order of the groups
  * @param constraints The constraints of the variables that have one, by name
  * @author Denis Stepanov
- * @since 5.3.0
+ * @since 5.4.0
  */
 @Internal
 record GatewayPathPattern(String template, boolean prefix, Pattern raw, List<String> variables, Map<String, Pattern> constraints) {

@@ -71,7 +71,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * The {@link GatewayRoutes gateway routes} do both at once.
  *
  * @author Denis Stepanov
- * @since 5.3.0
+ * @since 5.4.0
  */
 @Experimental
 @Singleton

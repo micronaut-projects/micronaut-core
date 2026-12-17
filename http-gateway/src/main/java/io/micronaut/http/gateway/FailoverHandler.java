@@ -24,7 +24,7 @@ import io.micronaut.web.router.builder.AsyncRequestHandler;
  * an attempt sent and nothing kept fails the request with the failure of the upstream instead.
  *
  * @author Denis Stepanov
- * @since 5.3.0
+ * @since 5.4.0
  */
 @Internal
 public interface FailoverHandler extends AsyncRequestHandler {

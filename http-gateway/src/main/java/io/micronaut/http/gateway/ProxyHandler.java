@@ -44,7 +44,7 @@ import io.micronaut.web.router.builder.AsyncRequestHandler;
  * A request that cannot be relayed fails with an {@link UpstreamException}.
  *
  * @author Denis Stepanov
- * @since 5.3.0
+ * @since 5.4.0
  */
 @Experimental
 public sealed interface ProxyHandler extends AsyncRequestHandler permits DefaultProxyHandler {

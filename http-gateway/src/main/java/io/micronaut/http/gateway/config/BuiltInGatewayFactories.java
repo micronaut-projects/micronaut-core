@@ -64,7 +64,7 @@ import java.util.regex.Pattern;
  * Spring Cloud Gateway equivalents.
  *
  * @author Denis Stepanov
- * @since 5.3.0
+ * @since 5.4.0
  */
 @Internal
 @Factory

@@ -31,7 +31,7 @@ import java.time.Duration;
  * block. A failure of an observer is logged and does not change the response.
  *
  * @author Denis Stepanov
- * @since 5.3.0
+ * @since 5.4.0
  */
 @Experimental
 @FunctionalInterface

@@ -32,7 +32,7 @@ import org.jspecify.annotations.Nullable;
  * fallback, e.g. of a failover to another upstream, relays them.
  *
  * @author Denis Stepanov
- * @since 5.3.0
+ * @since 5.4.0
  */
 @Internal
 final class FallbackRequest extends HttpRequestWrapper<Object> implements ServerHttpRequest<Object>, DirectByteBodyAccess {

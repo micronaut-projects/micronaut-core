@@ -32,7 +32,7 @@ import java.util.Objects;
  * synchronous: it reads the request, e.g. a header or the principal, and does no IO.
  *
  * @author Denis Stepanov
- * @since 5.3.0
+ * @since 5.4.0
  */
 @Experimental
 @FunctionalInterface

@@ -146,7 +146,7 @@ public interface UriRouteInfo<T, R> extends MethodBasedRouteInfo<T, R>, RequestM
      * by the error routes.
      *
      * @return Whether the error responses the route returns are sent as they are
-     * @since 5.3.0
+     * @since 5.4.0
      */
     default boolean isKeepErrorResponses() {
         return false;

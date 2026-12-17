@@ -30,7 +30,7 @@ import java.util.List;
  * the raw, percent-encoded path, as the router matched it.
  *
  * @author Denis Stepanov
- * @since 5.3.0
+ * @since 5.4.0
  */
 @Internal
 final class ProxyPaths {

@@ -37,7 +37,7 @@ import java.util.Set;
  * codec, and the {@code Host} that a relay sends.
  *
  * @author Denis Stepanov
- * @since 5.3.0
+ * @since 5.4.0
  */
 @Internal
 final class RelayHeaders {

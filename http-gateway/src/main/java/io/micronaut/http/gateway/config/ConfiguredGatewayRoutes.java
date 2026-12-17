@@ -42,7 +42,7 @@ import java.util.Map;
  * argument or URI fails the startup with the id of the route.
  *
  * @author Denis Stepanov
- * @since 5.3.0
+ * @since 5.4.0
  */
 @Internal
 @Singleton

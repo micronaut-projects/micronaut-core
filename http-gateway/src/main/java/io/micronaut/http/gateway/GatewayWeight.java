@@ -27,7 +27,7 @@ import java.util.Objects;
  * {@link GatewayWeightGroupConfiguration}.
  *
  * @author Denis Stepanov
- * @since 5.3.0
+ * @since 5.4.0
  */
 @Experimental
 public final class GatewayWeight {

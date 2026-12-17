@@ -59,7 +59,7 @@ import java.util.regex.Pattern;
  * character, e.g. a line break from a variable, answers {@code 400}.</p>
  *
  * @author Denis Stepanov
- * @since 5.3.0
+ * @since 5.4.0
  */
 @Experimental
 public final class GatewayFilters {
@@ -306,7 +306,7 @@ public final class GatewayFilters {
      * @param protocols    A regular expression of the schemes that are rewritten, e.g.
      *                     {@code https?|ftps?}; a {@code Location} of another scheme is kept
      * @return The filter
-     * @since 5.3.0
+     * @since 5.4.0
      */
     public static GatewayFilter rewriteLocationResponseHeader(StripVersion stripVersion, @Nullable String headerName,
                                                               @Nullable String hostValue, String protocols) {
@@ -324,7 +324,7 @@ public final class GatewayFilters {
      * a version prefix of the path of the rewritten header, e.g. {@code /v2} in
      * {@code /v2/orders/1}.
      *
-     * @since 5.3.0
+     * @since 5.4.0
      */
     public enum StripVersion {
         /**
@@ -349,7 +349,7 @@ public final class GatewayFilters {
      * @param name  The decoded name of the parameter
      * @param value The decoded value, which may use the variables of the path, e.g. {@code {segment}}
      * @return The filter
-     * @since 5.3.0
+     * @since 5.4.0
      */
     public static GatewayFilter rewriteRequestParameter(String name, String value) {
         return new RewriteRequestParameter(Objects.requireNonNull(name, "name"), Objects.requireNonNull(value, "value"));
@@ -365,7 +365,7 @@ public final class GatewayFilters {
      * changed. A message is reduced to one line of at most 256 characters.
      *
      * @return The filter
-     * @since 5.3.0
+     * @since 5.4.0
      */
     public static GatewayFilter fallbackHeaders() {
         return FallbackHeaders.INSTANCE;

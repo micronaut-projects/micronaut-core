@@ -18,7 +18,7 @@
  * configuration, built on the functional routes and the raw HTTP client.
  *
  * @author Denis Stepanov
- * @since 5.3.0
+ * @since 5.4.0
  */
 @Experimental
 @NullMarked

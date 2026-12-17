@@ -52,7 +52,7 @@ import java.util.concurrent.atomic.AtomicReference;
  * matched with, also when a refresh replaces them while it runs.
  *
  * @author Denis Stepanov
- * @since 5.3.0
+ * @since 5.4.0
  */
 @Internal
 @Singleton

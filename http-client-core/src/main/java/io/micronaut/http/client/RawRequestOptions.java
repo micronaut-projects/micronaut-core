@@ -223,7 +223,7 @@ public final class RawRequestOptions {
      * request again on a closed connection is decided by the {@code java.net.http} client.</p>
      *
      * @return Whether the client retries a request on a closed reused connection
-     * @since 5.3.0
+     * @since 5.4.0
      */
     public boolean isRetryStaleConnection() {
         return retryStaleConnection;
@@ -279,7 +279,7 @@ public final class RawRequestOptions {
      * {@code null}.</p>
      *
      * @return The service instance, or {@code null}
-     * @since 5.3.0
+     * @since 5.4.0
      */
     public @Nullable ServiceInstance getServiceInstance() {
         return serviceInstance;
@@ -366,7 +366,7 @@ public final class RawRequestOptions {
         /**
          * @param retryStaleConnection See {@link RawRequestOptions#isRetryStaleConnection()}
          * @return This builder
-         * @since 5.3.0
+         * @since 5.4.0
          */
         public Builder retryStaleConnection(boolean retryStaleConnection) {
             this.retryStaleConnection = retryStaleConnection;
@@ -399,7 +399,7 @@ public final class RawRequestOptions {
         /**
          * @param serviceInstance See {@link RawRequestOptions#getServiceInstance()}
          * @return This builder
-         * @since 5.3.0
+         * @since 5.4.0
          */
         public Builder serviceInstance(@Nullable ServiceInstance serviceInstance) {
             this.serviceInstance = serviceInstance;

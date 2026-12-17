@@ -25,7 +25,7 @@ import org.jspecify.annotations.Nullable;
  * {@code micronaut.gateway.weight-groups.<group>.*}.
  *
  * @author Denis Stepanov
- * @since 5.3.0
+ * @since 5.4.0
  */
 @Experimental
 @EachProperty("micronaut.gateway.weight-groups")

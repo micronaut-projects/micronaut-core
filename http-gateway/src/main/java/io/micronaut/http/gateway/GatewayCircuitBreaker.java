@@ -54,7 +54,7 @@ import java.util.Set;
  * {@link #builder(String)}.
  *
  * @author Denis Stepanov
- * @since 5.3.0
+ * @since 5.4.0
  */
 @Experimental
 public final class GatewayCircuitBreaker implements GatewayFilter {

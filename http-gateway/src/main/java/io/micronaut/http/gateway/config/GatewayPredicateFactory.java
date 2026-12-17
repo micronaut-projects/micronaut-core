@@ -29,7 +29,7 @@ import java.util.function.BiConsumer;
  * adds a predicate with a bean of its own name.
  *
  * @author Denis Stepanov
- * @since 5.3.0
+ * @since 5.4.0
  */
 @Experimental
 public interface GatewayPredicateFactory {

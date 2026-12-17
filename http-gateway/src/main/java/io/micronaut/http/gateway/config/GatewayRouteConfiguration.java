@@ -50,7 +50,7 @@ import java.util.Map;
  * {@link GatewayFilterFactory} beans of their names.
  *
  * @author Denis Stepanov
- * @since 5.3.0
+ * @since 5.4.0
  */
 @Experimental
 @EachProperty(GatewayRouteConfiguration.PREFIX)

@@ -53,7 +53,7 @@ public interface LoadBalancer {
      * @param discriminator An object used to discriminate the server to select
      * @param excluded      The URIs of the instances to leave out
      * @return The selected {@link ServiceInstance}
-     * @since 5.3.0
+     * @since 5.4.0
      */
     @Experimental
     default Publisher<ServiceInstance> select(@Nullable Object discriminator, Set<URI> excluded) {

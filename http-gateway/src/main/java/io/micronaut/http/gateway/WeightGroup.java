@@ -37,7 +37,7 @@ import java.util.function.Predicate;
  * not take is never chosen in place of one it could.
  *
  * @author Denis Stepanov
- * @since 5.3.0
+ * @since 5.4.0
  */
 @Internal
 final class WeightGroup {

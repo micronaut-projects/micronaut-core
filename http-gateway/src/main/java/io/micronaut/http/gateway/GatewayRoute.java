@@ -50,7 +50,7 @@ import java.util.Set;
  * </ul>
  *
  * @author Denis Stepanov
- * @since 5.3.0
+ * @since 5.4.0
  */
 @Experimental
 public final class GatewayRoute {
@@ -259,7 +259,7 @@ public final class GatewayRoute {
      *
      * @return The name of the client configuration, or {@code null} for the default client
      * configuration
-     * @since 5.3.0
+     * @since 5.4.0
      */
     public @Nullable String getClient() {
         return client;
@@ -466,7 +466,7 @@ public final class GatewayRoute {
         /**
          * @param client See {@link GatewayRoute#getClient()}
          * @return This builder
-         * @since 5.3.0
+         * @since 5.4.0
          */
         public Builder client(@Nullable String client) {
             this.client = client == null || client.isBlank() ? null : client;

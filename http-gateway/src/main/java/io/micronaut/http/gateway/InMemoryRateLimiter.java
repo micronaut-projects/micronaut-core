@@ -35,7 +35,7 @@ import java.util.function.LongSupplier;
  * header values, cannot fill the memory.
  *
  * @author Denis Stepanov
- * @since 5.3.0
+ * @since 5.4.0
  */
 @Experimental
 public final class InMemoryRateLimiter implements GatewayRateLimiter {

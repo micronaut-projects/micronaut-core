@@ -31,7 +31,7 @@ import java.util.List;
  * The address of the client of a request behind trusted proxies.
  *
  * @author Denis Stepanov
- * @since 5.3.0
+ * @since 5.4.0
  */
 @Internal
 public final class ClientAddress {

@@ -36,7 +36,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * gateway endpoint then deletes a route with {@code DELETE /gateway/{id}}.
  *
  * @author Denis Stepanov
- * @since 5.3.0
+ * @since 5.4.0
  */
 @Experimental
 @Singleton
