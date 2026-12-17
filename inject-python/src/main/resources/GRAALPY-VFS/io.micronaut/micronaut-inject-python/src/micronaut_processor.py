@@ -500,10 +500,10 @@ class MicronautAstVisitor(ast.NodeVisitor):
             tree = _parsed_module_ast(self, source_file)
         except (OSError, SyntaxError, ValueError):
             return None
-        if _rebound_by_functions(tree, name):
-            return None
         module = self._source_module_visitor(source_file)
         guard = _type_checking_guard(tree)
+        if _rebound_by_functions(tree, name, guard):
+            return None
         value = _NOT_BOUND
         definitions = 0
         for statement in _statements_that_run(tree.body, guard):
@@ -4917,20 +4917,32 @@ _TYPING_MODULES = ("typing", "typing_extensions")
 
 
 def _typing_star_names(module):
-    """The names ``from <module> import *`` binds, for typing; for another module not known (``None``)."""
+    """
+    The names ``from <module> import *`` binds, for typing and typing_extensions: those of typing_extensions where
+    it is installed, else those of typing, which it exports too; for another module not known (``None``).
+    """
+    import typing
     if module == "typing":
-        import typing
         return set(typing.__all__)
+    if module == "typing_extensions":
+        try:
+            import typing_extensions
+            return set(typing_extensions.__all__)
+        except ImportError:
+            return set(typing.__all__)
     return None
 
 
-def _rebound_by_functions(tree, name):
+def _rebound_by_functions(tree, name, guard=lambda test: False):
     """
     Whether a function of the module declares ``name`` global in its own scope and binds it there, by any binding
-    of the scope (``_module_scope_names``), a match capture among them.
+    of the scope (``_module_scope_names``), a match capture among them. A function in a block only type checkers
+    read (``guard``) is never defined.
     """
+    unread = {id(node) for branch in ast.walk(tree) if isinstance(branch, ast.If) and guard(branch.test)
+              for statement in branch.body for node in ast.walk(statement)}
     for scope in ast.walk(tree):
-        if not isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        if not isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef)) or id(scope) in unread:
             continue
         declared = {declared_name for node in _scope_own_nodes(scope.body) if isinstance(node, ast.Global)
                     for declared_name in node.names}
