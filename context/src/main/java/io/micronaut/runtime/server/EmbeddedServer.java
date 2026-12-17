@@ -15,10 +15,13 @@
  */
 package io.micronaut.runtime.server;
 
+import io.micronaut.core.annotation.Experimental;
 import io.micronaut.runtime.EmbeddedApplication;
 
+import java.net.SocketAddress;
 import java.net.URI;
 import java.net.URL;
+import java.util.Set;
 
 /**
  * <p>An EmbeddedServer is a general abstraction to manage the lifecycle of any server implementation within
@@ -33,6 +36,19 @@ public interface EmbeddedServer extends EmbeddedApplication<EmbeddedServer> {
      * @return The port exposed by the server
      */
     int getPort();
+
+    /**
+     * The local socket addresses of all bound listeners, including wildcard addresses,
+     * assigned ephemeral ports and non-IP sockets. Multiple listeners can share an address.
+     * Implementations that cannot report the complete set return an empty set.
+     *
+     * @return An immutable snapshot, empty when the server is unbound or the addresses are unknown
+     * @since 5.3.0
+     */
+    @Experimental
+    default Set<SocketAddress> getBoundAddresses() {
+        return Set.of();
+    }
 
     /**
      * @return The host of the server

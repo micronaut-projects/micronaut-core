@@ -480,7 +480,7 @@ public class NettyHttpServer implements NettyEmbeddedServer {
                 router.applyDefaultPorts(List.of());
             }
             List<Listener> listeners = new ArrayList<>();
-            this.activeListeners = Collections.unmodifiableList(listeners);
+            this.activeListeners = List.of();
             NettyHttpServerConfiguration.NettyListenerConfiguration http3Listener = implicitHttp3Listener;
             int implicitHttp3Port = http3Listener == null ? -1 : http3Listener.getPort();
             try {
@@ -844,6 +844,28 @@ public class NettyHttpServer implements NettyEmbeddedServer {
     @Override
     public ApplicationConfiguration getApplicationConfiguration() {
         return serverConfiguration.getApplicationConfiguration();
+    }
+
+    @Override
+    public final Set<SocketAddress> getBoundAddresses() {
+        List<Listener> listeners = activeListeners;
+        // A server can be partway through binding or closing its listeners.
+        if (listeners == null || listeners.size() != listenerConfigurations.size()) {
+            return Set.of();
+        }
+        Set<SocketAddress> addresses = new LinkedHashSet<>();
+        for (Listener listener : listeners) {
+            Channel channel = listener.serverChannel;
+            if (channel == null || !channel.isActive()) {
+                return Set.of();
+            }
+            SocketAddress address = channel.localAddress();
+            if (address == null) {
+                return Set.of();
+            }
+            addresses.add(address);
+        }
+        return Collections.unmodifiableSet(addresses);
     }
 
     @Override

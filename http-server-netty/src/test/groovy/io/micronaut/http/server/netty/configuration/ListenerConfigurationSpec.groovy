@@ -75,6 +75,53 @@ class ListenerConfigurationSpec extends Specification {
         server.close()
     }
 
+    def 'bound addresses reflect all current listeners across restarts'() {
+        given:
+        def context = ApplicationContext.run([
+                'micronaut.server.netty.listeners.a.host': '127.0.0.1',
+                'micronaut.server.netty.listeners.a.port': -1,
+                'micronaut.server.netty.listeners.b.host': '0.0.0.0',
+                'micronaut.server.netty.listeners.b.port': -1,
+        ])
+        def server = context.getBean(NettyEmbeddedServer)
+
+        expect:
+        server.boundAddresses.empty
+
+        when:
+        server.start()
+        def snapshot = server.boundAddresses
+
+        then:
+        snapshot.size() == 2
+        snapshot*.port.toSet() == server.boundPorts
+        snapshot.any { it.address.loopbackAddress }
+        snapshot.any { it.address.anyLocalAddress }
+
+        when:
+        snapshot.clear()
+
+        then:
+        thrown(UnsupportedOperationException)
+
+        when:
+        server.stopServerOnly()
+
+        then:
+        server.boundAddresses.empty
+        snapshot.size() == 2
+
+        when:
+        server.start()
+
+        then:
+        server.boundAddresses.size() == 2
+        server.boundAddresses*.port.toSet() == server.boundPorts
+
+        cleanup:
+        context.close()
+    }
+
     def 'port before start'() {
         given:
         def ctx = ApplicationContext.run(
