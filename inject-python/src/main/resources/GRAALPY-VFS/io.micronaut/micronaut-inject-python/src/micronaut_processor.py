@@ -4791,7 +4791,8 @@ def _type_checking_guard(tree):
     the module imports it, where nothing the module ran since has bound the name to anything else. A flag of the
     project is not one, nor is a name a function may bind with ``global``, a star import of another module may bind
     any name, and a block that may or may not run, or run again, may bind what it binds anywhere in it. An import in
-    a branch or a block binds for the rest of that branch or block, which runs from its start each time.
+    a branch or a block binds for the rest of that branch or block, which runs from its start each time, and after
+    an if, what both of its branches bind alike.
     """
     tests = set()
     declared_global = {name for node in ast.walk(tree) if isinstance(node, ast.Global) for name in node.names}
@@ -4817,10 +4818,16 @@ def _type_checking_guard(tree):
                     walk(statement.orelse, flags, modules)
                 else:
                     unbind(_module_scope_names([statement.test]))
-                    # each branch goes on with what was bound before it, and binds for the rest of it alone
-                    walk(statement.body, set(flags), set(modules))
-                    walk(statement.orelse, set(flags), set(modules))
-                    unbind(_module_scope_names(statement.body + statement.orelse))
+                    # each branch goes on with what was bound before it, and binds for the rest of it alone; after
+                    # the if, a name is typing's flag where both ways through it leave it so
+                    body_flags, body_modules = set(flags), set(modules)
+                    else_flags, else_modules = set(flags), set(modules)
+                    walk(statement.body, body_flags, body_modules)
+                    walk(statement.orelse, else_flags, else_modules)
+                    flags.clear()
+                    flags.update(body_flags & else_flags)
+                    modules.clear()
+                    modules.update(body_modules & else_modules)
             elif isinstance(statement, ast.ImportFrom) and statement.level == 0 and statement.module in _TYPING_MODULES:
                 for alias in statement.names:
                     flag = alias.name in ("*", "TYPE_CHECKING")
@@ -4959,11 +4966,31 @@ def _all_changed_in_functions(tree):
     """
     comprehensions = (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)
 
-    def changes(node):
+    def changes(node, parent):
         return ((isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Name) and node.target.id == "__all__")
                 or (isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == "__all__")
                 or (isinstance(node, ast.Subscript) and isinstance(node.ctx, (ast.Store, ast.Del))
-                    and isinstance(node.value, ast.Name) and node.value.id == "__all__"))
+                    and isinstance(node.value, ast.Name) and node.value.id == "__all__")
+                or escapes(node, parent))
+
+    def escapes(node, parent):
+        # the list read where it may be handed to code that changes it, as by another name: anything but a test of
+        # whether it holds something, which compares its items, a test of whether it is empty, a loop over it or an
+        # item of it. A call may be of a name the code binds to anything, and an object compared with it is handed
+        # it, as is the value of an and or an or
+        if not (isinstance(node, ast.Name) and node.id == "__all__" and isinstance(node.ctx, ast.Load)):
+            return False
+        if isinstance(parent, ast.Compare):
+            # the last operand of a test of whether it holds something: one before it is handed to the next test too
+            return not (parent.comparators[-1] is node and isinstance(parent.ops[-1], (ast.In, ast.NotIn)))
+        if isinstance(parent, (ast.For, ast.AsyncFor, ast.comprehension)) and parent.iter is node:
+            return False
+        if isinstance(parent, (ast.If, ast.While, ast.IfExp, ast.Assert)) and parent.test is node:
+            # whether it holds anything: the test, not the list, is what the code goes on with
+            return False
+        if isinstance(parent, ast.UnaryOp) and isinstance(parent.op, ast.Not):
+            return False
+        return not (isinstance(parent, ast.Subscript) and parent.value is node and isinstance(parent.ctx, ast.Load))
 
     def declared(scope, kind):
         # a global or nonlocal statement of the scope itself, not of one nested in it
@@ -4973,7 +5000,7 @@ def _all_changed_in_functions(tree):
                 found = True
         return found
 
-    def visit(node, here, closure, counted):
+    def visit(node, here, closure, counted, parent=None):
         # here: whether a bare __all__ is the module's at the node; closure: what it is for a function nested there;
         # counted: whether a change there is one code other than the module's makes
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
@@ -4990,13 +5017,13 @@ def _all_changed_in_functions(tree):
             body = [node.body] if isinstance(node, ast.Lambda) else node.body
             return any(visit(child, inner, inner, True) for child in body)
         if isinstance(node, comprehensions):
-            if visit(node.generators[0].iter, here, closure, counted):
+            if visit(node.generators[0].iter, here, closure, counted, node.generators[0]):
                 return True
             inner = closure and "__all__" not in _scope_locals(node)
-            rest = [node.key, node.value] if isinstance(node, ast.DictComp) else [node.elt]
+            rest = [(child, node) for child in ([node.key, node.value] if isinstance(node, ast.DictComp) else [node.elt])]
             for index, generator in enumerate(node.generators):
-                rest += generator.ifs + ([generator.iter] if index else [])
-            return any(visit(child, inner, inner, True) for child in rest)
+                rest += [(child, generator) for child in generator.ifs + ([generator.iter] if index else [])]
+            return any(visit(child, inner, inner, True, owner) for child, owner in rest)
         if isinstance(node, ast.ClassDef):
             outer = node.decorator_list + node.bases + [keyword.value for keyword in node.keywords]
             if any(visit(child, here, closure, counted) for child in outer):
@@ -5011,13 +5038,38 @@ def _all_changed_in_functions(tree):
             for statement in node.body:
                 if visit(statement, not bound, closure, True):
                     return True
-                bound = bound or "__all__" in _module_scope_names([statement])
+                bound = bound or _binds_all(statement)
             return False
-        if here and counted and changes(node):
+        if here and counted and changes(node, parent):
             return True
-        return any(visit(child, here, closure, counted) for child in ast.iter_child_nodes(node))
+        return any(visit(child, here, closure, counted, node) for child in ast.iter_child_nodes(node))
 
     return any(visit(statement, True, True, False) for statement in tree.body)
+
+
+def _binds_all(statement):
+    """Whether a statement binds ``__all__`` whenever it runs: not in a branch or a block that may not run."""
+    if isinstance(statement, ast.Assign):
+        # the names a target binds: not those an item or an attribute it assigns reads
+        pending = list(statement.targets)
+        while pending:
+            target = pending.pop()
+            if isinstance(target, ast.Name) and target.id == "__all__":
+                return True
+            if isinstance(target, (ast.Tuple, ast.List)):
+                pending.extend(target.elts)
+            elif isinstance(target, ast.Starred):
+                pending.append(target.value)
+        return False
+    if isinstance(statement, ast.Expr) and isinstance(statement.value, ast.NamedExpr):
+        return isinstance(statement.value.target, ast.Name) and statement.value.target.id == "__all__"
+    if isinstance(statement, ast.AnnAssign):
+        return statement.value is not None and isinstance(statement.target, ast.Name) and statement.target.id == "__all__"
+    if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        return statement.name == "__all__"
+    if isinstance(statement, (ast.Import, ast.ImportFrom)):
+        return any((alias.asname or alias.name.split('.')[0]) == "__all__" for alias in statement.names)
+    return False
 
 
 def _scope_own_nodes(statements):

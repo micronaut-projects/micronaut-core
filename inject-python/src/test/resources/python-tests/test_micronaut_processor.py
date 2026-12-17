@@ -457,5 +457,51 @@ class ScopeRelativeImportTest(unittest.TestCase):
         self.assertIsNone(inner_scope["Get"])
 
 
+
+class ExportListChangesTest(unittest.TestCase):
+    def changed(self, source):
+        return processor._all_changed_in_functions(ast.parse(source))
+
+    def test_code_that_may_change_the_modules_list(self):
+        for source in (
+            "def f():\n    __all__.append('x')\n",
+            "def f():\n    exports = __all__\n",
+            "def f():\n    return Mutator() == __all__\n",
+            "def f():\n    return v in __all__ in container\n",
+            "def f():\n    return __all__ in container\n",
+            "def f():\n    return list(__all__)\n",
+            "def f():\n    return __all__ or []\n",
+            "def f():\n    global __all__\n    __all__ = []\n    __all__.append('x')\n",
+            "class C:\n    __all__.remove('Mark')\n    __all__ = []\n",
+            "class C:\n    if flag:\n        __all__ = []\n    __all__.remove('Mark')\n",
+            "class C:\n    mapping[__all__[0]] = 1\n    __all__.remove('Mark')\n    __all__ = []\n",
+            "def outer():\n    __all__ = []\n    class C:\n        __all__.append(1)\n        __all__ = 2\n",
+            "f = lambda: __all__.append('x')\n",
+        ):
+            with self.subTest(source=source):
+                self.assertTrue(self.changed(source))
+
+    def test_code_that_only_reads_the_modules_list_or_changes_its_own(self):
+        for source in (
+            "__all__.append('x')\n",
+            "def f():\n    return 'Mark' in __all__\n",
+            "def f():\n    for name in __all__:\n        pass\n",
+            "def f():\n    return __all__[0]\n",
+            "def f():\n    if __all__:\n        return not __all__\n",
+            "def f():\n    while __all__:\n        break\n    assert __all__\n    return 1 if __all__ else 2\n",
+            "def f():\n    __all__ = []\n    __all__.append('x')\n",
+            "def outer():\n    __all__ = []\n    def inner():\n        __all__.append(1)\n",
+            "def outer():\n    def inner():\n        __all__ = []\n        __all__.append(1)\n",
+            "class C:\n    __all__ = []\n    __all__.append('y')\n",
+            "class C:\n    (__all__ := [])\n    __all__.append('x')\n",
+            "class C:\n    a, (__all__, b) = 1, ([], 2)\n    __all__.remove('Mark')\n",
+            "f = lambda __all__: __all__.append('x')\n",
+            "f = lambda: ((__all__ := []), __all__.append('x'))\n",
+            "names = [__all__.count(n) for __all__ in (['a'],) for n in __all__]\n",
+        ):
+            with self.subTest(source=source):
+                self.assertFalse(self.changed(source))
+
+
 if __name__ == "__main__":
     unittest.main()

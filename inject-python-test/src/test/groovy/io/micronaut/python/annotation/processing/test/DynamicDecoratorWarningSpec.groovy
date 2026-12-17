@@ -760,6 +760,40 @@ def Mark():
 
 from .classremoving import *
 '''
+        // a function that changes the list by another name changes the module's
+        new File(packageDir, "aliasremoving.py").text = '''\
+from .markers import Mark
+
+__all__ = ["Mark"]
+
+def forget():
+    exports = __all__
+    exports.remove("Mark")
+'''
+        new File(packageDir, "aliasunlisted.py").text = '''\
+def Mark():
+    return lambda target: target
+
+from .aliasremoving import *
+'''
+        // a class that binds __all__ in a branch that may not run may change the module's after it
+        new File(packageDir, "maybebound.py").text = '''\
+import os
+from .markers import Mark
+
+__all__ = ["Mark"]
+
+class Forget:
+    if os.environ.get("ENABLED"):
+        __all__ = []
+    __all__.remove("Mark")
+'''
+        new File(packageDir, "maybeunlisted.py").text = '''\
+def Mark():
+    return lambda target: target
+
+from .maybebound import *
+'''
         // an __all__ a lambda, a class body or a comprehension binds is its own: the module's list is read
         new File(packageDir, "locallisted.py").text = '''\
 from .markers import Mark
@@ -796,6 +830,18 @@ if os.environ.get("ENABLED"):
     from typing import TYPE_CHECKING
     if TYPE_CHECKING:
         Mark = lambda: (lambda target: target)
+'''
+        // after an if whose branches both import typing's flag, it is typing's flag
+        new File(packageDir, "bothbranches.py").text = '''\
+import sys
+from .markers import Mark
+
+if sys.version_info >= (3, 11):
+    from typing import TYPE_CHECKING
+else:
+    from typing_extensions import TYPE_CHECKING
+if TYPE_CHECKING:
+    Mark = lambda: (lambda target: target)
 '''
         // and not after the branch, which may not have run: there it is the project's flag
         new File(packageDir, "afterbranch.py").text = '''\
@@ -873,6 +919,9 @@ from .pubstar import Mark as pub
 from .unlisted import Mark as unlisted
 from .classunlisted import Mark as classunlisted
 from .branched import Mark as branched
+from .bothbranches import Mark as bothbranches
+from .aliasunlisted import Mark as aliasunlisted
+from .maybeunlisted import Mark as maybeunlisted
 from .afterbranch import Mark as afterbranch
 from .localstar import Mark as localstar
 
@@ -912,6 +961,9 @@ pub()(handler)  # public star
 unlisted()(handler)
 classunlisted()(handler)
 branched()(handler)  # branched guard
+bothbranches()(handler)  # both branches guard
+aliasunlisted()(handler)
+maybeunlisted()(handler)
 afterbranch()(handler)
 localstar()(handler)  # local all
 
@@ -952,12 +1004,13 @@ def looped():
             lineOf(routes, '# conditional listed'),
             lineOf(routes, '# public star'),
             lineOf(routes, '# branched guard'),
+            lineOf(routes, '# both branches guard'),
             lineOf(routes, '# local all'),
             lineOf(routes, '# later route'),
             lineOf(routes, '# before loop'),
             lineOf(routes, '# in loop'),
         ] as Set
-        found.size() == 16
+        found.size() == 17
 
         cleanup:
         sourceDir?.deleteDir()
