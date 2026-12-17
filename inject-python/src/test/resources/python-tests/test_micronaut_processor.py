@@ -497,6 +497,7 @@ class ExportListChangesTest(unittest.TestCase):
             "def outer():\n    def inner():\n        __all__ = []\n        __all__.append(1)\n",
             "class C:\n    __all__ = []\n    __all__.append('y')\n",
             "class C:\n    (__all__ := [])\n    __all__.append('x')\n",
+            "class C:\n    try:\n        pass\n    except ValueError as __all__:\n        pass\n    finally:\n        __all__ = []\n    __all__.clear()\n",
             "class C:\n    if flag:\n        __all__ = []\n    else:\n        __all__ = ['a']\n    __all__.clear()\n",
             "class C:\n    a, (__all__, b) = 1, ([], 2)\n    __all__.remove('Mark')\n",
             "f = lambda __all__: __all__.append('x')\n",
@@ -516,6 +517,10 @@ class ExportListChangesTest(unittest.TestCase):
             "__all__ = ('Mark',)\n\ndef rebind():\n    global __all__\n    __all__ = ()\n")))
         self.assertIs(processor._UNKNOWN_ALL, processor._declared_all(ast.parse(
             "__all__ = ('Mark',)\n[(__all__ := ['Mark']) for _ in (1,)]\n\ndef forget():\n    __all__.clear()\n")))
+        self.assertIs(processor._UNKNOWN_ALL, processor._declared_all(ast.parse(
+            "__all__ = ('Mark',)\n\ndef f(arg=[(__all__ := []) for _ in (1,)]):\n    pass\n")))
+        self.assertEqual({"Mark"}, processor._declared_all(ast.parse(
+            "__all__ = ('Mark',)\n\ndef f():\n    return [(__all__ := []) for _ in (1,)]\n")))
 
 
 if __name__ == "__main__":

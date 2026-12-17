@@ -809,6 +809,42 @@ def Mark():
 
 from .tuplerebound import *
 '''
+        // and one rebound by a default of a function, which the module evaluates
+        new File(packageDir, "defaultrebound.py").text = '''\
+from .markers import Mark
+
+__all__ = ("Mark",)
+
+def emptied(names=[(__all__ := []) for _ in (1,)]):
+    return names
+'''
+        new File(packageDir, "defaultstar.py").text = '''\
+def Mark():
+    return lambda target: target
+
+from .defaultrebound import *
+'''
+        // a class whose own __all__ a finally binds again after a handler deleted it has its own after it
+        new File(packageDir, "finallybound.py").text = '''\
+from .markers import Mark
+
+__all__ = ["Mark"]
+
+class Own:
+    try:
+        raise ValueError()
+    except ValueError as __all__:
+        pass
+    finally:
+        __all__ = []
+    __all__.clear()
+'''
+        new File(packageDir, "finallystar.py").text = '''\
+def Mark():
+    return lambda target: target
+
+from .finallybound import *
+'''
         // a class whose own __all__ a handler of an exception named so deletes changes the module's after it
         new File(packageDir, "handlerdeleted.py").text = '''\
 from .markers import Mark
@@ -999,6 +1035,8 @@ from .tuplestar import Mark as tuplestar
 from .bothboundstar import Mark as bothboundstar
 from .reboundstar import Mark as reboundstar
 from .handlerstar import Mark as handlerstar
+from .defaultstar import Mark as defaultstar
+from .finallystar import Mark as finallystar
 from .afterbranch import Mark as afterbranch
 from .localstar import Mark as localstar
 
@@ -1045,6 +1083,8 @@ tuplestar()(handler)  # tuple listed
 bothboundstar()(handler)  # both bound
 reboundstar()(handler)
 handlerstar()(handler)
+defaultstar()(handler)
+finallystar()(handler)  # finally bound
 afterbranch()(handler)
 localstar()(handler)  # local all
 
@@ -1088,12 +1128,13 @@ def looped():
             lineOf(routes, '# both branches guard'),
             lineOf(routes, '# tuple listed'),
             lineOf(routes, '# both bound'),
+            lineOf(routes, '# finally bound'),
             lineOf(routes, '# local all'),
             lineOf(routes, '# later route'),
             lineOf(routes, '# before loop'),
             lineOf(routes, '# in loop'),
         ] as Set
-        found.size() == 19
+        found.size() == 20
 
         cleanup:
         sourceDir?.deleteDir()

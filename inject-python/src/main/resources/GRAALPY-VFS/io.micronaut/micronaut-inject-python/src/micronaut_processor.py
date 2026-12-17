@@ -4934,7 +4934,7 @@ def _declared_all(tree):
         # a function may bind it whenever it is called
         return _UNKNOWN_ALL
     if any(isinstance(node, ast.NamedExpr) and isinstance(node.target, ast.Name) and node.target.id == "__all__"
-           for node in _scope_own_nodes(tree.body)):
+           for node in _module_evaluated_nodes(tree.body)):
         # bound by an assignment expression, as one in a comprehension of the module's binds it in the module
         return _UNKNOWN_ALL
     tuple_assigned = any(isinstance(statement, ast.Assign) and len(statement.targets) == 1
@@ -5063,6 +5063,9 @@ def _all_bound_after(statement, bound):
     """
     if isinstance(statement, ast.If):
         return _all_bound_after_each(statement.body, bound) and _all_bound_after_each(statement.orelse, bound)
+    if getattr(statement, "finalbody", None) and _all_bound_after_each(statement.finalbody, False):
+        # a finally that binds it runs last, whatever the rest of the try did
+        return True
     if any((isinstance(node, ast.Name) and node.id == "__all__" and isinstance(node.ctx, ast.Del))
            or (isinstance(node, ast.ExceptHandler) and node.name == "__all__")
            for node in _scope_own_nodes([statement])):
@@ -5101,6 +5104,26 @@ def _binds_all(statement):
     if isinstance(statement, (ast.Import, ast.ImportFrom)):
         return any((alias.asname or alias.name.split('.')[0]) == "__all__" for alias in statement.names)
     return False
+
+
+def _module_evaluated_nodes(statements):
+    """
+    The nodes of statements that the module's scope evaluates: its comprehensions, whose assignment expressions bind
+    in it, and the decorators, defaults, annotations and bases of its defs, classes and lambdas, not their bodies.
+    """
+    pending = list(statements)
+    while pending:
+        node = pending.pop()
+        yield node
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            arguments = node.args
+            pending.extend(getattr(node, "decorator_list", []))
+            pending.extend(arguments.defaults)
+            pending.extend(default for default in arguments.kw_defaults if default is not None)
+        elif isinstance(node, ast.ClassDef):
+            pending.extend(node.decorator_list + node.bases + [keyword.value for keyword in node.keywords])
+        else:
+            pending.extend(ast.iter_child_nodes(node))
 
 
 def _scope_own_nodes(statements):
