@@ -573,6 +573,10 @@ class ExportListChangesTest(unittest.TestCase):
         self.assertIs(processor._UNKNOWN_ALL, processor._declared_all(ast.parse(
             "import typing\nfrom typing import TYPE_CHECKING\n\ndef enable():\n    typing.TYPE_CHECKING = True\n\n"
             "if TYPE_CHECKING:\n    __all__ = ['Other']\nelse:\n    __all__ = ['Mark']\n")))
+        # an if on the attribute set runs, and what it binds is bound
+        self.assertIs(processor._UNKNOWN_ALL, processor._declared_all(ast.parse(
+            "import typing\nfrom typing import TYPE_CHECKING as CHECK\ntyping.TYPE_CHECKING = True\n"
+            "if typing.TYPE_CHECKING:\n    CHECK = True\nif CHECK:\n    __all__ = ['Other']\nelse:\n    __all__ = ['Mark']\n")))
         # a parameter of another name leaves a test of the module's flag a guard
         self.assertEqual({"Mark"}, processor._declared_all(ast.parse(
             "import typing\nfrom typing import TYPE_CHECKING as CHECK\n__all__ = ['Mark']\n\n"

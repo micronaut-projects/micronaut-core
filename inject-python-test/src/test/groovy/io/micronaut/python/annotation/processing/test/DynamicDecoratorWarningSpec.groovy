@@ -872,6 +872,7 @@ if typing.TYPE_CHECKING:
     __all__ = ["Other"]
 else:
     __all__ = ["Mark"]
+typing.TYPE_CHECKING = False
 
 def Other():
     return lambda target: target
@@ -893,6 +894,7 @@ if TYPE_CHECKING:
     __all__ = ["Other"]
 else:
     __all__ = ["Mark"]
+typing.TYPE_CHECKING = False
 '''
         new File(packageDir, "copiedstar.py").text = '''\
 def Mark():

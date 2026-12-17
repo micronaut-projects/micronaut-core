@@ -4797,8 +4797,7 @@ def _type_checking_guard(tree):
     every import of it runs before what sets it (``_flag_tests_kept``).
     """
     attributes_kept, names_kept = _flag_tests_kept(tree)
-    found = _type_checking_tests(tree)
-    return lambda test: found(test) and (attributes_kept if isinstance(test, ast.Attribute) else names_kept)
+    return _type_checking_tests(tree, attributes_kept, names_kept)
 
 
 def _flag_tests_kept(tree):
@@ -4835,8 +4834,12 @@ def _in_function(tree, target):
     return False
 
 
-def _type_checking_tests(tree):
-    """The tests of the ifs of a module that only type checkers read, as ``_type_checking_guard`` tells them."""
+def _type_checking_tests(tree, attributes_kept, names_kept):
+    """
+    The tests of the ifs of a module that only type checkers read, as ``_type_checking_guard`` tells them: of the
+    attribute of a module, and of a name imported from one, only where they are kept (``_flag_tests_kept``). An if
+    whose test is not one runs, and what it binds is bound.
+    """
     tests = set()
     declared_global = {name for node in ast.walk(tree) if isinstance(node, ast.Global) for name in node.names}
 
@@ -4850,8 +4853,8 @@ def _type_checking_tests(tree):
 
         def is_guard(test):
             if isinstance(test, ast.Name):
-                return test.id in flags
-            return (isinstance(test, ast.Attribute) and test.attr == "TYPE_CHECKING" and isinstance(test.value, ast.Name)
+                return names_kept and test.id in flags
+            return attributes_kept and (isinstance(test, ast.Attribute) and test.attr == "TYPE_CHECKING" and isinstance(test.value, ast.Name)
                     and test.value.id in modules)
 
         for statement in body:
