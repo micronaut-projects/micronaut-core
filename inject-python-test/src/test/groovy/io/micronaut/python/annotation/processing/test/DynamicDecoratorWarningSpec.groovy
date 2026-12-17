@@ -727,6 +727,87 @@ def names():
         new File(packageDir, "pubstar.py").text = '''\
 from .public import *
 '''
+        // an __all__ a function changes is not read: what a star import of the module binds is not known
+        new File(packageDir, "removing.py").text = '''\
+from .markers import Mark
+
+__all__ = ["Mark"]
+
+def forget():
+    __all__.remove("Mark")
+
+forget()
+'''
+        new File(packageDir, "unlisted.py").text = '''\
+def Mark():
+    return lambda target: target
+
+from .removing import *
+'''
+        // a class body that changes __all__ before it binds its own changes the module's
+        new File(packageDir, "classremoving.py").text = '''\
+from .markers import Mark
+
+__all__ = ["Mark"]
+
+class Forget:
+    __all__.remove("Mark")
+    __all__ = []
+'''
+        new File(packageDir, "classunlisted.py").text = '''\
+def Mark():
+    return lambda target: target
+
+from .classremoving import *
+'''
+        // an __all__ a lambda, a class body or a comprehension binds is its own: the module's list is read
+        new File(packageDir, "locallisted.py").text = '''\
+from .markers import Mark
+
+__all__ = ["Mark"]
+
+add = lambda __all__: __all__.append("x")
+walrus = lambda: ((__all__ := []), __all__.append("x"))
+
+def outer():
+    def inner():
+        __all__ = []
+        __all__.append("z")
+    return inner
+
+class Holder:
+    __all__ = []
+    __all__.append("y")
+
+counted = [__all__.count(n) for __all__ in (["a"],) for n in __all__]
+'''
+        new File(packageDir, "localstar.py").text = '''\
+def Mark():
+    return lambda target: target
+
+from .locallisted import *
+'''
+        // typing's flag imported in a branch is typing's in the rest of the branch: the block there does not run
+        new File(packageDir, "branched.py").text = '''\
+import os
+from .markers import Mark
+
+if os.environ.get("ENABLED"):
+    from typing import TYPE_CHECKING
+    if TYPE_CHECKING:
+        Mark = lambda: (lambda target: target)
+'''
+        // and not after the branch, which may not have run: there it is the project's flag
+        new File(packageDir, "afterbranch.py").text = '''\
+import os
+from .config import *
+from .markers import Mark
+
+if os.environ.get("ENABLED"):
+    from typing import TYPE_CHECKING
+if TYPE_CHECKING:
+    Mark = lambda: (lambda target: target)
+'''
         new File(packageDir, "flagged.py").text = '''\
 from micronaut.core.bind.annotation import Bindable
 from app import config
@@ -789,6 +870,11 @@ from .relisting import Mark as relisting
 from .ordered import Mark as ordered
 from .conditional import Mark as conditional
 from .pubstar import Mark as pub
+from .unlisted import Mark as unlisted
+from .classunlisted import Mark as classunlisted
+from .branched import Mark as branched
+from .afterbranch import Mark as afterbranch
+from .localstar import Mark as localstar
 
 @Bindable
 def Mark():
@@ -823,6 +909,11 @@ relisting()(handler)
 ordered()(handler)  # ordered guard
 conditional()(handler)  # conditional listed
 pub()(handler)  # public star
+unlisted()(handler)
+classunlisted()(handler)
+branched()(handler)  # branched guard
+afterbranch()(handler)
+localstar()(handler)  # local all
 
 def later():
     wrap()(handler)
@@ -860,11 +951,13 @@ def looped():
             lineOf(routes, '# ordered guard'),
             lineOf(routes, '# conditional listed'),
             lineOf(routes, '# public star'),
+            lineOf(routes, '# branched guard'),
+            lineOf(routes, '# local all'),
             lineOf(routes, '# later route'),
             lineOf(routes, '# before loop'),
             lineOf(routes, '# in loop'),
         ] as Set
-        found.size() == 14
+        found.size() == 16
 
         cleanup:
         sourceDir?.deleteDir()
