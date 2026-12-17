@@ -314,6 +314,24 @@ class ResilienceTest extends GatewayTestBase {
     }
 
     @Test
+    void theFallbackOfAFailedRewriteOfTheLastRetriedResponseGetsTheBody() throws Exception {
+        AtomicInteger attempts = new AtomicInteger();
+        scripted.on("/truncated-503", (request, in, out, socket) -> {
+            request.readBody(in);
+            attempts.incrementAndGet();
+            // the retries of the status stop at the delay budget; the last response is cut off
+            ScriptedUpstream.write(out, "HTTP/1.1 503 Service Unavailable\r\nContent-Type: text/plain\r\nContent-Length: 100\r\n\r\npartial");
+            Thread.sleep(50);
+            socket.setSoLinger(true, 0);
+            return false;
+        });
+        RawHttp.Response response = send("POST", "/rewrite-truncated/truncated-503", "payload", "Content-Type: text/plain");
+        assertEquals(200, response.status(), response.toString());
+        assertEquals("body payload", response.text(), "the fallback reads the body of the request");
+        assertTrue(attempts.get() > 1, "retried " + attempts.get());
+    }
+
+    @Test
     void ry05NothingIsRetriedAfterTheHeaders() throws Exception {
         AtomicInteger attempts = new AtomicInteger();
         scripted.on("/headers-then-reset", (request, in, out, socket) -> {
@@ -625,6 +643,10 @@ class ResilienceTest extends GatewayTestBase {
                 .circuitBreaker(GatewayCircuitBreaker.of("s599", fallback).withFallbackStatuses(599)).uri(upstream);
             gateway.route("cb-body-limit").path("/cb-body-limit/**").retry(retry.withMethods("POST"))
                 .circuitBreaker(GatewayCircuitBreaker.of("body-limit", bodyFallback).withMaxFallbackBodyBytes(4)).uri("http://127.0.0.1:" + deadPort);
+            gateway.route("rewrite-truncated").path("/rewrite-truncated/**")
+                .filters(GatewayFilters.stripPrefix(1), GatewayFilters.modifyResponseBody(4096, BodyRewriter.of(bytes -> bytes)))
+                .retry(GatewayRetry.of(5).withStatuses(503).withMethods("POST").withBackoff(Duration.ofMillis(100), 2, 0, Duration.ofMillis(150)))
+                .circuitBreaker(GatewayCircuitBreaker.of("rewrite-truncated", bodyFallback).withFailureStatuses(500).withMaxFallbackBodyBytes(1024)).uri(scripted);
             gateway.route("cb-body-empty").path("/cb-body-empty/**")
                 .circuitBreaker(GatewayCircuitBreaker.of("body-empty", bodyFallback)).uri("http://127.0.0.1:" + deadPort);
             gateway.route("cb-recovering").path("/cb-recovering/**").filters(GatewayFilters.stripPrefix(1))

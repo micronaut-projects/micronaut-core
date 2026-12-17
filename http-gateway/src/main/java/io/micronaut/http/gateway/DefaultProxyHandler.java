@@ -1169,7 +1169,6 @@ final class DefaultProxyHandler implements ProxyHandler {
                     body.release();
                 } else if (held.get() != null && unwrap(failure) instanceof RetryableAttempt) {
                     // the retries of a status stopped: the last response is the answer
-                    body.release();
                     HttpResponse<?> last = held.getAndSet(null);
                     try {
                         HttpResponse<?> relayedResponse = relay(Objects.requireNonNull(last));
@@ -1179,17 +1178,27 @@ final class DefaultProxyHandler implements ProxyHandler {
                             : rewriteResponseBody(relayedResponse, responseRewrites);
                         answer.whenComplete((rewritten, rewriteFailure) -> {
                             if (rewriteFailure != null) {
+                                // the fallback takes its copy of the body before the kept bytes go
                                 try {
                                     fail(rewriteFailure);
                                 } catch (RuntimeException e) {
                                     result.completeExceptionally(e);
+                                } finally {
+                                    body.release();
                                 }
-                            } else if (!result.complete(rewritten) && rewritten instanceof ByteBodyHttpResponse<?> byteBodyResponse) {
-                                byteBodyResponse.close();
+                            } else {
+                                body.release();
+                                if (!result.complete(rewritten) && rewritten instanceof ByteBodyHttpResponse<?> byteBodyResponse) {
+                                    byteBodyResponse.close();
+                                }
                             }
                         });
                     } catch (RuntimeException e) {
-                        fail(e);
+                        try {
+                            fail(e);
+                        } finally {
+                            body.release();
+                        }
                     }
                 } else {
                     closeHeld();
