@@ -272,8 +272,10 @@ public final class ProxyHandlerFactory {
         // The count and the lookup are one step, like the release and the disposal, so that a
         // new user never gets a client that is being closed
         synchronized (uriClientUsers) {
+            // counted once the lookup succeeded: a failed lookup has no user to release it
+            AsyncRawHttpClient client = clientRegistry.getAsyncRawClient(version, clientId, null);
             uriClientUsers.merge(new UriClientKey(version, clientId), 1, Integer::sum);
-            return clientRegistry.getAsyncRawClient(version, clientId, null);
+            return client;
         }
     }
 

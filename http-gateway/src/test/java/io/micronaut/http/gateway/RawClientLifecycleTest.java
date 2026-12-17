@@ -16,13 +16,21 @@
 package io.micronaut.http.gateway;
 
 import io.micronaut.context.ApplicationContext;
+import io.micronaut.http.client.AsyncRawHttpClient;
+import io.micronaut.http.client.LoadBalancerResolver;
 import io.micronaut.http.client.HttpVersionSelection;
 import io.micronaut.http.client.RawHttpClient;
 import io.micronaut.http.client.RawHttpClientRegistry;
+import io.micronaut.retry.CircuitBreakerRegistry;
+import io.micronaut.retry.RetryOperationsFactory;
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
+
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
  * The client of a URI is closed with the last route that uses it; the client of a service stays.
@@ -62,6 +70,45 @@ class RawClientLifecycleTest {
             assertSame(before, registry.getRawClient(version, "http://other.example:8080", null));
             factory.releaseRawClient(route, version);
             assertNotSame(before, registry.getRawClient(version, "http://other.example:8080", null));
+        }
+    }
+
+    @Test
+    void aFailedLookupIsNotCounted() {
+        try (ApplicationContext context = ApplicationContext.run()) {
+            RawHttpClientRegistry registry = context.getBean(RawHttpClientRegistry.class);
+            AtomicBoolean fail = new AtomicBoolean(true);
+            RawHttpClientRegistry failing = new RawHttpClientRegistry() {
+                @Override
+                public RawHttpClient getRawClient(HttpVersionSelection httpVersion, String clientId, @Nullable String path) {
+                    return registry.getRawClient(httpVersion, clientId, path);
+                }
+
+                @Override
+                public AsyncRawHttpClient getAsyncRawClient(HttpVersionSelection httpVersion, String clientId, @Nullable String path) {
+                    if (fail.get()) {
+                        throw new IllegalStateException("lookup failed");
+                    }
+                    return registry.getAsyncRawClient(httpVersion, clientId, path);
+                }
+
+                @Override
+                public void disposeRawClient(HttpVersionSelection httpVersion, String clientId, @Nullable String path) {
+                    registry.disposeRawClient(httpVersion, clientId, path);
+                }
+            };
+            ProxyHandlerFactory factory = new ProxyHandlerFactory(failing, context.getBean(LoadBalancerResolver.class), context,
+                context.getBean(GatewayConfiguration.class), context.getBean(CircuitBreakerRegistry.class),
+                context.getBean(RetryOperationsFactory.class), null);
+            GatewayRoute route = GatewayRoute.builder("r").uri("http://failing.example:8080").build();
+            HttpVersionSelection version = factory.httpVersion(route);
+            assertThrows(IllegalStateException.class, () -> factory.rawClient(route, version));
+            fail.set(false);
+            factory.rawClient(route, version);
+            RawHttpClient client = registry.getRawClient(version, "http://failing.example:8080", null);
+            // the only user gives it back: the failed lookup left no count behind
+            factory.releaseRawClient(route, version);
+            assertNotSame(client, registry.getRawClient(version, "http://failing.example:8080", null), "closed with its only user");
         }
     }
 }
