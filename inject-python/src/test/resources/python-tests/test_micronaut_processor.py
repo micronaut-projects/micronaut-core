@@ -562,6 +562,21 @@ class ExportListChangesTest(unittest.TestCase):
         self.assertIs(processor._UNKNOWN_ALL, processor._declared_all(ast.parse(
             "from typing import TYPE_CHECKING\n__all__ = ['Mark']\n\ndef bind():\n    global TYPE_CHECKING\n"
             "    TYPE_CHECKING = True\n\ndef forget():\n    if TYPE_CHECKING:\n        __all__.clear()\n")))
+        # a name imported before the flag is set keeps what it was, false
+        self.assertEqual({"Mark"}, processor._declared_all(ast.parse(
+            "import typing\nfrom typing import TYPE_CHECKING\ntyping.TYPE_CHECKING = True\nif TYPE_CHECKING:\n"
+            "    __all__ = ['Other']\nelse:\n    __all__ = ['Mark']\n")))
+        # but not one imported after it is set, nor where a function sets it
+        self.assertIs(processor._UNKNOWN_ALL, processor._declared_all(ast.parse(
+            "import typing\ntyping.TYPE_CHECKING = True\nfrom typing import TYPE_CHECKING\nif TYPE_CHECKING:\n"
+            "    __all__ = ['Other']\nelse:\n    __all__ = ['Mark']\n")))
+        self.assertIs(processor._UNKNOWN_ALL, processor._declared_all(ast.parse(
+            "import typing\nfrom typing import TYPE_CHECKING\n\ndef enable():\n    typing.TYPE_CHECKING = True\n\n"
+            "if TYPE_CHECKING:\n    __all__ = ['Other']\nelse:\n    __all__ = ['Mark']\n")))
+        # a parameter of another name leaves a test of the module's flag a guard
+        self.assertEqual({"Mark"}, processor._declared_all(ast.parse(
+            "import typing\nfrom typing import TYPE_CHECKING as CHECK\n__all__ = ['Mark']\n\n"
+            "def forget(CHECK):\n    if typing.TYPE_CHECKING:\n        __all__.clear()\n")))
         # with the flag set, neither branch is one only type checkers read, and the module binds it twice
         self.assertIs(processor._UNKNOWN_ALL, processor._declared_all(ast.parse(
             "import typing\ntyping.TYPE_CHECKING = True\nif typing.TYPE_CHECKING:\n    __all__ = ['Mark']\n"

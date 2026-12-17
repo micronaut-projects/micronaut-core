@@ -4793,11 +4793,50 @@ def _type_checking_guard(tree):
     any name, and a block that may or may not run, or run again, may bind what it binds anywhere in it. An import in
     a branch or a block binds for the rest of that branch or block, which runs from its start each time, and after
     an if, what both of its branches bind alike. Where the module sets the flag of a module, as ``typing.TYPE_CHECKING
-    = True``, no test is one: any of them may read what it set.
+    = True``, no test of the attribute is one, and a test of the name imported from the module is one only where
+    every import of it runs before what sets it (``_flag_tests_kept``).
     """
-    if any(isinstance(node, ast.Attribute) and node.attr == "TYPE_CHECKING" and isinstance(node.ctx, (ast.Store, ast.Del))
-           for node in ast.walk(tree)):
-        return lambda test: False
+    attributes_kept, names_kept = _flag_tests_kept(tree)
+    found = _type_checking_tests(tree)
+    return lambda test: found(test) and (attributes_kept if isinstance(test, ast.Attribute) else names_kept)
+
+
+def _flag_tests_kept(tree):
+    """
+    Whether tests of ``typing.TYPE_CHECKING``, and of ``TYPE_CHECKING`` imported from it, still read false where the
+    module sets the flag of a module: the attribute's never, and the name's where every import of the name is a
+    statement of the module's own that runs before each statement that sets it, as the import copies what it was.
+    """
+    writes = [node for node in ast.walk(tree)
+              if isinstance(node, ast.Attribute) and node.attr == "TYPE_CHECKING" and isinstance(node.ctx, (ast.Store, ast.Del))]
+    if not writes:
+        return True, True
+
+    def imports_flag(node):
+        return (isinstance(node, ast.ImportFrom) and node.module in ("typing", "typing_extensions")
+                and any(alias.name in ("TYPE_CHECKING", "*") for alias in node.names))
+
+    top = {id(node): index for index, statement in enumerate(tree.body) for node in ast.walk(statement)}
+    imports = [node for node in ast.walk(tree) if imports_flag(node)]
+    if not all(node in tree.body for node in imports):
+        return False, False
+    last_import = max((tree.body.index(node) for node in imports), default=-1)
+    # a write in a function may run whenever it is called; one of the module's own runs where it is
+    written_after = all(top.get(id(node), -1) > last_import and not _in_function(tree, node) for node in writes)
+    return False, written_after
+
+
+def _in_function(tree, target):
+    """Whether a node is in a function, a lambda or a class body of the module."""
+    for scope in ast.walk(tree):
+        if isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
+            if any(node is target for node in ast.walk(scope)):
+                return True
+    return False
+
+
+def _type_checking_tests(tree):
+    """The tests of the ifs of a module that only type checkers read, as ``_type_checking_guard`` tells them."""
     tests = set()
     declared_global = {name for node in ast.walk(tree) if isinstance(node, ast.Global) for name in node.names}
 
@@ -4992,12 +5031,9 @@ def _guard_in_functions(tree, guard):
     module imports from typing or typing_extensions, or reads from either as it imports it, by a statement of its own
     that always runs, where nothing else binds that name in the module's scope, so that a function reads what the
     module imported whenever it is called, unless it, or a function or class around it, binds the name itself; and
-    where nothing sets the flag of a module.
+    where the flag of a module is not set since (``_flag_tests_kept``).
     """
-    if any(isinstance(node, ast.Attribute) and node.attr == "TYPE_CHECKING" and isinstance(node.ctx, (ast.Store, ast.Del))
-           for node in ast.walk(tree)):
-        # the flag of a module set to something else, which any test of it may read
-        return guard
+    attributes_kept, names_kept = _flag_tests_kept(tree)
     typing_modules = ("typing", "typing_extensions")
     flags, modules = set(), set()
     for statement in tree.body:
@@ -5005,6 +5041,11 @@ def _guard_in_functions(tree, guard):
             flags.update(alias.asname or alias.name for alias in statement.names if alias.name == "TYPE_CHECKING")
         elif isinstance(statement, ast.Import):
             modules.update(alias.asname or alias.name for alias in statement.names if alias.name in typing_modules)
+
+    if not names_kept:
+        flags.clear()
+    if not attributes_kept:
+        modules.clear()
 
     def name_of(test):
         if isinstance(test, ast.Name) and test.id in flags:
@@ -5041,11 +5082,13 @@ def _guard_in_functions(tree, guard):
             for name in set(node.names) & set(bindings):
                 bindings[name] = 2
     once = {name for name, count in bindings.items() if count == 1}
-    # the tests in a function or a class that binds the name itself, and so reads its own
+    # the tests in a function or a class that binds the name the test reads itself, and so reads its own
     shadowed = set()
     for scope in ast.walk(tree):
-        if isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)) and _scope_locals(scope) & once:
-            shadowed.update(id(node.test) for node in ast.walk(scope) if isinstance(node, ast.If))
+        if isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
+            own = _scope_locals(scope) & once
+            if own:
+                shadowed.update(id(node.test) for node in ast.walk(scope) if isinstance(node, ast.If) and name_of(node.test) in own)
     return lambda test: guard(test) or (name_of(test) in once and id(test) not in shadowed)
 
 

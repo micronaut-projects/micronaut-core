@@ -882,6 +882,24 @@ def Mark():
 
 from .flagset import *
 '''
+        // while the name imported before the flag is set keeps what it was
+        new File(packageDir, "copiedflag.py").text = '''\
+import typing
+from typing import TYPE_CHECKING
+from .markers import Mark
+
+typing.TYPE_CHECKING = True
+if TYPE_CHECKING:
+    __all__ = ["Other"]
+else:
+    __all__ = ["Mark"]
+'''
+        new File(packageDir, "copiedstar.py").text = '''\
+def Mark():
+    return lambda target: target
+
+from .copiedflag import *
+'''
         // a class whose own __all__ a finally binds again after a handler deleted it has its own after it
         new File(packageDir, "finallybound.py").text = '''\
 from .markers import Mark
@@ -1098,6 +1116,7 @@ from .finallystar import Mark as finallystar
 from .guardedstar import Mark as guardedstar
 from .elsestar import Mark as elsestar
 from .flagstar import Mark as flagstar
+from .copiedstar import Mark as copiedstar
 from .afterbranch import Mark as afterbranch
 from .localstar import Mark as localstar
 
@@ -1149,6 +1168,7 @@ finallystar()(handler)  # finally bound
 guardedstar()(handler)  # guarded rebinding
 elsestar()(handler)  # else listed
 flagstar()(handler)
+copiedstar()(handler)  # copied flag
 afterbranch()(handler)
 localstar()(handler)  # local all
 
@@ -1195,12 +1215,13 @@ def looped():
             lineOf(routes, '# finally bound'),
             lineOf(routes, '# guarded rebinding'),
             lineOf(routes, '# else listed'),
+            lineOf(routes, '# copied flag'),
             lineOf(routes, '# local all'),
             lineOf(routes, '# later route'),
             lineOf(routes, '# before loop'),
             lineOf(routes, '# in loop'),
         ] as Set
-        found.size() == 22
+        found.size() == 23
 
         cleanup:
         sourceDir?.deleteDir()
