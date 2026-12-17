@@ -4933,6 +4933,10 @@ def _declared_all(tree):
     if any(isinstance(node, ast.Global) and "__all__" in node.names for node in ast.walk(tree)):
         # a function may bind it whenever it is called
         return _UNKNOWN_ALL
+    if any(isinstance(node, ast.NamedExpr) and isinstance(node.target, ast.Name) and node.target.id == "__all__"
+           for node in _scope_own_nodes(tree.body)):
+        # bound by an assignment expression, as one in a comprehension of the module's binds it in the module
+        return _UNKNOWN_ALL
     tuple_assigned = any(isinstance(statement, ast.Assign) and len(statement.targets) == 1
                          and isinstance(statement.targets[0], ast.Name) and statement.targets[0].id == "__all__"
                          and isinstance(statement.value, ast.Tuple) for statement in tree.body)
@@ -5054,12 +5058,15 @@ def _all_changed_in_functions(tree):
 def _all_bound_after(statement, bound):
     """
     Whether a class body has ``__all__`` bound after a statement, given whether it had before: an if leaves it bound
-    where both of its ways through do, and a statement that may delete it leaves it unbound.
+    where both of its ways through do, and a statement that may delete it, as ``del`` or the end of a handler of an
+    exception named so, leaves it unbound.
     """
     if isinstance(statement, ast.If):
         return _all_bound_after_each(statement.body, bound) and _all_bound_after_each(statement.orelse, bound)
-    if any(isinstance(node, ast.Name) and node.id == "__all__" and isinstance(node.ctx, ast.Del)
+    if any((isinstance(node, ast.Name) and node.id == "__all__" and isinstance(node.ctx, ast.Del))
+           or (isinstance(node, ast.ExceptHandler) and node.name == "__all__")
            for node in _scope_own_nodes([statement])):
+        # deleted, as the name of a handled exception is when the handler ends
         return False
     return bound or _binds_all(statement)
 

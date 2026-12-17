@@ -791,6 +791,44 @@ def Mark():
 
 from .tuplelisted import *
 '''
+        // a tuple rebound to a list by an assignment expression of a comprehension of the module's is no longer one
+        new File(packageDir, "tuplerebound.py").text = '''\
+from .markers import Mark
+
+__all__ = ("Mark",)
+[(__all__ := ["Mark"]) for _ in (1,)]
+
+def forget():
+    __all__.clear()
+
+forget()
+'''
+        new File(packageDir, "reboundstar.py").text = '''\
+def Mark():
+    return lambda target: target
+
+from .tuplerebound import *
+'''
+        // a class whose own __all__ a handler of an exception named so deletes changes the module's after it
+        new File(packageDir, "handlerdeleted.py").text = '''\
+from .markers import Mark
+
+__all__ = ["Mark"]
+
+class Forget:
+    __all__ = []
+    try:
+        raise ValueError()
+    except ValueError as __all__:
+        pass
+    __all__.clear()
+'''
+        new File(packageDir, "handlerstar.py").text = '''\
+def Mark():
+    return lambda target: target
+
+from .handlerdeleted import *
+'''
         // a class that binds __all__ in both branches of an if has its own after it
         new File(packageDir, "bothbound.py").text = '''\
 import os
@@ -959,6 +997,8 @@ from .aliasunlisted import Mark as aliasunlisted
 from .maybeunlisted import Mark as maybeunlisted
 from .tuplestar import Mark as tuplestar
 from .bothboundstar import Mark as bothboundstar
+from .reboundstar import Mark as reboundstar
+from .handlerstar import Mark as handlerstar
 from .afterbranch import Mark as afterbranch
 from .localstar import Mark as localstar
 
@@ -1003,6 +1043,8 @@ aliasunlisted()(handler)
 maybeunlisted()(handler)
 tuplestar()(handler)  # tuple listed
 bothboundstar()(handler)  # both bound
+reboundstar()(handler)
+handlerstar()(handler)
 afterbranch()(handler)
 localstar()(handler)  # local all
 

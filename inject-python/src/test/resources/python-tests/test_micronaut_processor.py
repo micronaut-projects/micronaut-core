@@ -477,6 +477,7 @@ class ExportListChangesTest(unittest.TestCase):
             "class C:\n    mapping[__all__[0]] = 1\n    __all__.remove('Mark')\n    __all__ = []\n",
             "class C:\n    if flag:\n        __all__ = []\n        del __all__\n    else:\n        __all__ = []\n    __all__.clear()\n",
             "class C:\n    __all__ = []\n    del __all__\n    __all__.clear()\n",
+            "class C:\n    __all__ = []\n    try:\n        pass\n    except ValueError as __all__:\n        pass\n    __all__.clear()\n",
             "def outer():\n    __all__ = []\n    class C:\n        __all__.append(1)\n        __all__ = 2\n",
             "f = lambda: __all__.append('x')\n",
         ):
@@ -513,6 +514,8 @@ class ExportListChangesTest(unittest.TestCase):
             "__all__ = ['Mark']\n\ndef exports():\n    return __all__\n")))
         self.assertIs(processor._UNKNOWN_ALL, processor._declared_all(ast.parse(
             "__all__ = ('Mark',)\n\ndef rebind():\n    global __all__\n    __all__ = ()\n")))
+        self.assertIs(processor._UNKNOWN_ALL, processor._declared_all(ast.parse(
+            "__all__ = ('Mark',)\n[(__all__ := ['Mark']) for _ in (1,)]\n\ndef forget():\n    __all__.clear()\n")))
 
 
 if __name__ == "__main__":
