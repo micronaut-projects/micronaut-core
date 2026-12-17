@@ -18,6 +18,7 @@ package io.micronaut.http.client;
 import io.micronaut.http.ssl.SslConfiguration;
 import org.jspecify.annotations.Nullable;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 
 /**
@@ -28,13 +29,56 @@ final class HttpClientConfigurationCopy extends HttpClientConfiguration {
     private final @Nullable Http2ClientConfiguration http2;
     private final @Nullable WebSocketCompressionConfiguration compression;
 
+    @SuppressWarnings("deprecation")
     HttpClientConfigurationCopy(HttpClientConfiguration source) {
+        // Preserve the explicit proxy credentials and the legacy copy constructor's defaults.
+        // Never promote credentials resolved from system properties to explicit settings.
         super(source);
-        setChannelOptions(new LinkedHashMap<>(getChannelOptions()));
-        source.getProxyUsername().ifPresent(this::setProxyUsername);
-        source.getProxyPassword().ifPresent(this::setProxyPassword);
-        setSslConfiguration(SslConfiguration.copyOf(getSslConfiguration()));
-        getProxySslConfiguration().ifPresent(ssl -> setProxySslConfiguration(SslConfiguration.copyOf(ssl)));
+        setChannelOptions(new LinkedHashMap<>(source.getChannelOptions()));
+        source.getNumOfThreads().ifPresent(this::setNumOfThreads);
+        source.getThreadFactory().ifPresent(this::setThreadFactory);
+        setConnectTimeout(source.getConnectTimeout().orElse(null));
+        setConnectTtl(source.getConnectTtl().orElse(null));
+        setRequestTimeout(source.getRequestTimeout());
+        setReadTimeout(source.getReadTimeout().orElse(null));
+        setReadIdleTimeout(source.getReadIdleTimeout().orElse(null));
+        setConnectionPoolIdleTimeout(source.getConnectionPoolIdleTimeout().orElse(null));
+        setExpectContinueTimeout(source.getExpectContinueTimeout().orElse(null));
+        setHandshakeTimeout(source.getHandshakeTimeout().orElse(null));
+        setShutdownTimeout(source.getShutdownTimeout().orElse(null));
+        setShutdownQuietPeriod(source.getShutdownQuietPeriod().orElse(null));
+        setMaxContentLength(source.getMaxContentLength());
+        setMaxHeaderSize(source.getMaxHeaderSize());
+        setMaxInitialLineLength(source.getMaxInitialLineLength());
+        setMaxChunkSize(source.getMaxChunkSize());
+        setFollowRedirects(source.isFollowRedirects());
+        setMaxRedirects(source.getMaxRedirects());
+        setRedirectAlwaysFilteredHeaders(source.getRedirectAlwaysFilteredHeaders());
+        setRedirectAdditionalNonPreserveBodyFilteredHeaders(source.getRedirectAdditionalNonPreserveBodyFilteredHeaders());
+        setRedirectCrossOriginFilteredHeaders(source.getRedirectCrossOriginFilteredHeaders());
+        setFollowAltSvc(source.isFollowAltSvc());
+        setFollowAltSvcOtherHosts(source.isFollowAltSvcOtherHosts());
+        setBufferErrorBodyForStreaming(source.isBufferErrorBodyForStreaming());
+        setExceptionOnErrorStatus(source.isExceptionOnErrorStatus());
+        setDecompressionEnabled(source.isDecompressionEnabled());
+        setDefaultCharset(source.getDefaultCharset());
+        setEventLoopGroup(source.getEventLoopGroup());
+        setAllowBlockEventLoop(source.isAllowBlockEventLoop());
+        setBlockingCallerStackTrace(source.isBlockingCallerStackTrace());
+        setLoggerName(source.getLoggerName().orElse(null));
+        setLogLevel(source.getLogLevel().orElse(null));
+        if (source.getHttpVersion() != null) {
+            setHttpVersion(source.getHttpVersion());
+        }
+        setPlaintextMode(source.getPlaintextMode());
+        setAlpnModes(new ArrayList<>(source.getAlpnModes()));
+        setDnsResolutionMode(source.getDnsResolutionMode());
+        setAddressResolverGroupName(source.getAddressResolverGroupName());
+        setProxyType(source.getProxyType());
+        source.getProxyAddress().ifPresent(this::setProxyAddress);
+        source.getProxySelector().ifPresent(this::setProxySelector);
+        setSslConfiguration(SslConfiguration.copyOf(source.getSslConfiguration()));
+        source.getProxySslConfiguration().ifPresent(ssl -> setProxySslConfiguration(SslConfiguration.copyOf(ssl)));
         pool = new ConnectionPoolConfiguration(source.getConnectionPoolConfiguration());
         Http2ClientConfiguration http2Source = source.getHttp2Configuration();
         http2 = http2Source == null ? null : new Http2ClientConfiguration(http2Source);

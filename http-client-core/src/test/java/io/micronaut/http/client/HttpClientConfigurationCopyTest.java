@@ -32,6 +32,26 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class HttpClientConfigurationCopyTest {
     @Test
+    void copyingDoesNotResolveProxyCredentials() {
+        var original = new DefaultHttpClientConfiguration() {
+            @Override
+            public Optional<String> getProxyUsername() {
+                throw new AssertionError("Unexpected proxy username lookup");
+            }
+
+            @Override
+            public Optional<String> getProxyPassword() {
+                throw new AssertionError("Unexpected proxy password lookup");
+            }
+        };
+        original.setProxyUsername("test-user");
+        original.setProxyPassword("test-password");
+        var copy = original.copy();
+        assertEquals("test-user", copy.getProxyUsername().orElseThrow());
+        assertEquals("test-password", copy.getProxyPassword().orElseThrow());
+    }
+
+    @Test
     void copiesValuesSuppliedByOverrides() throws Exception {
         SSLContext context = SSLContext.getDefault();
         var original = new DefaultHttpClientConfiguration() {
