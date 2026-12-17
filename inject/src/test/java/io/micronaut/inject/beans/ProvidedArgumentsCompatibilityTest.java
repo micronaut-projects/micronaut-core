@@ -16,98 +16,71 @@
 package io.micronaut.inject.beans;
 
 import io.micronaut.core.annotation.AnnotationUtil;
-import io.micronaut.core.beans.BeanIntrospection;
+import io.micronaut.core.reflect.exception.InstantiationException;
 import io.micronaut.core.type.Argument;
 import io.micronaut.inject.annotation.MutableAnnotationMetadata;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 
-import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
-import java.lang.reflect.Proxy;
 import java.util.Collections;
-import java.util.concurrent.atomic.AtomicReference;
 
+import static io.micronaut.core.beans.BeanIntrospection.FORCE_NULL;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
- * {@link BeanIntrospection#instantiateProvided(boolean, Object[], boolean[])} with introspections that do not override
- * {@code instantiateProvidedInternal}, as those generated before it existed, and with arguments in an array of a
- * narrower component type.
+ * {@link io.micronaut.core.beans.BeanIntrospection#FORCE_NULL} with an introspection that does not override
+ * {@code instantiateProvidedInternal}, as those generated before it existed.
  */
 class ProvidedArgumentsCompatibilityTest {
 
     @Test
-    void anOmittedDefaultedPrimitiveReachesALegacyIntrospectionAsNull() {
-        // as a Kotlin introspection generated before instantiateProvided: port: Int = 8080, reported nullable,
-        // and null means "take the default"
+    void aLegacyIntrospectionReceivesForceNullAsNull() {
+        // as a Kotlin introspection generated before FORCE_NULL: port: Int = 8080, reported nullable, and null
+        // means "take the default"
         LegacyIntrospection introspection = new LegacyIntrospection(nullable(Argument.of(int.class, "port")));
+        Object[] arguments = {FORCE_NULL, FORCE_NULL};
 
-        Holder omitted = introspection.instantiateProvided(true, new Object[] {"Fred", null}, new boolean[] {true, false});
-        Holder ignored = introspection.instantiateProvided(true, new Object[] {"Fred", 1}, new boolean[] {true, false});
-        Holder given = introspection.instantiateProvided(true, new Object[] {"Fred", 9090}, new boolean[] {true, true});
+        Holder forced = introspection.instantiate(true, arguments);
+        Holder given = introspection.instantiate(true, new Object[] {"Fred", 9090});
 
-        assertEquals(8080, omitted.port);
-        assertEquals(8080, ignored.port);
+        assertNull(forced.name);
+        assertEquals(8080, forced.port);
+        assertArrayEquals(new Object[] {FORCE_NULL, FORCE_NULL}, arguments);
+        assertEquals("Fred", given.name);
         assertEquals(9090, given.port);
     }
 
     @Test
-    void anOmittedPrimitiveWithoutADefaultReceivesZeroFromAnArrayOfANarrowerType() {
+    void argumentsWithoutForceNullArePassedAsTheyAre() {
+        LegacyIntrospection introspection = new LegacyIntrospection(nullable(Argument.of(int.class, "port")));
+        Object[] arguments = {"Fred", null};
+
+        introspection.instantiate(true, arguments);
+
+        assertSame(arguments, introspection.received);
+    }
+
+    @Test
+    void forceNullForANonNullParameterFailsWhenStrict() {
         LegacyIntrospection introspection = new LegacyIntrospection(Argument.of(int.class, "port"));
 
-        Holder omitted = introspection.instantiateProvided(true, new String[] {"Fred", null}, new boolean[] {true, false});
+        InstantiationException e = assertThrows(InstantiationException.class, () -> introspection.instantiate(true, new Object[] {"Fred", FORCE_NULL}));
+        Holder lenient = introspection.instantiate(false, new Object[] {"Fred", FORCE_NULL});
 
-        assertEquals("Fred", omitted.name);
-        assertEquals(0, omitted.port);
-        assertEquals(1, introspection.calls);
-    }
-
-    @Test
-    void theDefaultMethodCopiesIntoAnObjectArray() {
-        Argument<?>[] arguments = {Argument.of(String.class, "name"), Argument.of(int.class, "port"), nullable(Argument.of(int.class, "size"))};
-        AtomicReference<Object[]> received = new AtomicReference<>();
-        BeanIntrospection<Holder> introspection = proxy(arguments, received);
-
-        introspection.instantiateProvided(true, new String[] {"Fred", null, null}, new boolean[] {true, false, false});
-
-        assertArrayEquals(new Object[] {"Fred", 0, null}, received.get());
-        assertEquals(Object[].class, received.get().getClass());
-    }
-
-    @Test
-    void allArgumentsProvidedPassesTheArrayAsIs() {
-        Argument<?>[] arguments = {Argument.of(String.class, "name"), Argument.of(int.class, "port")};
-        AtomicReference<Object[]> received = new AtomicReference<>();
-        BeanIntrospection<Holder> introspection = proxy(arguments, received);
-        Object[] values = {"Fred", 1};
-
-        introspection.instantiateProvided(true, values, new boolean[] {true, true});
-
-        assertSame(values, received.get());
+        assertEquals("Null argument specified for [port]. If this argument is allowed to be null annotate it with @Nullable", e.getMessage());
+        assertEquals(8080, lenient.port);
+        assertEquals("FORCE_NULL", FORCE_NULL.toString());
     }
 
     private static <T> Argument<T> nullable(Argument<T> argument) {
         MutableAnnotationMetadata metadata = new MutableAnnotationMetadata();
         metadata.addDeclaredAnnotation(AnnotationUtil.NULLABLE, Collections.emptyMap());
         return Argument.of(argument.getType(), argument.getName(), metadata);
-    }
-
-    @SuppressWarnings("unchecked")
-    private static BeanIntrospection<Holder> proxy(Argument<?>[] arguments, AtomicReference<Object[]> received) {
-        InvocationHandler handler = (proxy, method, args) -> switch (method.getName()) {
-            case "instantiateProvided" -> InvocationHandler.invokeDefault(proxy, method, args);
-            case "getConstructorArguments" -> arguments;
-            case "instantiate" -> {
-                received.set((Object[]) args[1]);
-                yield new Holder("proxy", 0);
-            }
-            default -> throw new UnsupportedOperationException(method.getName());
-        };
-        return (BeanIntrospection<Holder>) Proxy.newProxyInstance(
-            ProvidedArgumentsCompatibilityTest.class.getClassLoader(), new Class<?>[] {BeanIntrospection.class}, handler);
     }
 
     private static final class Holder {
@@ -125,10 +98,10 @@ class ProvidedArgumentsCompatibilityTest {
      * {@code instantiateInternal(Object[])}, where a null for a nullable primitive means its default.
      */
     private static final class LegacyIntrospection extends AbstractInitializableBeanIntrospection<Holder> {
-        private int calls;
+        private Object @Nullable [] received;
 
         private LegacyIntrospection(Argument<?> port) {
-            super(Holder.class, null, null, new Argument<?>[] {Argument.of(String.class, "name"), port}, null, null);
+            super(Holder.class, null, null, new Argument<?>[] {nullable(Argument.of(String.class, "name")), port}, null, null);
         }
 
         @Override
@@ -138,7 +111,7 @@ class ProvidedArgumentsCompatibilityTest {
 
         @Override
         protected Holder instantiateInternal(@Nullable Object @Nullable [] arguments) {
-            calls++;
+            received = arguments;
             Object port = arguments[1];
             return new Holder((String) arguments[0], port == null ? 8080 : (Integer) port);
         }

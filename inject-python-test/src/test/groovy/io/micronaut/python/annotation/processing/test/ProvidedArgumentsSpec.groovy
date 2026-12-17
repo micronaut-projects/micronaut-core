@@ -21,9 +21,11 @@ import spock.lang.AutoCleanup
 import spock.lang.PendingFeature
 import spock.lang.Shared
 
+import static io.micronaut.core.beans.BeanIntrospection.FORCE_NULL
+
 /**
- * {@link BeanIntrospection#instantiateProvided(boolean, Object[], boolean[])} and
- * {@link BeanIntrospection.Builder#withNull(String)} with the defaults of Python dataclasses.
+ * {@link BeanIntrospection#FORCE_NULL} with the defaults of Python dataclasses: a {@code null} argument takes the
+ * default, {@code FORCE_NULL} passes {@code None}.
  */
 class ProvidedArgumentsSpec extends AbstractPythonTypeElementSpec {
 
@@ -68,9 +70,9 @@ class Tags:
         BeanIntrospection introspection = getBeanIntrospection(context, "python.Person")
 
         when:
-        def omitted = introspection.instantiateProvided(true, ['Fred', null, null] as Object[], [true, false, false] as boolean[])
-        def explicitNone = introspection.instantiateProvided(true, ['Fred', null, null] as Object[], [true, true, false] as boolean[])
-        def given = introspection.instantiateProvided(true, ['Fred', 'Freddy', 9090] as Object[], [true, true, true] as boolean[])
+        def omitted = introspection.instantiate(true, ['Fred', null, null] as Object[])
+        def explicitNone = introspection.instantiate(true, ['Fred', FORCE_NULL, null] as Object[])
+        def given = introspection.instantiate(true, ['Fred', 'Freddy', 9090] as Object[])
         def legacy = introspection.instantiate(true, ['Fred', null, 9090] as Object[])
 
         then:
@@ -88,17 +90,17 @@ class Tags:
         BeanIntrospection introspection = getBeanIntrospection(context, "python.Last")
 
         expect:
-        introspection.instantiateProvided(true, ['Fred', null] as Object[], [true, false] as boolean[]).nickname == 'nick'
-        introspection.instantiateProvided(true, ['Fred', null] as Object[], [true, true] as boolean[]).nickname == null
+        introspection.instantiate(true, ['Fred', null] as Object[]).nickname == 'nick'
+        introspection.instantiate(true, ['Fred', FORCE_NULL] as Object[]).nickname == null
     }
 
-    void "a builder passes an argument set with withNull as None"() {
+    void "a builder passes an argument set to FORCE_NULL as None"() {
         given:
         BeanIntrospection introspection = getBeanIntrospection(context, "python.Person")
 
         when:
         def unset = introspection.builder().with('name', 'Fred').with('nickname', null).build()
-        def explicitNone = introspection.builder().with('name', 'Fred').withNull('nickname').build()
+        def explicitNone = introspection.builder().with('name', 'Fred').with('nickname', FORCE_NULL).build()
 
         then:
         unset.nickname == 'nick'
@@ -112,8 +114,8 @@ class Tags:
         BeanIntrospection introspection = getBeanIntrospection(context, "python.Tags")
 
         when:
-        def omitted = introspection.instantiateProvided(true, [null, null] as Object[], [false, false] as boolean[])
-        def noneLabel = introspection.instantiateProvided(true, [null, null] as Object[], [false, true] as boolean[])
+        def omitted = introspection.instantiate(true, [null, null] as Object[])
+        def noneLabel = introspection.instantiate(true, [null, FORCE_NULL] as Object[])
 
         then:
         omitted.names == []
@@ -128,7 +130,7 @@ class Tags:
         BeanIntrospection introspection = getBeanIntrospection(context, "python.Tags")
 
         expect:
-        introspection.instantiateProvided(true, [null, null] as Object[], [true, false] as boolean[]).names == null
+        introspection.instantiate(true, [FORCE_NULL, null] as Object[]).names == null
     }
 
     @PendingFeature(reason = "the stub constructor passes a null or empty Optional argument with a default as omitted")
@@ -137,6 +139,6 @@ class Tags:
         BeanIntrospection introspection = getBeanIntrospection(context, "python.Opt")
 
         expect:
-        !introspection.instantiateProvided(true, [null] as Object[], [true] as boolean[]).nickname.isPresent()
+        !introspection.instantiate(true, [FORCE_NULL] as Object[]).nickname.isPresent()
     }
 }

@@ -12,7 +12,7 @@ NOTE: Introspection Builder does not work with https://groovy-lang.org/metaprogr
 
 == Omitted arguments and explicit nulls
 
-`with(name, null)` leaves an argument unset, just as not calling `with` at all would. A constructor parameter that declares a default, such as a Kotlin default value, then takes its default. When a `null` must be passed as a value, for example when binding input in which a field can be absent or explicitly `null`, use `withNull(name)` instead:
+`with(name, null)` leaves an argument unset, just as not calling `with` at all would. A constructor parameter that declares a default, such as a Kotlin default value, then takes its default. When a `null` must be passed as a value, for example when binding input in which a field can be absent or explicitly `null`, pass the constant `BeanIntrospection.FORCE_NULL` instead:
 
 [source,kotlin]
 ----
@@ -27,15 +27,22 @@ Settings defaults = introspection.builder()
     .with("path", null) // left unset: path is "/"
     .build();
 Settings noPath = introspection.builder()
-    .withNull("path")   // an explicit null: path is null
+    .with("path", BeanIntrospection.FORCE_NULL) // an explicit null: path is null
     .build();
 ----
 
-The `instantiateProvided(strictNullable, arguments, provided)` method of api:core.beans.BeanIntrospection[] does the same for direct instantiation. Each entry of the `provided` array states whether the argument at that index was provided. An argument that was not provided takes its default, and one that was provided is passed as given, `null` included.
+The `instantiate(..)` methods of api:core.beans.BeanIntrospection[] accept the constant too: a `null` argument takes its default, and `FORCE_NULL` is passed as `null`.
+
+[source,java]
+----
+Settings noPath = introspection.instantiate(null, BeanIntrospection.FORCE_NULL); // host is "localhost", path is null
+----
+
+Introspections compiled before `FORCE_NULL` existed pass it as `null`, and so give the parameter its default.
 
 NOTE: For a Python dataclass, an explicit `None` can still select the default of a field whose default only Python can apply, such as `field(default_factory=...)`, an enum member or a call, and of an `Optional` field with a default. The constructor of the Python class treats a `None` for such a field as omitted. Omitting the field works as described.
 
-For a type created by a builder of its own, as `Person` above is, the builder decides what an unset argument becomes. Without `withNull`, a nullable argument left unset is passed to its builder method as `null`. Once `withNull` is called, or `instantiateProvided` is used, only the arguments that were set reach the builder, so an argument left unset keeps the value the builder starts with:
+For a type created by a builder of its own, as `Person` above is, the builder decides what an unset argument becomes. Without `FORCE_NULL`, a nullable argument left unset is passed to its builder method as `null`. Once an argument is set to `FORCE_NULL`, only the arguments that were set reach the builder, so an argument left unset keeps the value the builder starts with:
 
 [source,java]
 ----
@@ -45,7 +52,7 @@ Contact unsetNickname = introspection.builder()
     .build();                  // nickname is null: the builder's nickname(null) is called
 Contact keptNickname = introspection.builder()
     .with("name", "Fred")
-    .withNull("email")
+    .with("email", BeanIntrospection.FORCE_NULL)
     .build();                  // nickname is "nick": nickname(..) is not called
 ----
 

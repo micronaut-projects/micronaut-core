@@ -18,6 +18,7 @@ package io.micronaut.test.introspection.provided;
 import io.micronaut.core.beans.BeanIntrospection;
 import org.junit.jupiter.api.Test;
 
+import static io.micronaut.core.beans.BeanIntrospection.FORCE_NULL;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -25,7 +26,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * A type created by a builder of its own keeps the builder's default for an argument left unset once the
- * caller states which arguments it set.
+ * caller sets an argument to {@link BeanIntrospection#FORCE_NULL}.
  */
 class ProvidedArgumentsBuilderTest {
 
@@ -33,7 +34,7 @@ class ProvidedArgumentsBuilderTest {
 
     @Test
     void anUnsetNullableArgumentIsPassedAsNullWithoutPresence() {
-        // the behaviour without withNull is unchanged: a nullable argument left unset is passed as null
+        // the behaviour without FORCE_NULL is unchanged: a nullable argument left unset is passed as null
         Contact contact = introspection.builder().with("name", "Fred").build();
 
         assertEquals("Fred", contact.getName());
@@ -41,9 +42,9 @@ class ProvidedArgumentsBuilderTest {
     }
 
     @Test
-    void withNullKeepsTheBuilderDefaultOfAnUnsetArgument() {
-        Contact unset = introspection.builder().withNull("name").build();
-        Contact explicit = introspection.builder().with("name", "Fred").withNull("nickname").build();
+    void forceNullKeepsTheBuilderDefaultOfAnUnsetArgument() {
+        Contact unset = introspection.builder().with("name", FORCE_NULL).build();
+        Contact explicit = introspection.builder().with("name", "Fred").with("nickname", FORCE_NULL).build();
 
         assertNull(unset.getName());
         assertEquals("nick", unset.getNickname());
@@ -52,16 +53,20 @@ class ProvidedArgumentsBuilderTest {
     }
 
     @Test
-    void instantiateWithProvidedArguments() {
-        Contact omitted = introspection.instantiateProvided(true, new Object[] {"Fred", null}, new boolean[] {true, false});
-        Contact explicit = introspection.instantiateProvided(true, new Object[] {"Fred", null}, new boolean[] {true, true});
-        Contact nameOmitted = introspection.instantiateProvided(true, new Object[] {null, "Freddy"}, new boolean[] {false, true});
+    void instantiateWithForceNull() {
+        Contact explicit = introspection.instantiate(true, new Object[] {"Fred", FORCE_NULL});
+        Contact nameOmitted = introspection.instantiate(false, new Object[] {null, "Freddy"});
 
-        assertEquals("Fred", omitted.getName());
-        assertEquals("nick", omitted.getNickname());
+        assertEquals("Fred", explicit.getName());
         assertNull(explicit.getNickname());
+        // without FORCE_NULL only a nullable argument left unset is passed as null, as before: name is not nullable
         assertEquals("anonymous", nameOmitted.getName());
         assertEquals("Freddy", nameOmitted.getNickname());
+        assertNull(introspection.instantiate(true, new Object[] {"Fred", null}).getNickname());
+
+        Contact omittedNickname = introspection.instantiate(false, new Object[] {FORCE_NULL, null});
+        assertNull(omittedNickname.getName());
+        assertEquals("nick", omittedNickname.getNickname());
     }
 
     @Test
@@ -69,8 +74,8 @@ class ProvidedArgumentsBuilderTest {
         BeanIntrospection<Tracer> tracers = BeanIntrospection.getIntrospection(Tracer.class);
 
         assertFalse(tracers.builder().with("name", "t").build().isTracing());
-        assertFalse(tracers.builder().withNull("enableTracing").build().isTracing());
-        assertFalse(tracers.builder().with("enableTracing", false).withNull("name").build().isTracing());
+        assertFalse(tracers.builder().with("enableTracing", FORCE_NULL).build().isTracing());
+        assertFalse(tracers.builder().with("enableTracing", false).with("name", FORCE_NULL).build().isTracing());
         assertTrue(tracers.builder().with("enableTracing", true).build().isTracing());
     }
 
@@ -80,7 +85,7 @@ class ProvidedArgumentsBuilderTest {
         Card existing = new Card("Fred", null);
 
         Card copied = cards.builder().with(existing).build();
-        Card tracked = cards.builder().with(existing).withNull("name").build();
+        Card tracked = cards.builder().with(existing).with("name", FORCE_NULL).build();
 
         assertEquals("Fred", copied.getName());
         assertNull(copied.getNickname());
@@ -94,7 +99,7 @@ class ProvidedArgumentsBuilderTest {
         Card existing = new Card("Fred", null);
 
         Card kept = cards.builder().with("nickname", "chosen").with(existing).build();
-        Card keptTracked = cards.builder().with("nickname", "chosen").with(existing).withNull("name").build();
+        Card keptTracked = cards.builder().with("nickname", "chosen").with(existing).with("name", FORCE_NULL).build();
 
         assertEquals("Fred", kept.getName());
         assertEquals("chosen", kept.getNickname());

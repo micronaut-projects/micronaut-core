@@ -23,9 +23,11 @@ import io.micronaut.core.beans.BeanIntrospectionsProvider
 import io.micronaut.core.naming.NameUtils
 import io.micronaut.core.reflect.exception.InstantiationException
 
+import static io.micronaut.core.beans.BeanIntrospection.FORCE_NULL
+
 /**
- * A Java type declares no parameter defaults: stating which arguments were provided changes nothing but what
- * happens to the value of an argument that was not provided, which is ignored.
+ * A Java type declares no parameter defaults: {@link BeanIntrospection#FORCE_NULL} is passed as {@code null}, as a
+ * {@code null} is.
  */
 class ProvidedArgumentsIntrospectionSpec extends AbstractTypeElementSpec {
 
@@ -40,48 +42,37 @@ record Person(String name, @Nullable String nickname, int age) {
 }
 '''
 
-    void "instantiate with provided arguments behaves as instantiate for a type without defaults"() {
+    void "FORCE_NULL behaves as null for a type without defaults"() {
         given:
         BeanIntrospection introspection = buildBeanIntrospection('test.Person', PERSON)
 
         when:
-        def person = introspection.instantiateProvided(true, ['Fred', null, 7] as Object[], [true, true, true] as boolean[])
-        def omitted = introspection.instantiateProvided(true, ['Fred', 'ignored', 7] as Object[], [true, false, true] as boolean[])
+        def person = introspection.instantiate(true, ['Fred', FORCE_NULL, 7] as Object[])
 
         then:
         person.name() == 'Fred'
         person.nickname() == null
         person.age() == 7
-        omitted.nickname() == null
-
-        when: 'an omitted primitive receives its zero value'
-        def noAge = introspection.instantiateProvided(true, ['Fred', null, null] as Object[], [true, true, false] as boolean[])
-        def ignoredAge = introspection.instantiateProvided(true, ['Fred', null, 99] as Object[], [true, true, false] as boolean[])
-
-        then:
-        noAge.age() == 0
-        ignoredAge.age() == 0
-
-        when: 'the arguments come in an array of a narrower type'
-        def fromStrings = introspection.instantiateProvided(true, ['Fred', null, null] as String[], [true, true, false] as boolean[])
-
-        then:
-        fromStrings.name() == 'Fred'
-        fromStrings.age() == 0
 
         when:
-        introspection.instantiateProvided(true, [null, null, 7] as Object[], [true, true, true] as boolean[])
+        introspection.instantiate(true, ['Fred', null, FORCE_NULL] as Object[])
+
+        then:
+        thrown(InstantiationException)
+
+        when:
+        introspection.instantiate(true, [FORCE_NULL, null, 7] as Object[])
 
         then:
         thrown(InstantiationException)
     }
 
-    void "a builder accepts withNull for a type without defaults"() {
+    void "a builder accepts FORCE_NULL for a type without defaults"() {
         given:
         BeanIntrospection introspection = buildBeanIntrospection('test.Person', PERSON)
 
         when:
-        def person = introspection.builder().with('name', 'Fred').with('nickname', 'Freddy').withNull('nickname').with('age', 7).build()
+        def person = introspection.builder().with('name', 'Fred').with('nickname', 'Freddy').with('nickname', FORCE_NULL).with('age', 7).build()
 
         then:
         person.name() == 'Fred'
@@ -105,34 +96,32 @@ record Person(String name, @Nullable String nickname, int age) {
         BeanIntrospection introspection = (BeanIntrospection) classLoader.loadClass(introspectionNameFor('test.Contact')).newInstance()
 
         when:
-        def omitted = introspection.instantiateProvided(true, ['Fred', 'ignored'] as Object[], [true, false] as boolean[])
-        def explicit = introspection.instantiateProvided(true, ['Fred', null] as Object[], [true, true] as boolean[])
-        def legacy = introspection.instantiate(true, ['Fred', null] as Object[])
+        def omitted = introspection.instantiate(true, ['Fred', null] as Object[])
+        def explicit = introspection.instantiate(true, ['Fred', FORCE_NULL] as Object[])
+        def omittedName = introspection.instantiate(true, [null, FORCE_NULL] as Object[])
 
-        then:
+        then: 'without FORCE_NULL a nullable argument left unset is passed as null, as before'
         omitted.name == 'Fred'
-        omitted.nickname == 'nick'
+        omitted.nickname == null
+        explicit.name == 'Fred'
         explicit.nickname == null
-        legacy.nickname == null
+
+        and: 'with FORCE_NULL an argument left unset keeps the builder default'
+        omittedName.name == 'anonymous'
+        omittedName.nickname == null
 
         when: 'presence from the builder'
-        def unset = introspection.builder().withNull('name').withNull('unknown').build()
+        def unset = introspection.builder().with('name', FORCE_NULL).with('unknown', FORCE_NULL).build()
 
         then:
         unset.name == null
         unset.nickname == 'nick'
 
-        when:
-        introspection.builder().withNull(5)
-
-        then:
-        thrown(IndexOutOfBoundsException)
-
         cleanup:
         BeanIntrospectionProviders.set(originalProvider)
     }
 
-    void "instantiate with provided arguments for a type without constructor arguments"() {
+    void "a type without constructor arguments"() {
         given:
         BeanIntrospection introspection = buildBeanIntrospection('test.Empty', '''
 package test;
@@ -143,10 +132,10 @@ public class Empty {
 ''')
 
         expect:
-        introspection.instantiateProvided(true, [] as Object[], [] as boolean[]) != null
+        introspection.instantiate(true, [] as Object[]) != null
 
         when:
-        introspection.instantiateProvided(true, [] as Object[], [true] as boolean[])
+        introspection.instantiate(true, [FORCE_NULL] as Object[])
 
         then:
         thrown(InstantiationException)

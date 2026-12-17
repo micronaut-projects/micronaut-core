@@ -28,7 +28,6 @@ import io.micronaut.core.beans.BeanIntrospection;
 import io.micronaut.core.beans.BeanTypeHierarchy;
 import io.micronaut.core.beans.BeanMethod;
 import io.micronaut.core.beans.BeanProperty;
-import io.micronaut.core.beans.ProvidedArguments;
 import io.micronaut.core.beans.BeanPropertyMember;
 import io.micronaut.core.beans.BeanReadProperty;
 import io.micronaut.core.beans.BeanWriteProperty;
@@ -239,14 +238,15 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
 
     /**
      * Reflection free bean instantiation implementation for the given arguments, stating which of
-     * them the caller provided. An argument that was not provided takes the default value its
-     * constructor parameter declares, and a provided {@code null} is passed as {@code null}.
+     * them the caller provided: it is called when an argument is {@link BeanIntrospection#FORCE_NULL}.
+     * An argument that was not provided takes the default value its constructor parameter declares,
+     * and a provided {@code null} is passed as {@code null}.
      *
      * <p>The compiler overrides this method for a constructor whose parameters declare defaults. A
-     * type built by a builder passes a provided {@code null} with {@link Builder#withNull(int)}.
-     * Otherwise, and in introspections generated before this method existed, the arguments go to
-     * {@link #instantiateInternal(Object[])}, which cannot tell a provided {@code null} apart from an
-     * argument that was not provided.</p>
+     * type built by a builder passes a provided {@code null} to the builder as
+     * {@link BeanIntrospection#FORCE_NULL}. Otherwise, and in introspections generated before this
+     * method existed, the arguments go to {@link #instantiateInternal(Object[])}, which cannot tell a
+     * provided {@code null} apart from an argument that was not provided.</p>
      *
      * @param arguments The arguments, {@code null} where not provided
      * @param provided  Whether each argument was provided
@@ -280,15 +280,13 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
 
     private B instantiateWithBuilder(@Nullable Object[] arguments, boolean @Nullable [] provided) {
         Builder<B> b = builder();
-        if (provided != null && b instanceof IntrospectionBuilder<B> introspectionBuilder) {
-            introspectionBuilder.trackPresence();
-        }
         Argument<?>[] args = b.getBuilderArguments();
         for (int i = 0; i < args.length; i++) {
             Argument<Object> arg = (Argument<Object>) args[i];
             Object val = arguments[i];
             if (val == null && provided != null && provided[i]) {
-                b.withNull(i);
+                // a provided null: the builder passes only the arguments set, keeping its defaults for the rest
+                b.with(i, arg, FORCE_NULL);
             } else {
                 b.with(i, arg, val);
             }
@@ -916,36 +914,55 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
             return instantiate();
         }
 
-        validateArguments(strictNullable, arguments, null);
+        if (validateArguments(strictNullable, arguments)) {
+            return instantiateForcingNulls(arguments);
+        }
         return instantiateInternal(arguments);
     }
 
-    @Override
-    public B instantiateProvided(boolean strictNullable, @Nullable Object[] arguments, boolean[] provided) throws InstantiationException {
-        ProvidedArguments.requireMatchingLengths(arguments, provided);
-
-        if (arguments.length == 0) {
-            return instantiate();
+    /**
+     * Instantiates with arguments of which some are {@link BeanIntrospection#FORCE_NULL}: those are
+     * passed as provided {@code null}s, and a {@code null} argument as one that was not provided.
+     *
+     * @param arguments The arguments
+     * @return The bean
+     */
+    private B instantiateForcingNulls(@Nullable Object[] arguments) {
+        // an actual Object[]: the caller's array may be of a narrower component type
+        @Nullable Object[] values = Arrays.copyOf(arguments, arguments.length, Object[].class);
+        boolean[] provided = new boolean[values.length];
+        for (int i = 0; i < values.length; i++) {
+            if (values[i] == FORCE_NULL) {
+                values[i] = null;
+                provided[i] = true;
+            } else {
+                provided[i] = values[i] != null;
+            }
         }
-
-        validateArguments(strictNullable, arguments, provided);
-        // the value of an argument that was not provided is ignored
-        @Nullable Object[] values = ProvidedArguments.withAbsentValues(arguments, provided, getConstructorArguments());
         return instantiateProvidedInternal(values, provided);
     }
 
-    private void validateArguments(boolean strictNullable, @Nullable Object[] arguments, boolean @Nullable [] provided) {
+    /**
+     * Validates the arguments.
+     *
+     * @return Whether an argument is {@link BeanIntrospection#FORCE_NULL}
+     */
+    private boolean validateArguments(boolean strictNullable, @Nullable Object[] arguments) {
         final Argument<?>[] constructorArguments = getConstructorArguments();
         if (constructorArguments.length != arguments.length) {
             throw new InstantiationException("Argument count [" + arguments.length + "] doesn't match required argument count: " + constructorArguments.length);
         }
 
+        boolean forcedNull = false;
         for (int i = 0; i < constructorArguments.length; i++) {
-            // the value of an argument that was not provided is ignored: the parameter takes its default
-            if (provided == null || provided[i]) {
-                validateArgument(strictNullable, constructorArguments[i], arguments[i]);
+            Object specified = arguments[i];
+            if (specified == FORCE_NULL) {
+                forcedNull = true;
+                specified = null;
             }
+            validateArgument(strictNullable, constructorArguments[i], specified);
         }
+        return forcedNull;
     }
 
     private static void validateArgument(boolean strictNullable, Argument<?> constructorArgument, @Nullable Object specified) {
@@ -1383,10 +1400,9 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
     private static final class IntrospectionBuilder<B> implements Builder<B> {
         private static final Object[] NULL_ARG = { null };
         private final @Nullable Object[] params;
-        // the arguments set to null: with withNull, or copied as null by with(existing) for a nullable argument
+        // the arguments set to null: with FORCE_NULL, or copied as null by with(existing) for a nullable argument
         private boolean @Nullable [] nulls;
-        // whether an argument set to null is told apart from one left unset: once withNull is called, or by
-        // instantiate with provided arguments
+        // whether an argument set to null is told apart from one left unset: once FORCE_NULL is given
         private boolean presenceTracked;
         private final IntrospectionBuilderData builderData;
         private final AbstractInitializableBeanIntrospection<B> introspection;
@@ -1429,7 +1445,9 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
 
         @Override
         public <A> Builder<B> with(int index, Argument<A> argument, @Nullable A value) {
-            if (value != null) {
+            if (value == FORCE_NULL) {
+                forceNull(index);
+            } else if (value != null) {
                 if (!argument.isInstance(value)) {
                     throw new IllegalArgumentException("Invalid value [" + value + "] specified for argument [" + argument + "]");
                 }
@@ -1439,29 +1457,12 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
             return this;
         }
 
-        @Override
-        public Builder<B> withNull(String name) {
-            int i = indexOf(name);
-            if (i != -1) {
-                withNull(i);
-            }
-            return this;
-        }
-
-        @Override
-        public Builder<B> withNull(int index) {
-            if (index < 0 || index >= params.length) {
-                throw new IndexOutOfBoundsException("No argument at index [" + index + "]");
-            }
-            setNull(index);
-            presenceTracked = true;
-            return this;
-        }
-
         /**
-         * Starts telling an argument set to {@code null} apart from one left unset, for every argument.
+         * Sets the argument to {@code null}, as a value, and starts telling an argument set to
+         * {@code null} apart from one left unset, for every argument.
          */
-        private void trackPresence() {
+        private void forceNull(int index) {
+            setNull(index);
             presenceTracked = true;
         }
 
@@ -1488,7 +1489,9 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
         @Override
         public <A> Builder<B> convert(int index, ArgumentConversionContext<A> conversionContext, @Nullable Object value, ConversionService conversionService) {
             Argument<A> argument = conversionContext.getArgument();
-            if (value != null) {
+            if (value == FORCE_NULL) {
+                forceNull(index);
+            } else if (value != null) {
                 if (!argument.isInstance(value)) {
                     value = conversionService.convertRequired(value, conversionContext);
                 }

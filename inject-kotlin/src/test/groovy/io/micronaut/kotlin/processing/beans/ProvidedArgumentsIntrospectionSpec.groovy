@@ -19,9 +19,11 @@ import io.micronaut.annotation.processing.test.AbstractKotlinCompilerSpec
 import io.micronaut.core.beans.BeanIntrospection
 import io.micronaut.core.reflect.exception.InstantiationException
 
+import static io.micronaut.core.beans.BeanIntrospection.FORCE_NULL
+
 /**
- * {@link BeanIntrospection#instantiateProvided(boolean, Object[], boolean[])} gives an argument that was not provided the Kotlin
- * default of its parameter, and passes a provided {@code null} as {@code null}.
+ * A {@code null} argument gives its parameter the Kotlin default, and {@link BeanIntrospection#FORCE_NULL} passes
+ * {@code null}.
  */
 class ProvidedArgumentsIntrospectionSpec extends AbstractKotlinCompilerSpec {
 
@@ -45,7 +47,7 @@ class Person(
         BeanIntrospection introspection = buildBeanIntrospection('test.Person', PERSON)
 
         when:
-        def person = introspection.instantiateProvided(true, [null, null, null, null, null] as Object[], [false, false, false, false, false] as boolean[])
+        def person = introspection.instantiate(true, [null, null, null, null, null] as Object[])
 
         then:
         person.name == 'anonymous'
@@ -55,62 +57,56 @@ class Person(
         person.active
     }
 
-    void "some arguments omitted take their defaults and the provided ones are used"() {
+    void "some arguments omitted take their defaults and the given ones are used"() {
         given:
         BeanIntrospection introspection = buildBeanIntrospection('test.Person', PERSON)
 
         when:
-        def person = introspection.instantiateProvided(true, ['Fred', null, 7, 'fred@example.com', false] as Object[], [true, false, true, true, true] as boolean[])
-
-        then:
-        person.name == 'Fred'
-        person.nickname == 'nick'
-        person.age == 7
-        person.email == 'fred@example.com'
-        !person.active
-    }
-
-    void "the value of an argument that was not provided is ignored"() {
-        given:
-        BeanIntrospection introspection = buildBeanIntrospection('test.Person', PERSON)
-
-        when:
-        def person = introspection.instantiateProvided(true, ['ignored', 'ignored', 99, null, false] as Object[], [false, false, false, false, false] as boolean[])
-
-        then:
-        person.name == 'anonymous'
-        person.nickname == 'nick'
-        person.age == 42
-        person.active
-    }
-
-    void "a provided null for a nullable parameter with a non-null default stays null"() {
-        given:
-        BeanIntrospection introspection = buildBeanIntrospection('test.Person', PERSON)
-
-        when:
-        def person = introspection.instantiateProvided(true, ['Fred', null, null, null, null] as Object[], [true, true, false, false, false] as boolean[])
+        def person = introspection.instantiate(true, ['Fred', FORCE_NULL, null, 'fred@example.com', false] as Object[])
 
         then:
         person.name == 'Fred'
         person.nickname == null
         person.age == 42
-
-        when: 'the null is not marked as provided, or instantiate cannot tell'
-        def withDefault = introspection.instantiateProvided(true, ['Fred', null, null, null, null] as Object[], [true, false, false, false, false] as boolean[])
-        def legacy = introspection.instantiate(true, ['Fred', null, 42, null, true] as Object[])
-
-        then:
-        withDefault.nickname == 'nick'
-        legacy.nickname == 'nick'
+        person.email == 'fred@example.com'
+        !person.active
     }
 
-    void "a provided null for a non-null parameter fails"() {
+    void "FORCE_NULL for a nullable parameter with a non-null default passes null"() {
+        given:
+        BeanIntrospection introspection = buildBeanIntrospection('test.Person', PERSON)
+
+        when:
+        def person = introspection.instantiate(true, ['Fred', FORCE_NULL, null, null, null] as Object[])
+        def nonStrict = introspection.instantiate(false, ['Fred', FORCE_NULL, null, null, null] as Object[])
+        def withDefault = introspection.instantiate(true, ['Fred', null, null, null, null] as Object[])
+
+        then:
+        person.name == 'Fred'
+        person.nickname == null
+        person.age == 42
+        nonStrict.nickname == null
+        withDefault.nickname == 'nick'
+    }
+
+    void "FORCE_NULL for a nullable parameter without a default passes null"() {
+        given:
+        BeanIntrospection introspection = buildBeanIntrospection('test.Person', PERSON)
+
+        when:
+        def person = introspection.instantiate(true, ['Fred', null, null, FORCE_NULL, null] as Object[])
+
+        then:
+        person.email == null
+        person.nickname == 'nick'
+    }
+
+    void "FORCE_NULL for a non-null parameter fails"() {
         given:
         BeanIntrospection introspection = buildBeanIntrospection('test.Person', PERSON)
 
         when: 'a parameter with a default counts as nullable to the introspection, so Kotlin checks it'
-        introspection.instantiateProvided(strict, [null, null, null, null, null] as Object[], [true, false, false, false, false] as boolean[])
+        introspection.instantiate(strict, [FORCE_NULL, null, null, null, null] as Object[])
 
         then:
         def e = thrown(NullPointerException)
@@ -118,17 +114,6 @@ class Person(
 
         where:
         strict << [true, false]
-    }
-
-    void "the provided flags must match the arguments"() {
-        given:
-        BeanIntrospection introspection = buildBeanIntrospection('test.Person', PERSON)
-
-        when:
-        introspection.instantiateProvided(true, [null, null, null, null, null] as Object[], [false, false] as boolean[])
-
-        then:
-        thrown(InstantiationException)
     }
 
     void "more than 32 parameters use several masks"() {
@@ -148,17 +133,14 @@ class Wide(
 )
 """)
         Object[] arguments = new Object[count]
-        boolean[] provided = new boolean[count]
-        // provided in each of the three masks: a null in the first, a value in the second, a null in the third
-        provided[2] = true
-        provided[33] = true
+        // given in each of the three masks: a null in the first, a value in the second, a null in the third
+        arguments[2] = FORCE_NULL
         arguments[33] = 1000
-        provided[40] = true
         arguments[40] = 'given'
-        provided[66] = true
+        arguments[66] = FORCE_NULL
 
         when:
-        def wide = introspection.instantiateProvided(true, arguments, provided)
+        def wide = introspection.instantiate(true, arguments)
 
         then:
         wide.p0 == 'd0'
@@ -174,7 +156,7 @@ class Wide(
         wide.p69 == 69
     }
 
-    void "a class whose constructor declares no defaults behaves as before"() {
+    void "a class whose constructor declares no defaults"() {
         given:
         BeanIntrospection introspection = buildBeanIntrospection('test.Plain', '''
 package test
@@ -186,21 +168,17 @@ class Plain(val name: String, val nickname: String?, val age: Int)
 ''')
 
         when:
-        def plain = introspection.instantiateProvided(true, ['Fred', null, 7] as Object[], [true, true, true] as boolean[])
+        def plain = introspection.instantiate(true, ['Fred', FORCE_NULL, 7] as Object[])
+        def omitted = introspection.instantiate(true, ['Fred', null, 7] as Object[])
 
         then:
         plain.name == 'Fred'
         plain.nickname == null
         plain.age == 7
-
-        when: 'an argument that was not provided is passed as null'
-        def omitted = introspection.instantiateProvided(true, ['Fred', 'ignored', 7] as Object[], [true, false, true] as boolean[])
-
-        then:
         omitted.nickname == null
 
         when:
-        introspection.instantiateProvided(true, [null, null, 7] as Object[], [true, true, true] as boolean[])
+        introspection.instantiate(true, [FORCE_NULL, null, 7] as Object[])
 
         then:
         thrown(InstantiationException)
@@ -218,8 +196,8 @@ data class Settings(val host: String = "localhost", val port: Int = 8080, val pa
 ''')
 
         when:
-        def omitted = introspection.instantiateProvided(true, [null, null, null] as Object[], [false, false, false] as boolean[])
-        def nullPath = introspection.instantiateProvided(true, [null, 9000, null] as Object[], [false, true, true] as boolean[])
+        def omitted = introspection.instantiate(true, [null, null, null] as Object[])
+        def nullPath = introspection.instantiate(true, [null, 9000, FORCE_NULL] as Object[])
 
         then:
         omitted.host == 'localhost'
@@ -230,7 +208,7 @@ data class Settings(val host: String = "localhost", val port: Int = 8080, val pa
         nullPath.path == null
     }
 
-    void "a builder passes an argument set with withNull as null"() {
+    void "a builder passes an argument set to FORCE_NULL as null"() {
         given:
         BeanIntrospection introspection = buildBeanIntrospection('test.Person', PERSON)
 
@@ -244,7 +222,7 @@ data class Settings(val host: String = "localhost", val port: Int = 8080, val pa
         unset.active
 
         when:
-        def explicit = introspection.builder().with('name', 'Fred').withNull('nickname').build()
+        def explicit = introspection.builder().with('name', 'Fred').with('nickname', FORCE_NULL).build()
 
         then:
         explicit.name == 'Fred'
@@ -253,14 +231,14 @@ data class Settings(val host: String = "localhost", val port: Int = 8080, val pa
         explicit.active
 
         when: 'a value set afterwards replaces the null'
-        def replaced = introspection.builder().withNull('nickname').with('nickname', 'Freddy').build()
+        def replaced = introspection.builder().with('nickname', FORCE_NULL).with('nickname', 'Freddy').build()
 
         then:
         replaced.name == 'anonymous'
         replaced.nickname == 'Freddy'
 
         when: 'a null copied from an existing bean stays null once presence is tracked'
-        def copied = introspection.builder().with(explicit).withNull('email').build()
+        def copied = introspection.builder().with(explicit).with('email', FORCE_NULL).build()
 
         then:
         copied.name == 'Fred'
@@ -268,14 +246,15 @@ data class Settings(val host: String = "localhost", val port: Int = 8080, val pa
 
         when: 'by index'
         def builder = introspection.builder()
-        def byIndex = builder.withNull(builder.indexOf('nickname')).build()
+        int index = builder.indexOf('nickname')
+        def byIndex = builder.with(index, builder.builderArguments[index], FORCE_NULL).build()
 
         then:
         byIndex.nickname == null
         byIndex.name == 'anonymous'
 
         when: 'a null for a non-null parameter'
-        introspection.builder().withNull('name').build()
+        introspection.builder().with('name', FORCE_NULL).build()
 
         then:
         thrown(NullPointerException)
@@ -297,7 +276,7 @@ class Wide(
 """)
 
         when:
-        def wide = introspection.builder().withNull('p1').with('p35', 'given').withNull('p38').build()
+        def wide = introspection.builder().with('p1', FORCE_NULL).with('p35', 'given').with('p38', FORCE_NULL).build()
 
         then:
         wide.p0 == 'd0'
@@ -326,11 +305,10 @@ class Holder private constructor(val name: String?, val size: Int) {
 ''')
 
         when:
-        def omitted = introspection.instantiateProvided(true, [null, null] as Object[], [false, false] as boolean[])
-        def explicitNull = introspection.instantiateProvided(true, [null, null] as Object[], [true, false] as boolean[])
-        def given = introspection.instantiateProvided(true, ['Fred', 7] as Object[], [true, true] as boolean[])
+        def omitted = introspection.instantiate(true, [null, null] as Object[])
+        def explicitNull = introspection.instantiate(true, [FORCE_NULL, null] as Object[])
+        def given = introspection.instantiate(true, ['Fred', 7] as Object[])
         def noArgs = introspection.instantiate()
-        def legacy = introspection.instantiate(true, [null, 7] as Object[])
 
         then:
         omitted.name == 'guest'
@@ -341,11 +319,9 @@ class Holder private constructor(val name: String?, val size: Int) {
         given.size == 7
         noArgs.name == 'guest'
         noArgs.size == 3
-        legacy.name == 'guest'
-        legacy.size == 7
 
         when:
-        def built = introspection.builder().withNull('name').build()
+        def built = introspection.builder().with('name', FORCE_NULL).build()
 
         then:
         built.name == null
@@ -357,8 +333,8 @@ class Holder private constructor(val name: String?, val size: Int) {
         BeanIntrospection introspection = buildBeanIntrospection('test.Holder', source)
 
         when:
-        def omitted = introspection.instantiateProvided(true, [null, null] as Object[], [false, false] as boolean[])
-        def explicitNull = introspection.instantiateProvided(true, [null, null] as Object[], [true, false] as boolean[])
+        def omitted = introspection.instantiate(true, [null, null] as Object[])
+        def explicitNull = introspection.instantiate(true, [FORCE_NULL, null] as Object[])
         def noArgs = introspection.instantiate()
 
         then:
