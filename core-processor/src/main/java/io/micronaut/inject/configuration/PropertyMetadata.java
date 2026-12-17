@@ -15,8 +15,8 @@
  */
 package io.micronaut.inject.configuration;
 
+import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.io.Writable;
-import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.utils.JsonWriter;
 import org.jspecify.annotations.NullUnmarked;
 
@@ -38,11 +38,12 @@ public class PropertyMetadata implements Writable {
     String defaultValue;
     String declaringType;
     /**
-     * The type of the property with its type arguments, when known while compiling. Not written: it only lets the
-     * JSON schema of a property no bean property describes, such as a method of a
-     * {@link io.micronaut.context.annotation.ConfigurationBuilder}, give the value type of a map or collection.
+     * The name of the {@link io.micronaut.context.annotation.ConfigurationBuilder} method that sets the property, if
+     * one does. Not written: it only lets the JSON schema of the property, which no bean property describes, find
+     * the type arguments of the method's parameter, such as the value type of a map. Only the name is kept, because
+     * an element of the compiler, such as the parameter, may not be read once the round that created it is over.
      */
-    ClassElement genericType;
+    String builderMethod;
 
     /**
      * @return The type
@@ -87,10 +88,20 @@ public class PropertyMetadata implements Writable {
     }
 
     /**
-     * @return The type of the property with its type arguments, or {@code null} if not known
+     * @return The name of the configuration builder method that sets the property, or {@code null}
      */
-    ClassElement getGenericType() {
-        return genericType;
+    String getBuilderMethod() {
+        return builderMethod;
+    }
+
+    /**
+     * Sets the name of the configuration builder method that sets the property.
+     *
+     * @param builderMethod The method name
+     */
+    @Internal
+    public void setBuilderMethod(String builderMethod) {
+        this.builderMethod = builderMethod;
     }
 
     @Override

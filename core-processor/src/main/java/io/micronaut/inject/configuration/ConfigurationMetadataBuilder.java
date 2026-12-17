@@ -253,7 +253,6 @@ public class ConfigurationMetadataBuilder {
         metadata.name = name;
         metadata.path = path;
         metadata.type = typeName(propertyType);
-        metadata.genericType = propertyType;
         metadata.description = description;
         metadata.defaultValue = defaultValue;
         properties.add(metadata);

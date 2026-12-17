@@ -466,7 +466,7 @@ public final class JsonSchemaConfigurationMetadataWriter implements Configuratio
         // Fallback: no bean property describes it, as for a method of a @ConfigurationBuilder. The type the
         // property was visited with still has its type arguments, which give the items of a collection and the
         // values of a map; otherwise only the raw type is known.
-        ClassElement genericType = pm.getGenericType();
+        ClassElement genericType = builderParameterType(pm, vc);
         if (genericType != null && !genericType.isArray() && fqcn.equals(genericType.getName())
             && (genericType.isAssignable(Map.class) || genericType.isAssignable(Collection.class))) {
             writeGenericTypeSchema(out, genericType, vc.resolve(pm.getDeclaringType()), 0);
@@ -526,6 +526,30 @@ public final class JsonSchemaConfigurationMetadataWriter implements Configuratio
         } else {
             writeSimpleTypeSchema(out, t, null);
         }
+    }
+
+    /**
+     * The type, with its type arguments, of the parameter of the configuration builder method that sets a property,
+     * found on the type that owns the property as it is resolved now, since an element kept from an earlier round
+     * of the compiler may no longer be read.
+     *
+     * @param pm The property
+     * @param vc The type resolver
+     * @return The parameter type, or {@code null} if no builder method of one parameter of the property's type sets it
+     */
+    private static @Nullable ClassElement builderParameterType(PropertyMetadata pm, TypeResolver vc) {
+        String methodName = pm.getBuilderMethod();
+        ClassElement owner = methodName == null ? null : vc.resolve(pm.getDeclaringType());
+        if (owner == null) {
+            return null;
+        }
+        for (MethodElement method : owner.getEnclosedElements(ElementQuery.ALL_METHODS.named(methodName).onlyInstance())) {
+            ParameterElement[] parameters = method.getParameters();
+            if (parameters.length == 1 && pm.getType().equals(parameters[0].getType().getName())) {
+                return parameters[0].getGenericType();
+            }
+        }
+        return null;
     }
 
     private void writeArraySchema(JsonWriter out, ClassElement array, @Nullable ClassElement owner, int depth) {
