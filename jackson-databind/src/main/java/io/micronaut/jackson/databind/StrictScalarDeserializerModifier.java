@@ -98,11 +98,12 @@ final class StrictScalarDeserializerModifier extends ValueDeserializerModifier {
                 if (!parser.hasToken(JsonToken.VALUE_STRING)) {
                     return context.reportInputMismatch(this, "Expected a JSON string for %s", handledType().getName());
                 }
-            } else if (parser.hasToken(JsonToken.VALUE_STRING)) {
-                // Jackson recognizes quoted NaN and infinities before checking string coercion.
-                return context.reportInputMismatch(this, "Expected a JSON number for %s", handledType().getName());
             } else if (_delegatee instanceof PrimitiveArrayDeserializers<?>) {
-                // Primitive arrays parse their elements directly without a scalar deserializer.
+                // A whole vector can be a Base64 string (@JsonFormat(shape = BINARY)).
+                // Only check individual tokens inside a JSON array.
+                if (!parser.isExpectedStartArrayToken()) {
+                    return parser;
+                }
                 return new JsonParserDelegate(parser) {
                     @Override
                     public JsonToken nextToken() {
@@ -113,6 +114,9 @@ final class StrictScalarDeserializerModifier extends ValueDeserializerModifier {
                         return token;
                     }
                 };
+            } else if (parser.hasToken(JsonToken.VALUE_STRING)) {
+                // Jackson recognizes quoted NaN and infinities before checking string coercion.
+                return context.reportInputMismatch(this, "Expected a JSON number for %s", handledType().getName());
             }
             return parser;
         }

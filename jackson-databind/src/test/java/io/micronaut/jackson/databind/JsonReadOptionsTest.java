@@ -1,5 +1,6 @@
 package io.micronaut.jackson.databind;
 
+import com.fasterxml.jackson.annotation.JsonFormat;
 import io.micronaut.core.type.Argument;
 import io.micronaut.json.JsonMapper;
 import io.micronaut.json.JsonReadOptions;
@@ -143,6 +144,29 @@ class JsonReadOptionsTest {
         assertThrows(MismatchedInputException.class, () -> strict.readValue("[\"Infinity\"]", float[].class));
         assertArrayEquals(new double[]{1.5, 2}, strict.readValue("[1.5,2]", double[].class));
         assertArrayEquals(new float[]{1.5f, 2}, strict.readValue("[1.5,2]", float[].class));
+    }
+
+    @Test
+    void roundTripsExplicitBinaryArrayProperties() throws IOException {
+        JsonMapper strict = new JacksonDatabindMapper().cloneWithReadOptions(JsonReadOptions.strict(8));
+        BinaryVectors vectors = new BinaryVectors();
+        vectors.floats = new float[]{1.5f, -2};
+        vectors.doubles = new double[]{3.5, 4};
+        byte[] json = strict.writeValueAsBytes(vectors);
+        Map<String, Object> properties = strict.readValue(json, Argument.mapOf(String.class, Object.class));
+        assertTrue(properties.get("floats") instanceof String);
+        assertTrue(properties.get("doubles") instanceof String);
+        BinaryVectors decoded = strict.readValue(json, BinaryVectors.class);
+        assertArrayEquals(vectors.floats, decoded.floats);
+        assertArrayEquals(vectors.doubles, decoded.doubles);
+    }
+
+    static final class BinaryVectors {
+        @JsonFormat(shape = JsonFormat.Shape.BINARY)
+        public float[] floats;
+
+        @JsonFormat(shape = JsonFormat.Shape.BINARY)
+        public double[] doubles;
     }
 
     @Test
