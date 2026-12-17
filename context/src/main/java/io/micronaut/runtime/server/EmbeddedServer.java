@@ -43,7 +43,7 @@ public interface EmbeddedServer extends EmbeddedApplication<EmbeddedServer> {
      * Implementations that cannot report the complete set return an empty set.
      *
      * @return An immutable snapshot, empty when the server is unbound or the addresses are unknown
-     * @since 5.3.0
+     * @since 5.3.3
      */
     @Experimental
     default Set<SocketAddress> getBoundAddresses() {

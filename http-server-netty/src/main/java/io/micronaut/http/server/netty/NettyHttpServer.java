@@ -855,8 +855,10 @@ public class NettyHttpServer implements NettyEmbeddedServer {
         }
         Set<SocketAddress> addresses = new LinkedHashSet<>();
         for (Listener listener : listeners) {
+            // With accepted-fd alone the channel describes a connection. Its address
+            // cannot tell us whether the listening socket was bound to a wildcard.
             Channel channel = listener.serverChannel;
-            if (channel == null || !channel.isActive()) {
+            if (!listener.config.isServerSocket() || channel == null || !channel.isActive()) {
                 return Set.of();
             }
             SocketAddress address = channel.localAddress();

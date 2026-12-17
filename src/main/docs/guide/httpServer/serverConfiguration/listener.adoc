@@ -20,6 +20,11 @@ micronaut:
 
 WARNING: If you specify listeners manually, other configuration such as `micronaut.server.port` will be ignored.
 
+Use `EmbeddedServer.getBoundAddresses()` to inspect the actual socket addresses, including wildcard bindings, assigned ports and Unix domain sockets.
+The returned set is an immutable snapshot. It is empty before binding, after shutdown or when the implementation cannot determine every listener address.
+For example, a server given only an accepted connection cannot determine the original listening address.
+When checking whether all listeners are bound to loopback, first require a nonempty snapshot and then check that every entry is a loopback IP socket address.
+
 SSL can be enabled or disabled for each listener individually. When enabled, the SSL will be configured <<https, as described above>>.
 
 Each TCP or UNIX listener can also read the <<proxyProtocol, PROXY protocol>> header of a TCP load balancer with `proxy-protocol: true`.

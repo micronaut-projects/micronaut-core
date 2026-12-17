@@ -248,6 +248,7 @@ class ListenerConfigurationSpec extends Specification {
         channel.writeAndFlush(new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, '/'))
         channel.read()
         then:
+        server.boundAddresses == [new DomainSocketAddress(bindPath)] as Set
         new PollingConditions(timeout: 5).eventually {
             responses.size() == 1
         }
@@ -308,6 +309,7 @@ class ListenerConfigurationSpec extends Specification {
         channel.writeAndFlush(new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, '/'))
         channel.read()
         then:
+        server.boundAddresses == [new DomainSocketAddress(bindPath)] as Set
         new PollingConditions(timeout: 5).eventually {
             responses.size() == 1
         }
@@ -328,6 +330,32 @@ class ListenerConfigurationSpec extends Specification {
                 // true, unsupported by nio
                 false
         ]
+    }
+
+    @IgnoreIf({ !Epoll.isAvailable() })
+    def 'an accepted connection alone cannot identify the original listener address'() {
+        given:
+        def listener = new EpollServerSocketChannel()
+        def socket = (Socket) listener.fd()
+        socket.bind(new InetSocketAddress("0.0.0.0", 0))
+        socket.listen(1)
+        def peer = new java.net.Socket("127.0.0.1", socket.localAddress().port)
+        int fd = socket.accept(new byte[26])
+        assert fd >= 0
+        def server = ApplicationContext.run(EmbeddedServer, [
+                'micronaut.netty.event-loops.default.transport': 'epoll',
+                'micronaut.netty.event-loops.parent.transport': 'epoll',
+                'micronaut.server.netty.listeners.a.server-socket': false,
+                'micronaut.server.netty.listeners.a.accepted-fd': fd,
+        ])
+
+        expect:
+        server.boundAddresses.empty
+
+        cleanup:
+        peer?.close()
+        server?.close()
+        socket?.close()
     }
 
     @IgnoreIf({ !Epoll.isAvailable() })
