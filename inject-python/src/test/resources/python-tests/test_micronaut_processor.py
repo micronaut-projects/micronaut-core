@@ -521,6 +521,11 @@ class ExportListChangesTest(unittest.TestCase):
             "__all__ = ('Mark',)\n\ndef f(arg=[(__all__ := []) for _ in (1,)]):\n    pass\n")))
         self.assertEqual({"Mark"}, processor._declared_all(ast.parse(
             "__all__ = ('Mark',)\n\ndef f():\n    return [(__all__ := []) for _ in (1,)]\n")))
+        self.assertIs(processor._UNKNOWN_ALL, processor._declared_all(ast.parse(
+            "__all__ = ('Mark',)\n\ndef f(arg: (__all__ := ())) -> None:\n    pass\n")))
+        self.assertEqual({"Mark"}, processor._declared_all(ast.parse(
+            "from typing import TYPE_CHECKING\n__all__ = ('Mark',)\nif TYPE_CHECKING:\n"
+            "    def f(arg=[(__all__ := ()) for _ in (1,)]):\n        pass\n")))
 
 
 if __name__ == "__main__":

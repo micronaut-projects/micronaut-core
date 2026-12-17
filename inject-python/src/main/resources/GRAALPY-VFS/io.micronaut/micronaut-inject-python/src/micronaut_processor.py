@@ -4934,7 +4934,7 @@ def _declared_all(tree):
         # a function may bind it whenever it is called
         return _UNKNOWN_ALL
     if any(isinstance(node, ast.NamedExpr) and isinstance(node.target, ast.Name) and node.target.id == "__all__"
-           for node in _module_evaluated_nodes(tree.body)):
+           for node in _module_evaluated_nodes(tree.body, _type_checking_guard(tree))):
         # bound by an assignment expression, as one in a comprehension of the module's binds it in the module
         return _UNKNOWN_ALL
     tuple_assigned = any(isinstance(statement, ast.Assign) and len(statement.targets) == 1
@@ -5106,20 +5106,28 @@ def _binds_all(statement):
     return False
 
 
-def _module_evaluated_nodes(statements):
+def _module_evaluated_nodes(statements, guard):
     """
     The nodes of statements that the module's scope evaluates: its comprehensions, whose assignment expressions bind
-    in it, and the decorators, defaults, annotations and bases of its defs, classes and lambdas, not their bodies.
+    in it, and the decorators, defaults, annotations and bases of its defs, classes and lambdas, not their bodies,
+    nor the bodies of ifs only type checkers read (``guard``).
     """
     pending = list(statements)
     while pending:
         node = pending.pop()
         yield node
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+        if isinstance(node, ast.If) and guard(node.test):
+            pending.extend(node.orelse)
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
             arguments = node.args
             pending.extend(getattr(node, "decorator_list", []))
             pending.extend(arguments.defaults)
             pending.extend(default for default in arguments.kw_defaults if default is not None)
+            # annotations a module evaluates where it does not postpone them, which is not told here
+            parameters = arguments.posonlyargs + arguments.args + arguments.kwonlyargs + [arguments.vararg, arguments.kwarg]
+            pending.extend(parameter.annotation for parameter in parameters if parameter is not None and parameter.annotation is not None)
+            if getattr(node, "returns", None) is not None:
+                pending.append(node.returns)
         elif isinstance(node, ast.ClassDef):
             pending.extend(node.decorator_list + node.bases + [keyword.value for keyword in node.keywords])
         else:

@@ -824,6 +824,23 @@ def Mark():
 
 from .defaultrebound import *
 '''
+        // but not one only type checkers read
+        new File(packageDir, "guardedrebound.py").text = '''\
+from typing import TYPE_CHECKING
+from .markers import Mark
+
+__all__ = ("Mark",)
+
+if TYPE_CHECKING:
+    def emptied(names=[(__all__ := ()) for _ in (1,)]):
+        return names
+'''
+        new File(packageDir, "guardedstar.py").text = '''\
+def Mark():
+    return lambda target: target
+
+from .guardedrebound import *
+'''
         // a class whose own __all__ a finally binds again after a handler deleted it has its own after it
         new File(packageDir, "finallybound.py").text = '''\
 from .markers import Mark
@@ -1037,6 +1054,7 @@ from .reboundstar import Mark as reboundstar
 from .handlerstar import Mark as handlerstar
 from .defaultstar import Mark as defaultstar
 from .finallystar import Mark as finallystar
+from .guardedstar import Mark as guardedstar
 from .afterbranch import Mark as afterbranch
 from .localstar import Mark as localstar
 
@@ -1085,6 +1103,7 @@ reboundstar()(handler)
 handlerstar()(handler)
 defaultstar()(handler)
 finallystar()(handler)  # finally bound
+guardedstar()(handler)  # guarded rebinding
 afterbranch()(handler)
 localstar()(handler)  # local all
 
@@ -1129,12 +1148,13 @@ def looped():
             lineOf(routes, '# tuple listed'),
             lineOf(routes, '# both bound'),
             lineOf(routes, '# finally bound'),
+            lineOf(routes, '# guarded rebinding'),
             lineOf(routes, '# local all'),
             lineOf(routes, '# later route'),
             lineOf(routes, '# before loop'),
             lineOf(routes, '# in loop'),
         ] as Set
-        found.size() == 20
+        found.size() == 21
 
         cleanup:
         sourceDir?.deleteDir()
