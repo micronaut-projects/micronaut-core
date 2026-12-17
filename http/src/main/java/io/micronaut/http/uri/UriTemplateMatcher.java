@@ -518,7 +518,7 @@ public final class UriTemplateMatcher implements UriMatcher, Comparable<UriTempl
                     if (!matcher.matches()) {
                         return null;
                     }
-                    if (uri.indexOf('%', pos) != -1 && !matchesDecoded(segment, uri.substring(pos), matcher)) {
+                    if (uri.indexOf('%', pos) != -1 && !matchesDecoded(segment, uri, pos, matcher)) {
                         // the handler receives the decoded values, which must still satisfy the template:
                         // an encoded separator is only accepted by a variable that takes a separator itself
                         return null;
@@ -598,13 +598,30 @@ public final class UriTemplateMatcher implements UriMatcher, Comparable<UriTempl
         return uri.regionMatches(true, pos, "%2F", 0, 3) || uri.regionMatches(true, pos, "%5C", 0, 3);
     }
 
-    private static boolean matchesDecoded(Segment segment, String uri, Matcher rawMatcher) {
-        String decodedUri = decodeSeparators(uri);
+    /**
+     * Whether the template still matches the request path with the separators decoded in the
+     * values of its variables, binding each variable to its decoded raw value. The literal text of
+     * the template is kept as it is in the path, so an encoded separator of the template matches.
+     */
+    private static boolean matchesDecoded(Segment segment, String uri, int pos, Matcher rawMatcher) {
+        StringBuilder decodedUri = new StringBuilder(uri.length() - pos);
+        int last = pos;
+        int groupInx = 2;
+        for (int i = 0; i < segment.regexpVariables.length; i++) {
+            int start = rawMatcher.start(groupInx);
+            if (start >= last) {
+                int end = rawMatcher.end(groupInx);
+                decodedUri.append(uri, last, start).append(decodeSeparators(uri.substring(start, end)));
+                last = end;
+            }
+            groupInx += 2;
+        }
+        decodedUri.append(uri, last, uri.length());
         Matcher decodedMatcher = segment.pattern.matcher(decodedUri);
         if (!decodedMatcher.matches()) {
             return false;
         }
-        int groupInx = 2;
+        groupInx = 2;
         for (int i = 0; i < segment.regexpVariables.length; i++) {
             String rawGroup = rawMatcher.group(groupInx);
             String decodedGroup = decodedMatcher.group(groupInx);

@@ -38,5 +38,8 @@ class UriTemplateMatcherTraversalSpec extends Specification {
         '/re/{name:.+}'             | '/re/a%2Fb'           | [name: 'a%2Fb']
         '/mv/{a:.*}/{b:[^/]+}'      | '/mv/foo%2Fbar/baz'   | [a: 'foo%2Fbar', b: 'baz']
         '/mv/{a:.*}/{b:[^/]+}'      | '/mv/foo/bar/baz'     | [a: 'foo/bar', b: 'baz']
+        '/{id:[0-9]+}/part%2Fnumber' | '/42/part%2Fnumber' | [id: '42']
+        '/{id}/part%2Fnumber'       | '/42/part%2Fnumber'   | [id: '42']
+        '/{a:[^/]+}/x%2Fy/{b:.+}'   | '/a/x%2Fy/b%2Fc'      | [a: 'a', b: 'b%2Fc']
     }
 }
