@@ -100,6 +100,22 @@ class PermitHandOffTest {
         Assertions.assertNull(configuration.getConcurrencyLimiter());
     }
 
+    @Test
+    void changingTheCapReplacesTheLimiter() {
+        ServiceHttpClientConfiguration configuration = new ServiceHttpClientConfiguration("svc", null, null, new ApplicationConfiguration());
+        configuration.setMaxConcurrentRequests(1);
+        ClientConcurrencyLimiter first = configuration.getConcurrencyLimiter();
+        Assertions.assertSame(first, configuration.getConcurrencyLimiter());
+        configuration.setMaxConcurrentRequests(3);
+        Assertions.assertEquals(3, configuration.getConcurrencyLimiter().getMaxConcurrent());
+    }
+
+    @Test
+    void aCapRejectionIsUnprocessed() {
+        Assertions.assertTrue(io.micronaut.http.client.exceptions.UnprocessedRequestException.isUnprocessed(
+            new ConcurrencyLimitExceededException("svc", "over the cap")));
+    }
+
     private Runnable acquire() {
         Runnable permit = limiter.tryAcquire();
         Assertions.assertNotNull(permit);

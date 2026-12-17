@@ -470,7 +470,8 @@ public class ServiceHttpClientConfiguration extends HttpClientConfiguration impl
 
     /**
      * The limiter of {@link #getMaxConcurrentRequests()}, shared by all the clients of this
-     * service, created on first use. Its state can be read by a metrics module.
+     * service, created on first use. Its state can be read by a metrics module. Changing the
+     * maximum replaces the limiter for the clients created afterwards.
      *
      * @return The limiter, or {@code null} if there is no cap
      * @since 5.3.0
@@ -480,12 +481,17 @@ public class ServiceHttpClientConfiguration extends HttpClientConfiguration impl
         if (maxConcurrentRequests <= 0) {
             return null;
         }
-        ClientConcurrencyLimiter limiter = concurrencyLimiter.get();
-        if (limiter == null) {
-            ClientConcurrencyLimiter created = new ClientConcurrencyLimiter(serviceId, maxConcurrentRequests);
-            limiter = concurrencyLimiter.compareAndSet(null, created) ? created : concurrencyLimiter.get();
+        int max = maxConcurrentRequests;
+        while (true) {
+            ClientConcurrencyLimiter limiter = concurrencyLimiter.get();
+            if (limiter != null && limiter.getMaxConcurrent() == max) {
+                return limiter;
+            }
+            ClientConcurrencyLimiter created = new ClientConcurrencyLimiter(serviceId, max);
+            if (concurrencyLimiter.compareAndSet(limiter, created)) {
+                return created;
+            }
         }
-        return limiter;
     }
 
     /**
