@@ -6,20 +6,27 @@ import io.micronaut.json.JsonReadOptions;
 import io.micronaut.json.JsonReadOptions.CoercionMode;
 import io.micronaut.json.JsonSyntaxException;
 import org.junit.jupiter.api.Test;
+import tools.jackson.core.JsonParser;
 import tools.jackson.core.exc.StreamConstraintsException;
 import tools.jackson.core.json.JsonFactory;
 import tools.jackson.core.json.JsonReadFeature;
+import tools.jackson.databind.DeserializationContext;
 import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.ValueDeserializer;
 import tools.jackson.databind.cfg.CoercionAction;
 import tools.jackson.databind.cfg.CoercionInputShape;
 import tools.jackson.databind.exc.MismatchedInputException;
+import tools.jackson.databind.module.SimpleModule;
 import tools.jackson.databind.type.LogicalType;
 
 import java.io.IOException;
 import java.util.List;
 import java.util.Map;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -84,6 +91,58 @@ class JsonReadOptionsTest {
         assertEquals(List.of("a"), strict.readValue("[\"a\"]", strings));
         assertEquals("a", original.readValue("[\"a\"]", String.class));
         assertEquals(List.of("a"), original.readValue("\"a\"", strings));
+    }
+
+    @Test
+    void mutableTextRequiresAStringToken() throws IOException {
+        JsonMapper original = new JacksonDatabindMapper();
+        JsonMapper strict = original.cloneWithReadOptions(JsonReadOptions.strict(8));
+        for (Class<?> type : List.of(StringBuilder.class, StringBuffer.class)) {
+            assertThrows(MismatchedInputException.class, () -> strict.readValue("1", type));
+            assertThrows(MismatchedInputException.class, () -> strict.readValue("true", type));
+            assertEquals("1", strict.readValue("\"1\"", type).toString());
+            assertNull(strict.readValue("null", type));
+            assertEquals("1", original.readValue("1", type).toString());
+        }
+    }
+
+    @Test
+    void leavesExplicitDeserializersInControl() throws IOException {
+        SimpleModule module = new SimpleModule();
+        module.addDeserializer(StringBuilder.class, new ValueDeserializer<>() {
+            @Override
+            public StringBuilder deserialize(JsonParser parser, DeserializationContext context) {
+                return new StringBuilder("value=").append(parser.getIntValue());
+            }
+        });
+        JsonMapper original = new JacksonDatabindMapper(tools.jackson.databind.json.JsonMapper.builder().addModule(module).build());
+        JsonMapper strict = original.cloneWithReadOptions(JsonReadOptions.strict(8));
+        assertEquals("value=1", strict.readValue("1", StringBuilder.class).toString());
+        assertThrows(MismatchedInputException.class, () -> strict.readValue("1", StringBuffer.class));
+    }
+
+    @Test
+    void rejectsQuotedNonFiniteFloatingPointNumbers() throws IOException {
+        JsonMapper original = new JacksonDatabindMapper();
+        JsonMapper strict = original.cloneWithReadOptions(JsonReadOptions.strict(8));
+        for (Class<? extends Number> type : List.of(float.class, Float.class, double.class, Double.class)) {
+            for (String json : List.of("\"NaN\"", "\"Infinity\"", "\"-Infinity\"")) {
+                assertThrows(MismatchedInputException.class, () -> strict.readValue(json, type));
+                assertFalse(Double.isFinite(original.readValue(json, type).doubleValue()));
+            }
+            assertEquals(1.5, strict.readValue("1.5", type).doubleValue());
+            assertEquals(1.0, strict.readValue("1", type).doubleValue());
+        }
+        assertThrows(MismatchedInputException.class, () -> strict.readValue("[\"NaN\"]", Argument.listOf(Double.class)));
+    }
+
+    @Test
+    void rejectsQuotedNumbersInPrimitiveArrays() throws IOException {
+        JsonMapper strict = new JacksonDatabindMapper().cloneWithReadOptions(JsonReadOptions.strict(8));
+        assertThrows(MismatchedInputException.class, () -> strict.readValue("[\"NaN\"]", double[].class));
+        assertThrows(MismatchedInputException.class, () -> strict.readValue("[\"Infinity\"]", float[].class));
+        assertArrayEquals(new double[]{1.5, 2}, strict.readValue("[1.5,2]", double[].class));
+        assertArrayEquals(new float[]{1.5f, 2}, strict.readValue("[1.5,2]", float[].class));
     }
 
     @Test

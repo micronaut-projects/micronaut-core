@@ -77,6 +77,7 @@ final class ReadOptionsBuilder extends JsonMapper.Builder {
     }
 
     private void disableCoercions() {
+        deserializerFactory(deserializerFactory().withDeserializerModifier(StrictScalarDeserializerModifier.INSTANCE));
         disable(MapperFeature.ALLOW_COERCION_OF_SCALARS);
         disable(DeserializationFeature.ACCEPT_FLOAT_AS_INT,
             DeserializationFeature.ACCEPT_SINGLE_VALUE_AS_ARRAY,
