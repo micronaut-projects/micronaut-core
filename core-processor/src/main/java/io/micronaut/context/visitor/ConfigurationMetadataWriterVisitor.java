@@ -259,7 +259,8 @@ public class ConfigurationMetadataWriterVisitor implements TypeElementVisitor<Co
             metadataBuilder.visitProperty(
                 method.getOwningType(),
                 method.getDeclaringType(),
-                methodDefinition.type(),
+                // the parameter keeps the type arguments, such as the value type of a map, for the JSON schema
+                methodDefinition.parameter() != null ? methodDefinition.parameter().getGenericType() : methodDefinition.type(),
                 configurationPrefix + methodDefinition.name(),
                 methodDefinition.path(),
                 null,

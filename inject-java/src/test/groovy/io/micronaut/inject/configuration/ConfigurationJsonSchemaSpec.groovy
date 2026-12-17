@@ -343,7 +343,10 @@ class EngineProps {
         then:
         def properties = readSchema('test.EngineProps', schema).get('properties')
         properties['options']['type'] == 'object'
+        // the values of the map and the items of the list are known from the type arguments of the method
+        properties['options']['additionalProperties'] == [type: 'string']
         properties['arguments']['type'] == 'array'
+        properties['arguments']['items'] == [type: 'string']
         properties['name']['type'] == 'string'
         // an array is an array whatever its component, a map included
         properties['option-sets']['type'] == 'array'

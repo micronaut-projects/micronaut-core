@@ -16,6 +16,7 @@
 package io.micronaut.inject.configuration;
 
 import io.micronaut.core.io.Writable;
+import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.utils.JsonWriter;
 import org.jspecify.annotations.NullUnmarked;
 
@@ -36,6 +37,12 @@ public class PropertyMetadata implements Writable {
     String path;
     String defaultValue;
     String declaringType;
+    /**
+     * The type of the property with its type arguments, when known while compiling. Not written: it only lets the
+     * JSON schema of a property no bean property describes, such as a method of a
+     * {@link io.micronaut.context.annotation.ConfigurationBuilder}, give the value type of a map or collection.
+     */
+    ClassElement genericType;
 
     /**
      * @return The type
@@ -77,6 +84,13 @@ public class PropertyMetadata implements Writable {
      */
     public String getDeclaringType() {
         return declaringType;
+    }
+
+    /**
+     * @return The type of the property with its type arguments, or {@code null} if not known
+     */
+    ClassElement getGenericType() {
+        return genericType;
     }
 
     @Override

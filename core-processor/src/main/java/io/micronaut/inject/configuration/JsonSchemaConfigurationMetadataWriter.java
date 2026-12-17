@@ -457,8 +457,29 @@ public final class JsonSchemaConfigurationMetadataWriter implements Configuratio
             writeSimpleTypeSchema(out, t, allowed);
             return;
         }
-        // Fallback: no bean property describes it, as for a method of a @ConfigurationBuilder, so only the
-        // raw type is known.
+        // Fallback: no bean property describes it, as for a method of a @ConfigurationBuilder. The type the
+        // property was visited with still has its type arguments, which give the items of a collection and the
+        // values of a map; otherwise only the raw type is known.
+        ClassElement genericType = pm.getGenericType();
+        if (genericType != null && !genericType.isArray() && fqcn.equals(genericType.getName())) {
+            if (genericType.isAssignable(Map.class)) {
+                ClassElement v = genericType.getTypeArguments().get("V");
+                if (v != null) {
+                    out.name(ATTR_TYPE).value(OBJECT);
+                    out.name(ATTR_ADDITIONAL_PROPERTIES);
+                    writeChildTypeSchema(out, v, null);
+                    return;
+                }
+            } else if (genericType.isIterable()) {
+                ClassElement item = genericType.getFirstTypeArgument().orElse(null);
+                if (item != null) {
+                    out.name(ATTR_TYPE).value(ARRAY);
+                    out.name(ATTR_ITEMS);
+                    writeChildTypeSchema(out, item, null);
+                    return;
+                }
+            }
+        }
         writeRawTypeSchema(out, fqcn, vc);
     }
 
