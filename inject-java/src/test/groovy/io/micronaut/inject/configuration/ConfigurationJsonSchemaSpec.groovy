@@ -368,6 +368,7 @@ class EngineProps {
         public Builder workingDirectory(java.nio.file.Path workingDirectory) { return this; }
         public Builder tree(Tree tree) { return this; }
         public Builder objectArrays(Map<String, Object[]> objectArrays) { return this; }
+        public Builder numbers(List<Number> numbers) { return this; }
     }
 
     // a map of its own type
@@ -416,6 +417,8 @@ class EngineProps {
         properties['tree']['additionalProperties']['type'] == 'object'
         // an array of Object is still an array, of any items
         properties['object-arrays']['additionalProperties'] == [type: 'array', items: [:]]
+        // a Number is any JSON number, such as [1, 2.5]
+        properties['numbers']['items'] == [type: 'number']
         // a variable an inherited method takes is read as the subclass binds it
         properties['limits-by-name']['additionalProperties'] == [type: 'integer']
         // and an array of that variable keeps its dimension

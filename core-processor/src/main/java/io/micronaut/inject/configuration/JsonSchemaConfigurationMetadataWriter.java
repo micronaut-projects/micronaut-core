@@ -131,6 +131,7 @@ public final class JsonSchemaConfigurationMetadataWriter implements Configuratio
     private static final String DOUBLE_WRAPPER = "java.lang.Double";
     private static final String BIG_INTEGER = "java.math.BigInteger";
     private static final String BIG_DECIMAL = "java.math.BigDecimal";
+    private static final String NUMBER_WRAPPER = "java.lang.Number";
     private static final Set<String> INTEGRAL_TYPES = Set.of(
         BYTE, SHORT, INT, LONG, BYTE_WRAPPER, SHORT_WRAPPER, INTEGER_WRAPPER, LONG_WRAPPER, BIG_INTEGER
     );
@@ -789,7 +790,7 @@ public final class JsonSchemaConfigurationMetadataWriter implements Configuratio
     private void writeSimpleTypeName(JsonWriter out, String fqcn, @Nullable AllowedValuesSchema allowed) {
         String type = isIntegral(fqcn) ? INTEGER : switch (fqcn) {
             case BOOLEAN, "java.lang.Boolean" -> BOOLEAN;
-            case FLOAT, DOUBLE, FLOAT_WRAPPER, DOUBLE_WRAPPER, BIG_DECIMAL ->
+            case FLOAT, DOUBLE, FLOAT_WRAPPER, DOUBLE_WRAPPER, BIG_DECIMAL, NUMBER_WRAPPER ->
                 NUMBER;
             default -> STRING;
         };
@@ -807,7 +808,7 @@ public final class JsonSchemaConfigurationMetadataWriter implements Configuratio
             return switch (typeName) {
                 case BOOLEAN, "java.lang.Boolean" -> Boolean.parseBoolean(value);
                 case FLOAT, DOUBLE, FLOAT_WRAPPER, DOUBLE_WRAPPER,
-                     BIG_DECIMAL -> Double.parseDouble(value);
+                     BIG_DECIMAL, NUMBER_WRAPPER -> Double.parseDouble(value);
                 default -> value; // string/enum/uri fall back to string
             };
         } catch (Exception e) {
