@@ -27,6 +27,7 @@ import java.net.URI;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
  * The handler of {@link ProxyHandlerFactory#to(String)}: its route id is the URI without the user
@@ -49,6 +50,22 @@ class ProxyHandlerToTest extends GatewayTestBase {
         assertEquals("http://upstream.example:8080/base", route.getId());
         assertEquals(URI.create("http://user:secret@upstream.example:8080/base"), route.getUri(), "the upstream keeps its credentials");
         assertEquals("http://upstream.example:8080", factory.to("http://upstream.example:8080").getRoute().getId());
+    }
+
+    @Test
+    void aServiceUriHasNoUserInfo() {
+        ProxyHandlerFactory factory = gateway.getApplicationContext().getBean(ProxyHandlerFactory.class);
+        // a service id with an underscore is an authority, not a host: URI does not split its user info
+        for (String uri : new String[] {"lb://user:secret@my_orders", "lb://user:secret@orders"}) {
+            IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> factory.to(uri));
+            assertFalse(e.getMessage().contains("secret"), e.getMessage());
+            e = assertThrows(IllegalArgumentException.class, () -> GatewayRoute.builder("r").uri(uri).build());
+            assertFalse(e.getMessage().contains("secret"), e.getMessage());
+        }
+        assertEquals("lb://my_orders", factory.to("lb://my_orders").getRoute().getId());
+        assertEquals("my_orders", factory.to("lb://my_orders").getRoute().getServiceId());
+        assertEquals("lb://my_orders/base", RelayHeaders.withoutUserInfo(URI.create("lb://user:secret@my_orders/base")));
+        assertEquals("lb://***@my_orders/base", RelayHeaders.redact(URI.create("lb://user:secret@my_orders/base")));
     }
 
     @Test

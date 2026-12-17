@@ -128,6 +128,11 @@ public final class GatewayRoute {
             if (uri.getHost() == null && uri.getAuthority() == null) {
                 throw new IllegalArgumentException("The URI of a service is lb://service-id: " + uri);
             }
+            if (RelayHeaders.userInfo(uri) != null) {
+                // the client of the service has the credentials: none in the service id, which
+                // is in the errors, the logs and the observations
+                throw new IllegalArgumentException("The URI of a service is lb://service-id, without user info: " + RelayHeaders.redact(uri));
+            }
         } else if (!lower.equals("http") && !lower.equals("https") && !lower.equals("ws") && !lower.equals("wss")) {
             throw new IllegalArgumentException("The URI of a gateway route must be http://, https://, ws://, wss:// or lb://: " + uri);
         } else if (uri.getHost() == null) {

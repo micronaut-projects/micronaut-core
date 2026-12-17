@@ -16,7 +16,7 @@ snippet::io.micronaut.docs.server.gateway.ApiGateway[tags="imports,clazz", inden
 <4> The filters: `StripPrefix=1` relays `/api/orders/7` as `/orders/7`
 <5> The retries, see below
 
-The URI of a route is `http://host:port[/base]`, `https://...`, `ws://` or `wss://` (the same as `http://` and `https://`: every route relays WebSocket upgrades), or `lb://service-id`, a service whose instances the load balancer of the service selects, with the client configuration `micronaut.http.services.<service-id>.*`. A base path of the URI, or of an instance, is put before the path of each request.
+The URI of a route is `http://host:port[/base]`, `https://...`, `ws://` or `wss://` (the same as `http://` and `https://`: every route relays WebSocket upgrades), or `lb://service-id`, a service whose instances the load balancer of the service selects, with the client configuration `micronaut.http.services.<service-id>.*`, which has its credentials: a `lb://` URI has no user info. A base path of the URI, or of an instance, is put before the path of each request.
 
 A route relays the upgrades to WebSocket only, by default: once the upstream switched protocols, the bytes of the connection pass the filters, the limits and the rate limits of the route as they are. `upgradeProtocols(...)` (`upgrade-protocols` in the configuration) names the protocols a route relays, none to relay no upgrade; a request for another protocol is relayed as a plain request, without its `Upgrade` header.
 

@@ -231,7 +231,7 @@ final class RelayHeaders {
      * management endpoint
      */
     static String redact(URI uri) {
-        String userInfo = uri.getRawUserInfo();
+        String userInfo = userInfo(uri);
         if (userInfo == null) {
             return uri.toString();
         }
@@ -245,12 +245,27 @@ final class RelayHeaders {
      * @return The URI without its user info, which may hold credentials
      */
     static String withoutUserInfo(URI uri) {
-        String userInfo = uri.getRawUserInfo();
+        String userInfo = userInfo(uri);
         if (userInfo == null) {
             return uri.toString();
         }
         String s = uri.toString();
         int at = s.indexOf(userInfo + "@");
         return at < 0 ? s : s.substring(0, at) + s.substring(at + userInfo.length() + 1);
+    }
+
+    /**
+     * @param uri A URI of an upstream
+     * @return Its raw user info, also of an authority that is not a host, e.g. of a service id
+     * with an underscore, which {@link URI#getRawUserInfo()} does not split; {@code null} if none
+     */
+    static @Nullable String userInfo(URI uri) {
+        String userInfo = uri.getRawUserInfo();
+        if (userInfo != null) {
+            return userInfo;
+        }
+        String authority = uri.getRawAuthority();
+        int at = authority == null ? -1 : authority.lastIndexOf('@');
+        return at < 0 ? null : authority.substring(0, at);
     }
 }
