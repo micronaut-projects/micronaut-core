@@ -614,7 +614,7 @@ final class ClientExchange implements Http1ResponseHandler.ResponseListener {
         if (!sink.isCancelled()) {
             // nobody takes the error of a cancelled exchange, e.g. its closed connection
             LoadBalancerSelection selection = plan.selection();
-            ServiceInstance instance = selection == null ? null : selection.instance();
+            ServiceInstance instance = selection == null ? null : selection.reportedInstance();
             HttpClientException failure = client.handleResponseError(plan.request(), instance, cause);
             if (NettyHttpClient.isReadTimeout(cause) && requestBodyOwedByCaller()) {
                 // the instance waited for the rest of the request, which the caller did not send.

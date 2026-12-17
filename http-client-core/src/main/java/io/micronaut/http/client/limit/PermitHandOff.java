@@ -18,9 +18,7 @@ package io.micronaut.http.client.limit;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.execution.DelayedExecutionFlow;
 import io.micronaut.core.execution.ExecutionFlow;
-import io.micronaut.core.async.publisher.Publishers;
 import io.micronaut.discovery.ServiceInstance;
-import io.micronaut.http.client.LoadBalancer;
 import io.micronaut.http.client.exceptions.ConcurrencyLimitExceededException;
 import io.micronaut.http.client.loadbalance.LoadBalancerSelection;
 import org.jspecify.annotations.Nullable;
@@ -29,6 +27,7 @@ import java.net.URI;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.UnaryOperator;
 
 /**
  * Hands a permit of the concurrency limit over to the selection of an instance by the load
@@ -41,14 +40,17 @@ import java.util.function.Function;
 public final class PermitHandOff {
 
     /**
+     * Request attribute that lets an exchange bypass the
+     * {@link io.micronaut.http.client.ServiceHttpClientConfiguration#getMaxConcurrentRequests() concurrency limit}
+     * of its service, e.g. the health check probes, which must not be rejected when the service
+     * is busy.
+     */
+    public static final String NO_CONCURRENCY_LIMIT = "micronaut.http.client.no-concurrency-limit";
+
+    /**
      * The service id of a selection that carries a permit to a redirect or a rewritten origin.
      */
     public static final String REDIRECT_TARGET = "redirect";
-
-    /**
-     * The load balancer of a carrier selection: it reports nowhere.
-     */
-    private static final LoadBalancer NO_LOAD_BALANCER = discriminator -> Publishers.empty();
 
     private PermitHandOff() {
     }
@@ -63,7 +65,7 @@ public final class PermitHandOff {
      * @return The selection
      */
     public static LoadBalancerSelection carrier(String serviceId, URI uri, Runnable end) {
-        return new LoadBalancerSelection(NO_LOAD_BALANCER, ServiceInstance.of(serviceId, uri), end);
+        return LoadBalancerSelection.carrier(ServiceInstance.of(serviceId, uri), end);
     }
 
     /**
@@ -101,6 +103,27 @@ public final class PermitHandOff {
     public static ConcurrencyLimitExceededException overCap(ClientConcurrencyLimiter limiter) {
         return new ConcurrencyLimitExceededException(limiter.getName(),
             "The limit of " + limiter.getMaxConcurrent() + " concurrent requests of [" + limiter.getName() + "] was reached");
+    }
+
+    /**
+     * Take a permit of a limiter and select a target with it, see {@link #select}, or fail at
+     * once when the cap is reached.
+     *
+     * @param limiter  The limiter
+     * @param decorate Decorates the failure with the details of the client
+     * @param select   Selects the target, given the permit its selection ends
+     * @param release  Releases a selection that arrived after a cancellation
+     * @param <T>      The type of the selection
+     * @return The flow of the selection
+     */
+    public static <T> ExecutionFlow<T> acquire(ClientConcurrencyLimiter limiter,
+                                               UnaryOperator<ConcurrencyLimitExceededException> decorate,
+                                               Function<Runnable, ExecutionFlow<T>> select, Consumer<T> release) {
+        Runnable permit = limiter.tryAcquire();
+        if (permit == null) {
+            return ExecutionFlow.error(decorate.apply(overCap(limiter)));
+        }
+        return select(permit, select, release);
     }
 
     /**

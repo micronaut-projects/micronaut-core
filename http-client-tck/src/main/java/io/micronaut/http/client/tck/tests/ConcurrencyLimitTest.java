@@ -250,8 +250,8 @@ class ConcurrencyLimitTest {
 
             CompletableFuture<String> first = Mono.from(client.retrieve(HttpRequest.GET(path), String.class)).toFuture();
             awaitInFlight(limiter, 1);
-            // the redirect was answered, its target was not: the exchange still holds the permit
-            Thread.sleep(200);
+            // the redirect was followed to its target, which did not answer yet
+            gate.arrived().get(30, TimeUnit.SECONDS);
             if (first.isDone()) {
                 Assertions.fail("The redirect was not followed with the permit: " + first.handle((r, e) -> e == null ? r : String.valueOf(e)).get());
             }
@@ -355,11 +355,20 @@ class ConcurrencyLimitTest {
     @Requires(property = "spec.name", value = SPEC_NAME)
     static class Gate {
         private final AtomicReference<CompletableFuture<String>> pending = new AtomicReference<>(CompletableFuture.completedFuture("open"));
+        private final AtomicReference<CompletableFuture<Boolean>> arrived = new AtomicReference<>(new CompletableFuture<>());
 
         CompletableFuture<String> close() {
             CompletableFuture<String> future = new CompletableFuture<>();
+            arrived.set(new CompletableFuture<>());
             pending.set(future);
             return future;
+        }
+
+        /**
+         * @return Completed once a request reached the slow endpoint since the gate was closed
+         */
+        CompletableFuture<Boolean> arrived() {
+            return arrived.get();
         }
 
         void open() {
@@ -382,6 +391,7 @@ class ConcurrencyLimitTest {
 
         @Get(value = "/slow", produces = MediaType.TEXT_PLAIN)
         CompletableFuture<String> slow() {
+            gate.arrived().complete(true);
             return gate.get();
         }
 

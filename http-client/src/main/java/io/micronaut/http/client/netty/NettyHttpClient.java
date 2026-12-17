@@ -1759,7 +1759,7 @@ final class NettyHttpClient extends AbstractHttpClient<NettyClientByteBodyRespon
      */
     private Throwable failedBeforeSending(Throwable failure, io.micronaut.http.HttpRequest<?> request, @Nullable LoadBalancerSelection selection) {
         if (failure instanceof UnprocessedRequestException unprocessed) {
-            unprocessed.setTarget(request.getUri(), selection == null ? null : selection.instance());
+            unprocessed.setTarget(request.getUri(), selection == null ? null : selection.reportedInstance());
             if (unprocessed.getServiceId() == null) {
                 decorate(unprocessed);
             }

@@ -16,6 +16,7 @@
 package io.micronaut.http.client.loadbalance;
 
 import io.micronaut.core.annotation.Internal;
+import io.micronaut.core.async.publisher.Publishers;
 import io.micronaut.discovery.ServiceInstance;
 import io.micronaut.http.client.LoadBalancer;
 import org.jspecify.annotations.Nullable;
@@ -42,6 +43,11 @@ public final class LoadBalancerSelection {
     private final ServiceInstance instance;
     private final AtomicBoolean reported = new AtomicBoolean();
     private final @Nullable Runnable onEnd;
+    /**
+     * Whether this selection only carries a permit of the concurrency limit, for an exchange the
+     * load balancer did not select: it reports nowhere and names no selected instance.
+     */
+    private final boolean carrier;
     private final AtomicBoolean ended = new AtomicBoolean();
     /**
      * This exchange, and each later exchange it lent its end to, see {@link #retainEnd()}: the
@@ -67,9 +73,45 @@ public final class LoadBalancerSelection {
      * @since 5.3.0
      */
     public LoadBalancerSelection(LoadBalancer loadBalancer, ServiceInstance instance, @Nullable Runnable onEnd) {
+        this(loadBalancer, instance, onEnd, false);
+    }
+
+    private LoadBalancerSelection(LoadBalancer loadBalancer, ServiceInstance instance, @Nullable Runnable onEnd, boolean carrier) {
         this.loadBalancer = loadBalancer;
         this.instance = instance;
         this.onEnd = onEnd;
+        this.carrier = carrier;
+    }
+
+    /**
+     * A selection that only carries a permit of the concurrency limit to the end of an exchange
+     * the load balancer did not select, e.g. to an absolute URI: it reports to no load balancer,
+     * and {@link #reportedInstance()} is {@code null}.
+     *
+     * @param instance The instance the exchange goes to
+     * @param onEnd    Gives the permit back
+     * @return The selection
+     * @since 5.3.0
+     */
+    public static LoadBalancerSelection carrier(ServiceInstance instance, Runnable onEnd) {
+        return new LoadBalancerSelection(discriminator -> Publishers.empty(), instance, onEnd, true);
+    }
+
+    /**
+     * @return Whether this selection only carries a permit, see {@link #carrier}
+     * @since 5.3.0
+     */
+    public boolean isCarrier() {
+        return carrier;
+    }
+
+    /**
+     * @return The instance the load balancer selected, to report with a failure, or {@code null}
+     * for a {@link #carrier} selection
+     * @since 5.3.0
+     */
+    public @Nullable ServiceInstance reportedInstance() {
+        return carrier ? null : instance;
     }
 
     /**
@@ -81,7 +123,7 @@ public final class LoadBalancerSelection {
      * @since 5.3.0
      */
     public LoadBalancerSelection withEnd(Runnable onEnd) {
-        return new LoadBalancerSelection(loadBalancer, instance, onEnd);
+        return new LoadBalancerSelection(loadBalancer, instance, onEnd, carrier);
     }
 
     /**

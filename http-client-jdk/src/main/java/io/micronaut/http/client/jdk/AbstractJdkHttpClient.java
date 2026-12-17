@@ -510,7 +510,7 @@ abstract class AbstractJdkHttpClient {
             result = new HttpClientException(ERROR_SENDING_REQUEST + e.getMessage(), e);
         }
         if (result instanceof UnprocessedRequestException unprocessed && uri != null) {
-            unprocessed.setTarget(uri, selection == null ? null : selection.instance());
+            unprocessed.setTarget(uri, selection == null ? null : selection.reportedInstance());
         }
         return result;
     }
@@ -639,7 +639,9 @@ abstract class AbstractJdkHttpClient {
                 return;
             }
             if (result.isCancelled()) {
-                // the cancellation of the exchange aborted the request: nobody waits for an outcome
+                // the cancellation of the exchange aborted the request: nobody waits for an outcome,
+                // and an end the body handler held for a redirect is not handled anywhere else
+                endUndelivered(selection);
                 return;
             }
             Throwable cause = error instanceof CompletionException && error.getCause() != null ? error.getCause() : error;

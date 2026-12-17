@@ -27,7 +27,6 @@ import io.micronaut.http.annotation.ClientFilter;
 import io.micronaut.http.annotation.Controller;
 import io.micronaut.http.annotation.Get;
 import io.micronaut.http.annotation.RequestFilter;
-import io.micronaut.http.client.AbstractHttpClient;
 import io.micronaut.http.client.HttpClient;
 import io.micronaut.http.client.HttpClientRegistry;
 import io.micronaut.http.client.HttpVersionSelection;
@@ -142,7 +141,7 @@ class ConcurrencyCapPathsTest {
             CompletableFuture<String> first = Mono.from(f.client.retrieve(HttpRequest.GET("/cap-paths/slow"), String.class)).toFuture();
             f.awaitInFlight(1);
             MutableHttpRequest<?> bypass = HttpRequest.GET("/cap-paths/health");
-            bypass.setAttribute(AbstractHttpClient.NO_CONCURRENCY_LIMIT, true);
+            bypass.setAttribute(PermitHandOff.NO_CONCURRENCY_LIMIT, true);
             Assertions.assertEquals("ok", f.client.toBlocking().retrieve(bypass));
             Assertions.assertEquals(1, f.limiter.getInFlight());
             pending.complete("done");
