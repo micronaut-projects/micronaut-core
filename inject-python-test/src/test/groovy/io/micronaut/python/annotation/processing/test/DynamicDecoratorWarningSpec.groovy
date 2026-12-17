@@ -834,6 +834,7 @@ __all__ = ("Mark",)
 if TYPE_CHECKING:
     def emptied(names=[(__all__ := ()) for _ in (1,)]):
         return names
+    __all__ += ("TypeOnly",)
 '''
         new File(packageDir, "guardedstar.py").text = '''\
 def Mark():

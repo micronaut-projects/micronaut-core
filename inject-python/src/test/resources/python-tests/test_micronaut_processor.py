@@ -526,6 +526,16 @@ class ExportListChangesTest(unittest.TestCase):
         self.assertEqual({"Mark"}, processor._declared_all(ast.parse(
             "from typing import TYPE_CHECKING\n__all__ = ('Mark',)\nif TYPE_CHECKING:\n"
             "    def f(arg=[(__all__ := ()) for _ in (1,)]):\n        pass\n")))
+        self.assertEqual({"Mark"}, processor._declared_all(ast.parse(
+            "from typing import TYPE_CHECKING\n__all__ = ('Mark',)\nif TYPE_CHECKING:\n    __all__ += ('TypeOnly',)\n")))
+        self.assertIs(processor._UNKNOWN_ALL, processor._declared_all(ast.parse(
+            "__all__ = ('Mark',)\nif flag:\n    __all__ += ('TypeOnly',)\n")))
+        self.assertEqual({"Mark"}, processor._declared_all(ast.parse(
+            "from typing import TYPE_CHECKING\n__all__ = ['Mark']\nif TYPE_CHECKING:\n"
+            "    def rebind():\n        global __all__\n        __all__ = []\n"
+            "    def forget():\n        __all__.clear()\n")))
+        self.assertIs(processor._UNKNOWN_ALL, processor._declared_all(ast.parse(
+            "__all__ = ['Mark']\nif flag:\n    def forget():\n        __all__.clear()\n")))
 
 
 if __name__ == "__main__":

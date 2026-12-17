@@ -4881,16 +4881,19 @@ def _star_imports(statement, guard):
             pending.extend(ast.iter_child_nodes(node))
 
 
-def _module_scope_nodes(statements):
+def _module_scope_nodes(statements, guard=None):
     """
     The nodes of statements that run in the module's scope: not the bodies of their defs, classes and lambdas, whose
-    decorators, defaults and bases are, nor those of their comprehensions.
+    decorators, defaults and bases are, nor those of their comprehensions, nor, given the test of an if only type
+    checkers read (``guard``), the body of such an if.
     """
     pending = list(statements)
     while pending:
         node = pending.pop()
         yield node
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+        if guard is not None and isinstance(node, ast.If) and guard(node.test):
+            pending.extend(node.orelse)
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
             pending.extend(_enclosing_expressions(node))
         elif not isinstance(node, (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)):
             pending.extend(ast.iter_child_nodes(node))
@@ -4930,22 +4933,24 @@ def _declared_all(tree):
     ``_UNKNOWN_ALL`` where ``__all__`` is anything but one list or tuple of strings assigned once in the module's own
     code, as where it is added to, changed, built, imported or bound by a function with ``global``.
     """
-    if any(isinstance(node, ast.Global) and "__all__" in node.names for node in ast.walk(tree)):
+    guard = _type_checking_guard(tree)
+    if any(isinstance(node, ast.Global) and "__all__" in node.names for node in _run_nodes(tree, guard)):
         # a function may bind it whenever it is called
         return _UNKNOWN_ALL
     if any(isinstance(node, ast.NamedExpr) and isinstance(node.target, ast.Name) and node.target.id == "__all__"
-           for node in _module_evaluated_nodes(tree.body, _type_checking_guard(tree))):
+           for node in _module_evaluated_nodes(tree.body, guard)):
         # bound by an assignment expression, as one in a comprehension of the module's binds it in the module
         return _UNKNOWN_ALL
     tuple_assigned = any(isinstance(statement, ast.Assign) and len(statement.targets) == 1
                          and isinstance(statement.targets[0], ast.Name) and statement.targets[0].id == "__all__"
                          and isinstance(statement.value, ast.Tuple) for statement in tree.body)
-    if not tuple_assigned and _all_changed_in_functions(tree):
+    if not tuple_assigned and _all_changed_in_functions(tree, guard):
         # a function may change the list whenever it is called; a tuple it cannot change, and one the module binds
         # again, or more than once, is told below
         return _UNKNOWN_ALL
-    # what the module's own scope does with it: a function's names of its own are its
-    nodes = list(_module_scope_nodes(tree.body))
+    # what the module's own scope does with it, as it runs: a function's names of its own are its, and an if only
+    # type checkers read does not run
+    nodes = list(_module_scope_nodes(tree.body, guard))
     if any(isinstance(node, (ast.Import, ast.ImportFrom)) and any((alias.asname or alias.name.split('.')[0]) == "__all__"
                                                                 for alias in node.names) for node in nodes):
         # bound by an import: what it lists is another module's
@@ -4964,13 +4969,25 @@ def _declared_all(tree):
     return {element.value for element in assigned[0].value.elts}
 
 
-def _all_changed_in_functions(tree):
+def _run_nodes(tree, guard):
+    """The nodes of a module, but those of the bodies of ifs only type checkers read (``guard``), which never run."""
+    pending = [tree]
+    while pending:
+        node = pending.pop()
+        yield node
+        if isinstance(node, ast.If) and guard(node.test):
+            pending.extend([node.test] + node.orelse)
+        else:
+            pending.extend(ast.iter_child_nodes(node))
+
+
+def _all_changed_in_functions(tree, guard=lambda test: False):
     """
     Whether code that is not the module's own may change the module's ``__all__``: a function, a class body, a lambda
     or a comprehension that calls a method of it, assigns or deletes an item of it, or adds to it in place, where the
     name is the module's there. It is resolved as Python resolves it: a scope that binds it has its own, unless it
     says ``global``; a nested function sees the one of the function around it; a class body sees the module's until
-    it binds one of its own.
+    it binds one of its own. The body of an if only type checkers read (``guard``) never runs.
     """
     comprehensions = (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)
 
@@ -5048,6 +5065,8 @@ def _all_changed_in_functions(tree):
                     return True
                 bound = _all_bound_after(statement, bound)
             return False
+        if isinstance(node, ast.If) and guard(node.test):
+            return any(visit(child, here, closure, counted, node) for child in [node.test] + node.orelse)
         if here and counted and changes(node, parent):
             return True
         return any(visit(child, here, closure, counted, node) for child in ast.iter_child_nodes(node))
