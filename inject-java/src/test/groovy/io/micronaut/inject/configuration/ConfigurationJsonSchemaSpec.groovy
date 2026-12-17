@@ -332,6 +332,7 @@ class EngineProps {
     public static class BaseBuilder<T> {
         // inherited: the subclass binds T to Integer
         public void limitsByName(Map<String, T> limitsByName) { }
+        public void limitRanges(Map<String, T[]> limitRanges) { }
     }
 
     public static final class Builder extends BaseBuilder<Integer> {
@@ -401,6 +402,8 @@ class EngineProps {
         properties['object-arrays']['additionalProperties'] == [type: 'array', items: [:]]
         // a variable an inherited method takes is read as the subclass binds it
         properties['limits-by-name']['additionalProperties'] == [type: 'integer']
+        // and an array of that variable keeps its dimension
+        properties['limit-ranges']['additionalProperties'] == [type: 'array', items: [type: 'integer']]
     }
 
     void "test schema properties are written in a reproducible order"() {

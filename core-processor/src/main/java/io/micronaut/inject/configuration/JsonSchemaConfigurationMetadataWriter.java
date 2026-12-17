@@ -494,13 +494,16 @@ public final class JsonSchemaConfigurationMetadataWriter implements Configuratio
         if (type == null || depth > MAX_GENERIC_TYPE_DEPTH) {
             return;
         }
+        // an array first: the element of an array reports the name of its component, Object for an Object[], and
+        // an array of a variable, T[], keeps its dimensions only until the variable is resolved
+        if (type.isArray()) {
+            writeArraySchema(out, type, owner, depth);
+            return;
+        }
         ClassElement t = resolvePlaceholder(type, owner);
-        // an array first: the element of an array reports the name of its component, Object for an Object[]
         if (t.isArray()) {
-            out.name(ATTR_TYPE).value(ARRAY);
-            out.name(ATTR_ITEMS).beginObject();
-            writeGenericTypeSchema(out, t.fromArray(), owner, depth + 1);
-            out.endObject();
+            // a variable bound to an array type
+            writeArraySchema(out, t, owner, depth);
             return;
         }
         if (t.isOptional()) {
@@ -523,6 +526,13 @@ public final class JsonSchemaConfigurationMetadataWriter implements Configuratio
         } else {
             writeSimpleTypeSchema(out, t, null);
         }
+    }
+
+    private void writeArraySchema(JsonWriter out, ClassElement array, @Nullable ClassElement owner, int depth) {
+        out.name(ATTR_TYPE).value(ARRAY);
+        out.name(ATTR_ITEMS).beginObject();
+        writeGenericTypeSchema(out, array.fromArray(), owner, depth + 1);
+        out.endObject();
     }
 
     /**
