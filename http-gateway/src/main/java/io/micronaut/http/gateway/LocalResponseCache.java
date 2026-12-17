@@ -306,8 +306,8 @@ final class LocalResponseCache implements GatewayFilter {
                 values.forEach(v -> headers.add(Map.entry(name, v)));
             }
         });
-        long initialAge = seconds(response.getHeaders().get(HttpHeaders.AGE));
         long storedAt = clock.getAsLong();
+        long initialAge = initialAge(response, storedAt);
         int status = response.code();
         // a copy of the bytes at the pace of the relay to the client, which drives the demand: the
         // copy never runs ahead of the client beyond the buffer of the relay
@@ -327,7 +327,7 @@ final class LocalResponseCache implements GatewayFilter {
                 return;
             }
             try {
-                store.put(base, storeVariant, new ResponseCacheStore.CachedResponse(status, headers, body, storedAt, fresh, Math.max(0, initialAge), vary))
+                store.put(base, storeVariant, new ResponseCacheStore.CachedResponse(status, headers, body, storedAt, fresh, initialAge, vary))
                     .whenComplete((ignored, e) -> {
                         if (e != null) {
                             LOG.debug("The response cache could not store a response", e);
@@ -356,15 +356,38 @@ final class LocalResponseCache implements GatewayFilter {
         if (expires != null) {
             try {
                 // the freshness left now, plus the age it already has, which the lookup counts
-                long initialAge = Math.max(0, seconds(response.getHeaders().get(HttpHeaders.AGE)));
-                return ZonedDateTime.parse(expires, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant().toEpochMilli() - clock.getAsLong()
-                    + initialAge * 1000;
+                long now = clock.getAsLong();
+                return ZonedDateTime.parse(expires, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant().toEpochMilli() - now
+                    + initialAge(response, now) * 1000;
             } catch (DateTimeParseException e) {
                 // an invalid Expires is in the past
                 return 0;
             }
         }
         return timeToLive.toMillis();
+    }
+
+    /**
+     * The age of a response when it arrives, see RFC 9111 4.2.3: the larger of its {@code Age} and
+     * of its apparent age, the time since its {@code Date}, so that a response that was on its way
+     * or in another cache without an {@code Age} is not fresher than it is.
+     *
+     * @param response   The response
+     * @param receivedAt When it arrived, in milliseconds
+     * @return The age in seconds, at least 0
+     */
+    private static long initialAge(HttpResponse<?> response, long receivedAt) {
+        long age = Math.max(0, seconds(response.getHeaders().get(HttpHeaders.AGE)));
+        String date = response.getHeaders().get(HttpHeaders.DATE);
+        if (date != null) {
+            try {
+                long apparent = (receivedAt - ZonedDateTime.parse(date, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant().toEpochMilli()) / 1000;
+                age = Math.max(age, apparent);
+            } catch (DateTimeParseException e) {
+                // an invalid Date tells nothing of the age
+            }
+        }
+        return age;
     }
 
     /**

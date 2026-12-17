@@ -271,6 +271,27 @@ class ResponseCacheTest extends GatewayTestBase {
     }
 
     @Test
+    void theFreshnessCountsTheApparentAgeFromTheDate() throws IOException {
+        // two minutes old by its Date, with no Age: stale for max-age=60
+        answer("/dated-old", "Cache-Control: max-age=60", "Date: " + httpDate(CLOCK.get() - 120_000));
+        assertEquals("call 1", get("/cached/dated-old").text());
+        assertEquals("call 2", get("/cached/dated-old").text(), "stale when it arrived");
+        // 50 seconds old by its Date: fresh for 10 more seconds, with the age it has
+        answer("/dated", "Cache-Control: max-age=60", "Date: " + httpDate(CLOCK.get() - 50_000));
+        assertEquals("call 1", get("/cached/dated").text());
+        RawHttp.Response hit = get("/cached/dated");
+        assertEquals("call 1", hit.text());
+        assertEquals("50", hit.header("Age"));
+        CLOCK.addAndGet(11_000);
+        assertEquals("call 2", get("/cached/dated").text(), "61 seconds old: stale");
+        // an Age larger than the apparent age wins
+        answer("/dated-aged", "Cache-Control: max-age=60", "Date: " + httpDate(CLOCK.get()), "Age: 59");
+        assertEquals("call 1", get("/cached/dated-aged").text());
+        CLOCK.addAndGet(2_000);
+        assertEquals("call 2", get("/cached/dated-aged").text());
+    }
+
+    @Test
     void ca12IfNoneMatchStarIsAnswered304WithoutAnETag() throws IOException {
         answer("/star", "Cache-Control: max-age=60");
         get("/cached/star");
