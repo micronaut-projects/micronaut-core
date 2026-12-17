@@ -26,8 +26,17 @@ import tools.jackson.databind.MapperFeature;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.cfg.CoercionAction;
 import tools.jackson.databind.cfg.CoercionInputShape;
+import tools.jackson.databind.cfg.MutableCoercionConfig;
 import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.type.LogicalType;
+
+import java.math.BigDecimal;
+import java.math.BigInteger;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Consumer;
 
 /**
  * Jackson's builder has no public setter for the stream factory. Copy its state so the
@@ -74,10 +83,29 @@ final class ReadOptionsBuilder extends JsonMapper.Builder {
             DeserializationFeature.UNWRAP_SINGLE_VALUE_ARRAYS,
             DeserializationFeature.ACCEPT_EMPTY_ARRAY_AS_NULL_OBJECT,
             DeserializationFeature.ACCEPT_EMPTY_STRING_AS_NULL_OBJECT);
-        // ALLOW_COERCION_OF_SCALARS does not cover conversions to String.
-        withCoercionConfig(LogicalType.Textual, config -> config
-            .setCoercion(CoercionInputShape.Integer, CoercionAction.Fail)
-            .setCoercion(CoercionInputShape.Float, CoercionAction.Fail)
-            .setCoercion(CoercionInputShape.Boolean, CoercionAction.Fail));
+        // Jackson consults class rules before logical type rules, then defaults, then the
+        // feature flags above. Override conflicting rules at both levels on the copy.
+        reject(LogicalType.Textual, List.of(String.class, CharSequence.class, StringBuilder.class,
+                StringBuffer.class, char.class, Character.class),
+            CoercionInputShape.Integer, CoercionInputShape.Float, CoercionInputShape.Boolean);
+        reject(LogicalType.Boolean, List.of(boolean.class, Boolean.class, AtomicBoolean.class),
+            CoercionInputShape.Integer, CoercionInputShape.Float, CoercionInputShape.String, CoercionInputShape.EmptyString);
+        reject(LogicalType.Integer, List.of(byte.class, Byte.class, short.class, Short.class, int.class, Integer.class,
+                long.class, Long.class, BigInteger.class, AtomicInteger.class, AtomicLong.class),
+            CoercionInputShape.Float, CoercionInputShape.Boolean, CoercionInputShape.String, CoercionInputShape.EmptyString);
+        reject(LogicalType.Float, List.of(float.class, Float.class, double.class, Double.class, BigDecimal.class, Number.class),
+            CoercionInputShape.Boolean, CoercionInputShape.String, CoercionInputShape.EmptyString);
+    }
+
+    private void reject(LogicalType type, List<Class<?>> targets, CoercionInputShape... inputs) {
+        Consumer<MutableCoercionConfig> rejectInputs = config -> {
+            for (CoercionInputShape input : inputs) {
+                config.setCoercion(input, CoercionAction.Fail);
+            }
+        };
+        withCoercionConfig(type, rejectInputs);
+        for (Class<?> target : targets) {
+            withCoercionConfig(target, rejectInputs);
+        }
     }
 }

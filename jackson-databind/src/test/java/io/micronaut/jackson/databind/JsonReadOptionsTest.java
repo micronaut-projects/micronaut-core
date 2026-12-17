@@ -1,0 +1,112 @@
+package io.micronaut.jackson.databind;
+
+import io.micronaut.core.type.Argument;
+import io.micronaut.json.JsonMapper;
+import io.micronaut.json.JsonReadOptions;
+import io.micronaut.json.JsonReadOptions.CoercionMode;
+import io.micronaut.json.JsonSyntaxException;
+import org.junit.jupiter.api.Test;
+import tools.jackson.core.exc.StreamConstraintsException;
+import tools.jackson.core.json.JsonFactory;
+import tools.jackson.core.json.JsonReadFeature;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.cfg.CoercionAction;
+import tools.jackson.databind.cfg.CoercionInputShape;
+import tools.jackson.databind.exc.MismatchedInputException;
+import tools.jackson.databind.type.LogicalType;
+
+import java.io.IOException;
+import java.util.List;
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class JsonReadOptionsTest {
+
+    @Test
+    void countsOpenContainersAndPreservesTighterLimits() throws IOException {
+        JsonMapper original = new JacksonDatabindMapper();
+        JsonMapper limited = original.cloneWithReadOptions(new JsonReadOptions(2, CoercionMode.DEFAULT, false, false));
+        JsonMapper strict = limited.cloneWithReadOptions(JsonReadOptions.strict(64));
+        for (JsonMapper mapper : List.of(limited, strict)) {
+            assertEquals(Map.of("a", List.of(1)), mapper.readValue("{\"a\":[1]}", Object.class));
+            assertThrows(StreamConstraintsException.class, () -> mapper.readValue("{\"a\":[{}]}", Object.class));
+        }
+        assertEquals(Map.of("a", List.of(Map.of())), original.readValue("{\"a\":[{}]}", Object.class));
+        assertThrows(IllegalArgumentException.class, () -> JsonReadOptions.strict(0));
+    }
+
+    @Test
+    void disablesExtensionsEnabledOnTheFactoryOrMapper() throws IOException {
+        JsonFactory factory = JsonFactory.builder().enable(JsonReadFeature.ALLOW_JAVA_COMMENTS).build();
+        JsonMapper original = new JacksonDatabindMapper(tools.jackson.databind.json.JsonMapper.builder(factory)
+            .enable(JsonReadFeature.ALLOW_TRAILING_COMMA)
+            .build());
+        JsonMapper strict = original.cloneWithReadOptions(new JsonReadOptions(8, CoercionMode.DEFAULT, true, false));
+        for (String json : List.of("[/* comment */1]", "[1,]")) {
+            assertThrows(JsonSyntaxException.class, () -> strict.readValue(json, Object.class));
+            assertEquals(List.of(1), original.readValue(json, Object.class));
+        }
+        assertEquals(List.of(1), strict.readValue("[1]", Object.class));
+    }
+
+    @Test
+    void requiresOneRootValueWithoutChangingOtherSettings() throws IOException {
+        JsonMapper original = new JacksonDatabindMapper(tools.jackson.databind.json.JsonMapper.builder()
+            .disable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+            .enable(JsonReadFeature.ALLOW_JAVA_COMMENTS)
+            .build());
+        JsonMapper single = original.cloneWithReadOptions(new JsonReadOptions(8, CoercionMode.DEFAULT, false, true));
+        assertThrows(MismatchedInputException.class, () -> single.readValue("1 2", Integer.class));
+        assertEquals(1, single.readValue("1 /* comment */\n", Integer.class));
+        assertEquals(1, original.readValue("1 2", Integer.class));
+    }
+
+    @Test
+    void defaultCoercionModeKeepsMapperRules() throws IOException {
+        JsonMapper original = new JacksonDatabindMapper();
+        JsonMapper single = original.cloneWithReadOptions(new JsonReadOptions(8, CoercionMode.DEFAULT, false, true));
+        assertEquals("1", single.readValue("[1]", String.class));
+        JsonMapper strict = single.cloneWithReadOptions(JsonReadOptions.strict(8));
+        assertThrows(MismatchedInputException.class, () -> strict.readValue("[1]", String.class));
+        assertEquals("1", single.readValue("[1]", String.class));
+    }
+
+    @Test
+    void disablesWrappingAndUnwrappingSingleValues() throws IOException {
+        JsonMapper original = new JacksonDatabindMapper();
+        JsonMapper strict = original.cloneWithReadOptions(new JsonReadOptions(8, CoercionMode.STRICT, false, false));
+        Argument<List<String>> strings = Argument.listOf(String.class);
+        assertThrows(MismatchedInputException.class, () -> strict.readValue("[\"a\"]", String.class));
+        assertThrows(MismatchedInputException.class, () -> strict.readValue("\"a\"", strings));
+        assertEquals(List.of("a"), strict.readValue("[\"a\"]", strings));
+        assertEquals("a", original.readValue("[\"a\"]", String.class));
+        assertEquals(List.of("a"), original.readValue("\"a\"", strings));
+    }
+
+    @Test
+    void strictCoercionTakesPrecedenceOverMapperRules() throws IOException {
+        JsonMapper original = new JacksonDatabindMapper(tools.jackson.databind.json.JsonMapper.builder()
+            .withCoercionConfig(String.class, c -> c.setCoercion(CoercionInputShape.Integer, CoercionAction.TryConvert))
+            .withCoercionConfig(LogicalType.Integer, c -> c.setCoercion(CoercionInputShape.String, CoercionAction.TryConvert))
+            .withCoercionConfig(Double.class, c -> c.setCoercion(CoercionInputShape.String, CoercionAction.TryConvert))
+            .withCoercionConfigDefaults(c -> c.setCoercion(CoercionInputShape.Integer, CoercionAction.TryConvert))
+            .build());
+        JsonMapper strict = original.cloneWithReadOptions(JsonReadOptions.strict(8));
+        assertThrows(MismatchedInputException.class, () -> strict.readValue("1", String.class));
+        assertThrows(MismatchedInputException.class, () -> strict.readValue("\"1\"", Integer.class));
+        assertThrows(MismatchedInputException.class, () -> strict.readValue("1", Boolean.class));
+        assertThrows(MismatchedInputException.class, () -> strict.readValue("\"1.5\"", Double.class));
+        assertThrows(MismatchedInputException.class, () -> strict.readValue("65", Character.class));
+        assertThrows(MismatchedInputException.class, () -> strict.readValue("true", String.class));
+        assertThrows(MismatchedInputException.class, () -> strict.readValue("1.5", Integer.class));
+        assertEquals("1", strict.readValue("\"1\"", String.class));
+        assertEquals("1", original.readValue("1", String.class));
+        assertEquals(1, original.readValue("\"1\"", Integer.class));
+        assertTrue(original.readValue("1", Boolean.class));
+        assertEquals(1.5, original.readValue("\"1.5\"", Double.class));
+        assertEquals('A', original.readValue("65", Character.class));
+    }
+}
