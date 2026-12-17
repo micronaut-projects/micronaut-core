@@ -1004,6 +1004,10 @@ public class MediaType implements CharSequence {
             throw new IllegalArgumentException("Invalid mime type: " + name);
         }
 
+        if(this.type.isEmpty() || this.subtype.isEmpty()) {
+            throw new IllegalArgumentException("Invalid mime type: " + name);
+        }
+
         if (extension != null) {
             this.extension = extension;
         } else {

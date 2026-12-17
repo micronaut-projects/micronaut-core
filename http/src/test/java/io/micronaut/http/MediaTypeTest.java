@@ -311,7 +311,9 @@ class MediaTypeTest {
             "",
             "   ",
             "textplain",
-            "gibberish"
+            "gibberish",
+            "application/",
+            "/json"
         );
     }
 }
