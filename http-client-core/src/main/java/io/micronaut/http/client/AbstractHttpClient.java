@@ -186,7 +186,7 @@ public abstract class AbstractHttpClient<R extends ByteBodyHttpResponse<?>> impl
     protected MediaTypeCodecRegistry mediaTypeCodecRegistry;
     protected MessageBodyHandlerRegistry handlerRegistry;
 
-    private volatile @Nullable ClientConcurrencyLimiter concurrencyLimiter;
+    private final AtomicReference<@Nullable ClientConcurrencyLimiter> concurrencyLimiter = new AtomicReference<>();
     private final Set<String> redirectSameOriginPreserveBodyHeaders;
     private final Set<String> redirectCrossOriginPreserveBodyHeaders;
     private final Set<String> redirectSameOriginNonPreserveBodyHeaders;
@@ -237,7 +237,7 @@ public abstract class AbstractHttpClient<R extends ByteBodyHttpResponse<?>> impl
         this.noFilters = filterResolver == null || this.clientFilterEntries.isEmpty() && filterResolver.getClass() == DefaultHttpClientFilterResolver.class;
         this.conversionService = conversionService;
         this.informationalServiceId = informationalServiceId;
-        this.concurrencyLimiter = configuration instanceof ServiceHttpClientConfiguration service ? service.getConcurrencyLimiter() : null;
+        this.concurrencyLimiter.set(configuration instanceof ServiceHttpClientConfiguration service ? service.getConcurrencyLimiter() : null);
         this.redirectSameOriginPreserveBodyHeaders = redirectFilteredHeaders(false, true);
         this.redirectCrossOriginPreserveBodyHeaders = redirectFilteredHeaders(true, true);
         this.redirectSameOriginNonPreserveBodyHeaders = redirectFilteredHeaders(false, false);
@@ -559,7 +559,7 @@ public abstract class AbstractHttpClient<R extends ByteBodyHttpResponse<?>> impl
      * @since 5.3.0
      */
     protected final boolean hasConcurrencyLimit() {
-        return concurrencyLimiter != null;
+        return concurrencyLimiter.get() != null;
     }
 
     /**
@@ -591,11 +591,11 @@ public abstract class AbstractHttpClient<R extends ByteBodyHttpResponse<?>> impl
      */
     @Internal
     public final void useConcurrencyLimiter(@Nullable ClientConcurrencyLimiter limiter) {
-        this.concurrencyLimiter = limiter;
+        this.concurrencyLimiter.set(limiter);
     }
 
     private @Nullable ClientConcurrencyLimiter limiterOf(HttpRequest<?> request) {
-        ClientConcurrencyLimiter limiter = concurrencyLimiter;
+        ClientConcurrencyLimiter limiter = concurrencyLimiter.get();
         return limiter == null || request.getAttribute(PermitHandOff.NO_CONCURRENCY_LIMIT).isPresent() ? null : limiter;
     }
 
@@ -997,7 +997,7 @@ public abstract class AbstractHttpClient<R extends ByteBodyHttpResponse<?>> impl
                     log.trace("HTTP Client Response Received ({}) for Request: {} {}", byteBodyResponse.code(), request.getMethodName(), request.getUri());
                     HttpHeadersUtil.trace(log, headers.names(), headers::getAll);
                 }
-                if (bufferedHeaders == null || selection == null || concurrencyLimiter == null) {
+                if (bufferedHeaders == null || selection == null || concurrencyLimiter.get() == null) {
                     return readResponse.apply(request, byteBodyResponse);
                 }
                 ExecutionFlow<? extends HttpResponse<?>> read;
