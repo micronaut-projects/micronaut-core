@@ -18,10 +18,17 @@ package io.micronaut.http.client.limit;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.execution.DelayedExecutionFlow;
 import io.micronaut.core.execution.ExecutionFlow;
+import io.micronaut.core.async.publisher.Publishers;
+import io.micronaut.discovery.ServiceInstance;
+import io.micronaut.http.client.LoadBalancer;
+import io.micronaut.http.client.exceptions.ConcurrencyLimitExceededException;
+import io.micronaut.http.client.loadbalance.LoadBalancerSelection;
 import org.jspecify.annotations.Nullable;
 
+import java.net.URI;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
+import java.util.function.Function;
 
 /**
  * Hands a permit of the concurrency limit over to the selection of an instance by the load
@@ -33,7 +40,88 @@ import java.util.function.Consumer;
 @Internal
 public final class PermitHandOff {
 
+    /**
+     * The service id of a selection that carries a permit to a redirect or a rewritten origin.
+     */
+    public static final String REDIRECT_TARGET = "redirect";
+
+    /**
+     * The load balancer of a carrier selection: it reports nowhere.
+     */
+    private static final LoadBalancer NO_LOAD_BALANCER = discriminator -> Publishers.empty();
+
     private PermitHandOff() {
+    }
+
+    /**
+     * A selection that carries a permit to the end of an exchange the load balancer did not
+     * select, e.g. to an absolute URI, without reporting to a balancer.
+     *
+     * @param serviceId The service id of the instance
+     * @param uri       The URI of the exchange
+     * @param end       Gives the permit back
+     * @return The selection
+     */
+    public static LoadBalancerSelection carrier(String serviceId, URI uri, Runnable end) {
+        return new LoadBalancerSelection(NO_LOAD_BALANCER, ServiceInstance.of(serviceId, uri), end);
+    }
+
+    /**
+     * Give back a permit, if any.
+     *
+     * @param permit The permit, or {@code null}
+     */
+    public static void giveBack(@Nullable Runnable permit) {
+        if (permit != null) {
+            permit.run();
+        }
+    }
+
+    /**
+     * The selection of an exchange that continues another one, e.g. after a redirect, and ends
+     * the permit that one carries: the selection of the load balancer, or for an absolute URI it
+     * did not select, a {@link #carrier}.
+     *
+     * @param selection The selection of the load balancer, or {@code null}
+     * @param uri       The URI of the exchange
+     * @param carried   The carried permit, or {@code null} for none
+     * @return The selection of the exchange
+     */
+    public static @Nullable LoadBalancerSelection carry(@Nullable LoadBalancerSelection selection, URI uri, @Nullable Runnable carried) {
+        if (carried == null) {
+            return selection;
+        }
+        return selection == null ? carrier(REDIRECT_TARGET, uri, carried) : selection.withEnd(carried);
+    }
+
+    /**
+     * @param limiter The limiter whose cap is reached
+     * @return The failure of an exchange over the cap
+     */
+    public static ConcurrencyLimitExceededException overCap(ClientConcurrencyLimiter limiter) {
+        return new ConcurrencyLimitExceededException(limiter.getName(),
+            "The limit of " + limiter.getMaxConcurrent() + " concurrent requests of [" + limiter.getName() + "] was reached");
+    }
+
+    /**
+     * Select a target with a permit: the permit is given back if the selection throws, and is
+     * then handed off to it, see {@link #handOff}.
+     *
+     * @param permit  The permit
+     * @param select  Selects the target, given the permit its selection ends
+     * @param release Releases a selection that arrived after a cancellation
+     * @param <T>     The type of the selection
+     * @return The flow of the selection
+     */
+    public static <T> ExecutionFlow<T> select(Runnable permit, Function<Runnable, ExecutionFlow<T>> select, Consumer<T> release) {
+        ExecutionFlow<T> selected;
+        try {
+            selected = select.apply(permit);
+        } catch (RuntimeException e) {
+            permit.run();
+            return ExecutionFlow.error(e);
+        }
+        return handOff(selected, permit, release);
     }
 
     /**
