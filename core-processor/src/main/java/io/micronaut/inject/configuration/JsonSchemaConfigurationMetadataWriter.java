@@ -469,7 +469,7 @@ public final class JsonSchemaConfigurationMetadataWriter implements Configuratio
         ClassElement genericType = pm.getGenericType();
         if (genericType != null && !genericType.isArray() && fqcn.equals(genericType.getName())
             && (genericType.isAssignable(Map.class) || genericType.isAssignable(Collection.class))) {
-            writeGenericTypeSchema(out, genericType, 0);
+            writeGenericTypeSchema(out, genericType, vc.resolve(pm.getDeclaringType()), 0);
             return;
         }
         writeRawTypeSchema(out, fqcn, vc);
@@ -487,30 +487,38 @@ public final class JsonSchemaConfigurationMetadataWriter implements Configuratio
      *
      * @param out   The writer, inside the schema object
      * @param type  The type
+     * @param owner The type that owns the property, which binds the variables of the types it inherits from
      * @param depth The nesting depth of the type
      */
-    private void writeGenericTypeSchema(JsonWriter out, @Nullable ClassElement type, int depth) {
-        ClassElement t = type;
-        if (t != null && t.isOptional()) {
-            t = t.getOptionalValueType().orElse(null);
-        }
-        if (t == null || isUnconstrained(t) || depth > MAX_GENERIC_TYPE_DEPTH) {
+    private void writeGenericTypeSchema(JsonWriter out, @Nullable ClassElement type, @Nullable ClassElement owner, int depth) {
+        if (type == null || depth > MAX_GENERIC_TYPE_DEPTH) {
             return;
         }
+        ClassElement t = resolvePlaceholder(type, owner);
+        // an array first: the element of an array reports the name of its component, Object for an Object[]
         if (t.isArray()) {
             out.name(ATTR_TYPE).value(ARRAY);
             out.name(ATTR_ITEMS).beginObject();
-            writeGenericTypeSchema(out, t.fromArray(), depth + 1);
+            writeGenericTypeSchema(out, t.fromArray(), owner, depth + 1);
             out.endObject();
-        } else if (t.isAssignable(Map.class)) {
+            return;
+        }
+        if (t.isOptional()) {
+            writeGenericTypeSchema(out, t.getOptionalValueType().orElse(null), owner, depth + 1);
+            return;
+        }
+        if (isUnconstrained(t)) {
+            return;
+        }
+        if (t.isAssignable(Map.class)) {
             out.name(ATTR_TYPE).value(OBJECT);
             out.name(ATTR_ADDITIONAL_PROPERTIES).beginObject();
-            writeGenericTypeSchema(out, typeArgument(t, Map.class, "V"), depth + 1);
+            writeGenericTypeSchema(out, typeArgument(t, Map.class, "V"), owner, depth + 1);
             out.endObject();
         } else if (t.isAssignable(Collection.class)) {
             out.name(ATTR_TYPE).value(ARRAY);
             out.name(ATTR_ITEMS).beginObject();
-            writeGenericTypeSchema(out, typeArgument(t, Collection.class, "E"), depth + 1);
+            writeGenericTypeSchema(out, typeArgument(t, Collection.class, "E"), owner, depth + 1);
             out.endObject();
         } else {
             writeSimpleTypeSchema(out, t, null);
@@ -530,6 +538,54 @@ public final class JsonSchemaConfigurationMetadataWriter implements Configuratio
             if (superType.getName().equals(candidate.getName())) {
                 return candidate.getTypeArguments().get(variable);
             }
+        }
+        return null;
+    }
+
+    /**
+     * The type a variable is bound to where it is used, or the variable itself when it is not bound. A variable of
+     * a class the owner inherits from, as the parameter of an inherited builder method may be, is bound as the
+     * owner binds the variables of that class.
+     *
+     * @param type  The type
+     * @param owner The type that owns the property
+     * @return The bound type
+     */
+    private static ClassElement resolvePlaceholder(ClassElement type, @Nullable ClassElement owner) {
+        ClassElement t = type;
+        for (int i = 0; i < MAX_GENERIC_TYPE_DEPTH && t instanceof GenericPlaceholderElement placeholder; i++) {
+            ClassElement resolved = placeholder.getResolved().orElse(null);
+            if (resolved == null && owner != null) {
+                ClassElement declaringClass = declaringClass(placeholder);
+                if (declaringClass != null) {
+                    resolved = owner.getTypeArguments(declaringClass.getName()).get(placeholder.getVariableName());
+                }
+            }
+            if (resolved == null || resolved == t) {
+                break;
+            }
+            t = resolved;
+        }
+        return t;
+    }
+
+    /**
+     * The class that declares a variable: the declaring class itself, or the class of the method it is used in
+     * unless the method declares the variable.
+     *
+     * @param placeholder The variable
+     * @return The class, or {@code null} if a method declares the variable or its declaration is not known
+     */
+    private static @Nullable ClassElement declaringClass(GenericPlaceholderElement placeholder) {
+        Element declaring = placeholder.getDeclaringElement().orElse(null);
+        if (declaring instanceof ClassElement classElement) {
+            return classElement;
+        }
+        if (declaring instanceof MethodElement method) {
+            String variable = placeholder.getVariableName();
+            boolean declaredByMethod = method.getDeclaredTypeVariables().stream()
+                .anyMatch(v -> v.getVariableName().equals(variable));
+            return declaredByMethod ? null : method.getDeclaringType();
         }
         return null;
     }

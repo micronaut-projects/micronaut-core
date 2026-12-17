@@ -329,7 +329,12 @@ class EngineProps {
     @ConfigurationBuilder(prefixes = "")
     Builder builder = new Builder();
 
-    public static final class Builder {
+    public static class BaseBuilder<T> {
+        // inherited: the subclass binds T to Integer
+        public void limitsByName(Map<String, T> limitsByName) { }
+    }
+
+    public static final class Builder extends BaseBuilder<Integer> {
         public Builder options(Map<String, String> options) { return this; }
         public Builder arguments(List<String> arguments) { return this; }
         public Builder name(String name) { return this; }
@@ -345,6 +350,7 @@ class EngineProps {
         public Builder anyList(List<?> anyList) { return this; }
         public Builder workingDirectory(java.nio.file.Path workingDirectory) { return this; }
         public Builder tree(Tree tree) { return this; }
+        public Builder objectArrays(Map<String, Object[]> objectArrays) { return this; }
     }
 
     // a map of its own type
@@ -391,6 +397,10 @@ class EngineProps {
         // a type that contains itself is written to a bounded depth
         properties['tree']['type'] == 'object'
         properties['tree']['additionalProperties']['type'] == 'object'
+        // an array of Object is still an array, of any items
+        properties['object-arrays']['additionalProperties'] == [type: 'array', items: [:]]
+        // a variable an inherited method takes is read as the subclass binds it
+        properties['limits-by-name']['additionalProperties'] == [type: 'integer']
     }
 
     void "test schema properties are written in a reproducible order"() {
