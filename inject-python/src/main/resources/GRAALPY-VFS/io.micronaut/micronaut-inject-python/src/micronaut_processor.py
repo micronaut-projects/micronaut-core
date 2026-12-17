@@ -4941,9 +4941,10 @@ def _declared_all(tree):
            for node in _module_evaluated_nodes(tree.body, guard)):
         # bound by an assignment expression, as one in a comprehension of the module's binds it in the module
         return _UNKNOWN_ALL
+    running = list(_statements_that_run(tree.body, guard))
     tuple_assigned = any(isinstance(statement, ast.Assign) and len(statement.targets) == 1
                          and isinstance(statement.targets[0], ast.Name) and statement.targets[0].id == "__all__"
-                         and isinstance(statement.value, ast.Tuple) for statement in tree.body)
+                         and isinstance(statement.value, ast.Tuple) for statement in running)
     if not tuple_assigned and _all_changed_in_functions(tree, guard):
         # a function may change the list whenever it is called; a tuple it cannot change, and one the module binds
         # again, or more than once, is told below
@@ -4958,7 +4959,7 @@ def _declared_all(tree):
     uses = [node for node in nodes if isinstance(node, ast.Name) and node.id == "__all__"]
     if not uses:
         return None
-    assigned = [statement for statement in tree.body
+    assigned = [statement for statement in running
                 if isinstance(statement, ast.Assign) and len(statement.targets) == 1
                 and isinstance(statement.targets[0], ast.Name) and statement.targets[0].id == "__all__"]
     if (len(uses) != 1 or len(assigned) != 1 or assigned[0].targets[0] is not uses[0]
@@ -4981,6 +4982,60 @@ def _run_nodes(tree, guard):
             pending.extend(ast.iter_child_nodes(node))
 
 
+def _guard_in_functions(tree, guard):
+    """
+    The test of an if only type checkers read, in the module (``guard``) or in a function: ``TYPE_CHECKING`` the
+    module imports from typing or typing_extensions, or reads from either as it imports it, by a statement of its own
+    that always runs, where nothing else in it binds that name, so that a function reads what the module imported
+    whenever it is called, and where nothing sets the flag of a module.
+    """
+    if any(isinstance(node, ast.Attribute) and node.attr == "TYPE_CHECKING" and isinstance(node.ctx, (ast.Store, ast.Del))
+           for node in ast.walk(tree)):
+        # the flag of a module set to something else, which any test of it may read
+        return guard
+    typing_modules = ("typing", "typing_extensions")
+    flags, modules = set(), set()
+    for statement in tree.body:
+        if isinstance(statement, ast.ImportFrom) and statement.module in typing_modules and not statement.level:
+            flags.update(alias.asname or alias.name for alias in statement.names if alias.name == "TYPE_CHECKING")
+        elif isinstance(statement, ast.Import):
+            modules.update(alias.asname or alias.name for alias in statement.names if alias.name in typing_modules)
+
+    def name_of(test):
+        if isinstance(test, ast.Name) and test.id in flags:
+            return test.id
+        if (isinstance(test, ast.Attribute) and test.attr == "TYPE_CHECKING" and isinstance(test.value, ast.Name)
+                and test.value.id in modules):
+            return test.value.id
+        return None
+
+    bindings = {name: 0 for name in flags | modules}
+    for node in ast.walk(tree):
+        bound = []
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            bound = ["*" if alias.name == "*" else (alias.asname or alias.name.split('.')[0]) for alias in node.names]
+        elif isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
+            bound = [node.id]
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            bound = [node.name]
+        elif isinstance(node, (ast.Global, ast.Nonlocal)):
+            bound = list(node.names)
+        elif isinstance(node, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)) and node.name:
+            bound = [node.name]
+        elif isinstance(node, ast.arg):
+            bound = [node.arg]
+        elif isinstance(node, ast.MatchMapping) and node.rest:
+            bound = [node.rest]
+        for name in bound:
+            if name == "*":
+                # a star import may bind any name
+                bindings = {key: 2 for key in bindings}
+            elif name in bindings:
+                bindings[name] += 1
+    once = {name for name, count in bindings.items() if count == 1}
+    return lambda test: guard(test) or name_of(test) in once
+
+
 def _all_changed_in_functions(tree, guard=lambda test: False):
     """
     Whether code that is not the module's own may change the module's ``__all__``: a function, a class body, a lambda
@@ -4990,6 +5045,7 @@ def _all_changed_in_functions(tree, guard=lambda test: False):
     it binds one of its own. The body of an if only type checkers read (``guard``) never runs.
     """
     comprehensions = (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)
+    guard = _guard_in_functions(tree, guard)
 
     def changes(node, parent):
         return ((isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Name) and node.target.id == "__all__")

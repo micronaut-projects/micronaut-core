@@ -536,6 +536,23 @@ class ExportListChangesTest(unittest.TestCase):
             "    def forget():\n        __all__.clear()\n")))
         self.assertIs(processor._UNKNOWN_ALL, processor._declared_all(ast.parse(
             "__all__ = ['Mark']\nif flag:\n    def forget():\n        __all__.clear()\n")))
+        self.assertEqual({"Mark"}, processor._declared_all(ast.parse(
+            "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    __all__ = ['Other']\nelse:\n    __all__ = ['Mark']\n")))
+        self.assertEqual({"Mark"}, processor._declared_all(ast.parse(
+            "from typing import TYPE_CHECKING\n__all__ = ['Mark']\n\n"
+            "def forget():\n    if TYPE_CHECKING:\n        __all__.clear()\n")))
+        self.assertEqual({"Mark"}, processor._declared_all(ast.parse(
+            "import typing\n__all__ = ['Mark']\n\n"
+            "def forget():\n    if typing.TYPE_CHECKING:\n        __all__.clear()\n")))
+        self.assertIs(processor._UNKNOWN_ALL, processor._declared_all(ast.parse(
+            "from typing import TYPE_CHECKING\n__all__ = ['Mark']\n\n"
+            "def forget(TYPE_CHECKING=True):\n    if TYPE_CHECKING:\n        __all__.clear()\n")))
+        self.assertIs(processor._UNKNOWN_ALL, processor._declared_all(ast.parse(
+            "from typing import TYPE_CHECKING\n__all__ = ['Mark']\n"
+            "TYPE_CHECKING = True\n\ndef forget():\n    if TYPE_CHECKING:\n        __all__.clear()\n")))
+        self.assertIs(processor._UNKNOWN_ALL, processor._declared_all(ast.parse(
+            "import typing\n__all__ = ['Mark']\ntyping.TYPE_CHECKING = True\n\n"
+            "def forget():\n    if typing.TYPE_CHECKING:\n        __all__.clear()\n")))
 
 
 if __name__ == "__main__":

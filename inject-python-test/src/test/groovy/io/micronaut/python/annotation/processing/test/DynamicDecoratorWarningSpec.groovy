@@ -842,6 +842,26 @@ def Mark():
 
 from .guardedrebound import *
 '''
+        // and one the else of such an if lists, or that a function changes only where type checkers read it
+        new File(packageDir, "elselisted.py").text = '''\
+from typing import TYPE_CHECKING
+from .markers import Mark
+
+if TYPE_CHECKING:
+    __all__ = ["Other"]
+else:
+    __all__ = ["Mark"]
+
+def forget():
+    if TYPE_CHECKING:
+        __all__.clear()
+'''
+        new File(packageDir, "elsestar.py").text = '''\
+def Mark():
+    return lambda target: target
+
+from .elselisted import *
+'''
         // a class whose own __all__ a finally binds again after a handler deleted it has its own after it
         new File(packageDir, "finallybound.py").text = '''\
 from .markers import Mark
@@ -1056,6 +1076,7 @@ from .handlerstar import Mark as handlerstar
 from .defaultstar import Mark as defaultstar
 from .finallystar import Mark as finallystar
 from .guardedstar import Mark as guardedstar
+from .elsestar import Mark as elsestar
 from .afterbranch import Mark as afterbranch
 from .localstar import Mark as localstar
 
@@ -1105,6 +1126,7 @@ handlerstar()(handler)
 defaultstar()(handler)
 finallystar()(handler)  # finally bound
 guardedstar()(handler)  # guarded rebinding
+elsestar()(handler)  # else listed
 afterbranch()(handler)
 localstar()(handler)  # local all
 
@@ -1150,12 +1172,13 @@ def looped():
             lineOf(routes, '# both bound'),
             lineOf(routes, '# finally bound'),
             lineOf(routes, '# guarded rebinding'),
+            lineOf(routes, '# else listed'),
             lineOf(routes, '# local all'),
             lineOf(routes, '# later route'),
             lineOf(routes, '# before loop'),
             lineOf(routes, '# in loop'),
         ] as Set
-        found.size() == 21
+        found.size() == 22
 
         cleanup:
         sourceDir?.deleteDir()
