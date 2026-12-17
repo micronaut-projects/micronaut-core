@@ -54,6 +54,11 @@ public final class UriTemplateMatcher implements UriMatcher, Comparable<UriTempl
      */
     private static final Matcher NO_REGEXP_MATCH = Pattern.compile("").matcher("");
 
+    /**
+     * The bounds of the values of the variables after the second, until a third is reached.
+     */
+    private static final int[] NO_BOUNDS = new int[0];
+
     private final String templateString;
     private final List<UriTemplateParser.Part> parts;
     private final List<UriMatchVariable> variables;
@@ -380,7 +385,7 @@ public final class UriTemplateMatcher implements UriMatcher, Comparable<UriTempl
         int e0 = -1;
         int s1 = -1;
         int e1 = -1;
-        int[] bounds = null;
+        int[] bounds = NO_BOUNDS;
         int vi = 0;
         for (int i = 0; i < segments.length; i++) {
             Segment segment = segments[i];
@@ -402,7 +407,7 @@ public final class UriTemplateMatcher implements UriMatcher, Comparable<UriTempl
                 s1 = pos;
                 e1 = end;
             } else if (vi < names.length) {
-                if (bounds == null) {
+                if (bounds == NO_BOUNDS) {
                     bounds = new int[(names.length - 2) * 2];
                 }
                 bounds[(vi - 2) * 2] = pos;
