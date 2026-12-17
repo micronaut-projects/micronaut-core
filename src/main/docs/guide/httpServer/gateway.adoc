@@ -359,7 +359,7 @@ Where gateways disagree, this one:
 |A malformed request (conflicting lengths, a transfer coding other than chunked) |rejected by the server before any route
 |An HTTP version other than 1.0 and 1.1 |`505` over HTTP/1.1, with `reject-unsupported-http-versions`, see below
 |A body of unknown length to an HTTP/1.0 client |not chunked: the end of the connection ends it
-|Oversized headers or URIs, a huge method |`413` (a huge method a `4xx`), from the server before any route; `RequestHeaderSize` answers `431` for a route
+|Oversized headers or URIs, a huge method |`413`, `414` for a URI (a huge method a `4xx`), from the server before any route; `RequestHeaderSize` answers `431` for a route
 |===
 
 WebSocket and other protocol switches are relayed on the Netty server with an HTTP/1.1 upstream: the response timeout of a route applies to the `101` only, and `activityTimeout` closes an idle tunnel.

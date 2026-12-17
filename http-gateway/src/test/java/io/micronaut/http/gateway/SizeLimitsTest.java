@@ -103,8 +103,8 @@ class SizeLimitsTest extends GatewayTestBase {
     @Test
     void sz04AUrlLongerThanTheInitialLineOfTheServerIsRejected() throws IOException {
         RawHttp.Response response = get("/inspect/" + "a".repeat(2000));
-        // the server rejects the request line before any route: 413, where Envoy answers 431 and nginx 414
-        assertEquals(413, response.status(), response.toString());
+        // the server rejects the request line before any route: 414, like nginx, where Envoy answers 431
+        assertEquals(414, response.status(), response.toString());
     }
 
     @Test
