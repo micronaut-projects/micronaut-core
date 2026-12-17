@@ -29,6 +29,7 @@ import io.micronaut.core.propagation.PropagatedContext;
 import io.micronaut.core.reflect.InstantiationUtils;
 import io.micronaut.core.util.StringUtils;
 import io.micronaut.core.util.SupplierUtil;
+import io.micronaut.http.client.HttpClientAddressPolicy;
 import io.micronaut.http.client.HttpClientConfiguration;
 import io.micronaut.http.client.HttpVersionSelection;
 import io.micronaut.http.client.exceptions.UnprocessedRequestException;
@@ -192,7 +193,7 @@ import java.util.function.Supplier;
 public class ConnectionManager {
 
     /**
-     * The maximum number of lookups of the HTTP/3 alternatives that run at once: a lookup blocks on the JDK
+     * The maximum number of policy and HTTP/3 alternative lookups that run at once: a lookup blocks on the JDK
      * resolver, so one that is slow must not hold up the lookups of other origins, which a single thread would.
      */
     private static final int MAX_RESOLUTION_THREADS = 8;
@@ -261,7 +262,7 @@ public class ConnectionManager {
 
     private final AddressResolverGroup<?> resolverGroup;
     /**
-     * Runs the lookups of the HTTP/3 alternatives, see {@link #MAX_RESOLUTION_THREADS}. It is shut down by
+     * Runs policy and HTTP/3 alternative lookups, see {@link #MAX_RESOLUTION_THREADS}. It is shut down by
      * {@link #shutdown()} and made again by {@link #start()}.
      */
     private final AtomicReference<ResolutionExecutor> resolutionExecutor = new AtomicReference<>(new ResolutionExecutor());
@@ -373,6 +374,13 @@ public class ConnectionManager {
         this.zlibCodecFactory = builder.zlibCodecFactory;
         this.httpVersion = builder.explicitHttpVersion == null ? HttpVersionSelection.forClientConfiguration(configuration) : builder.explicitHttpVersion;
         this.log = log;
+        HttpClientAddressPolicy policy = configuration.getAddressPolicy();
+        if (policy != null && (httpVersion.isHttp3() || configuration.isFollowAltSvc()
+            || configuration.getProxySelector().isPresent() || configuration.getProxyAddress().isPresent()
+            || configuration.getProxyType() != Proxy.Type.DIRECT
+            || configuration.getDnsResolutionMode() == HttpClientConfiguration.DnsResolutionMode.NOOP)) {
+            throw new ConfigurationException("An HTTP client address policy requires direct TCP connections with DNS resolution and no Alt-Svc");
+        }
         this.threadFactory = builder.threadFactory == null ? new DefaultThreadFactory(MultithreadEventLoopGroup.class) : builder.threadFactory;
         this.socketChannelFactory = builder.socketChannelFactory;
         this.udpChannelFactory = builder.udpChannelFactory;
@@ -408,9 +416,12 @@ public class ConnectionManager {
             shutdownGroup = true;
         }
 
-        this.resolverGroup = builder.resolverGroup == null ? getResolver(configuration.getDnsResolutionMode()) : builder.resolverGroup;
+        AddressResolverGroup<?> resolver = builder.resolverGroup == null ? getResolver(configuration.getDnsResolutionMode()) : builder.resolverGroup;
+        this.resolverGroup = policy == null ? resolver : new PolicyAddressResolverGroup(
+            resolver, policy, task -> lookupExecutor().execute(task));
         this.resolverGroupMode = builder.resolverGroup == null ? configuration.getDnsResolutionMode() : null;
-        this.retainedConnections = builder.retainedConnections;
+        // A retained connection could have been opened without this policy.
+        this.retainedConnections = policy == null ? builder.retainedConnections : null;
 
         // also computes retainedClient
         refresh();
@@ -722,10 +733,15 @@ public class ConnectionManager {
                 quicContextLoaded = false;
             }
             sslContextWrapperProxy.clear();
+            AddressResolverGroup<?> delegate = resolverGroup;
+            if (resolverGroup instanceof PolicyAddressResolverGroup guarded) {
+                guarded.close();
+                delegate = guarded.delegate();
+            }
             if (resolverGroupMode == HttpClientConfiguration.DnsResolutionMode.ROUND_ROBIN) {
                 // Only the round-robin group is allocated by this client. The DEFAULT and NOOP groups are
                 // Netty singletons shared with other clients, and a group given to the builder belongs to its owner
-                resolverGroup.close();
+                delegate.close();
             }
             // the lookup executor is created by this client, see start()
             lookupExecutor().shutdown();
@@ -937,7 +953,7 @@ public class ConnectionManager {
         String host = requestKey.getHost();
         int port = requestKey.getPort();
         Bootstrap localBootstrap = Objects.requireNonNull(bootstrap).clone();
-        Proxy proxy = configuration.resolveProxy(requestKey.isSecure(), host, port);
+        Proxy proxy = resolveProxy(requestKey.isSecure(), host, port);
         if (proxy.type() != Proxy.Type.DIRECT) {
             localBootstrap.resolver(NoopAddressResolverGroup.INSTANCE);
         }
@@ -945,6 +961,11 @@ public class ConnectionManager {
             .remoteAddress(host, port)
             .group(eventLoop);
         channelInitializer.bootstrappedCustomizer = clientCustomizer.specializeForBootstrap(localBootstrap);
+        if (resolverGroup instanceof PolicyAddressResolverGroup) {
+            // Validate even literals. A bootstrap customizer cannot substitute a different
+            // destination or resolver after the client selects its policy.
+            localBootstrap.remoteAddress(InetSocketAddress.createUnresolved(host, port)).resolver(resolverGroup);
+        }
         return localBootstrap.connect();
     }
 
@@ -1309,8 +1330,16 @@ public class ConnectionManager {
         return initial;
     }
 
-    private void configureProxy(ChannelPipeline pipeline, boolean secure, String host, int port) {
+    private Proxy resolveProxy(boolean secure, String host, int port) {
         Proxy proxy = configuration.resolveProxy(secure, host, port);
+        if (resolverGroup instanceof PolicyAddressResolverGroup && proxy.type() != Proxy.Type.DIRECT) {
+            throw new ConfigurationException("An HTTP client address policy cannot be enforced through a proxy");
+        }
+        return proxy;
+    }
+
+    private void configureProxy(ChannelPipeline pipeline, boolean secure, String host, int port) {
+        Proxy proxy = resolveProxy(secure, host, port);
         if (Proxy.NO_PROXY.equals(proxy)) {
             return;
         }
@@ -3518,7 +3547,7 @@ public class ConnectionManager {
     }
 
     /**
-     * The pool of daemon threads for the lookups of the HTTP/3 alternatives, see {@link #MAX_RESOLUTION_THREADS}:
+     * The pool of daemon threads for policy and HTTP/3 alternative lookups, see {@link #MAX_RESOLUTION_THREADS}:
      * a lookup that finds no thread free is rejected rather than queued. The connection manager shuts it down.
      */
     private static final class ResolutionExecutor {

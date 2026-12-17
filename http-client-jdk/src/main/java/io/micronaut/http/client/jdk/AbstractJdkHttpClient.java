@@ -281,6 +281,9 @@ abstract class AbstractJdkHttpClient {
     }
 
     private HttpClient buildClient() {
+        if (configuration.getAddressPolicy() != null) {
+            throw new ConfigurationException("The JDK HTTP client cannot enforce an HTTP client address policy");
+        }
         HttpClient.Builder builder = HttpClient.newBuilder();
         configuration.getConnectTimeout().ifPresent(builder::connectTimeout);
 

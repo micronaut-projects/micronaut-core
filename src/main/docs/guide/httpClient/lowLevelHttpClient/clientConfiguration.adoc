@@ -15,6 +15,22 @@ micronaut:
 
 The above example sets the `readTimeout` property of the api:http.client.HttpClientConfiguration[] class.
 
+=== Restricting destination addresses
+
+For clients fetching external resources, call `configuration.setAddressPolicy(HttpClientAddressPolicy.publicAddresses())` before creating the client.
+The Netty client checks every address returned by the resolver and refuses the entire destination if any address is forbidden.
+It connects to a checked address and keeps the original host for TLS verification and the HTTP authority.
+The check runs for every new connection, including IP literals and new redirect targets.
+A request that reuses a connection does not repeat the lookup.
+
+You can supply your own api:http.client.HttpClientAddressPolicy[] to enforce additional restrictions on hosts, ports and IP ranges.
+The built-in policy cannot detect addresses routed internally by your network.
+Validate URLs separately and restrict outbound network access as appropriate.
+
+The policy requires direct TCP connections with DNS resolution.
+Netty rejects proxies, HTTP/3, following Alt-Svc and disabled resolution when a policy is set.
+The JDK HTTP client rejects a configured policy because it cannot pin the validated destination address.
+
 === Client Specific Configuration
 
 To have separate configuration per-client, there are a couple of options. You can configure <<serviceDiscoveryManual, Service Discovery>> manually in your configuration file (e.g. `application.yml`) and apply per-client configuration:
