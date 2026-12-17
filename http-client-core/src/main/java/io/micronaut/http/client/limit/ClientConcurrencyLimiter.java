@@ -39,7 +39,7 @@ import java.util.concurrent.atomic.LongAdder;
 public final class ClientConcurrencyLimiter implements LimiterState {
 
     private final String name;
-    private final int maxConcurrent;
+    private volatile int maxConcurrent;
     private final AtomicInteger inFlight = new AtomicInteger();
     private final LongAdder acquired = new LongAdder();
     private final LongAdder rejected = new LongAdder();
@@ -53,6 +53,18 @@ public final class ClientConcurrencyLimiter implements LimiterState {
             throw new IllegalArgumentException("max-concurrent-requests must be at least 1: " + maxConcurrent);
         }
         this.name = Objects.requireNonNull(name, "name");
+        this.maxConcurrent = maxConcurrent;
+    }
+
+    /**
+     * Change the cap. The exchanges in flight keep their permits and count against the new cap.
+     *
+     * @param maxConcurrent The maximum number of exchanges in flight, at least 1
+     */
+    public void setMaxConcurrent(int maxConcurrent) {
+        if (maxConcurrent < 1) {
+            throw new IllegalArgumentException("max-concurrent-requests must be at least 1: " + maxConcurrent);
+        }
         this.maxConcurrent = maxConcurrent;
     }
 

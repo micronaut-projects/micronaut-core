@@ -19,6 +19,7 @@ import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.execution.DelayedExecutionFlow;
 import io.micronaut.core.execution.ExecutionFlow;
 import io.micronaut.discovery.ServiceInstance;
+import io.micronaut.http.HttpRequest;
 import io.micronaut.http.client.exceptions.ConcurrencyLimitExceededException;
 import io.micronaut.http.client.loadbalance.LoadBalancerSelection;
 import org.jspecify.annotations.Nullable;
@@ -27,6 +28,7 @@ import java.net.URI;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
 
 /**
@@ -190,5 +192,49 @@ public final class PermitHandOff {
             }
         });
         return target;
+    }
+
+    /**
+     * Like {@link #handOff(ExecutionFlow, Runnable, Consumer)}, and gives the permit back if the
+     * flow cannot even be started, e.g. a transport that rejects the caller synchronously.
+     *
+     * @param start   Starts the flow, which owns the permit once it completes
+     * @param permit  The permit
+     * @param release Releases a result that arrived after the cancellation
+     * @param <T>     The type of the result
+     * @return The flow
+     */
+    public static <T> ExecutionFlow<T> handOff(Supplier<ExecutionFlow<T>> start, Runnable permit, Consumer<T> release) {
+        ExecutionFlow<T> started;
+        try {
+            started = start.get();
+        } catch (RuntimeException e) {
+            permit.run();
+            throw e;
+        }
+        return handOff(started, permit, release);
+    }
+
+    /**
+     * Resolve the target of a request that keeps the permit it carries: the resolution takes no
+     * permit of its own, and the request is not marked for later exchanges, e.g. a retry.
+     *
+     * @param request The request, resolved without admission
+     * @param carried The permit carried over
+     * @param resolve Resolves the target, synchronously deciding about admission
+     * @param release Releases a target that arrived after the cancellation
+     * @param <T>     The type of the target
+     * @return The flow of the target
+     */
+    public static <T> ExecutionFlow<T> resolveCarrying(HttpRequest<?> request, Runnable carried,
+                                                       Function<HttpRequest<?>, ExecutionFlow<T>> resolve, Consumer<T> release) {
+        return handOff(() -> {
+            request.setAttribute(NO_CONCURRENCY_LIMIT, true);
+            try {
+                return resolve.apply(request);
+            } finally {
+                request.removeAttribute(NO_CONCURRENCY_LIMIT, Object.class);
+            }
+        }, carried, release);
     }
 }

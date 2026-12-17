@@ -135,6 +135,19 @@ class ConcurrencyCapPathsTest {
     }
 
     @Test
+    void aRewriteToARelativeUriDoesNotLeaveTheBypassOnTheRequest() throws Exception {
+        try (Fixture f = new Fixture()) {
+            MutableHttpRequest<?> request = HttpRequest.GET(f.server.getURL() + "/cap-paths/to-relative");
+            for (int i = 0; i < 2; i++) {
+                Assertions.assertEquals("ok", f.client.toBlocking().retrieve(request));
+                Assertions.assertTrue(request.getAttribute(PermitHandOff.NO_CONCURRENCY_LIMIT).isEmpty());
+                f.awaitInFlight(0);
+            }
+            Assertions.assertEquals(2, f.limiter.getAcquiredCount());
+        }
+    }
+
+    @Test
     void anExchangeWithTheBypassAttributeIsNotCounted() throws Exception {
         try (Fixture f = new Fixture()) {
             CompletableFuture<String> pending = f.gate.close();
@@ -292,6 +305,15 @@ class ConcurrencyCapPathsTest {
         @Get("/redirect-invalid")
         HttpResponse<?> redirectInvalid() {
             return HttpResponse.status(HttpStatus.FOUND).header("Location", "http://bad host/^{}");
+        }
+    }
+
+    @ClientFilter("/cap-paths/to-relative")
+    @Requires(property = "spec.name", value = SPEC + "-client")
+    static class RelativeRewritingFilter {
+        @RequestFilter
+        void rewrite(MutableHttpRequest<?> request) {
+            request.uri(URI.create("/cap-paths/health"));
         }
     }
 

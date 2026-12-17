@@ -101,13 +101,18 @@ class PermitHandOffTest {
     }
 
     @Test
-    void changingTheCapReplacesTheLimiter() {
+    void changingTheCapKeepsOneCounter() {
         ServiceHttpClientConfiguration configuration = new ServiceHttpClientConfiguration("svc", null, null, new ApplicationConfiguration());
         configuration.setMaxConcurrentRequests(1);
         ClientConcurrencyLimiter first = configuration.getConcurrencyLimiter();
         Assertions.assertSame(first, configuration.getConcurrencyLimiter());
-        configuration.setMaxConcurrentRequests(3);
-        Assertions.assertEquals(3, configuration.getConcurrencyLimiter().getMaxConcurrent());
+        Runnable held = first.tryAcquire();
+        configuration.setMaxConcurrentRequests(2);
+        Assertions.assertSame(first, configuration.getConcurrencyLimiter());
+        Assertions.assertEquals(2, first.getMaxConcurrent());
+        Assertions.assertNotNull(first.tryAcquire());
+        Assertions.assertNull(first.tryAcquire()); // one counter across the change: 2 in flight
+        held.run();
     }
 
     @Test

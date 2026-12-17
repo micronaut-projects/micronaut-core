@@ -466,12 +466,17 @@ public class ServiceHttpClientConfiguration extends HttpClientConfiguration impl
             throw new IllegalArgumentException("max-concurrent-requests must not be negative: " + maxConcurrentRequests);
         }
         this.maxConcurrentRequests = maxConcurrentRequests;
+        ClientConcurrencyLimiter limiter = concurrencyLimiter.get();
+        if (limiter != null && maxConcurrentRequests > 0) {
+            // the clients built before share the one counter, with the new cap
+            limiter.setMaxConcurrent(maxConcurrentRequests);
+        }
     }
 
     /**
      * The limiter of {@link #getMaxConcurrentRequests()}, shared by all the clients of this
      * service, created on first use. Its state can be read by a metrics module. Changing the
-     * maximum replaces the limiter for the clients created afterwards.
+     * maximum updates the cap of the shared limiter.
      *
      * @return The limiter, or {@code null} if there is no cap
      * @since 5.3.0
@@ -481,17 +486,10 @@ public class ServiceHttpClientConfiguration extends HttpClientConfiguration impl
         if (maxConcurrentRequests <= 0) {
             return null;
         }
-        int max = maxConcurrentRequests;
-        while (true) {
-            ClientConcurrencyLimiter limiter = concurrencyLimiter.get();
-            if (limiter != null && limiter.getMaxConcurrent() == max) {
-                return limiter;
-            }
-            ClientConcurrencyLimiter created = new ClientConcurrencyLimiter(serviceId, max);
-            if (concurrencyLimiter.compareAndSet(limiter, created)) {
-                return created;
-            }
-        }
+        ClientConcurrencyLimiter limiter = concurrencyLimiter.updateAndGet(current ->
+            current != null ? current : new ClientConcurrencyLimiter(serviceId, maxConcurrentRequests));
+        limiter.setMaxConcurrent(maxConcurrentRequests);
+        return limiter;
     }
 
     /**
