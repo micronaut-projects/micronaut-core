@@ -29,7 +29,7 @@ import java.util.Objects;
  * @param strictSyntax Disable JSON syntax extensions such as comments and trailing commas
  * @param failOnTrailingTokens Reject additional input after the first value, except whitespace
  *                             and any comments allowed by the parser
- * @since 5.4.0
+ * @since 5.3.3
  */
 @Experimental
 public record JsonReadOptions(int maximumNestingDepth,
@@ -40,7 +40,7 @@ public record JsonReadOptions(int maximumNestingDepth,
      * Create restrictions for a JSON mapper.
      *
      * @throws IllegalArgumentException If the maximum nesting depth is less than one
-     * @since 5.4.0
+     * @since 5.3.3
      */
     public JsonReadOptions {
         Objects.requireNonNull(coercionMode, "coercionMode");
@@ -54,7 +54,7 @@ public record JsonReadOptions(int maximumNestingDepth,
      *
      * @param maximumNestingDepth Maximum nesting depth, at least one
      * @return The strict read options
-     * @since 5.4.0
+     * @since 5.3.3
      */
     public static JsonReadOptions strict(int maximumNestingDepth) {
         return new JsonReadOptions(maximumNestingDepth, CoercionMode.STRICT, true, true);
@@ -64,7 +64,7 @@ public record JsonReadOptions(int maximumNestingDepth,
      * Default conversions performed when binding a JSON value to a Java type.
      * Explicit property settings and custom deserializers still control their own conversions.
      *
-     * @since 5.4.0
+     * @since 5.3.3
      */
     @Experimental
     public enum CoercionMode {

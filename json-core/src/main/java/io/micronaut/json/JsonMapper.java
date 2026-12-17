@@ -423,7 +423,7 @@ public interface JsonMapper {
      * @param options The restrictions to apply
      * @return A mapper configured with the requested restrictions
      * @throws UnsupportedOperationException If this mapper cannot apply the requested restrictions
-     * @since 5.4.0
+     * @since 5.3.3
      */
     @Experimental
     default JsonMapper cloneWithReadOptions(JsonReadOptions options) {
