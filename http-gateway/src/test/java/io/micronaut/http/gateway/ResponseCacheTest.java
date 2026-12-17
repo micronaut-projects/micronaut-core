@@ -292,6 +292,21 @@ class ResponseCacheTest extends GatewayTestBase {
     }
 
     @Test
+    void aGetWithABodyBypassesTheCache() throws Exception {
+        answer("/get-body", "Cache-Control: max-age=60");
+        assertEquals("call 1", send("GET", "/cached/get-body", "a").text());
+        assertEquals("call 2", send("GET", "/cached/get-body", "b").text(), "not answered from the cache");
+        assertEquals("call 3", get("/cached/get-body").text(), "the responses of a GET with a body are not stored");
+        assertEquals("call 3", get("/cached/get-body").text());
+        assertEquals("call 4", send("GET", "/cached/get-body", "a").text(), "a stored response does not answer a GET with a body");
+        try (RawHttp http = new RawHttp(gateway.getPort())) {
+            http.send("GET /cached/get-body HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n1\r\nx\r\n0\r\n\r\n");
+            assertEquals("call 5", http.read(false).text(), "a body of unknown length");
+        }
+        assertEquals("call 3", send("GET", "/cached/get-body", "").text(), "an empty body is no body");
+    }
+
+    @Test
     void ca12IfNoneMatchStarIsAnswered304WithoutAnETag() throws IOException {
         answer("/star", "Cache-Control: max-age=60");
         get("/cached/star");

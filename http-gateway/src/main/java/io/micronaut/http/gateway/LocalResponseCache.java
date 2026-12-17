@@ -46,6 +46,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.OptionalLong;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
@@ -122,6 +123,8 @@ final class LocalResponseCache implements GatewayFilter {
         }
         if (!method.equals("GET") && !method.equals("HEAD")
             || request.getHeaders().contains(HttpHeaders.UPGRADE) || request.getHeaders().contains(HttpHeaders.RANGE)
+            // the key has no body: a GET with one is neither answered nor stored
+            || hasBody(request)
             // preconditions only the upstream can evaluate
             || request.getHeaders().contains(HttpHeaders.IF_MATCH) || request.getHeaders().contains(HttpHeaders.IF_UNMODIFIED_SINCE)) {
             return CompletableFuture.completedFuture(null);
@@ -211,6 +214,19 @@ final class LocalResponseCache implements GatewayFilter {
         // the bytes as the upstream sent them, e.g. compressed
         response.setAttribute(ServerResponseAttributes.SKIP_COMPRESSION, true);
         return response;
+    }
+
+    /**
+     * @param request A request
+     * @return Whether it has a body, or may have one: a {@code Content-Length} over 0, or a body
+     * of unknown length
+     */
+    private static boolean hasBody(HttpRequest<?> request) {
+        OptionalLong length = request.getHeaders().contentLength();
+        if (length.isPresent()) {
+            return length.getAsLong() > 0;
+        }
+        return request.getHeaders().contains(HttpHeaders.TRANSFER_ENCODING);
     }
 
     private static boolean notModified(HttpRequest<?> request, @Nullable String etag, @Nullable String lastModified) {
