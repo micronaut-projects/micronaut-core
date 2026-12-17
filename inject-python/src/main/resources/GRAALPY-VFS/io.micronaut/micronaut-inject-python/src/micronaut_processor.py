@@ -493,11 +493,14 @@ class MicronautAstVisitor(ast.NodeVisitor):
         any other value as not an annotation (``None``). A block that may or may not run, and a star import of a
         module outside the project, leave the name unknown if they may bind it; a block only type checkers read
         binds nothing. A def is an annotation only where the compiler reads the module as declaring one by the
-        name and the module defines nothing else by it.
+        name and the module defines nothing else by it. A name a function declares ``global`` and binds is not
+        known: the function may run before the module's importers read it.
         """
         try:
             tree = _parsed_module_ast(self, source_file)
         except (OSError, SyntaxError, ValueError):
+            return None
+        if _rebound_by_functions(tree, name):
             return None
         module = self._source_module_visitor(source_file)
         guard = _type_checking_guard(tree)
@@ -4875,6 +4878,16 @@ def _type_checking_tests(tree, attributes_kept, names_kept):
                     modules.clear()
                     modules.update(body_modules & else_modules)
             elif isinstance(statement, ast.ImportFrom) and statement.level == 0 and statement.module in _TYPING_MODULES:
+                if any(alias.name == "*" for alias in statement.names):
+                    # it binds every name the module exports, as typing.List: an alias of the flag by one of them is
+                    # that name now; of a module whose names are not known, any of them may be
+                    exported = _typing_star_names(statement.module)
+                    if exported is None:
+                        flags.clear()
+                        modules.intersection_update(_TYPING_MODULES)
+                    else:
+                        flags.difference_update(exported)
+                        modules.difference_update(exported)
                 for alias in statement.names:
                     flag = alias.name in ("*", "TYPE_CHECKING")
                     name = alias.asname or ("TYPE_CHECKING" if alias.name == "*" else alias.name)
@@ -4901,6 +4914,32 @@ def _type_checking_tests(tree, attributes_kept, names_kept):
 
 
 _TYPING_MODULES = ("typing", "typing_extensions")
+
+
+def _typing_star_names(module):
+    """The names ``from <module> import *`` binds, for typing; for another module not known (``None``)."""
+    if module == "typing":
+        import typing
+        return set(typing.__all__)
+    return None
+
+
+def _rebound_by_functions(tree, name):
+    """
+    Whether a function of the module declares ``name`` global in its own scope and binds it there, by any binding
+    of the scope (``_module_scope_names``), a match capture among them.
+    """
+    for scope in ast.walk(tree):
+        if not isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        declared = {declared_name for node in _scope_own_nodes(scope.body) if isinstance(node, ast.Global)
+                    for declared_name in node.names}
+        if name in declared:
+            bound = _module_scope_names(scope.body)
+            if name in bound or "*" in bound:
+                return True
+    return False
+
 
 _BLOCKS = tuple(getattr(ast, name) for name in ("For", "AsyncFor", "While", "Try", "TryStar", "With", "AsyncWith", "Match")
                 if hasattr(ast, name))

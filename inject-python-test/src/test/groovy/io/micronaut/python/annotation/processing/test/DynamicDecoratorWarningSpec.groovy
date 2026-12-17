@@ -902,6 +902,16 @@ def Mark():
 
 from .copiedflag import *
 '''
+        // a name a function of the module binds with global is not known to be the annotation it imported
+        new File(packageDir, "setupbound.py").text = '''\
+from .markers import Mark
+
+def setup():
+    global Mark
+    Mark = lambda: (lambda target: target)
+
+setup()
+'''
         // a class whose own __all__ a finally binds again after a handler deleted it has its own after it
         new File(packageDir, "finallybound.py").text = '''\
 from .markers import Mark
@@ -1119,6 +1129,7 @@ from .guardedstar import Mark as guardedstar
 from .elsestar import Mark as elsestar
 from .flagstar import Mark as flagstar
 from .copiedstar import Mark as copiedstar
+from .setupbound import Mark as setupmark
 from .afterbranch import Mark as afterbranch
 from .localstar import Mark as localstar
 
@@ -1171,6 +1182,7 @@ guardedstar()(handler)  # guarded rebinding
 elsestar()(handler)  # else listed
 flagstar()(handler)
 copiedstar()(handler)  # copied flag
+setupmark()(handler)
 afterbranch()(handler)
 localstar()(handler)  # local all
 
