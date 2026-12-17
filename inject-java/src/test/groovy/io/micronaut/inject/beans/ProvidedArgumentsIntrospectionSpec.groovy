@@ -17,6 +17,10 @@ package io.micronaut.inject.beans
 
 import io.micronaut.annotation.processing.test.AbstractTypeElementSpec
 import io.micronaut.core.beans.BeanIntrospection
+import io.micronaut.core.beans.BeanIntrospectionProviders
+import io.micronaut.core.beans.BeanIntrospectionReference
+import io.micronaut.core.beans.BeanIntrospectionsProvider
+import io.micronaut.core.naming.NameUtils
 import io.micronaut.core.reflect.exception.InstantiationException
 
 /**
@@ -83,5 +87,117 @@ record Person(String name, @Nullable String nickname, int age) {
         person.name() == 'Fred'
         person.nickname() == null
         person.age() == 7
+    }
+
+    void "a type created only by its own builder keeps the builder's default for an omitted argument"() {
+        given:
+        // the introspection of the builder is found through BeanIntrospection.getIntrospection, which cannot
+        // list the in-memory class loader of this harness: point it at the generated introspections
+        ClassLoader classLoader = buildClassLoader('test.Contact', CONTACT)
+        BeanIntrospectionsProvider originalProvider = BeanIntrospectionProviders.get()
+        List<String> names = ['test.Contact', 'test.Contact$Builder'].collect { introspectionNameFor(it) }
+        BeanIntrospectionProviders.set({ ClassLoader loader ->
+            if (loader != classLoader) {
+                return originalProvider.provide(loader)
+            }
+            return names.collect { (BeanIntrospectionReference<Object>) loader.loadClass(it).newInstance() }
+        } as BeanIntrospectionsProvider)
+        BeanIntrospection introspection = (BeanIntrospection) classLoader.loadClass(introspectionNameFor('test.Contact')).newInstance()
+
+        when:
+        def omitted = introspection.instantiateProvided(true, ['Fred', 'ignored'] as Object[], [true, false] as boolean[])
+        def explicit = introspection.instantiateProvided(true, ['Fred', null] as Object[], [true, true] as boolean[])
+        def legacy = introspection.instantiate(true, ['Fred', null] as Object[])
+
+        then:
+        omitted.name == 'Fred'
+        omitted.nickname == 'nick'
+        explicit.nickname == null
+        legacy.nickname == null
+
+        when: 'presence from the builder'
+        def unset = introspection.builder().withNull('name').withNull('unknown').build()
+
+        then:
+        unset.name == null
+        unset.nickname == 'nick'
+
+        when:
+        introspection.builder().withNull(5)
+
+        then:
+        thrown(IndexOutOfBoundsException)
+
+        cleanup:
+        BeanIntrospectionProviders.set(originalProvider)
+    }
+
+    void "instantiate with provided arguments for a type without constructor arguments"() {
+        given:
+        BeanIntrospection introspection = buildBeanIntrospection('test.Empty', '''
+package test;
+
+@io.micronaut.core.annotation.Introspected
+public class Empty {
+}
+''')
+
+        expect:
+        introspection.instantiateProvided(true, [] as Object[], [] as boolean[]) != null
+
+        when:
+        introspection.instantiateProvided(true, [] as Object[], [true] as boolean[])
+
+        then:
+        thrown(InstantiationException)
+    }
+
+    private static final String CONTACT = '''
+package test;
+
+import io.micronaut.core.annotation.Introspected;
+import org.jspecify.annotations.Nullable;
+
+@Introspected(builder = @Introspected.IntrospectionBuilder(builderClass = Contact.Builder.class))
+public final class Contact {
+    private final String name;
+    private final @Nullable String nickname;
+
+    private Contact(String name, @Nullable String nickname) {
+        this.name = name;
+        this.nickname = nickname;
+    }
+
+    public String getName() {
+        return name;
+    }
+
+    public @Nullable String getNickname() {
+        return nickname;
+    }
+
+    public static final class Builder {
+        private String name = "anonymous";
+        private @Nullable String nickname = "nick";
+
+        public Builder name(@Nullable String name) {
+            this.name = name;
+            return this;
+        }
+
+        public Builder nickname(@Nullable String nickname) {
+            this.nickname = nickname;
+            return this;
+        }
+
+        public Contact build() {
+            return new Contact(name, nickname);
+        }
+    }
+}
+'''
+
+    private static String introspectionNameFor(String beanClassName) {
+        "${NameUtils.getPackageName(beanClassName)}.\$${NameUtils.getSimpleName(beanClassName)}\$Introspection"
     }
 }

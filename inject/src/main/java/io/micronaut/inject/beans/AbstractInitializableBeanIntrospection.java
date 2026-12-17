@@ -28,6 +28,7 @@ import io.micronaut.core.beans.BeanIntrospection;
 import io.micronaut.core.beans.BeanTypeHierarchy;
 import io.micronaut.core.beans.BeanMethod;
 import io.micronaut.core.beans.BeanProperty;
+import io.micronaut.core.beans.ProvidedArguments;
 import io.micronaut.core.beans.BeanPropertyMember;
 import io.micronaut.core.beans.BeanReadProperty;
 import io.micronaut.core.beans.BeanWriteProperty;
@@ -921,64 +922,16 @@ public abstract class AbstractInitializableBeanIntrospection<B> implements Unsaf
 
     @Override
     public B instantiateProvided(boolean strictNullable, @Nullable Object[] arguments, boolean[] provided) throws InstantiationException {
-        ArgumentUtils.requireNonNull("arguments", arguments);
-        ArgumentUtils.requireNonNull("provided", provided);
-        if (provided.length != arguments.length) {
-            throw new InstantiationException("Provided flag count [" + provided.length + "] doesn't match argument count: " + arguments.length);
-        }
+        ProvidedArguments.requireMatchingLengths(arguments, provided);
 
         if (arguments.length == 0) {
             return instantiate();
         }
 
         validateArguments(strictNullable, arguments, provided);
-        @Nullable Object[] values = arguments;
-        Argument<?>[] constructorArguments = getConstructorArguments();
-        for (int i = 0; i < provided.length; i++) {
-            if (!provided[i]) {
-                if (values == arguments) {
-                    // copied on the first absent argument, into an actual Object[]: the caller's array may be
-                    // of a narrower component type
-                    values = Arrays.copyOf(arguments, arguments.length, Object[].class);
-                }
-                // the value of an argument that was not provided is ignored
-                values[i] = absentValue(constructorArguments[i]);
-            }
-        }
+        // the value of an argument that was not provided is ignored
+        @Nullable Object[] values = ProvidedArguments.withAbsentValues(arguments, provided, getConstructorArguments());
         return instantiateProvidedInternal(values, provided);
-    }
-
-    /**
-     * The value passed for an argument that was not provided: {@code null}, which generated code
-     * reads as "take the default", except for a primitive parameter that is not declared nullable.
-     * Such a parameter declares no default (one with a default is reported nullable), so it receives
-     * the zero value of its type, which it cannot receive as {@code null}.
-     *
-     * @param argument The constructor argument
-     * @return The value
-     */
-    private static @Nullable Object absentValue(Argument<?> argument) {
-        Class<?> type = argument.getType();
-        if (!type.isPrimitive() || argument.isDeclaredNullable()) {
-            return null;
-        } else if (type == boolean.class) {
-            return false;
-        } else if (type == char.class) {
-            return (char) 0;
-        } else if (type == byte.class) {
-            return (byte) 0;
-        } else if (type == short.class) {
-            return (short) 0;
-        } else if (type == int.class) {
-            return 0;
-        } else if (type == long.class) {
-            return 0L;
-        } else if (type == float.class) {
-            return 0F;
-        } else if (type == double.class) {
-            return 0D;
-        }
-        return null;
     }
 
     private void validateArguments(boolean strictNullable, @Nullable Object[] arguments, boolean @Nullable [] provided) {
