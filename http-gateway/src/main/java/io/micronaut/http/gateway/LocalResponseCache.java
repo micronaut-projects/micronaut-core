@@ -18,6 +18,7 @@ package io.micronaut.http.gateway;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.http.HttpHeaders;
 import io.micronaut.http.HttpRequest;
+import io.micronaut.http.HttpRequestWrapper;
 import io.micronaut.http.HttpResponse;
 import io.micronaut.http.HttpStatus;
 import io.micronaut.http.MutableByteBodyHttpResponse;
@@ -26,6 +27,7 @@ import io.micronaut.http.ServerHttpRequest;
 import io.micronaut.http.body.ByteBody;
 import io.micronaut.http.body.ByteBodyFactory;
 import io.micronaut.http.body.CloseableByteBody;
+import io.micronaut.http.body.DirectByteBodyAccess;
 import io.micronaut.http.server.ServerResponseAttributes;
 import io.micronaut.web.router.builder.RouteFilterSpec;
 import org.jspecify.annotations.Nullable;
@@ -221,10 +223,32 @@ final class LocalResponseCache implements GatewayFilter {
      * @return Whether it has a body, or may have one: a body over 0 bytes, or of unknown length
      */
     private static boolean hasBody(HttpRequest<?> request) {
-        if (request instanceof ServerHttpRequest<?> server) {
+        // the request the relay reads the body of: a server filter may wrap the server request
+        // and keep its body, see RawHttpClientSupport#claimServerRequestBody
+        HttpRequest<?> current = request;
+        while (current instanceof HttpRequestWrapper<?> wrapper
+            && !(current instanceof DirectByteBodyAccess)
+            && !(current instanceof ServerHttpRequest<?>)) {
+            if (wrapper.getBody().orElse(null) != wrapper.getDelegate().getBody().orElse(null)) {
+                // a body of the wrapper replaced the one of the request
+                return true;
+            }
+            current = wrapper.getDelegate();
+        }
+        ByteBody bytes = null;
+        if (current instanceof DirectByteBodyAccess direct) {
+            bytes = direct.byteBodyDirect();
+            if (bytes == null && current.getBody().isPresent()) {
+                // its body was set
+                return true;
+            }
+        } else if (current instanceof ServerHttpRequest<?> server) {
+            bytes = server.byteBody();
+        }
+        if (bytes != null) {
             // the length of the body as the server reads it: an HTTP/2 request has a body in its
             // DATA frames without a Content-Length or a Transfer-Encoding
-            OptionalLong expected = server.byteBody().expectedLength();
+            OptionalLong expected = bytes.expectedLength();
             return expected.isEmpty() || expected.getAsLong() > 0;
         }
         OptionalLong length = request.getHeaders().contentLength();
