@@ -81,6 +81,22 @@ class RetryOptionsTest extends GatewayTestBase {
     }
 
     @Test
+    void theLastResponseOfTheRetriesIsRewrittenByTheBodyFilters() throws IOException {
+        for (String route : new String[] {"rewritten-exhausted", "rewritten-capped"}) {
+            AtomicInteger calls = new AtomicInteger();
+            scripted.on("/busy-" + route, (request, in, out, socket) -> {
+                calls.incrementAndGet();
+                ScriptedUpstream.write(out, "HTTP/1.1 503 Service Unavailable\r\nContent-Type: text/plain\r\nContent-Length: 4\r\n\r\nbusy");
+                return true;
+            });
+            RawHttp.Response response = get("/" + route + "/busy-" + route);
+            assertEquals(503, response.status(), response.toString());
+            assertEquals("BUSY", response.text(), route + ": the ModifyResponseBody of the route applies");
+            assertTrue(calls.get() > 1, route + ": retried " + calls.get());
+        }
+    }
+
+    @Test
     void ry12OnlyTheConfiguredFailuresAreRetried() throws IOException {
         AtomicInteger slowCalls = new AtomicInteger();
         scripted.on("/slow-once", (request, in, out, socket) -> {
@@ -189,6 +205,14 @@ class RetryOptionsTest extends GatewayTestBase {
                 .retry(GatewayRetry.of(2).withResponseHeader("X-Retry", "yes").withBackoff(Duration.ofMillis(1), 1)).uri(scripted);
             gateway.route("backed").path("/backed/**").filters(GatewayFilters.stripPrefix(1))
                 .retry(GatewayRetry.of(2).withBackoff(Duration.ofMillis(1), 1)).uri("lb://backed");
+            BodyRewriter upper = BodyRewriter.of(bytes -> new String(bytes, java.nio.charset.StandardCharsets.UTF_8)
+                .toUpperCase(java.util.Locale.ROOT).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            gateway.route("rewritten-exhausted").path("/rewritten-exhausted/**")
+                .filters(GatewayFilters.stripPrefix(1), GatewayFilters.modifyResponseBody(4096, upper))
+                .retry(GatewayRetry.of(2).withStatuses(503).withBackoff(Duration.ofMillis(1), 1)).uri(scripted);
+            gateway.route("rewritten-capped").path("/rewritten-capped/**")
+                .filters(GatewayFilters.stripPrefix(1), GatewayFilters.modifyResponseBody(4096, upper))
+                .retry(GatewayRetry.of(5).withStatuses(503).withBackoff(Duration.ofMillis(100), 2, 0, Duration.ofMillis(150))).uri(scripted);
             gateway.route("tries").path("/tries/**").filters(GatewayFilters.stripPrefix(1))
                 .retry(GatewayRetry.of(2).withStatuses(503).withBackoff(Duration.ofMillis(1), 1)).uri(scripted);
             gateway.route("exposed").path("/exposed/**").filters(new GatewayFilter() {

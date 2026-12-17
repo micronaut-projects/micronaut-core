@@ -1175,9 +1175,21 @@ final class DefaultProxyHandler implements ProxyHandler {
                     HttpResponse<?> last = held.getAndSet(null);
                     try {
                         HttpResponse<?> relayedResponse = relay(Objects.requireNonNull(last));
-                        if (!result.complete(relayedResponse) && relayedResponse instanceof ByteBodyHttpResponse<?> byteBodyResponse) {
-                            byteBodyResponse.close();
-                        }
+                        // the body filters rewrite it like any other relayed response
+                        CompletionStage<HttpResponse<?>> answer = responseRewrites.isEmpty()
+                            ? CompletableFuture.completedFuture(relayedResponse)
+                            : rewriteResponseBody(relayedResponse, responseRewrites);
+                        answer.whenComplete((rewritten, rewriteFailure) -> {
+                            if (rewriteFailure != null) {
+                                try {
+                                    fail(rewriteFailure);
+                                } catch (RuntimeException e) {
+                                    result.completeExceptionally(e);
+                                }
+                            } else if (!result.complete(rewritten) && rewritten instanceof ByteBodyHttpResponse<?> byteBodyResponse) {
+                                byteBodyResponse.close();
+                            }
+                        });
                     } catch (RuntimeException e) {
                         fail(e);
                     }
