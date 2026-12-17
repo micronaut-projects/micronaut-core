@@ -376,16 +376,32 @@ final class LocalResponseCache implements GatewayFilter {
         String expires = response.getHeaders().get(HttpHeaders.EXPIRES);
         if (expires != null) {
             try {
-                // the freshness left now, plus the age it already has, which the lookup counts
-                long now = clock.getAsLong();
-                return ZonedDateTime.parse(expires, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant().toEpochMilli() - now
-                    + initialAge(response, now) * 1000;
+                // the freshness lifetime is Expires - Date, or the time of receipt without a Date
+                // (RFC 9111 4.2.1); the lookup compares it with the age, which counts the Age
+                long expiresAt = ZonedDateTime.parse(expires, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant().toEpochMilli();
+                return expiresAt - dateOrNow(response);
             } catch (DateTimeParseException e) {
                 // an invalid Expires is in the past
                 return 0;
             }
         }
         return timeToLive.toMillis();
+    }
+
+    /**
+     * @param response A response
+     * @return The time of its {@code Date}, or now if it has none or an invalid one
+     */
+    private long dateOrNow(HttpResponse<?> response) {
+        String date = response.getHeaders().get(HttpHeaders.DATE);
+        if (date != null) {
+            try {
+                return ZonedDateTime.parse(date, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant().toEpochMilli();
+            } catch (DateTimeParseException e) {
+                // the time of receipt
+            }
+        }
+        return clock.getAsLong();
     }
 
     /**

@@ -307,6 +307,21 @@ class ResponseCacheTest extends GatewayTestBase {
     }
 
     @Test
+    void theFreshnessOfExpiresIsExpiresMinusDateComparedWithTheAge() throws IOException {
+        // fresh for 60 seconds from its Date, and already 120 seconds old: stale
+        long now = CLOCK.get();
+        answer("/expires-aged", "Date: " + httpDate(now), "Expires: " + httpDate(now + 60_000), "Age: 120");
+        assertEquals("call 1", get("/cached/expires-aged").text());
+        assertEquals("call 2", get("/cached/expires-aged").text(), "stale when it arrived");
+        // fresh for 60 seconds from its Date, 50 seconds old: 10 more seconds
+        answer("/expires-young", "Date: " + httpDate(now), "Expires: " + httpDate(now + 60_000), "Age: 50");
+        assertEquals("call 1", get("/cached/expires-young").text());
+        assertEquals("call 1", get("/cached/expires-young").text());
+        CLOCK.addAndGet(11_000);
+        assertEquals("call 2", get("/cached/expires-young").text(), "61 seconds old: stale");
+    }
+
+    @Test
     void ca12IfNoneMatchStarIsAnswered304WithoutAnETag() throws IOException {
         answer("/star", "Cache-Control: max-age=60");
         get("/cached/star");
