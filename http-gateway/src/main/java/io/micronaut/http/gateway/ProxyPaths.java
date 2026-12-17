@@ -322,6 +322,24 @@ final class ProxyPaths {
     }
 
     /**
+     * @param contextPath The context path of the server, or {@code null}
+     * @param path        The path of a request
+     * @return The path under the context path, as the paths of the gateway routes are declared:
+     * the path itself if it is not under the context path
+     */
+    static String withoutContextPath(@Nullable String contextPath, String path) {
+        if (contextPath == null || contextPath.isEmpty() || contextPath.equals("/")) {
+            return path;
+        }
+        String prefix = contextPath.endsWith("/") ? contextPath.substring(0, contextPath.length() - 1) : contextPath;
+        if (path.startsWith(prefix) && (path.length() == prefix.length() || path.charAt(prefix.length()) == '/')) {
+            String rest = path.substring(prefix.length());
+            return rest.isEmpty() ? "/" : rest;
+        }
+        return path;
+    }
+
+    /**
      * An upstream path that is not relayed, see {@link #uri(String, String)}.
      */
     static final class UpstreamPathException extends IllegalArgumentException {
@@ -329,4 +347,5 @@ final class ProxyPaths {
             super(message);
         }
     }
+
 }

@@ -90,7 +90,7 @@ class WeightTest extends GatewayTestBase {
         GatewayRoute post = GatewayRoute.builder("post").uri("http://b").path("/w/**")
             .where(io.micronaut.web.router.builder.RequestCondition.method("POST")).weight("g", 1).build();
         GatewayRoute other = GatewayRoute.builder("other").uri("http://c").path("/elsewhere/**").weight("g", 1).build();
-        WeightGroup group = WeightGroup.of(List.of(get, post, other), Map.of(), io.micronaut.web.router.RouteConditionContext.fallback()).get("g");
+        WeightGroup group = WeightGroup.of(List.of(get, post, other), Map.of(), io.micronaut.web.router.RouteConditionContext.fallback(), null).get("g");
         for (int i = 0; i < 200; i++) {
             assertEquals("get", group.chosen(io.micronaut.http.HttpRequest.GET("/w/x")));
             assertEquals("post", group.chosen(io.micronaut.http.HttpRequest.POST("/w/x", "")));

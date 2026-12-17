@@ -25,7 +25,6 @@ import io.micronaut.web.router.builder.HttpRouteScope;
 import io.micronaut.web.router.builder.HttpRoutes;
 import io.micronaut.web.router.builder.RequestCondition;
 import jakarta.inject.Singleton;
-import io.micronaut.context.annotation.Property;
 import org.jspecify.annotations.Nullable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -65,13 +64,10 @@ final class GatewayRouteRegistrar implements HttpRoutes, GatewayRouteRegistry {
     private final GatewayRouteRefresher refresher;
     @Nullable
     private final InMemoryGatewayRouteRepository repository;
-    @Nullable
-    private final String contextPath;
 
     GatewayRouteRegistrar(List<GatewayRoutes> sources, ProxyHandlerFactory factory, @Nullable GatewayDefaultFilters defaultFilters,
                           List<GatewayWeightGroupConfiguration> weightGroups, GatewayRouteRefresher refresher,
-                          @Nullable InMemoryGatewayRouteRepository repository,
-                          @Nullable @Property(name = "micronaut.server.context-path") String contextPath) {
+                          @Nullable InMemoryGatewayRouteRepository repository) {
         List<GatewayRoutes> ordered = new ArrayList<>(sources);
         OrderUtil.sort(ordered);
         this.sources = ordered;
@@ -80,7 +76,6 @@ final class GatewayRouteRegistrar implements HttpRoutes, GatewayRouteRegistry {
         this.weightGroups = byName(weightGroups);
         this.refresher = refresher;
         this.repository = repository;
-        this.contextPath = contextPath;
     }
 
     @Override
@@ -104,24 +99,6 @@ final class GatewayRouteRegistrar implements HttpRoutes, GatewayRouteRegistry {
             }
             return true;
         });
-    }
-
-    /**
-     * @param path The path of a request
-     * @return The path under the context path of the server, which the paths of the routes of
-     * the locators do not have
-     */
-    private String withoutContextPath(String path) {
-        String context = contextPath;
-        if (context == null || context.isEmpty() || context.equals("/")) {
-            return path;
-        }
-        String prefix = context.endsWith("/") ? context.substring(0, context.length() - 1) : context;
-        if (path.startsWith(prefix) && (path.length() == prefix.length() || path.charAt(prefix.length()) == '/')) {
-            String rest = path.substring(prefix.length());
-            return rest.isEmpty() ? "/" : rest;
-        }
-        return path;
     }
 
     /**
@@ -158,14 +135,14 @@ final class GatewayRouteRegistrar implements HttpRoutes, GatewayRouteRegistry {
         }
         List<GatewayFilter> defaults = defaultFilters == null ? List.of() : defaultFilters.filters();
         List<ProxyHandler> created = handlers(declared.values(), factory, defaults);
-        register(routes, created, weightGroups, factory.routeConditions());
+        register(routes, created, weightGroups, factory.routeConditions(), factory.contextPath());
         handlers.set(Collections.unmodifiableList(created));
         if (refresher.hasLocators()) {
             // the routes of the locators, which a refresh replaces: after the other routes, and
             // only for a path one of them has, so that the other routes are not shadowed
             routes.group(group -> {
                 group.order(Integer.MAX_VALUE)
-                    .where(request -> refresher.current().matchesPath(withoutContextPath(request.getPath())));
+                    .where(request -> refresher.current().matchesPath(ProxyPaths.withoutContextPath(factory.contextPath(), request.getPath())));
                 group.locate("/", (request, pathVariables) -> refresher.current(), GatewayRouteRefresher.Snapshot::routes);
             });
             refresher.refresh();
@@ -193,15 +170,16 @@ final class GatewayRouteRegistrar implements HttpRoutes, GatewayRouteRegistry {
      * @param handlers     The handlers of the routes
      * @param weightGroups The settings of the weight groups
      * @param conditions   What the server resolves for the conditions of the routes
+     * @param contextPath  The context path of the server, which the routes are declared under
      */
     static void register(HttpRouteScope routes, List<ProxyHandler> handlers, Map<String, GatewayWeightGroupConfiguration> weightGroups,
-                         RouteConditionContext conditions) {
+                         RouteConditionContext conditions, @Nullable String contextPath) {
         List<GatewayRoute> declared = new ArrayList<>(handlers.size());
         for (ProxyHandler handler : handlers) {
             declared.add(handler.getRoute());
         }
         // the groups of the weighted routes, from all the routes: each route matches when the group chooses it
-        Map<String, WeightGroup> groups = WeightGroup.of(declared, weightGroups, conditions);
+        Map<String, WeightGroup> groups = WeightGroup.of(declared, weightGroups, conditions, contextPath);
         for (ProxyHandler handler : handlers) {
             GatewayRoute route = handler.getRoute();
             register(routes, handler, route.getWeight() == null ? null : groups.get(route.getWeight().group()));

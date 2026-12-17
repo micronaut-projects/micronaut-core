@@ -77,7 +77,7 @@ final class GatewayRouteRefresher implements ApplicationEventListener<RefreshEve
      * slow, so that the loads do not pile up.
      */
     private final AtomicReference<@Nullable CompletableFuture<Integer>> inFlight = new AtomicReference<>();
-    private final AtomicReference<Snapshot> current = new AtomicReference<>(new Snapshot(List.of(), Map.of(), RouteConditionContext.fallback(), 0));
+    private final AtomicReference<Snapshot> current = new AtomicReference<>(new Snapshot(List.of(), Map.of(), RouteConditionContext.fallback(), null, 0));
     @Nullable
     private final ScheduledFuture<?> schedule;
     private final TaskScheduler scheduler;
@@ -151,7 +151,7 @@ final class GatewayRouteRefresher implements ApplicationEventListener<RefreshEve
                 routes.addAll(load.join());
             }
             List<GatewayFilter> defaults = defaultFilters == null ? List.of() : defaultFilters.filters();
-            Snapshot next = new Snapshot(GatewayRouteRegistrar.handlers(routes, factory, defaults), weightGroups, factory.routeConditions(), generation);
+            Snapshot next = new Snapshot(GatewayRouteRegistrar.handlers(routes, factory, defaults), weightGroups, factory.routeConditions(), factory.contextPath(), generation);
             // the routes are declared before the snapshot is published: a route that cannot be
             // declared fails the refresh, and the last routes stay, instead of every request to
             // the routes of the snapshot failing
@@ -241,6 +241,8 @@ final class GatewayRouteRefresher implements ApplicationEventListener<RefreshEve
         private final List<ProxyHandler> handlers;
         private final Map<String, GatewayWeightGroupConfiguration> weightGroups;
         private final RouteConditionContext conditions;
+        @Nullable
+        private final String contextPath;
         private final long generation;
         private final List<GatewayPathPattern> patterns = new ArrayList<>();
         private final boolean anyPath;
@@ -249,13 +251,15 @@ final class GatewayRouteRefresher implements ApplicationEventListener<RefreshEve
          * @param handlers     The handlers of the routes
          * @param weightGroups The settings of the weight groups
          * @param conditions   What the server resolves for the conditions of the routes
+         * @param contextPath  The context path of the server, which the routes are declared under
          * @param generation   The number of the refresh
          */
         Snapshot(List<ProxyHandler> handlers, Map<String, GatewayWeightGroupConfiguration> weightGroups, RouteConditionContext conditions,
-                 long generation) {
+                 @Nullable String contextPath, long generation) {
             this.handlers = List.copyOf(handlers);
             this.weightGroups = weightGroups;
             this.conditions = conditions;
+            this.contextPath = contextPath;
             this.generation = generation;
             boolean any = false;
             for (ProxyHandler handler : handlers) {
@@ -285,7 +289,7 @@ final class GatewayRouteRefresher implements ApplicationEventListener<RefreshEve
 
         @Override
         public void routes(LocatedHttpRouteBuilder<Snapshot> routes) {
-            GatewayRouteRegistrar.register(routes, handlers, weightGroups, conditions);
+            GatewayRouteRegistrar.register(routes, handlers, weightGroups, conditions, contextPath);
         }
 
         /**

@@ -16,6 +16,7 @@
 package io.micronaut.http.gateway;
 
 import io.micronaut.context.BeanLocator;
+import io.micronaut.context.annotation.Property;
 import io.micronaut.context.annotation.Requires;
 import io.micronaut.core.annotation.Experimental;
 import io.micronaut.discovery.exceptions.NoAvailableServiceException;
@@ -93,6 +94,8 @@ public final class ProxyHandlerFactory {
     @Nullable
     private volatile List<GatewayObserver> observers;
     private final Map<String, Optional<ServiceHttpClientConfiguration>> serviceConfigurations = new ConcurrentHashMap<>();
+    @Nullable
+    private final String contextPath;
 
     /**
      * @return The observers of the exchanges, looked up on first use
@@ -111,7 +114,8 @@ public final class ProxyHandlerFactory {
                         BeanLocator beanLocator,
                         GatewayConfiguration configuration,
                         CircuitBreakerRegistry circuitBreakerRegistry,
-                        RetryOperationsFactory retryOperationsFactory) {
+                        RetryOperationsFactory retryOperationsFactory,
+                        @Nullable @Property(name = "micronaut.server.context-path") String contextPath) {
         this.clientRegistry = clientRegistry;
         this.loadBalancerResolver = loadBalancerResolver;
         this.beanLocator = beanLocator;
@@ -119,6 +123,15 @@ public final class ProxyHandlerFactory {
         this.xForwarded = configuration.getForwarded().isXForwardedHeaders();
         this.circuitBreakerRegistry = circuitBreakerRegistry;
         this.retryOperationsFactory = retryOperationsFactory;
+        this.contextPath = contextPath;
+    }
+
+    /**
+     * @return The context path of the server, which the routes are declared under, or
+     * {@code null} if it has none
+     */
+    @Nullable String contextPath() {
+        return contextPath;
     }
 
     /**

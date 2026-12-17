@@ -93,17 +93,20 @@ final class WeightGroup {
     /**
      * @param routes The routes
      * @param configurations The settings of the groups, by name
+     * @param context        What the server resolves for the conditions
+     * @param contextPath    The context path of the server, which the paths of the routes are
+     *                       under, or {@code null}
      * @return The groups of the weighted routes, by name
      */
     static Map<String, WeightGroup> of(Iterable<GatewayRoute> routes, Map<String, GatewayWeightGroupConfiguration> configurations,
-                                       RouteConditionContext context) {
+                                       RouteConditionContext context, @Nullable String contextPath) {
         Map<String, Map<String, Integer>> members = new LinkedHashMap<>();
         Map<String, Predicate<HttpRequest<?>>> matchers = new LinkedHashMap<>();
         for (GatewayRoute route : routes) {
             GatewayWeight weight = route.getWeight();
             if (weight != null) {
                 members.computeIfAbsent(weight.group(), g -> new LinkedHashMap<>()).put(route.getId(), weight.weight());
-                matchers.put(route.getId(), matcher(route, context));
+                matchers.put(route.getId(), matcher(route, context, contextPath));
             }
         }
         Map<String, WeightGroup> groups = new LinkedHashMap<>();
@@ -114,10 +117,11 @@ final class WeightGroup {
     /**
      * @param route   A route of a group
      * @param context What the server resolves for the conditions
+     * @param contextPath The context path of the server, or {@code null}
      * @return Whether a request matches a path and every other condition of the route; a body
      * condition is met here, the server evaluates it once it read the body
      */
-    private static Predicate<HttpRequest<?>> matcher(GatewayRoute route, RouteConditionContext context) {
+    private static Predicate<HttpRequest<?>> matcher(GatewayRoute route, RouteConditionContext context, @Nullable String contextPath) {
         List<GatewayPathPattern> patterns = new ArrayList<>();
         for (String path : route.getPaths()) {
             patterns.add(GatewayPathPattern.parse(path));
@@ -125,7 +129,8 @@ final class WeightGroup {
         List<RequestCondition> conditions = route.getConditions();
         return request -> {
             if (!patterns.isEmpty()) {
-                String rawPath = request.getUri().getRawPath();
+                // the router matches the path under the context path, as the routes declare it
+                String rawPath = ProxyPaths.withoutContextPath(contextPath, request.getUri().getRawPath());
                 boolean any = false;
                 for (GatewayPathPattern pattern : patterns) {
                     if (pattern.rawVariables(rawPath) != null) {
