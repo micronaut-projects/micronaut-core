@@ -17,19 +17,12 @@ Each service inherits the value and has its own permits.
 A service can override the default or set its limit to `0` to disable it.
 By default there is no limit.
 
-You can also configure a client programmatically.
+When creating a client programmatically, set the limit on its configuration first.
+This example allows up to 64 concurrent requests and uses an absolute URL for the inventory endpoint.
 
-[source,java]
-----
-DefaultHttpClientConfiguration configuration = new DefaultHttpClientConfiguration();
-configuration.setMaxConcurrentRequests(64);
-try (HttpClient client = HttpClient.create(null, configuration)) {
-    // Send requests with absolute URIs.
-}
-----
+snippet::io.micronaut.docs.client.ClientConcurrencyLimitSpec[tags="limit", indent=0]
 
 Clients created with the same configuration instance share its permits, even across different hosts.
-Set the limit before creating the clients.
 A copy of the configuration inherits the limit and starts with its own permits.
 
 An exchange over the limit fails immediately with a api:http.client.exceptions.ConcurrencyLimitExceededException[] before the request is sent.
