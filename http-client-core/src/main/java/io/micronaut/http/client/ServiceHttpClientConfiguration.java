@@ -486,8 +486,8 @@ public class ServiceHttpClientConfiguration extends HttpClientConfiguration impl
         if (maxConcurrentRequests <= 0) {
             return null;
         }
-        ClientConcurrencyLimiter limiter = concurrencyLimiter.updateAndGet(current ->
-            current != null ? current : new ClientConcurrencyLimiter(serviceId, maxConcurrentRequests));
+        ClientConcurrencyLimiter limiter = Objects.requireNonNull(concurrencyLimiter.updateAndGet(current ->
+            current != null ? current : new ClientConcurrencyLimiter(serviceId, maxConcurrentRequests)));
         limiter.setMaxConcurrent(maxConcurrentRequests);
         return limiter;
     }
