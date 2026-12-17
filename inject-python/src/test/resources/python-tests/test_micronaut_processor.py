@@ -475,6 +475,8 @@ class ExportListChangesTest(unittest.TestCase):
             "class C:\n    __all__.remove('Mark')\n    __all__ = []\n",
             "class C:\n    if flag:\n        __all__ = []\n    __all__.remove('Mark')\n",
             "class C:\n    mapping[__all__[0]] = 1\n    __all__.remove('Mark')\n    __all__ = []\n",
+            "class C:\n    if flag:\n        __all__ = []\n        del __all__\n    else:\n        __all__ = []\n    __all__.clear()\n",
+            "class C:\n    __all__ = []\n    del __all__\n    __all__.clear()\n",
             "def outer():\n    __all__ = []\n    class C:\n        __all__.append(1)\n        __all__ = 2\n",
             "f = lambda: __all__.append('x')\n",
         ):
@@ -494,6 +496,7 @@ class ExportListChangesTest(unittest.TestCase):
             "def outer():\n    def inner():\n        __all__ = []\n        __all__.append(1)\n",
             "class C:\n    __all__ = []\n    __all__.append('y')\n",
             "class C:\n    (__all__ := [])\n    __all__.append('x')\n",
+            "class C:\n    if flag:\n        __all__ = []\n    else:\n        __all__ = ['a']\n    __all__.clear()\n",
             "class C:\n    a, (__all__, b) = 1, ([], 2)\n    __all__.remove('Mark')\n",
             "f = lambda __all__: __all__.append('x')\n",
             "f = lambda: ((__all__ := []), __all__.append('x'))\n",
@@ -501,6 +504,15 @@ class ExportListChangesTest(unittest.TestCase):
         ):
             with self.subTest(source=source):
                 self.assertFalse(self.changed(source))
+
+
+    def test_a_tuple_the_module_lists_is_known_whatever_its_functions_do_with_it(self):
+        self.assertEqual({"Mark"}, processor._declared_all(ast.parse(
+            "__all__ = ('Mark',)\n\ndef exports():\n    return __all__\n")))
+        self.assertIs(processor._UNKNOWN_ALL, processor._declared_all(ast.parse(
+            "__all__ = ['Mark']\n\ndef exports():\n    return __all__\n")))
+        self.assertIs(processor._UNKNOWN_ALL, processor._declared_all(ast.parse(
+            "__all__ = ('Mark',)\n\ndef rebind():\n    global __all__\n    __all__ = ()\n")))
 
 
 if __name__ == "__main__":

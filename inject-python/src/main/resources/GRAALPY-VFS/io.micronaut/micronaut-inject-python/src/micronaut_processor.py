@@ -4933,8 +4933,12 @@ def _declared_all(tree):
     if any(isinstance(node, ast.Global) and "__all__" in node.names for node in ast.walk(tree)):
         # a function may bind it whenever it is called
         return _UNKNOWN_ALL
-    if _all_changed_in_functions(tree):
-        # a function may change the list whenever it is called
+    tuple_assigned = any(isinstance(statement, ast.Assign) and len(statement.targets) == 1
+                         and isinstance(statement.targets[0], ast.Name) and statement.targets[0].id == "__all__"
+                         and isinstance(statement.value, ast.Tuple) for statement in tree.body)
+    if not tuple_assigned and _all_changed_in_functions(tree):
+        # a function may change the list whenever it is called; a tuple it cannot change, and one the module binds
+        # again, or more than once, is told below
         return _UNKNOWN_ALL
     # what the module's own scope does with it: a function's names of its own are its
     nodes = list(_module_scope_nodes(tree.body))
@@ -5038,13 +5042,33 @@ def _all_changed_in_functions(tree):
             for statement in node.body:
                 if visit(statement, not bound, closure, True):
                     return True
-                bound = bound or _binds_all(statement)
+                bound = _all_bound_after(statement, bound)
             return False
         if here and counted and changes(node, parent):
             return True
         return any(visit(child, here, closure, counted, node) for child in ast.iter_child_nodes(node))
 
     return any(visit(statement, True, True, False) for statement in tree.body)
+
+
+def _all_bound_after(statement, bound):
+    """
+    Whether a class body has ``__all__`` bound after a statement, given whether it had before: an if leaves it bound
+    where both of its ways through do, and a statement that may delete it leaves it unbound.
+    """
+    if isinstance(statement, ast.If):
+        return _all_bound_after_each(statement.body, bound) and _all_bound_after_each(statement.orelse, bound)
+    if any(isinstance(node, ast.Name) and node.id == "__all__" and isinstance(node.ctx, ast.Del)
+           for node in _scope_own_nodes([statement])):
+        return False
+    return bound or _binds_all(statement)
+
+
+def _all_bound_after_each(statements, bound):
+    """Whether a class body has ``__all__`` bound after statements that run one after another."""
+    for statement in statements:
+        bound = _all_bound_after(statement, bound)
+    return bound
 
 
 def _binds_all(statement):

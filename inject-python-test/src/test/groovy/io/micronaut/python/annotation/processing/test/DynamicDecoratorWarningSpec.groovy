@@ -776,6 +776,41 @@ def Mark():
 
 from .aliasremoving import *
 '''
+        // a tuple the module lists is what it lists, whatever its functions do with it
+        new File(packageDir, "tuplelisted.py").text = '''\
+from .markers import Mark
+
+__all__ = ("Mark",)
+
+def exports():
+    return __all__
+'''
+        new File(packageDir, "tuplestar.py").text = '''\
+def Mark():
+    return lambda target: target
+
+from .tuplelisted import *
+'''
+        // a class that binds __all__ in both branches of an if has its own after it
+        new File(packageDir, "bothbound.py").text = '''\
+import os
+from .markers import Mark
+
+__all__ = ["Mark"]
+
+class Own:
+    if os.environ.get("ENABLED"):
+        __all__ = []
+    else:
+        __all__ = ["Other"]
+    __all__.clear()
+'''
+        new File(packageDir, "bothboundstar.py").text = '''\
+def Mark():
+    return lambda target: target
+
+from .bothbound import *
+'''
         // a class that binds __all__ in a branch that may not run may change the module's after it
         new File(packageDir, "maybebound.py").text = '''\
 import os
@@ -922,6 +957,8 @@ from .branched import Mark as branched
 from .bothbranches import Mark as bothbranches
 from .aliasunlisted import Mark as aliasunlisted
 from .maybeunlisted import Mark as maybeunlisted
+from .tuplestar import Mark as tuplestar
+from .bothboundstar import Mark as bothboundstar
 from .afterbranch import Mark as afterbranch
 from .localstar import Mark as localstar
 
@@ -964,6 +1001,8 @@ branched()(handler)  # branched guard
 bothbranches()(handler)  # both branches guard
 aliasunlisted()(handler)
 maybeunlisted()(handler)
+tuplestar()(handler)  # tuple listed
+bothboundstar()(handler)  # both bound
 afterbranch()(handler)
 localstar()(handler)  # local all
 
@@ -1005,12 +1044,14 @@ def looped():
             lineOf(routes, '# public star'),
             lineOf(routes, '# branched guard'),
             lineOf(routes, '# both branches guard'),
+            lineOf(routes, '# tuple listed'),
+            lineOf(routes, '# both bound'),
             lineOf(routes, '# local all'),
             lineOf(routes, '# later route'),
             lineOf(routes, '# before loop'),
             lineOf(routes, '# in loop'),
         ] as Set
-        found.size() == 17
+        found.size() == 19
 
         cleanup:
         sourceDir?.deleteDir()
