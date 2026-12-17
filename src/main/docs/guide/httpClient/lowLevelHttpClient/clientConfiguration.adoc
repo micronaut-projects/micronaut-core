@@ -19,12 +19,7 @@ The above example sets the `readTimeout` property of the api:http.client.HttpCli
 
 To customize one programmatic client while keeping the application defaults intact, call `copy()` on the injected api:http.client.HttpClientConfiguration[].
 
-[source,java]
-----
-HttpClientConfiguration configuration = defaults.copy();
-configuration.setFollowRedirects(false);
-configuration.getConnectionPoolConfiguration().setEnabled(false);
-----
+snippet::io.micronaut.docs.client.CopyClientConfigurationTest[tags="copy", indent=0, languages="java"]
 
 This copies common client settings, including the pool and TLS configurations.
 The copy retains credentials and shares external objects such as the SSL context and proxy selector.
