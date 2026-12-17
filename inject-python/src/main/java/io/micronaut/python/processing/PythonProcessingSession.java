@@ -94,6 +94,9 @@ public final class PythonProcessingSession implements AutoCloseable {
         }
         if (completed) {
             try {
+                if (parser != null) {
+                    parser.resetCompilationState();
+                }
                 releaseProcessorState();
                 return;
             } catch (RuntimeException | LinkageError e) {

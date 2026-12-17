@@ -163,6 +163,11 @@ abstract class MultiplexedServerHandler {
          */
         @Nullable
         private ResponseStreamer responseStreamer;
+        /**
+         * Whether the request body could not be decoded, see {@link #onRequestBodyError(Throwable)}.
+         * The rest of the body is dropped.
+         */
+        private boolean bodyFailed;
 
         @Nullable
         private Object attachment;
@@ -294,7 +299,12 @@ abstract class MultiplexedServerHandler {
          * {@link #notifyDataConsumed(int)})
          */
         final int onDataRead(ByteBuf data, boolean endOfStream) {
-            if (streamer == null && closed) {
+            if (bodyFailed) {
+                // the body was failed already, drop the rest and return it to flow control
+                int n = data.readableBytes();
+                data.release();
+                return n;
+            } else if (streamer == null && closed) {
                 // no request will be accepted for this stream anymore
                 data.release();
             } else if (streamer == null) {
@@ -444,7 +454,10 @@ abstract class MultiplexedServerHandler {
             if (closed || requestAccepted || streamer != null || request == null) {
                 return;
             }
-            streamer = new InputStreamer(HttpUtil.is100ContinueExpected(request));
+            // a body that already failed to decode is not read, so do not ask the client to send
+            // it. This must be decided here: the request handler may subscribe to the body, and
+            // thus send the 100 Continue, before this method returns.
+            streamer = new InputStreamer(!bodyFailed && HttpUtil.is100ContinueExpected(request));
             // set the expected length before replaying the buffered frames, like the HTTP/1 path:
             // the declared Content-Length is charged to the size limit in full, and frames that
             // arrive without a known length are charged individually, so the buffered frames
@@ -459,6 +472,39 @@ abstract class MultiplexedServerHandler {
             }
             requestAccepted = true;
             accept(request, new StreamingNettyByteBody(streamer.dest));
+        }
+
+        /**
+         * Called when the request body cannot be decoded, e.g. because its content encoding is
+         * invalid. Like on HTTP/1, the request is accepted with a body that fails with the given
+         * error, so that the application can answer it. Further data of the stream is dropped,
+         * and the client is told to stop sending it once the response is complete.
+         *
+         * @param e The decoding error
+         */
+        final void onRequestBodyError(Throwable e) {
+            if (bodyFailed) {
+                return;
+            }
+            // set even if the body is not failed below: the decoder is removed regardless, so
+            // the data that follows is still compressed and must not reach the body
+            bodyFailed = true;
+            if (inputEnded || reset || closed) {
+                return;
+            }
+            devolveToStreaming();
+            InputStreamer s = streamer;
+            if (s != null) {
+                // the body is not read anymore, so it makes no sense to ask for it
+                s.sendContinue = false;
+                inputEnded = true;
+                s.error(e);
+                // the error discards what the body still buffers (e.g. a decoded prefix that was
+                // not read yet) without reporting it as consumed. The stream stays open until
+                // the response is complete, so return that data to flow control now.
+                s.releaseUnacknowledged();
+            }
+            closeInput();
         }
 
         /**
@@ -676,7 +722,8 @@ abstract class MultiplexedServerHandler {
             }
         }
 
-        private NettyByteBodyFactory byteBodyFactory() {
+        @Override
+        public NettyByteBodyFactory byteBodyFactory() {
             return new NettyByteBodyFactory(connection.channel());
         }
 
@@ -1130,6 +1177,19 @@ abstract class MultiplexedServerHandler {
                 dest.discard(); // signal discard
             }
 
+            /**
+             * Report all data that the downstream has not consumed yet as consumed, and any data
+             * that the downstream reports later as already consumed. For when the downstream will
+             * not consume the data it has been given, e.g. because the body failed. Must be
+             * called on the event loop of the connection.
+             */
+            void releaseUnacknowledged() {
+                if (unacknowledged > 0) {
+                    notifyDataConsumedLong(unacknowledged);
+                }
+                unacknowledged = Long.MIN_VALUE;
+            }
+
             @Override
             public void disregardBackpressure() {
                 EventLoop eventLoop = connection.eventLoop();
@@ -1138,7 +1198,9 @@ abstract class MultiplexedServerHandler {
                     return;
                 }
 
-                unacknowledged = Long.MIN_VALUE;
+                // the data received so far counts as consumed too: e.g. when the body is closed,
+                // what it buffered is dropped without being reported to onBytesConsumed
+                releaseUnacknowledged();
             }
 
             @Override

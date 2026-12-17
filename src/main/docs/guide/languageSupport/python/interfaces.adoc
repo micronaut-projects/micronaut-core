@@ -29,7 +29,7 @@ class UpperTranslator(Translator):
 
 == Introduction Interfaces
 
-A class decorated with an api:aop.Introduction[] stereotype, such as a declarative HTTP client (ann:http.client.annotation.Client[]), a Micronaut Data repository or an AI service, whose instance methods are all abstract is an *introduction interface*. As for a Java interface, Micronaut implements it at compile time with an introduction proxy; the Python class is never instantiated, so there is no Python object behind the bean.
+A class decorated with an ann:aop.Introduction[] stereotype, such as a declarative HTTP client (ann:http.client.annotation.Client[]), a Micronaut Data repository or an AI service, whose instance methods are all abstract is an *introduction interface*. As for a Java interface, Micronaut implements it at compile time with an introduction proxy; the Python class is never instantiated, so there is no Python object behind the bean.
 
 [source,python]
 ----

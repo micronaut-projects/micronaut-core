@@ -22,6 +22,7 @@ import io.micronaut.core.annotation.AnnotationUtil;
 import io.micronaut.core.annotation.Vetoed;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.ElementQuery;
+import io.micronaut.inject.ast.GenericPlaceholderElement;
 import io.micronaut.inject.ast.MemberElement;
 import io.micronaut.inject.ast.MethodElement;
 import io.micronaut.inject.ast.ParameterElement;
@@ -29,6 +30,7 @@ import io.micronaut.inject.ast.TypedElement;
 import io.micronaut.inject.ast.PropertyElement;
 import io.micronaut.inject.processing.ProcessingException;
 import io.micronaut.inject.visitor.VisitorContext;
+import io.micronaut.python.processing.element.PythonClassElement;
 import io.micronaut.python.processing.element.PythonMethodElement;
 import io.micronaut.python.processing.staticcompile.StaticCompilationPlan;
 import io.micronaut.python.processing.staticcompile.StaticBodyGenerator;
@@ -44,9 +46,11 @@ import io.micronaut.sourcegen.model.MethodDef;
 import io.micronaut.sourcegen.model.ParameterDef;
 import io.micronaut.sourcegen.model.StatementDef;
 import io.micronaut.sourcegen.model.TypeDef;
+import io.micronaut.sourcegen.model.VariableDef;
 import org.jspecify.annotations.Nullable;
 
 import javax.lang.model.element.Modifier;
+import java.io.Serializable;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -55,12 +59,16 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Function;
 
 import static io.micronaut.python.processing.PythonStubGenerator.AS_POLYGLOT_VALUE;
 import static io.micronaut.python.processing.PythonStubGenerator.PYTHON_CONTEXT_RUNTIME;
 import static io.micronaut.python.processing.PythonStubGenerator.FROM_POLYGLOT_VALUE;
 import static io.micronaut.python.processing.PythonStubGenerator.POLYGLOT_VALUE;
 import static io.micronaut.python.processing.PythonStubGenerator.PYTHON_ASYNCIO_RUNTIME;
+import static io.micronaut.python.processing.PythonStubGenerator.PYTHON_CONVERSION;
+import static io.micronaut.python.processing.PythonStubGenerator.PYTHON_INVOCATION;
+import static io.micronaut.python.processing.PythonStubGenerator.WITH_VARARGS;
 import static io.micronaut.python.processing.PythonStubGenerator.addReferencedPythonClassReferenceFields;
 import static io.micronaut.python.processing.PythonStubGenerator.convertedElementPublisher;
 import static io.micronaut.python.processing.PythonStubGenerator.erasedType;
@@ -72,6 +80,8 @@ import static io.micronaut.python.processing.PythonStubGenerator.pythonClassRefe
 import static io.micronaut.python.processing.PythonStubGenerator.pythonClassAnnotation;
 import static io.micronaut.python.processing.PythonStubGenerator.pythonClassReferenceField;
 import static io.micronaut.python.processing.PythonStubGenerator.propertyType;
+import static io.micronaut.python.processing.PythonStubGenerator.spreadsJavaVarargs;
+import static io.micronaut.python.processing.PythonStubGenerator.spreadsVarargs;
 
 final class PythonPooledStubGenerator {
     /**
@@ -92,12 +102,17 @@ final class PythonPooledStubGenerator {
     private static final ClassTypeDef PYTHON_POOLED_RUNTIME = ClassTypeDef.of("io.micronaut.context.python.PythonPooledRuntime");
     private static final String POOLED_INSTANCE_FIELD = "graalpyPooledInstance";
     private static final String FROM_POOLED_VALUE_FACTORY = "fromPooledValueFactory";
+    private static final String NO_SUPER_VALUE_METHOD = "graalpyNoSuperValue";
     private static final TypeDef VALUE_FACTORY = TypeDef.parameterized(
         ClassTypeDef.of("java.util.function.Function"), POLYGLOT_CONTEXT, POLYGLOT_VALUE);
     private static final String REPORTED_POOLED_DEPENDENCIES = "micronaut.python.reported-pooled-dependencies";
 
     /** The marker for "report nothing", which {@code false} selects. */
     private static final String ALL = "*";
+
+    /** The supertypes of every array type. */
+    private static final Set<String> ARRAY_SUPERTYPES = Set.of(
+        Object.class.getName(), Cloneable.class.getName(), Serializable.class.getName());
 
     /**
      * Warns about a pooled type whose Python dependency is pinned to a single context.
@@ -258,6 +273,228 @@ final class PythonPooledStubGenerator {
         return !type.isInterface() && !type.isAbstract();
     }
 
+    /**
+     * The method of the pooled class, or of a Python class it extends, that a call of a method of a Java
+     * interface it implements runs: one of the name that takes as many positional arguments, counting
+     * parameters with a default and {@code *args}. The elements of a Java varargs method are spread into a
+     * method declaring {@code *args}, so a call of {@code join(String prefix, String... parts)} supplies any
+     * number of arguments from one on, and {@code def join(self, prefix, first, second, *rest)} implements it:
+     * a call too short for it raises Python's missing-argument error, as a Python call does.
+     *
+     * @param element         The pooled class
+     * @param interfaceMethod The method of the interface
+     * @return The Python method, or {@code null} when none implements it
+     */
+    private static @Nullable MethodElement pythonImplementation(AbstractPythonClassElement element, MethodElement interfaceMethod) {
+        int arity = interfaceMethod.getParameters().length;
+        for (MethodElement method : element.getEnclosedElements(ElementQuery.ALL_METHODS.onlyInstance().named(interfaceMethod.getName()))) {
+            if (!(method.getDeclaringType() instanceof AbstractPythonClassElement)) {
+                continue;
+            }
+            ParameterElement[] parameters = method.getParameters();
+            boolean varargs = method instanceof PythonMethodElement pythonMethod && pythonMethod.isVarArgs();
+            int positional = varargs ? parameters.length - 1 : parameters.length;
+            int required = 0;
+            for (int i = 0; i < positional; i++) {
+                if (!parameters[i].hasDefault()) {
+                    required++;
+                }
+            }
+            if (varargs && interfaceMethod.isVarArgs() || required <= arity && (varargs || arity <= positional)) {
+                return method;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * The erased type of a parameter or the return type of a bridge, as javac erases it: a {@code T[]} is an
+     * array of the erasure of {@code T}, not the erasure of {@code T} alone, so {@code <T> send(T[])} is
+     * overridden by {@code send(Object[])} and {@code <T> T[] copy(T[])} by {@code Object[] copy(Object[])}.
+     */
+    private static TypeDef erasedBridgeType(ClassElement type) {
+        TypeDef erased = erasedType(type);
+        if (type instanceof GenericPlaceholderElement && type.isArray() && !(erased instanceof TypeDef.Array)) {
+            return erased.array(type.getArrayDimensions());
+        }
+        return erased;
+    }
+
+    /**
+     * Whether a method of an interface is one of the public methods of {@code Object}, which every class
+     * implements ({@code Comparator.equals(Object)}).
+     */
+    private static boolean isObjectMethod(MethodElement method) {
+        ParameterElement[] parameters = method.getParameters();
+        return switch (method.getName()) {
+            // the name of an Object[] is java.lang.Object too: only equals(Object) is Object's
+            case "equals" -> parameters.length == 1 && !parameters[0].getType().isArray()
+                && Object.class.getName().equals(parameters[0].getType().getName());
+            case "hashCode", "toString" -> parameters.length == 0;
+            default -> false;
+        };
+    }
+
+    /**
+     * Whether another Java interface of the class gives an abstract method of the given one a default body that
+     * overrides it, which Java inherits in its place ({@code interface Child extends Parent { default greet() }}).
+     * As in Java, the default overrides the abstract method when the interface declaring the default extends the
+     * one declaring the abstract method, whichever interfaces of the class they are reached through: a class of
+     * {@code Alias extends Parent} and {@code Child} inherits the default too. The signatures are compared as the
+     * type arguments the class gives each interface resolve them, as Java compares them: a class of
+     * {@code Alias extends Parent<String>} and {@code Defaults<String> extends Parent<T>} inherits the default
+     * {@code accept(T)} for the {@code accept(String)} of {@code Alias}.
+     *
+     * @param element The pooled class
+     * @param anInterface The interface of the class declaring or inheriting the abstract method
+     * @param method The abstract method, as the interface declares it
+     * @param resolved The abstract method, as the type arguments the class gives the interface resolve it
+     */
+    private static boolean hasInheritedDefault(ClassElement element, ClassElement anInterface, MethodElement method, MethodElement resolved) {
+        List<JavaSignature> signatures = List.of(JavaSignature.of(method), JavaSignature.of(resolved));
+        String declaringType = method.getDeclaringType().getName();
+        for (ClassElement other : element.getInterfaces()) {
+            if (other.getName().equals(anInterface.getName())) {
+                continue;
+            }
+            List<MethodElement> rawCandidates = other.getRawClassElement().getMethods();
+            List<MethodElement> resolvedCandidates = other.getMethods();
+            for (int i = 0; i < rawCandidates.size(); i++) {
+                MethodElement candidate = rawCandidates.get(i);
+                ClassElement candidateType = candidate.getDeclaringType();
+                if (!candidate.isAbstract() && !candidate.isStatic() && !candidate.isPrivate()
+                    && !candidateType.getName().equals(declaringType) && candidateType.isAssignable(declaringType)
+                    && (signatures.contains(JavaSignature.of(candidate))
+                    || signatures.contains(JavaSignature.of(PythonStubGenerator.resolvedInterfaceMethod(candidate, resolvedCandidates, i))))) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Whether a method of an interface returns a narrower type than another of the same signature, so that
+     * a bridge returning it overrides both.
+     */
+    private static boolean narrowerReturnType(MethodElement candidate, MethodElement existing) {
+        ClassElement candidateType = interfaceBridgeReturnType(candidate);
+        ClassElement existingType = interfaceBridgeReturnType(existing);
+        // the name of an array type is that of its component (Object and Object[] are both java.lang.Object),
+        // so the dimensions are compared too
+        boolean same = candidateType.getName().equals(existingType.getName())
+            && candidateType.getArrayDimensions() == existingType.getArrayDimensions();
+        return !same && returnTypeAssignable(candidateType, existingType);
+    }
+
+    /**
+     * Whether a value of one return type is a value of another, arrays included: an {@code Object[]} is an
+     * {@code Object}, a {@code String[]} an {@code Object[]} and an {@code Object[][]} an {@code Object[]}, but
+     * an {@code Object} is not an {@code Object[]}.
+     */
+    private static boolean returnTypeAssignable(ClassElement type, ClassElement to) {
+        int dimensions = type.getArrayDimensions();
+        int toDimensions = to.getArrayDimensions();
+        if (dimensions == 0 && toDimensions == 0) {
+            return type.isAssignable(to);
+        }
+        if (dimensions < toDimensions) {
+            return false;
+        }
+        ClassElement component = type;
+        while (component.isArray()) {
+            component = component.fromArray();
+        }
+        ClassElement toComponent = to;
+        while (toComponent.isArray()) {
+            toComponent = toComponent.fromArray();
+        }
+        if (dimensions > toDimensions) {
+            // what an array is beyond the dimensions of the other: an Object, Cloneable or Serializable
+            return ARRAY_SUPERTYPES.contains(toComponent.getName());
+        }
+        return !component.isPrimitive() && !toComponent.isPrimitive() && component.isAssignable(toComponent)
+            || component.isPrimitive() && component.getName().equals(toComponent.getName());
+    }
+
+    /**
+     * The return type of the bridge of a method of a Java interface: its generic return type, with a type
+     * variable the interface's type arguments resolve (the T of a {@code Supplier[str]}) resolved.
+     */
+    private static ClassElement interfaceBridgeReturnType(MethodElement interfaceMethod) {
+        ClassElement genericReturnType = interfaceMethod.getGenericReturnType();
+        return genericReturnType instanceof GenericPlaceholderElement placeholder
+            ? placeholder.getResolved().map(resolved -> withUseSiteDimensions(placeholder, resolved)).orElse(genericReturnType)
+            : genericReturnType;
+    }
+
+    /**
+     * The type a type variable stands for at a use site: the {@code T[]} of a {@code Source[str]} is a
+     * {@code String[]}, and that of a {@code Source<String[]>} a {@code String[][]}; the dimensions of the
+     * placeholder count those of the type it resolves to.
+     */
+    private static ClassElement withUseSiteDimensions(GenericPlaceholderElement placeholder, ClassElement resolved) {
+        if (resolved.getArrayDimensions() >= placeholder.getArrayDimensions()) {
+            return resolved;
+        }
+        // built up from the component: an array type made from an array type keeps the dimensions it had
+        ClassElement type = resolved;
+        while (type.isArray()) {
+            type = type.fromArray();
+        }
+        for (int i = 0; i < placeholder.getArrayDimensions(); i++) {
+            type = type.toArray();
+        }
+        return type;
+    }
+
+    private static ExpressionDef convertedToArray(ExpressionDef value, TypeDef.Array arrayType) {
+        return PYTHON_CONVERSION.invokeStatic("convertValue", TypeDef.OBJECT, value, ExpressionDef.constant(classLiteralType(arrayType)))
+            .cast(arrayType);
+    }
+
+    /**
+     * The type of the class literal of an array type. Sourcegen writes the literal of an array as its component
+     * and one pair of brackets, whatever its dimensions: the literal of a {@code String[][]} is written as an array
+     * of the class named {@code java.lang.String[]}.
+     */
+    private static TypeDef classLiteralType(TypeDef.Array arrayType) {
+        if (arrayType.dimensions() == 1) {
+            return arrayType;
+        }
+        String componentName = switch (arrayType.componentType()) {
+            case TypeDef.Primitive primitive -> primitive.name();
+            case ClassTypeDef classType -> classType.getName();
+            default -> arrayType.componentType().toString();
+        };
+        return ClassTypeDef.of(componentName + "[]".repeat(arrayType.dimensions() - 1)).array();
+    }
+
+    /**
+     * The parameters of a method typed with the array of type variable the method returns ({@code input} of
+     * {@code <T> T[] copy(T[] input)}): the classes of the arrays they are given decide the class of the array
+     * to return.
+     *
+     * @param method The method
+     * @param returnType The return type of its bridge
+     * @return The indexes of the parameters, empty if the return type is no such array
+     */
+    private static List<Integer> parametersOfReturnedArrayType(MethodElement method, ClassElement returnType) {
+        if (!(returnType instanceof GenericPlaceholderElement returned) || !returned.isArray() || returned.getResolved().isPresent()) {
+            return List.of();
+        }
+        List<Integer> indexes = new ArrayList<>();
+        ParameterElement[] parameters = method.getParameters();
+        for (int i = 0; i < parameters.length; i++) {
+            if (parameters[i].getGenericType() instanceof GenericPlaceholderElement placeholder
+                && placeholder.getVariableName().equals(returned.getVariableName())
+                && placeholder.getArrayDimensions() == returned.getArrayDimensions()) {
+                indexes.add(i);
+            }
+        }
+        return indexes;
+    }
+
     static ClassDef.ClassDefBuilder generatePooledClass(AbstractPythonClassElement element,
                                                         VisitorContext context,
                                                         Map<String, ClassElement> allClasses) {
@@ -272,6 +509,60 @@ final class PythonPooledStubGenerator {
         ClassElement superType = element.getSuperType().orElse(null);
         if (superType instanceof AbstractPythonClassElement) {
             builder.superclass(ClassTypeDef.of(PythonStubGenerator.javaTypeName(superType)));
+        }
+        // The Java interfaces of the class, by which the bean is injected and looked up and to which a
+        // Java caller casts it. The methods of the class implementing them are bridged below; a default
+        // method the class does not override keeps its Java body.
+        // Each method of an interface gets a bridge of its own Java signature, as the type arguments of
+        // the interface resolve it (each overload of a name and arity too), which runs the Python method
+        // implementing it; a Python bridge of the same Java signature is left out.
+        // Two interfaces declaring one signature (Object get(), String get()) get one bridge, returning
+        // the narrower type, which overrides both.
+        Map<JavaSignature, InterfaceBridge> interfaceBridges = new LinkedHashMap<>();
+        Set<String> implementedInterfaces = new HashSet<>();
+        for (ClassElement anInterface : element.getInterfaces()) {
+            // an interface of @Introduction advice alone is implemented by the proxy alone, as in Java; one the
+            // class also declares as a base is the class's own, and listed once
+            if (element instanceof PythonClassElement pythonClass && pythonClass.isIntroducedOnly(anInterface)
+                || !implementedInterfaces.add(anInterface.getName())) {
+                continue;
+            }
+            builder.addSuperinterface(PythonStubGenerator.parameterizedTypeDef(anInterface));
+            List<MethodElement> rawMethods = anInterface.getRawClassElement().getMethods();
+            List<MethodElement> resolvedMethods = anInterface.getMethods();
+            for (int i = 0; i < rawMethods.size(); i++) {
+                MethodElement method = rawMethods.get(i);
+                // a static or private method of the interface is neither inherited nor implemented: a default
+                // method may use a private one
+                MethodElement python = method.isStatic() || method.isPrivate() ? null : pythonImplementation(element, method);
+                if (python != null) {
+                    MethodElement resolved = PythonStubGenerator.resolvedInterfaceMethod(method, resolvedMethods, i);
+                    interfaceBridges.merge(JavaSignature.of(resolved), new InterfaceBridge(python, resolved),
+                        (existing, candidate) -> narrowerReturnType(candidate.signature(), existing.signature()) ? candidate : existing);
+                } else if (method.isAbstract() && !isObjectMethod(method)
+                    && !hasInheritedDefault(element, anInterface, method, PythonStubGenerator.resolvedInterfaceMethod(method, resolvedMethods, i))) {
+                    // a default method keeps its Java body, as does one a more specific interface of the class
+                    // gives a default body; Comparator's equals(Object) is Object's
+                    throw new ProcessingException(element, "The pooled class [" + element.getSimpleName() + "] implements the Java interface ["
+                        + anInterface.getName() + "] but has no method [" + method.getName() + "] for it.");
+                }
+            }
+        }
+        // The stub of a Python superclass is constructed from the Python object it wraps, or creates
+        // one itself; this class has no single object to give it (it serves one per context) and
+        // overrides asPolyglotValue(), which the inherited bridge methods call. So it is constructed
+        // with no value, rather than through a no-argument constructor it may not have (it does not
+        // when the inherited __init__ takes arguments) and that would create an object of the
+        // superclass nothing uses.
+        boolean constructsSuperWithoutValue = superType instanceof AbstractPythonClassElement
+            && PythonStubGenerator.hasValueConstructorChain(superType);
+        if (constructsSuperWithoutValue) {
+            // A null literal, even cast, is generated as a bare null, which the (Value) and the
+            // (PythonClassReference) constructors of the superclass stub would both accept.
+            builder.addMethod(MethodDef.builder(NO_SUPER_VALUE_METHOD)
+                .addModifiers(Modifier.PRIVATE, Modifier.STATIC)
+                .returns(POLYGLOT_VALUE)
+                .build((aThis, params) -> ExpressionDef.nullValue().returning()));
         }
 
         Map<String, FieldDef> injectedParameterFields = addInjectedParameterFields(element, builder);
@@ -297,7 +588,7 @@ final class PythonPooledStubGenerator {
         // AOP-proxied, when it holds one Python proxy per context. Only what they do with it differs.
         FieldDef pooledInstanceField = pooledInstanceField();
         builder.addField(pooledInstanceField);
-        addPooledValueFactory(builder, thisType, pooledInstanceField, typeName);
+        addPooledValueFactory(builder, thisType, pooledInstanceField, typeName, constructsSuperWithoutValue);
         FieldDef pooledInstance = pooledInstanceField;
         if (hasConstructorArguments) {
             // The bean owns its per-context instances, because the pool's cache is keyed by class
@@ -307,7 +598,7 @@ final class PythonPooledStubGenerator {
             for (ParameterElement parameter : constructorParameters) {
                 ctor.addParameter(ParameterDef.builder(parameter.getName(), erasedType(parameter.getGenericType())).build());
             }
-            builder.addMethod(ctor.build(((aThis, params) -> aThis.field(pooledInstance).assign(
+            builder.addMethod(ctor.build(((aThis, params) -> constructorBody(constructsSuperWithoutValue, thisType, aThis, aThis.field(pooledInstance).assign(
                 POOLED_INSTANCE.instantiate(
                     List.of(
                         pythonClassReference(element, pythonClassReference),
@@ -315,7 +606,7 @@ final class PythonPooledStubGenerator {
                         TypeDef.OBJECT.array().instantiate(params)
                     )
                 )
-            ))));
+            )))));
 
             builder.addMethod(MethodDef.builder(AS_POLYGLOT_VALUE)
                 .addModifiers(Modifier.PUBLIC)
@@ -341,12 +632,12 @@ final class PythonPooledStubGenerator {
             MethodDef.MethodDefBuilder valueCtor = MethodDef.constructor()
                 .addModifiers(Modifier.PUBLIC)
                 .addParameter(ParameterDef.builder("value", POLYGLOT_VALUE).build());
-            builder.addMethod(valueCtor.build(((aThis, params) -> aThis.field(pooledInstance).assign(
+            builder.addMethod(valueCtor.build(((aThis, params) -> constructorBody(constructsSuperWithoutValue, thisType, aThis, aThis.field(pooledInstance).assign(
                 POOLED_INSTANCE.invokeStatic("seeded", POOLED_INSTANCE, List.of(
                     pythonClassReference(element, pythonClassReference),
                     params.getFirst()
                 ))
-            ))));
+            )))));
 
             builder.addMethod(MethodDef.builder(FROM_POLYGLOT_VALUE)
                 .addModifiers(Modifier.PUBLIC, Modifier.STATIC)
@@ -357,8 +648,8 @@ final class PythonPooledStubGenerator {
         } else {
             // The pool's per-class cache serves this bean, so the holder stays null.
             MethodDef.MethodDefBuilder ctor = MethodDef.constructor();
-            builder.addMethod(ctor.build(((aThis, params) ->
-                aThis.field(pooledInstance).assign(ExpressionDef.nullValue()))));
+            builder.addMethod(ctor.build(((aThis, params) -> constructorBody(constructsSuperWithoutValue, thisType, aThis,
+                aThis.field(pooledInstance).assign(ExpressionDef.nullValue())))));
 
             builder.addMethod(MethodDef.builder(AS_POLYGLOT_VALUE)
                 .addModifiers(Modifier.PUBLIC)
@@ -387,21 +678,33 @@ final class PythonPooledStubGenerator {
                 .build(((aThis, methodParameters) -> thisType.instantiate().returning())));
         }
 
+        // The methods inherited from a Python superclass are bridged here too: the bridge of the
+        // superclass stub reaches the object through asPolyglotValue(), which releases the context it
+        // leased before returning, so the arguments would be converted and the method run in a context
+        // no longer leased to the call. The pooled bridge converts and runs both under one lease.
         List<MethodElement> methodsToBridge = element.getEnclosedElements(
             ElementQuery.ALL_METHODS
                 .onlyAccessible()
                 .onlyInstance()
-                .onlyDeclared()
+                .filter(method -> method.getDeclaringType() instanceof AbstractPythonClassElement)
                 .annotated(ann -> ann.hasStereotype(Around.class)
                     || ann.hasStereotype(AnnotationUtil.SCOPE)
                     || isDeclaredBeanMethod(ann)
                     || ann.hasStereotype("io.micronaut.context.annotation.Executable"))
         );
-        addReferencedPythonClassReferenceFields(builder, element, methodsToBridge);
+        List<MethodElement> pythonMethods = new ArrayList<>(methodsToBridge);
+        interfaceBridges.values().forEach(bridge -> pythonMethods.add(bridge.python()));
+        addReferencedPythonClassReferenceFields(builder, element, pythonMethods);
 
+        for (InterfaceBridge bridge : interfaceBridges.values()) {
+            addBridgeMethodPooledClass(bridge.python(), bridge.signature(), builder, element, allClasses,
+                pooledInstanceField, hasConstructorArguments, injectedParameterFields);
+        }
         for (MethodElement methodElement : methodsToBridge) {
-            addBridgeMethodPooledClass(methodElement, builder, element, allClasses, pooledInstanceField, hasConstructorArguments,
-                injectedParameterFields);
+            if (!interfaceBridges.containsKey(JavaSignature.of(methodElement))) {
+                addBridgeMethodPooledClass(methodElement, null, builder, element, allClasses,
+                    pooledInstanceField, hasConstructorArguments, injectedParameterFields);
+            }
         }
 
         return builder;
@@ -461,7 +764,7 @@ final class PythonPooledStubGenerator {
             .returns(thisType)
             .build(((aThis, methodParameters) -> thisType.instantiate().returning())));
 
-        addPooledValueFactory(builder, thisType, pooledInstanceField, typeName);
+        addPooledValueFactory(builder, thisType, pooledInstanceField, typeName, false);
 
         List<MethodElement> methodsToBridge = scriptElement.getEnclosedElements(
             ElementQuery.ALL_METHODS
@@ -543,7 +846,24 @@ final class PythonPooledStubGenerator {
         return fields;
     }
 
+    /**
+     * The bridge of a method of a pooled class, run in a context leased to the call.
+     *
+     * @param methodElement           The Python method
+     * @param implemented             The method of a Java interface the Python method implements, as the
+     *                                interface's type arguments resolve it, or {@code null}: the Java method then
+     *                                declares that method's erased signature, so that it overrides it whatever
+     *                                the Python hints, and passes its arguments positionally
+     * @param builder                 The generated class
+     * @param element                 The pooled class
+     * @param allClasses              The classes of the compilation
+     * @param pooledInstanceField     The holder of the per-context instances
+     * @param ownsInstances           Whether the bean owns its per-context instances
+     * @param injectedParameterFields The fields of the parameters injected with a bean
+     */
+    @SuppressWarnings("java:S107") // the parameters describe one bridge
     private static void addBridgeMethodPooledClass(MethodElement methodElement,
+                                                   @Nullable MethodElement implemented,
                                                    ClassDef.ClassDefBuilder builder,
                                                    AbstractPythonClassElement element,
                                                    Map<String, ClassElement> allClasses,
@@ -551,27 +871,31 @@ final class PythonPooledStubGenerator {
                                                    boolean ownsInstances,
                                                    Map<String, FieldDef> injectedParameterFields) {
         String pythonFunctionName = methodElement.getName();
+        MethodElement javaMethod = implemented != null ? implemented : methodElement;
+        // an async def implementing a void Java method (Runnable.run) returns nothing to Java either
+        boolean voidJavaMethod = implemented != null && implemented.getReturnType().isVoid();
+        // the T of a Supplier[str] resolved: the result is converted to the String the Java method returns
+        ClassElement bridgeReturnType = implemented != null ? interfaceBridgeReturnType(implemented) : javaMethod.getGenericReturnType();
+        TypeDef javaReturnType = implemented == null ? TypeDef.of(bridgeReturnType) : erasedBridgeType(bridgeReturnType);
         MethodDef.MethodDefBuilder methodBuilder = MethodDef.builder(pythonFunctionName)
             .addModifiers(Modifier.PUBLIC)
-            .returns(TypeDef.of(methodElement.getGenericReturnType()));
+            .returns(voidJavaMethod ? TypeDef.VOID : javaReturnType);
 
-        for (ParameterElement parameter : methodElement.getParameters()) {
-            var parameterType = erasedType(parameter.getGenericType());
+        for (ParameterElement parameter : javaMethod.getParameters()) {
+            var parameterType = erasedBridgeType(parameter.getGenericType());
             methodBuilder.addParameter(ParameterDef.builder(parameter.getName(), parameterType).build());
         }
 
+        // the arguments of an interface's method are passed positionally, as a Python caller of its signature
+        // passes them: the varargs elements of a Java varargs method (String... parts) are spread when the Python
+        // method declares *args, while the array of a fixed-arity method (byte[] payload) is one argument
+        boolean spreadsVarargs = implemented == null
+            ? spreadsVarargs(methodElement, element)
+            : spreadsJavaVarargs(implemented, methodElement);
         builder.addMethod(methodBuilder.build(((aThis, methodParameters) -> {
-            List<ExpressionDef> parameterExpressions = new ArrayList<>();
-            for (int i = 0; i < methodElement.getParameters().length; i++) {
-                parameterExpressions.add(methodParameters.get(i));
-            }
-            if (methodElement instanceof PythonMethodElement pythonMethod) {
-                // a parameter injected with a bean (ctx: ApplicationContext = Inject()): the bean the setter stored
-                for (PythonMethodElement.InjectedArgument injected : pythonMethod.injectedArguments()) {
-                    int index = Math.min(injected.position(), parameterExpressions.size());
-                    parameterExpressions.add(index, aThis.field(injectedParameterFields.get(injected.attribute())));
-                }
-            }
+            // a parameter injected with a bean (ctx: ApplicationContext = Inject()): the bean the setter stored
+            List<ExpressionDef> parameterExpressions = pythonArguments(methodElement, methodParameters, spreadsVarargs,
+                injected -> aThis.field(injectedParameterFields.get(injected.attribute())));
             // A bean that owns its per-context instances is invoked through the holder. One without
             // arguments passes the holder too, so that a proxy takes over when there is one, and
             // otherwise goes through the pool's class cache.
@@ -588,14 +912,45 @@ final class PythonPooledStubGenerator {
                         ownsInstances ? "invokePooledInstancePublisher" : "invokePooledPublisher",
                         ClassTypeDef.of(PUBLISHER), args)).returning();
             }
-            if (isAsyncPythonMethod(methodElement) && !methodElement.getReturnType().isVoid()) {
+            if (isAsyncPythonMethod(methodElement)) {
                 // the coroutine is driven while the pooled context is still leased to this call
-                return completionStage(methodElement, PYTHON_POOLED_RUNTIME.invokeStatic(
+                ExpressionDef stage = PYTHON_POOLED_RUNTIME.invokeStatic(
                     ownsInstances ? "invokePooledInstanceAsync" : "invokePooledAsync",
-                    TypeDef.of(CompletionStage.class), args));
+                    TypeDef.of(CompletionStage.class), args);
+                return voidJavaMethod || methodElement.getReturnType().isVoid()
+                    ? detached(element, methodElement, stage)
+                    : completionStage(methodElement, stage);
             }
             var invoked = PYTHON_POOLED_RUNTIME.invokeStatic(
                 ownsInstances ? "invokePooledInstance" : "invokePooled", POLYGLOT_VALUE, args);
+            if (voidJavaMethod) {
+                return invoked;
+            }
+            if (implemented != null) {
+                List<Integer> arrayParameters = parametersOfReturnedArrayType(implemented, bridgeReturnType);
+                if (!arrayParameters.isEmpty()) {
+                    // the T[] of <T> T[] copy(T[] input) is the T[] the caller chose, the class of the arrays it
+                    // passed (a String[]; the Number[] an Integer[] and a Double[] share), which a Java caller
+                    // assigns the result to: a fresh Python list becomes an array of that class
+                    TypeDef.Array arrayReturnType = (TypeDef.Array) javaReturnType;
+                    List<ExpressionDef> arrays = new ArrayList<>();
+                    for (int index : arrayParameters) {
+                        arrays.add(methodParameters.get(index));
+                    }
+                    // the result is converted in the call, with no local a parameter of the method may be named as
+                    return PYTHON_CONVERSION.invokeStatic("convertGenericArray", TypeDef.OBJECT, invoked,
+                            ExpressionDef.constant(classLiteralType(arrayReturnType)), TypeDef.OBJECT.array().instantiate(arrays))
+                        .cast(arrayReturnType)
+                        .returning();
+                }
+                if (javaReturnType instanceof TypeDef.Array arrayReturnType) {
+                    // an array of a type variable: converted to the array the bridge declares, its dimensions
+                    // those of the use site (the String[][] of the T[] of an ArraySource<String[]>)
+                    return convertedToArray(invoked, arrayReturnType).returning();
+                }
+                // converted to the type the interface's method returns (the Python int of a Supplier[int] to an Integer)
+                return returnConvertedValue(allClasses, bridgeReturnType, invoked);
+            }
             return bridgeReturnValue(allClasses, methodElement, invoked);
         })));
 
@@ -635,20 +990,13 @@ final class PythonPooledStubGenerator {
             return;
         }
 
+        boolean spreadsVarargs = spreadsVarargs(methodElement, methodElement.getOwningType());
         builder.addMethod(methodBuilder.build(((aThis, methodParameters) -> {
-            List<ExpressionDef> parameterExpressions = new ArrayList<>();
-            for (int i = 0; i < methodElement.getParameters().length; i++) {
-                parameterExpressions.add(methodParameters.get(i));
-            }
-            if (methodElement instanceof PythonMethodElement pythonMethod) {
-                // a parameter injected with a bean (ctx: ApplicationContext = Inject()): the bean injected into the
-                // module attribute the processor declares, read through the pool's module cache as a property is
-                for (PythonMethodElement.InjectedArgument injected : pythonMethod.injectedArguments()) {
-                    int index = Math.min(injected.position(), parameterExpressions.size());
-                    parameterExpressions.add(index, PYTHON_CONTEXT_RUNTIME.invokeStatic("pooledScriptAttribute", POLYGLOT_VALUE,
-                        List.of(ExpressionDef.constant(pkg), ExpressionDef.constant(script), ExpressionDef.constant(injected.attribute()))));
-                }
-            }
+            // a parameter injected with a bean (ctx: ApplicationContext = Inject()): the bean injected into the
+            // module attribute the processor declares, read through the pool's module cache as a property is
+            List<ExpressionDef> parameterExpressions = pythonArguments(methodElement, methodParameters, spreadsVarargs,
+                injected -> PYTHON_CONTEXT_RUNTIME.invokeStatic("pooledScriptAttribute", POLYGLOT_VALUE,
+                    List.of(ExpressionDef.constant(pkg), ExpressionDef.constant(script), ExpressionDef.constant(injected.attribute()))));
             List<ExpressionDef> args = new ArrayList<>();
             // the holder first, so a proxy takes over when the module is advised
             args.add(aThis.field(pooledInstanceField));
@@ -660,13 +1008,67 @@ final class PythonPooledStubGenerator {
                 return convertedElementPublisher(allClasses, methodElement.getGenericReturnType(),
                     PYTHON_POOLED_RUNTIME.invokeStatic("invokePooledScriptPublisher", ClassTypeDef.of(PUBLISHER), args)).returning();
             }
-            if (isAsyncPythonMethod(methodElement) && !methodElement.getReturnType().isVoid()) {
-                return completionStage(methodElement, PYTHON_POOLED_RUNTIME.invokeStatic("invokePooledScriptAsync", TypeDef.of(CompletionStage.class), args));
+            if (isAsyncPythonMethod(methodElement)) {
+                ExpressionDef stage = PYTHON_POOLED_RUNTIME.invokeStatic("invokePooledScriptAsync", TypeDef.of(CompletionStage.class), args);
+                return methodElement.getReturnType().isVoid()
+                    ? detached(scriptElement, methodElement, stage)
+                    : completionStage(methodElement, stage);
             }
             var invoked = PYTHON_POOLED_RUNTIME.invokeStatic("invokePooledScript", POLYGLOT_VALUE, args);
             return bridgeReturnValue(allClasses, methodElement, invoked);
         })));
 
+    }
+
+    /**
+     * The arguments a pooled bridge passes on to the Python method. A method declaring {@code *args}
+     * takes the trailing Java array spread into positional arguments when the bridge spreads it, see
+     * {@link PythonStubGenerator#spreadsJavaVarargs}, as the bridge of a plain stub passes it; the arguments are converted later, in the context leased to the call, by the pooled
+     * runtime. Keyword-only parameters and {@code **kwargs} are not part of the Java signature of either
+     * bridge, so the Python method falls back to their defaults through both alike.
+     *
+     * A parameter injected with a bean is not a parameter of the bridge: the bean goes in at its
+     * position among the positional arguments, before any spread {@code *args}.
+     *
+     * @param methodElement The bridged method
+     * @param methodParameters The parameters of the bridge
+     * @param spreadsVarargs Whether to spread the trailing Java array into positional arguments
+     * @param injectedValue The expression of the bean injected into a parameter
+     * @return The arguments
+     */
+    private static List<ExpressionDef> pythonArguments(MethodElement methodElement,
+                                                       List<VariableDef.MethodParameter> methodParameters,
+                                                       boolean spreadsVarargs,
+                                                       Function<PythonMethodElement.InjectedArgument, ExpressionDef> injectedValue) {
+        List<ExpressionDef> positional = new ArrayList<>(spreadsVarargs
+            ? methodParameters.subList(0, methodParameters.size() - 1)
+            : methodParameters);
+        if (methodElement instanceof PythonMethodElement pythonMethod) {
+            for (PythonMethodElement.InjectedArgument injected : pythonMethod.injectedArguments()) {
+                int index = Math.min(injected.position(), positional.size());
+                positional.add(index, injectedValue.apply(injected));
+            }
+        }
+        if (!spreadsVarargs) {
+            // one explicit Object[]: a single fixed reference array (send(String[] payload)) would otherwise
+            // become the whole Object... of the runtime call, and Python would receive its elements
+            return List.of(TypeDef.OBJECT.array().instantiate(positional));
+        }
+        return List.of(PYTHON_INVOCATION.invokeStatic(
+            WITH_VARARGS,
+            TypeDef.OBJECT.array(),
+            TypeDef.OBJECT.array().instantiate(positional),
+            methodParameters.getLast()
+        ));
+    }
+
+    /**
+     * The coroutine of an async def implementing a void Java method, which the caller does not wait
+     * for: calling the Python method only creates it, and dropping it would never run its body.
+     */
+    private static StatementDef detached(ClassElement owner, MethodElement methodElement, ExpressionDef stage) {
+        return PYTHON_ASYNCIO_RUNTIME.invokeStatic("runDetached", TypeDef.VOID, stage,
+            ExpressionDef.constant(owner.getName() + "." + methodElement.getName()));
     }
 
     private static StatementDef completionStage(MethodElement methodElement, ExpressionDef stage) {
@@ -784,11 +1186,12 @@ final class PythonPooledStubGenerator {
     private static void addPooledValueFactory(ClassDef.ClassDefBuilder builder,
                                               ClassTypeDef thisType,
                                               FieldDef holder,
-                                              String displayName) {
+                                              String displayName,
+                                              boolean constructsSuperWithoutValue) {
         builder.addMethod(MethodDef.constructor()
             .addModifiers(Modifier.PRIVATE)
             .addParameter(ParameterDef.builder("pooledInstance", POOLED_INSTANCE).build())
-            .build(((aThis, params) -> aThis.field(holder).assign(params.getFirst()))));
+            .build(((aThis, params) -> constructorBody(constructsSuperWithoutValue, thisType, aThis, aThis.field(holder).assign(params.getFirst())))));
 
         builder.addMethod(MethodDef.builder(FROM_POOLED_VALUE_FACTORY)
             .addModifiers(Modifier.PUBLIC, Modifier.STATIC)
@@ -804,10 +1207,61 @@ final class PythonPooledStubGenerator {
             ).returning())));
     }
 
+    /**
+     * The body of a constructor of a pooled class, preceded by {@code super(graalpyNoSuperValue())},
+     * a {@code null} {@code Value}, when the class extends a Python class whose stub is constructed
+     * without a value, see {@link PythonStubGenerator#hasValueConstructorChain}.
+     */
+    private static StatementDef constructorBody(boolean constructsSuperWithoutValue, ClassTypeDef thisType, VariableDef.This aThis, StatementDef body) {
+        if (!constructsSuperWithoutValue) {
+            return body;
+        }
+        return StatementDef.multi(
+            aThis.superRef().invokeSuperConstructor(thisType.invokeStatic(NO_SUPER_VALUE_METHOD, POLYGLOT_VALUE, List.of())),
+            body
+        );
+    }
+
     private static boolean isDeclaredBeanMethod(AnnotationMetadata annotationMetadata) {
         // Visitors can add @Bean directly to Python methods after metadata parsing. Those
         // methods still need Java bridge methods so generated bean definitions can call them.
         return annotationMetadata.hasDeclaredAnnotation(Bean.class)
             || annotationMetadata.hasDeclaredStereotype(Bean.class);
+    }
+
+    /**
+     * The Java signature of a method of a pooled stub: its name and erased parameter types.
+     *
+     * @param name       The name
+     * @param parameters The names of the erased parameter types
+     */
+    private record JavaSignature(String name, List<String> parameters) {
+
+        static JavaSignature of(MethodElement method) {
+            List<String> parameters = new ArrayList<>();
+            for (ParameterElement parameter : method.getParameters()) {
+                parameters.add(typeName(erasedBridgeType(parameter.getGenericType())));
+            }
+            return new JavaSignature(method.getName(), parameters);
+        }
+
+        // the types are compared by name: a type of an element and one named are different TypeDefs
+        private static String typeName(TypeDef type) {
+            return switch (type) {
+                case TypeDef.Array array -> typeName(array.componentType()) + "[]".repeat(array.dimensions());
+                case TypeDef.Primitive primitive -> primitive.name();
+                case ClassTypeDef classType -> classType.getName();
+                default -> type.toString();
+            };
+        }
+    }
+
+    /**
+     * A method of a Java interface the pooled class implements and the Python method a call of it runs.
+     *
+     * @param python    The Python method
+     * @param signature The method of the interface, as the interface's type arguments resolve it
+     */
+    private record InterfaceBridge(MethodElement python, MethodElement signature) {
     }
 }

@@ -318,4 +318,25 @@ class StaticDelegationTest {
         Ir.Expression dynamic = new Ir.PythonMember(new Ir.SelfProperty("tag", "app.Tag", false, true), "name", Ir.STRING, true);
         assertEquals("once", StaticDelegation.status(body(List.of(), Ir.STRING, new Ir.Return(dynamic))));
     }
+
+    @Test
+    void constantLongNarrowingWithinTargetRangeDoesNotPromote() {
+        Ir.Expression fitsInt = new Ir.InvokeJava(null, "java.lang.Integer", "toHexString",
+            List.of("int"), List.of(new Ir.Cast(new Ir.Const(42L, Ir.LONG), "int")), Ir.STRING);
+        assertEquals("once", StaticDelegation.status(body(List.of(), Ir.STRING, new Ir.Return(fitsInt))));
+
+        Ir.Expression overflowsInt = new Ir.InvokeJava(null, "java.lang.Integer", "toHexString",
+            List.of("int"), List.of(new Ir.Cast(new Ir.Const(Integer.MAX_VALUE + 1L, Ir.LONG), "int")), Ir.STRING);
+        assertEquals("none(it has side effects (the call of [java.lang.Integer.toHexString]) and the narrowing to [int] raises where Python promotes)",
+            StaticDelegation.status(body(List.of(), Ir.STRING, new Ir.Return(overflowsInt))));
+    }
+
+    @Test
+    void escapeWalkDetectsLocalPassedIntoJavaCallWithoutStringMatching() {
+        String list = "java.util.List<java.lang.String>";
+        Ir.Statement init = new Ir.Local("xs", list, new Ir.Helper("list", List.of(), list));
+        Ir.Expression send = new Ir.InvokeJava(null, "app.Sink", "hold", List.of(list), List.of(new Ir.LocalRef("xs", list)), Ir.VOID);
+        Ir.CompiledBody compiled = body(List.of(), list, init, new Ir.Eval(send), new Ir.Return(new Ir.LocalRef("xs", list)));
+        assertEquals(null, StaticDelegation.returnConversion(compiled));
+    }
 }

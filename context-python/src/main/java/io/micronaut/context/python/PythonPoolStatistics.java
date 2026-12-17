@@ -31,6 +31,8 @@ import io.micronaut.core.annotation.Introspected;
  * @param totalWaitMillis The time all waiting requests spent waiting
  * @param maxWaitMillis The longest single wait
  * @param closed Whether the pool has been closed
+ * @param activeContexts The number of pooled contexts currently borrowed by callers (since 5.3.1)
+ * @param waitingThreads The number of threads currently waiting to borrow a context (since 5.3.1)
  * @since 5.2.0
  */
 @Experimental
@@ -45,6 +47,37 @@ public record PythonPoolStatistics(
     long waits,
     long totalWaitMillis,
     long maxWaitMillis,
-    boolean closed
+    boolean closed,
+    int activeContexts,
+    int waitingThreads
 ) {
+    /**
+     * Creates a snapshot without active context or waiting thread counts.
+     *
+     * @param enabled Whether pooling is enabled
+     * @param targetSize The number of pooled contexts the pool grows to
+     * @param pooledContexts The pooled contexts created so far
+     * @param idleContexts The pooled contexts waiting to be borrowed
+     * @param eventLoopContexts The contexts dedicated to Netty event loops
+     * @param borrows How many times a context was requested from the pool
+     * @param waits How many of those requests had to wait for a context
+     * @param totalWaitMillis The time all waiting requests spent waiting
+     * @param maxWaitMillis The longest single wait
+     * @param closed Whether the pool has been closed
+     * @since 5.3.1
+     */
+    public PythonPoolStatistics(
+        boolean enabled,
+        int targetSize,
+        int pooledContexts,
+        int idleContexts,
+        int eventLoopContexts,
+        long borrows,
+        long waits,
+        long totalWaitMillis,
+        long maxWaitMillis,
+        boolean closed
+    ) {
+        this(enabled, targetSize, pooledContexts, idleContexts, eventLoopContexts, borrows, waits, totalWaitMillis, maxWaitMillis, closed, 0, 0);
+    }
 }

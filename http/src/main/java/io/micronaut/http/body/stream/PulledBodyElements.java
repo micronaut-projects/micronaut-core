@@ -49,8 +49,6 @@ import java.util.function.Function;
 public abstract class PulledBodyElements<T> implements BodyElements<T> {
 
     private static final String CLOSED_MESSAGE = "The elements of the body were closed";
-    private static final CompletionStage<?> END = CompletableFuture.completedStage(Optional.empty());
-    private static final CompletionStage<@Nullable Void> CLOSED_STAGE = CompletableFuture.completedStage(null);
 
     // guarded by this
     private final ArrayDeque<T> queue = new ArrayDeque<>();
@@ -184,7 +182,7 @@ public abstract class PulledBodyElements<T> implements BodyElements<T> {
             checkStart();
             T element = take();
             if (element != null) {
-                return CompletableFuture.completedStage(Optional.of(element));
+                return CompletableFuture.completedFuture(Optional.of(element));
             }
             Throwable error = failure;
             if (error != null) {
@@ -264,7 +262,7 @@ public abstract class PulledBodyElements<T> implements BodyElements<T> {
         @Nullable CancellationException cancelled;
         synchronized (this) {
             if (closed) {
-                return CLOSED_STAGE;
+                return closedStage();
             }
             closed = true;
             cancelled = pending != null || walking != null ? cancellation() : null;
@@ -284,7 +282,7 @@ public abstract class PulledBodyElements<T> implements BodyElements<T> {
         // nobody takes them
         queued.forEach(BodyElementsLoop::discard);
         release();
-        return CLOSED_STAGE;
+        return closedStage();
     }
 
     @Override
@@ -292,9 +290,19 @@ public abstract class PulledBodyElements<T> implements BodyElements<T> {
         closeAsync();
     }
 
-    @SuppressWarnings("unchecked")
+    /**
+     * A completed future of its own for every caller: a shared one could be changed by a caller,
+     * e.g. with {@code obtrudeValue}, for every other body.
+     */
     private static <T> CompletionStage<Optional<T>> endStage() {
-        return (CompletionStage<Optional<T>>) END;
+        return CompletableFuture.completedFuture(Optional.empty());
+    }
+
+    /**
+     * @see #endStage()
+     */
+    private static CompletionStage<@Nullable Void> closedStage() {
+        return CompletableFuture.completedFuture(null);
     }
 
     /**

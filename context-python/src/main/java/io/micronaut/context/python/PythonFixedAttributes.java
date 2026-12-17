@@ -113,31 +113,34 @@ public final class PythonFixedAttributes {
             return;
         }
         ArrayDeque<Value> priming = PRIMING.get();
-        for (Value outer : priming) {
-            if (outer == self || outer.equals(self)) {
+        try {
+            for (Value outer : priming) {
+                if (outer == self || outer.equals(self)) {
+                    return;
+                }
+            }
+            // the epoch is read before the attributes: a change after it moves the epoch past the kept values
+            long current = epoch();
+            Value found;
+            try {
+                found = PythonContextRuntime.helper(self.getContext(), FIXED_MEMBERS).execute(self, names, this, id);
+            } catch (PolyglotException e) {
+                if (fatal(e)) {
+                    throw e;
+                }
                 return;
             }
-        }
-        // the epoch is read before the attributes: a change after it moves the epoch past the kept values
-        long current = epoch();
-        Value found;
-        try {
-            found = PythonContextRuntime.helper(self.getContext(), FIXED_MEMBERS).execute(self, names, this, id);
-        } catch (PolyglotException e) {
-            if (fatal(e)) {
-                throw e;
-            }
-            return;
-        }
-        priming.addLast(self);
-        try {
-            for (int i = 0; i < slots.length; i++) {
-                slots[i].prime(self, current, found.getArrayElement(i), converters[i], wrappers[i]);
+            priming.addLast(self);
+            try {
+                for (int i = 0; i < slots.length; i++) {
+                    slots[i].prime(self, current, found.getArrayElement(i), converters[i], wrappers[i]);
+                }
+            } finally {
+                priming.removeLast();
             }
         } finally {
-            priming.removeLast();
             if (priming.isEmpty()) {
-                // the outermost priming of this thread is done: no deque is kept per thread
+                // the outermost priming of this thread is done, however it ended: no deque is kept per thread
                 PRIMING.remove();
             }
         }
