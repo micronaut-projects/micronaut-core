@@ -17,6 +17,7 @@ package io.micronaut.http.client;
 
 import io.micronaut.context.BeanContext;
 import io.micronaut.core.annotation.AnnotationMetadata;
+import io.micronaut.core.annotation.Experimental;
 import org.jspecify.annotations.Nullable;
 import io.micronaut.http.HttpVersion;
 import io.micronaut.inject.InjectionPoint;
@@ -29,6 +30,24 @@ import io.micronaut.inject.InjectionPoint;
  * @param <T> Reactive HTTP Client
  */
 public interface HttpClientRegistry<T extends HttpClient> {
+
+    /**
+     * Create a new client for absolute request URIs without application client filters, request
+     * customizers, inherited credentials or proxies. The client verifies TLS certificates and
+     * hostnames using the platform trust store, presents no client certificate and does not
+     * follow redirects. Headers explicitly supplied by the caller are still sent.
+     * The caller must validate destinations and close the client after use.
+     *
+     * @param configuration Source of timeout, response size, decompression and pool settings.
+     *                      All other settings, including SSL and proxy settings, are ignored.
+     * @return A new client with its own connections
+     * @throws UnsupportedOperationException If this implementation does not support isolated clients
+     * @since 5.3.0
+     */
+    @Experimental
+    default T createIsolatedClient(HttpClientConfiguration configuration) {
+        throw new UnsupportedOperationException("This HTTP client does not support isolated clients");
+    }
 
     /**
      * Return the client for the given annotation metadata.

@@ -174,3 +174,25 @@ micronaut:
     client:
       event-loop-group: other
 ----
+
+=== Isolated HTTP clients
+
+Use `HttpClientRegistry.createIsolatedClient` to send requests to external destinations without running application client filters or request customizers.
+For example, to fetch a document without propagating the current user's credentials, inject api:http.client.HttpClientRegistry[] and create a client with a response size limit.
+
+[source,java]
+----
+var configuration = new DefaultHttpClientConfiguration();
+configuration.setMaxContentLength(64 * 1024);
+try (HttpClient client = registry.createIsolatedClient(configuration)) {
+    return client.toBlocking().retrieve(documentUrl, byte[].class);
+}
+----
+
+Use absolute URLs and close the client when finished.
+You can reuse it across requests.
+Each client owns its connections and the Netty implementation shares the application's event loops.
+Only timeout, response size, decompression and pool settings are copied.
+The client connects directly, skips redirects, verifies the server certificate and hostname with the platform trust store and sends no client certificate.
+
+NOTE: Validate the destination before sending a request. Isolation does not restrict which hosts the client can reach. The client sends headers and credentials you explicitly put on the request.

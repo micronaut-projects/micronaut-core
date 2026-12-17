@@ -27,6 +27,7 @@ import io.micronaut.http.body.MessageBodyHandlerRegistry;
 import io.micronaut.http.client.loadbalance.LoadBalancerSelection;
 import io.micronaut.http.client.AbstractHttpClient;
 import io.micronaut.http.client.HttpClientConfiguration;
+import io.micronaut.http.client.IsolatedHttpClientConfiguration;
 import io.micronaut.http.client.HttpVersionSelection;
 import io.micronaut.http.client.LoadBalancer;
 import io.micronaut.http.client.exceptions.HttpClientException;
@@ -50,6 +51,7 @@ import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import javax.net.ssl.KeyManager;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLParameters;
 import java.io.IOException;
@@ -66,6 +68,7 @@ import java.net.http.HttpClient;
 import java.net.http.HttpConnectTimeoutException;
 import java.net.http.HttpRequest;
 import java.net.http.HttpTimeoutException;
+import java.security.GeneralSecurityException;
 import java.security.NoSuchAlgorithmException;
 import java.util.Arrays;
 import java.util.Collection;
@@ -314,6 +317,21 @@ abstract class AbstractJdkHttpClient {
         }
 
         builder.followRedirects(HttpClient.Redirect.NEVER);
+
+        if (configuration instanceof IsolatedHttpClientConfiguration) {
+            // The JDK otherwise falls back to the JVM proxy selector and default SSL context.
+            builder.proxy(HttpClient.Builder.NO_PROXY);
+            try {
+                SSLContext context = SSLContext.getInstance("TLS");
+                context.init(new KeyManager[0], null, null);
+                builder.sslContext(context);
+            } catch (GeneralSecurityException e) {
+                throw new SslConfigurationException(e);
+            }
+            SSLParameters parameters = new SSLParameters();
+            parameters.setEndpointIdentificationAlgorithm("HTTPS");
+            return builder.sslParameters(parameters).build();
+        }
 
         Optional<SocketAddress> proxyAddress = configuration.getProxyAddress();
         if (proxyAddress.isPresent()) {

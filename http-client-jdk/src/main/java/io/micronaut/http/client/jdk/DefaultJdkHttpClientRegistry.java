@@ -40,6 +40,7 @@ import io.micronaut.http.body.MessageBodyReader;
 import io.micronaut.http.body.MessageBodyWriter;
 import io.micronaut.http.client.HttpClient;
 import io.micronaut.http.client.HttpClientConfiguration;
+import io.micronaut.http.client.IsolatedHttpClientConfiguration;
 import io.micronaut.http.client.HttpClientRegistry;
 import io.micronaut.http.client.HttpVersionSelection;
 import io.micronaut.http.client.LoadBalancer;
@@ -465,6 +466,12 @@ public final class DefaultJdkHttpClientRegistry implements AutoCloseable, HttpCl
             cookieDecoder,
             defaultHttpClientConfiguration.getJdk()
         );
+    }
+
+    @Override
+    public DefaultJdkHttpClient createIsolatedClient(HttpClientConfiguration configuration) {
+        return new DefaultJdkHttpClient(null, new IsolatedHttpClientConfiguration(configuration),
+            null, JdkHttpClientFactory.createDefaultMessageBodyHandlerRegistry(), ConversionService.SHARED);
     }
 
     @Override

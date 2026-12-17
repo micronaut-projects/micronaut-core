@@ -42,6 +42,7 @@ import io.micronaut.http.body.MessageBodyWriter;
 import io.micronaut.http.client.DefaultHttpClientConfiguration;
 import io.micronaut.http.client.HttpClient;
 import io.micronaut.http.client.HttpClientConfiguration;
+import io.micronaut.http.client.IsolatedHttpClientConfiguration;
 import io.micronaut.http.client.HttpClientRegistry;
 import io.micronaut.http.client.HttpVersionSelection;
 import io.micronaut.http.client.LoadBalancer;
@@ -253,6 +254,22 @@ class DefaultNettyHttpClientRegistry implements AutoCloseable,
         this.eventLoopGroupRegistry = eventLoopGroupRegistry;
         this.jsonMapper = jsonMapper;
         this.blockingExecutor = blockingExecutor;
+    }
+
+    @Override
+    public DefaultHttpClient createIsolatedClient(HttpClientConfiguration configuration) {
+        var isolated = new IsolatedHttpClientConfiguration(configuration);
+        // Share the transport infrastructure only. The regular builder installs application
+        // filters, customizers, certificate providers and connections retained across restarts.
+        DefaultHttpClient client = DefaultHttpClient.builder()
+            .configuration(isolated)
+            .eventLoopGroup(resolveEventLoopGroup(isolated, beanContext))
+            .socketChannelFactory(resolveSocketChannelFactory(NettyChannelType.CLIENT_SOCKET, isolated, beanContext))
+            .blockingExecutor(blockingExecutor)
+            .lifecycleListener(balancedClientTracker)
+            .build();
+        balancedClients.add(client.getNettyHttpClient());
+        return client;
     }
 
     @Override
