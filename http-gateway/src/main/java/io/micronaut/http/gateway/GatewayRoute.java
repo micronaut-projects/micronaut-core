@@ -18,6 +18,7 @@ package io.micronaut.http.gateway;
 import io.micronaut.core.annotation.Experimental;
 import io.micronaut.http.client.HttpVersionSelection;
 import io.micronaut.web.router.builder.RequestCondition;
+import io.micronaut.web.router.builder.RequestConditions;
 import org.jspecify.annotations.Nullable;
 
 import java.net.URI;
@@ -103,6 +104,16 @@ public final class GatewayRoute {
         this.retry = builder.retry;
         this.circuitBreaker = builder.circuitBreaker;
         this.weight = builder.weight;
+        if (weight != null) {
+            for (RequestCondition condition : conditions) {
+                if (!RequestConditions.bodyConditions(condition).isEmpty()) {
+                    // the group chooses before the server reads the body: a route it chose whose
+                    // body condition fails would answer 404 while another route of the group matches
+                    throw new IllegalArgumentException("The gateway route " + id + " of the weight group " + weight.group()
+                        + " has a body condition, e.g. ReadBody: a route of a weight group cannot have one");
+                }
+            }
+        }
         this.metadata = Collections.unmodifiableMap(new LinkedHashMap<>(builder.metadata));
         this.upgradeProtocols = Set.copyOf(builder.upgradeProtocols);
     }

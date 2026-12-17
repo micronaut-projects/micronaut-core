@@ -34,6 +34,7 @@ import java.util.concurrent.Future;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -96,6 +97,21 @@ class WeightTest extends GatewayTestBase {
             assertEquals("post", group.chosen(io.micronaut.http.HttpRequest.POST("/w/x", "")));
         }
         assertNull(group.chosen(io.micronaut.http.HttpRequest.PUT("/w/x", "")), "no route of the group matches");
+    }
+
+    @Test
+    void aRouteOfAGroupCannotHaveABodyCondition() {
+        // the group chooses before the body is read: the route it chose could reject the body
+        // while another route of the group would take it
+        GatewayRoute.Builder route = GatewayRoute.builder("express").uri("http://a").path("/w/**")
+            .where(io.micronaut.web.router.builder.RequestCondition.method("POST")
+                .and(io.micronaut.web.router.builder.RequestCondition.bodyText(body -> body.contains("express"))))
+            .weight("g", 1);
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class, route::build);
+        assertTrue(e.getMessage().contains("express") && e.getMessage().contains("body condition"), e.getMessage());
+        // without a weight it is fine
+        GatewayRoute.builder("plain").uri("http://a").path("/w/**")
+            .where(io.micronaut.web.router.builder.RequestCondition.bodyText(body -> true)).build();
     }
 
     @Test

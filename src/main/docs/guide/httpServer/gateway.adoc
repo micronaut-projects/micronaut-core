@@ -173,7 +173,7 @@ The path filters work on the raw, percent-encoded path, which they never decode:
 
 == Weights and Canaries
 
-Routes with the same paths in a weight group split the traffic by weight, like Spring Cloud Gateway's `Weight` predicate: `.weight("orders", 9)` in code, `Weight=orders, 9` in the configuration. For each request the group chooses one of its routes, at random by weight, and only that route matches. A route of weight `0` only takes requests forced to it. The group can be set up under `micronaut.gateway.weight-groups.<group>`:
+Routes with the same paths in a weight group split the traffic by weight, like Spring Cloud Gateway's `Weight` predicate: `.weight("orders", 9)` in code, `Weight=orders, 9` in the configuration. For each request the group chooses one of its routes, at random by weight, and only that route matches. A route of weight `0` only takes requests forced to it. The group chooses before the body is read, so a route of a weight group cannot have a body condition such as `ReadBody`: it fails at startup or at the refresh. The group can be set up under `micronaut.gateway.weight-groups.<group>`:
 
 [configuration]
 ----
