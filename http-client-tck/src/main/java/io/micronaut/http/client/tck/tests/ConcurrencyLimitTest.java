@@ -26,6 +26,7 @@ import io.micronaut.http.annotation.RequestFilter;
 import io.micronaut.http.MediaType;
 import io.micronaut.http.annotation.Controller;
 import io.micronaut.http.annotation.Get;
+import io.micronaut.http.client.DefaultHttpClientConfiguration;
 import io.micronaut.http.client.HttpClient;
 import io.micronaut.http.client.HttpClientRegistry;
 import io.micronaut.http.client.HttpVersionSelection;
@@ -57,7 +58,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.LockSupport;
 
 /**
- * The cap of exchanges in flight of a service client: an exchange over it fails at once, and
+ * The cap of exchanges in flight of an HTTP client: an exchange over it fails at once, and
  * every permit is given back, whether the exchange completes, is cancelled, follows a redirect, or
  * streams its body.
  */
@@ -69,6 +70,48 @@ import java.util.concurrent.locks.LockSupport;
 class ConcurrencyLimitTest {
     static final String SPEC_NAME = "ConcurrencyLimitTest";
     private static final String SERVICE = "capped";
+
+    @Test
+    void programmaticClientsShareTheLimitOfTheirConfiguration() throws Exception {
+        DefaultHttpClientConfiguration configuration = new DefaultHttpClientConfiguration();
+        configuration.setMaxConcurrentRequests(1);
+        try (ServerUnderTest server = server();
+             HttpClient first = HttpClient.create(null, configuration);
+             HttpClient second = HttpClient.create(server.getURL().orElseThrow(), configuration)) {
+            ClientConcurrencyLimiter limiter = configuration.getConcurrencyLimiter();
+            Assertions.assertNotNull(limiter);
+            Gate gate = server.getApplicationContext().getBean(Gate.class);
+            gate.close();
+            String absolute = server.getURL().orElseThrow() + "/concurrency-limit/slow";
+            CompletableFuture<String> pending = Mono.from(first.retrieve(HttpRequest.GET(absolute), String.class)).toFuture();
+            awaitInFlight(limiter, 1);
+            Assertions.assertInstanceOf(ConcurrencyLimitExceededException.class,
+                failure(Mono.from(second.retrieve(HttpRequest.GET("/concurrency-limit/slow"), String.class)).toFuture()));
+            Assertions.assertTrue(pending.cancel(true));
+            awaitInFlight(limiter, 0);
+            gate.open();
+            Assertions.assertEquals("open", second.toBlocking().retrieve("/concurrency-limit/slow"));
+            awaitInFlight(limiter, 0);
+            Assertions.assertEquals(2, limiter.getAcquiredCount());
+            Assertions.assertEquals(1, limiter.getRejectedCount());
+        }
+    }
+
+    @Test
+    void servicesInheritTheDefaultLimitWithIndependentPermits() throws Exception {
+        try (ServerUnderTest server = server();
+             ApplicationContext clients = ApplicationContext.run(Map.of(
+                 "micronaut.http.client.max-concurrent-requests", 2,
+                 "micronaut.http.services." + SERVICE + ".url", server.getURL().orElseThrow().toString(),
+                 "micronaut.http.services.unlimited.max-concurrent-requests", 0))) {
+            DefaultHttpClientConfiguration defaults = clients.getBean(DefaultHttpClientConfiguration.class);
+            ClientConcurrencyLimiter service = limiter(clients);
+            Assertions.assertEquals(2, service.getMaxConcurrent());
+            Assertions.assertEquals(SERVICE, service.getName());
+            Assertions.assertNotSame(defaults.getConcurrencyLimiter(), service);
+            Assertions.assertNull(clients.getBean(ServiceHttpClientConfiguration.class, Qualifiers.byName("unlimited")).getConcurrencyLimiter());
+        }
+    }
 
     @Test
     void anExchangeOverTheCapFails() throws Exception {

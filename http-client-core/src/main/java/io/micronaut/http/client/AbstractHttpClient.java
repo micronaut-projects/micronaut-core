@@ -162,8 +162,8 @@ public abstract class AbstractHttpClient<R extends ByteBodyHttpResponse<?>> impl
 
     /**
      * Request attribute that lets an exchange bypass the
-     * {@link ServiceHttpClientConfiguration#getMaxConcurrentRequests() concurrency limit} of its
-     * service, e.g. the health check probes, which must not be rejected when the service is busy.
+     * {@link HttpClientConfiguration#getMaxConcurrentRequests() concurrency limit} of its
+     * client, e.g. the health check probes, which must not be rejected when the service is busy.
      *
      * @since 5.3.0
      */
@@ -255,7 +255,7 @@ public abstract class AbstractHttpClient<R extends ByteBodyHttpResponse<?>> impl
         this.noFilters = filterResolver == null || this.clientFilterEntries.isEmpty() && filterResolver.getClass() == DefaultHttpClientFilterResolver.class;
         this.conversionService = conversionService;
         this.informationalServiceId = informationalServiceId;
-        this.concurrencyLimiter = configuration instanceof ServiceHttpClientConfiguration service ? service.getConcurrencyLimiter() : null;
+        this.concurrencyLimiter = configuration.getConcurrencyLimiter();
         this.redirectSameOriginPreserveBodyHeaders = redirectFilteredHeaders(false, true);
         this.redirectCrossOriginPreserveBodyHeaders = redirectFilteredHeaders(true, true);
         this.redirectSameOriginNonPreserveBodyHeaders = redirectFilteredHeaders(false, false);
@@ -564,7 +564,7 @@ public abstract class AbstractHttpClient<R extends ByteBodyHttpResponse<?>> impl
 
     /**
      * @return Whether the exchanges of this client are capped by
-     * {@link ServiceHttpClientConfiguration#getMaxConcurrentRequests()}
+     * {@link HttpClientConfiguration#getMaxConcurrentRequests()}
      * @since 5.3.0
      */
     protected final boolean hasConcurrencyLimit() {

@@ -1,4 +1,5 @@
-A service client can cap the exchanges it has in flight, whatever connections and HTTP/2 streams they use. The connection pool settings, such as `max-concurrent-http1-connections`, `max-concurrent-requests-per-http2-connection` and `max-pending-acquires`, limit connections and the requests waiting for one; they do not bound the total number of requests in flight over many HTTP/2 streams. `max-concurrent-requests` does:
+Use `max-concurrent-requests` to limit the number of HTTP exchanges in flight across connections and HTTP/2 streams.
+For example, the following configuration allows up to 50 concurrent requests to the inventory service.
 
 [configuration]
 ----
@@ -10,10 +11,35 @@ micronaut:
         max-concurrent-requests: 50
 ----
 
-The cap is shared by all the clients of the service. `0`, the default, disables it.
+Clients of the same service share a limit.
+Set `micronaut.http.client.max-concurrent-requests` to provide a default for all services.
+Each service inherits the value and has its own permits.
+A service can override the default or set its limit to `0` to disable it.
+By default there is no limit.
 
-An exchange over the cap fails at once with a api:http.client.exceptions.ConcurrencyLimitExceededException[], before the request is sent: there is no wait queue, so a caller that wants to wait or retry decides how, e.g. with <<clientRetry, @Retryable>>.
+You can also configure a client programmatically.
 
-An exchange holds its place until it is over: the response was read, or for a streamed response, its body ended, also through the redirects it follows; the exchange failed; or the caller cancelled it. Requests with a relative URI, which go through the load balancer of the service, and requests with an absolute URI sent with the client of the service are both counted. A WebSocket connection takes its place when its publisher is subscribed, and holds it until the handshake ends.
+[source,java]
+----
+DefaultHttpClientConfiguration configuration = new DefaultHttpClientConfiguration();
+configuration.setMaxConcurrentRequests(64);
+try (HttpClient client = HttpClient.create(null, configuration)) {
+    // Send requests with absolute URIs.
+}
+----
 
-The cap is applied in front of the connection pool, so it works the same for the Netty and the JDK client. Its state, the exchanges in flight and the counts of granted and rejected ones, can be read by a metrics module from `ServiceHttpClientConfiguration.getConcurrencyLimiter()`, a api:http.limit.LimiterState[].
+Clients created with the same configuration instance share its permits, even across different hosts.
+Set the limit before creating the clients.
+A copy of the configuration inherits the limit and starts with its own permits.
+
+An exchange over the limit fails immediately with a api:http.client.exceptions.ConcurrencyLimitExceededException[] before the request is sent.
+There is no wait queue.
+Connection pool settings such as `max-concurrent-http1-connections`, `max-concurrent-requests-per-http2-connection` and `max-pending-acquires` still apply.
+
+An exchange holds its permit across redirects until the response body has been consumed, the exchange fails or the caller cancels it.
+Both relative and absolute request URIs count towards the limit.
+A WebSocket connection takes a permit when its publisher is subscribed to and releases it when the handshake ends.
+
+Both the Netty and JDK clients apply the limit before acquiring a connection.
+Use `HttpClientConfiguration.getConcurrencyLimiter()` to read the number of exchanges in flight and the counts of granted and rejected permits through api:http.limit.LimiterState[].
+It returns `null` when the limit is disabled.

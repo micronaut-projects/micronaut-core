@@ -25,6 +25,8 @@ import io.micronaut.core.convert.format.ReadableBytes;
 import io.micronaut.core.util.ArgumentUtils;
 import io.micronaut.core.util.Toggleable;
 import io.micronaut.http.HttpVersion;
+import io.micronaut.http.client.exceptions.ConcurrencyLimitExceededException;
+import io.micronaut.http.client.limit.ClientConcurrencyLimiter;
 import io.micronaut.http.ssl.ClientSslConfiguration;
 import io.micronaut.http.ssl.SslConfiguration;
 import io.micronaut.logging.LogLevel;
@@ -204,6 +206,11 @@ public abstract class HttpClientConfiguration {
     @Nullable
     private Duration shutdownTimeout = Duration.ofMillis(DEFAULT_SHUTDOWN_TIMEOUT_MILLISECONDS);
 
+    private int maxConcurrentRequests;
+
+    @Nullable
+    private ClientConcurrencyLimiter concurrencyLimiter;
+
     private int maxContentLength = DEFAULT_MAX_CONTENT_LENGTH;
 
     private int maxHeaderSize = DEFAULT_MAX_HEADER_SIZE;
@@ -324,6 +331,7 @@ public abstract class HttpClientConfiguration {
             this.maxRedirects = copy.maxRedirects;
             this.logLevel = copy.logLevel;
             this.loggerName = copy.loggerName;
+            this.maxConcurrentRequests = copy.maxConcurrentRequests;
             this.maxContentLength = copy.maxContentLength;
             this.maxHeaderSize = copy.maxHeaderSize;
             this.maxInitialLineLength = copy.maxInitialLineLength;
@@ -900,6 +908,61 @@ public abstract class HttpClientConfiguration {
      */
     public void setThreadFactory(Class<? extends ThreadFactory> threadFactory) {
         this.threadFactory = threadFactory;
+    }
+
+    /**
+     * The maximum number of exchanges in flight across all clients using this configuration,
+     * including requests to different hosts. An exchange over the limit fails immediately
+     * with a {@link ConcurrencyLimitExceededException}.
+     *
+     * @return The maximum number of exchanges in flight, or {@code 0} (the default) for no limit
+     * @since 5.3.0
+     */
+    @Experimental
+    public int getMaxConcurrentRequests() {
+        return maxConcurrentRequests;
+    }
+
+    /**
+     * Set the limit before creating clients. Existing clients retain their original limiter.
+     *
+     * @param maxConcurrentRequests The maximum number of exchanges in flight, or {@code 0} for no limit
+     * @throws IllegalArgumentException If the limit is negative
+     * @since 5.3.0
+     */
+    @Experimental
+    public synchronized void setMaxConcurrentRequests(int maxConcurrentRequests) {
+        if (maxConcurrentRequests < 0) {
+            throw new IllegalArgumentException("max-concurrent-requests must not be negative: " + maxConcurrentRequests);
+        }
+        if (this.maxConcurrentRequests != maxConcurrentRequests) {
+            this.maxConcurrentRequests = maxConcurrentRequests;
+            concurrencyLimiter = null;
+        }
+    }
+
+    /**
+     * Clients created with the same configuration share a limiter. A copy of the configuration
+     * inherits the limit and maintains its own permits and counters.
+     *
+     * @return The limiter, or {@code null} if there is no limit
+     * @since 5.3.0
+     */
+    @Experimental
+    public synchronized @Nullable ClientConcurrencyLimiter getConcurrencyLimiter() {
+        if (concurrencyLimiter == null && maxConcurrentRequests > 0) {
+            concurrencyLimiter = new ClientConcurrencyLimiter(concurrencyLimiterName(), maxConcurrentRequests);
+        }
+        return concurrencyLimiter;
+    }
+
+    /**
+     * Service configurations override this to identify their limiter in metrics and exceptions.
+     *
+     * @return The name of this configuration's limiter
+     */
+    String concurrencyLimiterName() {
+        return "default";
     }
 
     /**
