@@ -336,7 +336,25 @@ class EngineProps {
         public Builder optionSets(Map<String, String>[] optionSets) { return this; }
         public Builder tags(String[] tags) { return this; }
         public Builder matrix(String[][] matrix) { return this; }
+        public Builder ports(Map<String, List<Integer>> ports) { return this; }
+        public Builder grid(Map<String, Map<String, Boolean>> grid) { return this; }
+        public Builder values(List<Object> values) { return this; }
+        public Builder settings(Map<String, Object> settings) { return this; }
+        public Builder counts(TaggedList<String> counts) { return this; }
+        public Builder limits(Swapped<Integer, String> limits) { return this; }
+        public Builder anyList(List<?> anyList) { return this; }
+        public Builder workingDirectory(java.nio.file.Path workingDirectory) { return this; }
+        public Builder tree(Tree tree) { return this; }
     }
+
+    // a map of its own type
+    public static class Tree extends java.util.HashMap<String, Tree> { }
+
+    // the first type argument is a tag, not the element type
+    public static class TaggedList<Tag> extends java.util.ArrayList<Integer> { }
+
+    // the map variables are bound in the reverse order: the values are Integer
+    public static class Swapped<V, K> extends java.util.HashMap<K, V> { }
 }
 ''')
 
@@ -357,6 +375,22 @@ class EngineProps {
         properties['matrix']['type'] == 'array'
         properties['matrix']['items']['type'] == 'array'
         properties['matrix']['items']['items']['type'] == 'string'
+        // nested maps and collections are written to any depth
+        properties['ports']['additionalProperties'] == [type: 'array', items: [type: 'integer']]
+        properties['grid']['additionalProperties'] == [type: 'object', additionalProperties: [type: 'boolean']]
+        // Object, or an unknown element type, accepts any value, such as [1, true]
+        properties['values']['type'] == 'array'
+        properties['values']['items'] == [:]
+        properties['settings']['additionalProperties'] == [:]
+        properties['any-list']['items'] == [:]
+        // the element and value types are resolved as Iterable and Map declare them
+        properties['counts']['items'] == [type: 'integer']
+        properties['limits']['additionalProperties'] == [type: 'integer']
+        // a Path iterates over paths but is bound from a string, not a list
+        properties['working-directory']['type'] == 'string'
+        // a type that contains itself is written to a bounded depth
+        properties['tree']['type'] == 'object'
+        properties['tree']['additionalProperties']['type'] == 'object'
     }
 
     void "test schema properties are written in a reproducible order"() {

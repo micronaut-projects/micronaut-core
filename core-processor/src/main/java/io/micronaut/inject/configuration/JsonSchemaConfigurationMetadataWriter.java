@@ -27,9 +27,11 @@ import io.micronaut.core.util.StringUtils;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.Element;
 import io.micronaut.inject.ast.FieldElement;
+import io.micronaut.inject.ast.GenericPlaceholderElement;
 import io.micronaut.inject.ast.MethodElement;
 import io.micronaut.inject.ast.ParameterElement;
 import io.micronaut.inject.ast.PropertyElement;
+import io.micronaut.inject.ast.WildcardElement;
 import io.micronaut.inject.ast.ElementQuery;
 import io.micronaut.inject.ast.PropertyElementQuery;
 import io.micronaut.inject.utils.JsonWriter;
@@ -108,6 +110,10 @@ public final class JsonSchemaConfigurationMetadataWriter implements Configuratio
      */
     private static final String READABLE_BYTES_PATTERN = "^[+-]?[0-9]+([kKmMgG][bB])?$";
     private static final String ATTR_ADDITIONAL_PROPERTIES = "additionalProperties";
+    /**
+     * The deepest nesting of maps, collections and arrays the schema of a builder property is written to.
+     */
+    private static final int MAX_GENERIC_TYPE_DEPTH = 16;
     private static final String BOOLEAN = "boolean";
     private static final String INTEGER = "integer";
     private static final String NUMBER = "number";
@@ -461,26 +467,77 @@ public final class JsonSchemaConfigurationMetadataWriter implements Configuratio
         // property was visited with still has its type arguments, which give the items of a collection and the
         // values of a map; otherwise only the raw type is known.
         ClassElement genericType = pm.getGenericType();
-        if (genericType != null && !genericType.isArray() && fqcn.equals(genericType.getName())) {
-            if (genericType.isAssignable(Map.class)) {
-                ClassElement v = genericType.getTypeArguments().get("V");
-                if (v != null) {
-                    out.name(ATTR_TYPE).value(OBJECT);
-                    out.name(ATTR_ADDITIONAL_PROPERTIES);
-                    writeChildTypeSchema(out, v, null);
-                    return;
-                }
-            } else if (genericType.isIterable()) {
-                ClassElement item = genericType.getFirstTypeArgument().orElse(null);
-                if (item != null) {
-                    out.name(ATTR_TYPE).value(ARRAY);
-                    out.name(ATTR_ITEMS);
-                    writeChildTypeSchema(out, item, null);
-                    return;
-                }
-            }
+        if (genericType != null && !genericType.isArray() && fqcn.equals(genericType.getName())
+            && (genericType.isAssignable(Map.class) || genericType.isAssignable(Collection.class))) {
+            writeGenericTypeSchema(out, genericType, 0);
+            return;
         }
         writeRawTypeSchema(out, fqcn, vc);
+    }
+
+    /**
+     * The schema of a type with its type arguments, written into the open schema object: a map is an object whose
+     * values have the schema of its value type, a collection or array an array whose items have the schema of its
+     * element type, each resolved as {@link Map} and {@link Collection} declare them, so a subtype that binds or
+     * reorders their variables is read right, and nested. Only a collection is an array, as configuration binds
+     * it: another {@link Iterable}, such as a {@link java.nio.file.Path}, which iterates over paths, is bound from
+     * its simple value. A type that is not known, an unbound variable, a wildcard or {@link Object}, accepts any
+     * value and writes nothing, as does a type nested deeper than {@value #MAX_GENERIC_TYPE_DEPTH} levels, which
+     * only a type that contains itself, such as a map of its own type, reaches.
+     *
+     * @param out   The writer, inside the schema object
+     * @param type  The type
+     * @param depth The nesting depth of the type
+     */
+    private void writeGenericTypeSchema(JsonWriter out, @Nullable ClassElement type, int depth) {
+        ClassElement t = type;
+        if (t != null && t.isOptional()) {
+            t = t.getOptionalValueType().orElse(null);
+        }
+        if (t == null || isUnconstrained(t) || depth > MAX_GENERIC_TYPE_DEPTH) {
+            return;
+        }
+        if (t.isArray()) {
+            out.name(ATTR_TYPE).value(ARRAY);
+            out.name(ATTR_ITEMS).beginObject();
+            writeGenericTypeSchema(out, t.fromArray(), depth + 1);
+            out.endObject();
+        } else if (t.isAssignable(Map.class)) {
+            out.name(ATTR_TYPE).value(OBJECT);
+            out.name(ATTR_ADDITIONAL_PROPERTIES).beginObject();
+            writeGenericTypeSchema(out, typeArgument(t, Map.class, "V"), depth + 1);
+            out.endObject();
+        } else if (t.isAssignable(Collection.class)) {
+            out.name(ATTR_TYPE).value(ARRAY);
+            out.name(ATTR_ITEMS).beginObject();
+            writeGenericTypeSchema(out, typeArgument(t, Collection.class, "E"), depth + 1);
+            out.endObject();
+        } else {
+            writeSimpleTypeSchema(out, t, null);
+        }
+    }
+
+    /**
+     * The argument a type binds to a variable of one of its super types, resolved along the path that reaches it.
+     *
+     * @param type      The type
+     * @param superType The super type that declares the variable
+     * @param variable  The name of the variable
+     * @return The argument, or {@code null} if the type does not bind it
+     */
+    private static @Nullable ClassElement typeArgument(ClassElement type, Class<?> superType, String variable) {
+        for (ClassElement candidate : type.getAllSuperTypes()) {
+            if (superType.getName().equals(candidate.getName())) {
+                return candidate.getTypeArguments().get(variable);
+            }
+        }
+        return null;
+    }
+
+    private static boolean isUnconstrained(ClassElement type) {
+        return type instanceof GenericPlaceholderElement
+            || type instanceof WildcardElement
+            || Object.class.getName().equals(type.getName());
     }
 
     /**
