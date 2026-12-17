@@ -148,21 +148,33 @@ internal class KotlinOutputVisitor(private val environment: SymbolProcessorEnvir
     }
 
     /**
-     * The source file of an element: the file a round recorded for its class, or else the file containing its
-     * declaration, read now.
+     * The source file of an element: the file a round recorded for its class or, for a member, for its declaring
+     * type or else its owning type, or else the file containing its declaration, read now.
+     *
+     * An element may come from an earlier round than the one writing the output, or the output may be written once
+     * every round is over: KSP2 then refuses to read the symbols of that round (KaInvalidLifetimeOwnerAccessException),
+     * so each step is tried on its own. The declaring type of a member is resolved lazily from those symbols, while its
+     * owning type is the class it was read from, whose name was computed while the round was valid: the owning type
+     * keeps a member's file stable, so the output stays associated with the file the visitor read the member from.
      */
     private fun sourceFile(element: Element): KSFile? {
+        return when (element) {
+            is ClassElement -> recordedSourceFile { element }
+            is MemberElement -> recordedSourceFile { element.declaringType } ?: recordedSourceFile { element.owningType }
+            else -> null
+        } ?: readOrNull {
+            (element as? AbstractKotlinElement<*>)?.nativeType?.element?.containingFile?.also { it.filePath }
+        }
+    }
+
+    private fun recordedSourceFile(type: () -> ClassElement): KSFile? =
+        readOrNull { context.getSourceFile(type().name) }
+
+    private fun <T> readOrNull(read: () -> T?): T? {
         return try {
-            val className = when (element) {
-                is ClassElement -> element.name
-                is MemberElement -> element.declaringType.name
-                else -> null
-            }
-            className?.let(context::getSourceFile)
-                ?: (element as? AbstractKotlinElement<*>)?.nativeType?.element?.containingFile?.also { it.filePath }
+            read()
         } catch (e: RuntimeException) {
-            // KSP2 refuses to read the symbols of a round whose PSI has changed since, such as those of an element
-            // kept from an earlier round (KaInvalidLifetimeOwnerAccessException): such an element names no file
+            // the symbols the value is read from are invalid: the element names no file through them
             null
         }
     }
