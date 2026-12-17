@@ -19,8 +19,9 @@ import io.micronaut.core.annotation.Experimental;
 import io.micronaut.core.beans.exceptions.IntrospectionException;
 import io.micronaut.core.util.ArgumentUtils;
 import java.lang.annotation.Annotation;
-import java.util.Arrays;
 import java.util.Collection;
+import java.util.Collections;
+import java.util.Iterator;
 import java.util.Optional;
 import java.util.function.Predicate;
 
@@ -80,7 +81,8 @@ public interface BeanIntrospector {
      */
     default Optional<Class<?>> findIntrospectedType(String name) {
         ArgumentUtils.requireNonNull("name", name);
-        return findIntrospectedTypes(reference -> reference.getName().equals(name)).stream().findFirst();
+        Iterator<Class<?>> iterator = findIntrospectedTypes(reference -> reference.getName().equals(name)).iterator();
+        return iterator.hasNext() ? Optional.of(iterator.next()) : Optional.empty();
     }
 
     /**
@@ -113,9 +115,22 @@ public interface BeanIntrospector {
     default Collection<BeanIntrospection<Object>> findIntrospections(Class<? extends Annotation> stereotype, String... packageNames) {
         ArgumentUtils.requireNonNull("stereotype", stereotype);
         ArgumentUtils.requireNonNull("packageNames", packageNames);
-        return findIntrospections(ref ->
-                ref.getAnnotationMetadata().hasStereotype(stereotype) && Arrays.stream(packageNames).anyMatch(s -> ref.getName().startsWith(s + "."))
-        );
+        if (packageNames.length == 0) {
+            return Collections.emptyList();
+        }
+        String[] prefixes = new String[packageNames.length];
+        for (int i = 0; i < packageNames.length; i++) {
+            prefixes[i] = packageNames[i] + ".";
+        }
+        return findIntrospections(ref -> {
+            String name = ref.getName();
+            for (String prefix : prefixes) {
+                if (name.startsWith(prefix)) {
+                    return ref.getAnnotationMetadata().hasStereotype(stereotype);
+                }
+            }
+            return false;
+        });
     }
 
     /**

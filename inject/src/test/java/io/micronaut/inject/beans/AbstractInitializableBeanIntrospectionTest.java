@@ -15,16 +15,23 @@
  */
 package io.micronaut.inject.beans;
 
+import io.micronaut.core.annotation.AnnotationMetadata;
+import io.micronaut.core.beans.BeanMethod;
+import io.micronaut.core.beans.BeanProperty;
 import io.micronaut.core.beans.BeanReadProperty;
+import io.micronaut.core.beans.BeanWriteProperty;
 import io.micronaut.core.beans.UnsafeBeanReadProperty;
 import io.micronaut.core.beans.UnsafeBeanWriteProperty;
 import io.micronaut.core.type.Argument;
+import io.micronaut.core.type.ReturnType;
 import org.junit.jupiter.api.Test;
 
 import java.lang.reflect.Method;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -89,6 +96,85 @@ class AbstractInitializableBeanIntrospectionTest {
         assertEquals(123, readProperty.getIntUnsafe(bean));
         assertTrue(introspection.objectGetterUsed);
         assertFalse(introspection.objectSetterUsed);
+    }
+
+    @Test
+    void sharedPropertyListsAndIndexedLookupsForStandardReadWriteBean() {
+        PrimitiveTestBeanIntrospection introspection = new PrimitiveTestBeanIntrospection();
+
+        assertSame(introspection.getBeanProperties(), introspection.getBeanReadProperties());
+        assertNotSame(introspection.getBeanProperties(), introspection.getBeanWriteProperties());
+        assertSame(introspection.getProperty("value").orElseThrow(), introspection.getReadProperty("value").orElseThrow());
+        assertNotSame(introspection.getProperty("value").orElseThrow(), introspection.getWriteProperty("value").orElseThrow());
+        assertTrue(introspection.getReadProperty((String) null).isEmpty());
+        assertTrue(introspection.getWriteProperty((String) null).isEmpty());
+        assertTrue(introspection.getReadProperty("missing").isEmpty());
+        assertTrue(introspection.getWriteProperty("missing").isEmpty());
+        assertArrayEquals(new String[]{"value"}, introspection.getPropertyNames());
+        assertArrayEquals(new String[]{"value"}, introspection.getReadPropertyNames());
+    }
+
+    @Test
+    void readOnlyIntrospectionSharesReadListAndHasEmptyWriteList() {
+        TestBeanIntrospection introspection = new TestBeanIntrospection();
+
+        assertSame(introspection.getBeanProperties(), introspection.getBeanReadProperties());
+        assertTrue(introspection.getBeanWriteProperties().isEmpty());
+        assertTrue(introspection.getWriteProperty("anything").isEmpty());
+        assertTrue(introspection.getReadProperty((String) null).isEmpty());
+        assertArrayEquals(new String[]{"object"}, introspection.getReadPropertyNames());
+    }
+
+    @Test
+    void mixedPropertiesWithDistinctArgumentsAndWriteOnlyAndCachedMethodReturnType() {
+        MixedBeanIntrospection introspection = new MixedBeanIntrospection();
+
+        assertNotSame(introspection.getBeanProperties(), introspection.getBeanReadProperties());
+        assertNotSame(introspection.getBeanProperties(), introspection.getBeanWriteProperties());
+        assertArrayEquals(new String[]{"distinct", "writeOnly", "readOnly"}, introspection.getPropertyNames());
+        assertArrayEquals(new String[]{"distinct", "readOnly"}, introspection.getReadPropertyNames());
+
+        BeanReadProperty<PrimitiveTestBean, Object> distinctRead = introspection.getReadProperty("distinct").orElseThrow();
+        BeanWriteProperty<PrimitiveTestBean, Object> distinctWrite = introspection.getWriteProperty("distinct").orElseThrow();
+        assertEquals(CharSequence.class, distinctRead.getType());
+        assertEquals(Object.class, distinctWrite.getType());
+
+        assertTrue(introspection.getReadProperty("writeOnly").isEmpty());
+        BeanWriteProperty<PrimitiveTestBean, Object> writeOnlyWrite = introspection.getWriteProperty("writeOnly").orElseThrow();
+        BeanProperty<PrimitiveTestBean, Object> writeOnlyProp = introspection.getProperty("writeOnly").orElseThrow();
+        assertTrue(writeOnlyProp.isWriteOnly());
+        PrimitiveTestBean bean = new PrimitiveTestBean();
+        assertSame(bean, writeOnlyProp.withValue(bean, 77));
+        assertEquals(77, bean.value);
+        assertSame(bean, writeOnlyWrite.withValue(bean, 88));
+        assertEquals(88, bean.value);
+
+        assertTrue(introspection.getWriteProperty("readOnly").isEmpty());
+        assertTrue(introspection.getReadProperty("readOnly").isPresent());
+
+        BeanMethod<PrimitiveTestBean, Object> method = introspection.getBeanMethods().iterator().next();
+        ReturnType<Object> rt1 = method.getReturnType();
+        ReturnType<Object> rt2 = method.getReturnType();
+        assertSame(rt1, rt2);
+        assertEquals(String.class, rt1.getType());
+    }
+
+    @Test
+    void fullPropertySkipsMutableSetterForSameReferenceWhileWritePropertyAlwaysInvokesIt() {
+        SideEffectBean bean = new SideEffectBean();
+        String sameValue = "unchanged";
+        bean.name = sameValue;
+        SideEffectBeanIntrospection introspection = new SideEffectBeanIntrospection();
+        BeanProperty<SideEffectBean, Object> fullProp = introspection.getProperty("name").orElseThrow();
+        BeanWriteProperty<SideEffectBean, Object> writeProp = introspection.getWriteProperty("name").orElseThrow();
+
+        assertSame(bean, fullProp.withValue(bean, sameValue));
+        assertEquals(0, introspection.setterCalls);
+        assertEquals(1, introspection.getterCalls);
+
+        assertSame(bean, writeProp.withValue(bean, sameValue));
+        assertEquals(1, introspection.setterCalls);
+        assertEquals(1, introspection.getterCalls);
     }
 
     private static final class TestBean {
@@ -246,6 +332,117 @@ class AbstractInitializableBeanIntrospectionTest {
             }
             lastValue = arg;
             ((PrimitiveTestBean) target).value = (Integer) arg;
+        }
+    }
+
+    private static final class MixedBeanIntrospection extends AbstractInitializableBeanIntrospection<PrimitiveTestBean> {
+        private MixedBeanIntrospection() {
+            super(
+                PrimitiveTestBean.class,
+                AnnotationMetadata.EMPTY_METADATA,
+                AnnotationMetadata.EMPTY_METADATA,
+                Argument.ZERO_ARGUMENTS,
+                new BeanPropertyRef[]{
+                    new BeanPropertyRef(
+                        Argument.of(String.class, "distinct"),
+                        Argument.of(CharSequence.class, "distinct"),
+                        Argument.of(Object.class, "distinct"),
+                        0,
+                        1,
+                        -1,
+                        false,
+                        true
+                    ),
+                    new BeanPropertyRef<>(
+                        Argument.of(int.class, "writeOnly"),
+                        null,
+                        null,
+                        -1,
+                        2,
+                        -1,
+                        false,
+                        true
+                    ),
+                    new BeanPropertyRef<>(
+                        Argument.of(int.class, "readOnly"),
+                        null,
+                        null,
+                        3,
+                        -1,
+                        -1,
+                        true,
+                        false
+                    )
+                },
+                new BeanMethodRef[]{
+                    new BeanMethodRef<>(
+                        Argument.of(String.class),
+                        "compute",
+                        AnnotationMetadata.EMPTY_METADATA,
+                        Argument.ZERO_ARGUMENTS,
+                        4
+                    )
+                }
+            );
+        }
+
+        @Override
+        protected void dispatchOneVoid(int index, Object target, Object value) {
+            if (index == 2) {
+                ((PrimitiveTestBean) target).value = (Integer) value;
+            }
+        }
+
+        @Override
+        protected Method getTargetMethodByIndex(int index) {
+            throw new UnsupportedOperationException();
+        }
+    }
+
+    private static final class SideEffectBean {
+        private String name;
+    }
+
+    private static final class SideEffectBeanIntrospection extends AbstractInitializableBeanIntrospection<SideEffectBean> {
+        private int getterCalls;
+        private int setterCalls;
+
+        private SideEffectBeanIntrospection() {
+            super(
+                SideEffectBean.class,
+                AnnotationMetadata.EMPTY_METADATA,
+                AnnotationMetadata.EMPTY_METADATA,
+                Argument.ZERO_ARGUMENTS,
+                new BeanPropertyRef[]{
+                    new BeanPropertyRef<>(Argument.of(String.class, "name"), 0, 1, -1, false, true)
+                },
+                null
+            );
+        }
+
+        @Override
+        @SuppressWarnings({"unchecked", "TypeParameterUnusedInFormals"})
+        protected <V> V dispatchOne(int index, Object target, Object value) {
+            if (index == 0) {
+                getterCalls++;
+                return (V) ((SideEffectBean) target).name;
+            }
+            throw unknownDispatchAtIndexException(index);
+        }
+
+        @Override
+        protected void dispatchOneVoid(int index, Object target, Object value) {
+            if (index == 1) {
+                setterCalls++;
+                ((SideEffectBean) target).name = (String) value;
+                return;
+            }
+            throw unknownDispatchAtIndexException(index);
+        }
+
+        @Override
+        protected Method getTargetMethodByIndex(int index) {
+            throw new UnsupportedOperationException();
         }
     }
 }
