@@ -93,10 +93,11 @@ internal open class TypeElementSymbolProcessor(private val environment: SymbolPr
         if (loadedVisitors.isNotEmpty()) {
 
             val classDeclarations = linkedSetOf<KSClassDeclaration>()
-            resolver.getAllFiles()
-                .flatMap { file: KSFile -> file.declarations }
-                .filterIsInstance<KSClassDeclaration>()
-                .forEach { collectClassDeclarations(it, classDeclarations) }
+            resolver.getAllFiles().forEach { file: KSFile ->
+                file.declarations
+                    .filterIsInstance<KSClassDeclaration>()
+                    .forEach { collectClassDeclarations(it, file, classDeclarations) }
+            }
 
             val elements = classDeclarations
                 .asSequence()
@@ -203,12 +204,14 @@ internal open class TypeElementSymbolProcessor(private val environment: SymbolPr
 
     private fun collectClassDeclarations(
         declaration: KSClassDeclaration,
+        file: KSFile,
         declarations: MutableSet<KSClassDeclaration>
     ) {
         if (declarations.add(declaration)) {
+            visitorContext.recordSourceFile(declaration, file)
             declaration.declarations
                 .filterIsInstance<KSClassDeclaration>()
-                .forEach { collectClassDeclarations(it, declarations) }
+                .forEach { collectClassDeclarations(it, file, declarations) }
         }
     }
 
