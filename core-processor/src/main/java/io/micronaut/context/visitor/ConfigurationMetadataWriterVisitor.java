@@ -266,7 +266,8 @@ public class ConfigurationMetadataWriterVisitor implements TypeElementVisitor<Co
                 null
             );
             // the JSON schema reads the type arguments of the method's parameter, such as the value type of a map
-            metadata.setBuilderMethod(method.getName());
+            MemberElement builderElement = builderDefinition.builderElement();
+            metadata.setBuilderMethod(builderElement.getOwningType().getName(), builderElement.getName(), method.getName());
         }
     }
 

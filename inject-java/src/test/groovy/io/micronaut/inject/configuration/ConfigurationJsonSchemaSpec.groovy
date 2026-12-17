@@ -329,6 +329,14 @@ class EngineProps {
     @ConfigurationBuilder(prefixes = "")
     Builder builder = new Builder();
 
+    // the field binds the variable of the builder
+    @ConfigurationBuilder(value = "generic", prefixes = "")
+    GenericBuilder<Integer> generic = new GenericBuilder<>();
+
+    public static class GenericBuilder<T> {
+        public GenericBuilder<T> limits(Map<String, T> limits) { return this; }
+    }
+
     public static class BaseBuilder<T> {
         // inherited: the subclass binds T to Integer
         public void limitsByName(Map<String, T> limitsByName) { }
@@ -336,6 +344,8 @@ class EngineProps {
     }
 
     public static final class Builder extends BaseBuilder<Integer> {
+        // an overload of an array of the type, declared first, is not the method that sets the property
+        private Builder options(Map<String, String>[] options) { return this; }
         public Builder options(Map<String, String> options) { return this; }
         public Builder arguments(List<String> arguments) { return this; }
         public Builder name(String name) { return this; }
@@ -404,6 +414,8 @@ class EngineProps {
         properties['limits-by-name']['additionalProperties'] == [type: 'integer']
         // and an array of that variable keeps its dimension
         properties['limit-ranges']['additionalProperties'] == [type: 'array', items: [type: 'integer']]
+        // the variable of a builder is read as the field that holds it binds it
+        properties['generic'].get('properties')['limits']['additionalProperties'] == [type: 'integer']
     }
 
     void "test schema properties are written in a reproducible order"() {

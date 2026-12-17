@@ -44,6 +44,16 @@ public class PropertyMetadata implements Writable {
      * an element of the compiler, such as the parameter, may not be read once the round that created it is over.
      */
     String builderMethod;
+    /**
+     * The type that holds the {@link io.micronaut.context.annotation.ConfigurationBuilder} the property is set
+     * through, if one is. Not written: with {@link #builderMember} it gives the builder's type with its type
+     * arguments, which bind the variables of the builder method's parameter.
+     */
+    String builderOwner;
+    /**
+     * The name of the field or property of {@link #builderOwner} that holds the builder.
+     */
+    String builderMember;
 
     /**
      * @return The type
@@ -95,12 +105,30 @@ public class PropertyMetadata implements Writable {
     }
 
     /**
-     * Sets the name of the configuration builder method that sets the property.
+     * @return The type that holds the configuration builder the property is set through, or {@code null}
+     */
+    String getBuilderOwner() {
+        return builderOwner;
+    }
+
+    /**
+     * @return The name of the field or property that holds the configuration builder, or {@code null}
+     */
+    String getBuilderMember() {
+        return builderMember;
+    }
+
+    /**
+     * Records the configuration builder method that sets the property and where the builder is held, by name only.
      *
-     * @param builderMethod The method name
+     * @param builderOwner  The type that holds the builder
+     * @param builderMember The name of the field or property that holds the builder
+     * @param builderMethod The name of the builder method
      */
     @Internal
-    public void setBuilderMethod(String builderMethod) {
+    public void setBuilderMethod(String builderOwner, String builderMember, String builderMethod) {
+        this.builderOwner = builderOwner;
+        this.builderMember = builderMember;
         this.builderMethod = builderMethod;
     }
 
