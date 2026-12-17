@@ -933,6 +933,17 @@ def setup():
 
 setup()
 '''
+        new File(packageDir, "localguard.py").text = '''\
+from .markers import Mark
+
+def setup():
+    from typing import TYPE_CHECKING
+    global Mark
+    if TYPE_CHECKING:
+        Mark = None
+
+setup()
+'''
         // a class whose own __all__ a finally binds again after a handler deleted it has its own after it
         new File(packageDir, "finallybound.py").text = '''\
 from .markers import Mark
@@ -1153,6 +1164,7 @@ from .copiedstar import Mark as copiedstar
 from .setupbound import Mark as setupmark
 from .guardedsetup import Mark as guardedsetup
 from .guardedwrite import Mark as guardedwrite
+from .localguard import Mark as localguard
 from .afterbranch import Mark as afterbranch
 from .localstar import Mark as localstar
 
@@ -1208,6 +1220,7 @@ copiedstar()(handler)  # copied flag
 setupmark()(handler)
 guardedsetup()(handler)  # guarded setup
 guardedwrite()(handler)  # guarded write
+localguard()(handler)  # local guard
 afterbranch()(handler)
 localstar()(handler)  # local all
 
@@ -1257,12 +1270,13 @@ def looped():
             lineOf(routes, '# copied flag'),
             lineOf(routes, '# guarded setup'),
             lineOf(routes, '# guarded write'),
+            lineOf(routes, '# local guard'),
             lineOf(routes, '# local all'),
             lineOf(routes, '# later route'),
             lineOf(routes, '# before loop'),
             lineOf(routes, '# in loop'),
         ] as Set
-        found.size() == 25
+        found.size() == 26
 
         cleanup:
         sourceDir?.deleteDir()

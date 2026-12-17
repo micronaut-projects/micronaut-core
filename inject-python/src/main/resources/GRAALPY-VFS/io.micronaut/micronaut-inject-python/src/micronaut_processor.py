@@ -4935,6 +4935,8 @@ def _rebound_by_functions(tree, name, guard=lambda test: False):
     of a function binds is never bound.
     """
     guard = _guard_in_functions(tree, guard)
+    # where the module sets the flag of a module, a function's own import of it may copy what was set
+    own_imports = _flag_tests_kept(tree) == (True, True)
     unread = {id(node) for branch in ast.walk(tree) if isinstance(branch, ast.If) and guard(branch.test)
               for statement in branch.body for node in ast.walk(statement)}
     for scope in ast.walk(tree):
@@ -4943,10 +4945,35 @@ def _rebound_by_functions(tree, name, guard=lambda test: False):
         declared = {declared_name for node in _scope_own_nodes(scope.body) if isinstance(node, ast.Global)
                     for declared_name in node.names}
         if name in declared:
-            bound = _module_scope_names(scope.body, guard)
+            bound = _module_scope_names(scope.body, _guard_of_own_import(scope, guard) if own_imports else guard)
             if name in bound or "*" in bound:
                 return True
     return False
+
+
+def _guard_of_own_import(scope, guard):
+    """
+    ``guard``, and the tests of a function's ifs on ``TYPE_CHECKING`` it imports from typing or typing_extensions
+    itself, by a statement of its body before them, where nothing else in it binds that name.
+    """
+    flags = {}
+    for index, statement in enumerate(scope.body):
+        if isinstance(statement, ast.ImportFrom) and statement.level == 0 and statement.module in _TYPING_MODULES:
+            names = [alias.asname or alias.name for alias in statement.names]
+            for alias in statement.names:
+                # a name the statement binds to something else too is not the flag after it
+                if alias.name == "TYPE_CHECKING" and names.count(alias.asname or alias.name) == 1:
+                    flags.setdefault(alias.asname or alias.name, index)
+    if not flags:
+        return guard
+    for flag, index in list(flags.items()):
+        others = [statement for position, statement in enumerate(scope.body) if position != index]
+        bound = _module_scope_names(others)
+        if flag in bound or "*" in bound:
+            del flags[flag]
+    after = {flag: {id(node) for statement in scope.body[index + 1:] for node in ast.walk(statement)}
+             for flag, index in flags.items()}
+    return lambda test: guard(test) or (isinstance(test, ast.Name) and id(test) in after.get(test.id, ()))
 
 
 _BLOCKS = tuple(getattr(ast, name) for name in ("For", "AsyncFor", "While", "Try", "TryStar", "With", "AsyncWith", "Match")

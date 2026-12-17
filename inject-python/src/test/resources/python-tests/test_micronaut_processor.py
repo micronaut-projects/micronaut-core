@@ -518,6 +518,20 @@ class ExportListChangesTest(unittest.TestCase):
                             "    def setup():\n        global Mark\n        Mark = None\n")
         self.assertFalse(processor._rebound_by_functions(guarded, "Mark", processor._type_checking_guard(guarded)))
         # and a write of a function only type checkers read is never made
+        local = ast.parse("from .markers import Mark\n\ndef setup():\n    from typing import TYPE_CHECKING\n"
+                          "    global Mark\n    if TYPE_CHECKING:\n        Mark = None\n")
+        self.assertFalse(processor._rebound_by_functions(local, "Mark", processor._type_checking_guard(local)))
+        # nor where the module sets the flag of typing, or the import binds the name again
+        for source in ("import typing\ntyping.TYPE_CHECKING = True\nfrom .markers import Mark\n\ndef setup():\n"
+                       "    from typing import TYPE_CHECKING\n    global Mark\n    if TYPE_CHECKING:\n        Mark = None\n",
+                       "from .markers import Mark\n\ndef setup():\n    from typing import TYPE_CHECKING as flag, Any as flag\n"
+                       "    global Mark\n    if flag:\n        Mark = None\n"):
+            local = ast.parse(source)
+            self.assertTrue(processor._rebound_by_functions(local, "Mark", processor._type_checking_guard(local)))
+        # unless the function binds the flag again
+        local = ast.parse("from .markers import Mark\n\ndef setup():\n    from typing import TYPE_CHECKING\n"
+                          "    TYPE_CHECKING = True\n    global Mark\n    if TYPE_CHECKING:\n        Mark = None\n")
+        self.assertTrue(processor._rebound_by_functions(local, "Mark", processor._type_checking_guard(local)))
         guarded = ast.parse("from typing import TYPE_CHECKING\nfrom .markers import Mark\n\ndef setup():\n"
                             "    global Mark\n    if TYPE_CHECKING:\n        Mark = None\n")
         self.assertFalse(processor._rebound_by_functions(guarded, "Mark", processor._type_checking_guard(guarded)))
