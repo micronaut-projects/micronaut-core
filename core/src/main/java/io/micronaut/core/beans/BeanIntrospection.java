@@ -73,12 +73,7 @@ public interface BeanIntrospection<T> extends AnnotationMetadataDelegate, BeanIn
      *
      * @since 5.3.3
      */
-    Object FORCE_NULL = new Object() {
-        @Override
-        public String toString() {
-            return "FORCE_NULL";
-        }
-    };
+    Object FORCE_NULL = new Object();
 
     /**
      * @return An immutable collection of properties.

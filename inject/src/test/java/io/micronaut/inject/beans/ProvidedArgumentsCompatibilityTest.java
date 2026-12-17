@@ -74,7 +74,6 @@ class ProvidedArgumentsCompatibilityTest {
 
         assertEquals("Null argument specified for [port]. If this argument is allowed to be null annotate it with @Nullable", e.getMessage());
         assertEquals(8080, lenient.port);
-        assertEquals("FORCE_NULL", FORCE_NULL.toString());
     }
 
     private static <T> Argument<T> nullable(Argument<T> argument) {
