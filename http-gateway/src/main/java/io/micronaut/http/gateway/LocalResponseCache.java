@@ -218,10 +218,15 @@ final class LocalResponseCache implements GatewayFilter {
 
     /**
      * @param request A request
-     * @return Whether it has a body, or may have one: a {@code Content-Length} over 0, or a body
-     * of unknown length
+     * @return Whether it has a body, or may have one: a body over 0 bytes, or of unknown length
      */
     private static boolean hasBody(HttpRequest<?> request) {
+        if (request instanceof ServerHttpRequest<?> server) {
+            // the length of the body as the server reads it: an HTTP/2 request has a body in its
+            // DATA frames without a Content-Length or a Transfer-Encoding
+            OptionalLong expected = server.byteBody().expectedLength();
+            return expected.isEmpty() || expected.getAsLong() > 0;
+        }
         OptionalLong length = request.getHeaders().contentLength();
         if (length.isPresent()) {
             return length.getAsLong() > 0;
