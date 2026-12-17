@@ -213,6 +213,46 @@ class JsCoverageTest {
     }
 
     @Test
+    void functionsOfOneNameAtOneLineOfTheSourceAreToldApartByWhereTheModuleHasThem() {
+        // two classes written on one line of the source, each with a method get, of which the first runs: the second
+        // record lists the two the other way round
+        JsSourceLines table = JsSourceLines.parse("shop/repositories.ts\n0:1\n0:1\n0:1\n");
+        String report = JsCoverage.typeScript("""
+            TN:
+            SF:/shop/repositories.js
+            FN:1,get
+            FN:3,get
+            FNDA:2,get
+            FNDA:0,get
+            DA:1,2
+            end_of_record
+            TN:
+            SF:/shop/repositories.copy.js
+            FN:3,get
+            FN:1,get
+            FNDA:0,get
+            FNDA:4,get
+            DA:1,4
+            end_of_record
+            """, path -> table, path -> null);
+
+        assertEquals("""
+            TN:
+            SF:shop/repositories.ts
+            FN:1,get@1
+            FN:1,get@1.2
+            FNDA:4,get@1
+            FNDA:0,get@1.2
+            FNF:2
+            FNH:1
+            DA:1,4
+            LF:1
+            LH:1
+            end_of_record
+            """, report);
+    }
+
+    @Test
     void functionsOfOneNameAreAddedUpByTheLineOfTheSourceTheyAreDeclaredAt() {
         // the source loaded as two modules, the second of which lists its two methods get the other way round: the
         // second method is called there, and the first nowhere

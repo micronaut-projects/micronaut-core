@@ -27,6 +27,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -192,7 +193,7 @@ final class JsCoverage {
                         continue;
                     }
                     // counted where it is left out as well, so that the calls of the next of its name are its own
-                    record.declared(line.substring(comma + 1), declared.length > 0 && !provided.method(emitted) ? declared[0] : 0);
+                    record.declared(line.substring(comma + 1), emitted, declared.length > 0 && !provided.method(emitted) ? declared[0] : 0);
                 }
             }
         }
@@ -307,12 +308,13 @@ final class JsCoverage {
 
     // The functions of one record of the report of the JavaScript, until it ends
     private static final class Record {
-        // the n-th of a name, with the line of the source it is declared at, or 0 where it is none of the report
-        private final Map<String, List<Integer>> declared = new LinkedHashMap<>();
+        // the n-th of a name, with the line of the module and the line of the source it is declared at, the latter 0
+        // where it is none of the report
+        private final Map<String, List<int[]>> declared = new LinkedHashMap<>();
         private final Map<String, List<Long>> called = new HashMap<>();
 
-        void declared(String name, int line) {
-            declared.computeIfAbsent(name, n -> new ArrayList<>()).add(line);
+        void declared(String name, int emitted, int line) {
+            declared.computeIfAbsent(name, n -> new ArrayList<>()).add(new int[] {emitted, line});
         }
 
         void called(String name, long count) {
@@ -324,14 +326,22 @@ final class JsCoverage {
             if (source != null) {
                 declared.forEach((name, lines) -> {
                     List<Long> counts = called.getOrDefault(name, List.of());
-                    Map<Integer, Integer> atLine = new HashMap<>();
+                    // the functions of the name at a line of the source, each with its line of the module and calls
+                    Map<Integer, List<long[]>> atLine = new LinkedHashMap<>();
                     for (int i = 0; i < lines.size(); i++) {
-                        int line = lines.get(i);
-                        if (line > 0) {
-                            int before = atLine.merge(line, 1, Integer::sum) - 1;
-                            source.functions.merge(new Declaration(line, name, before), i < counts.size() ? counts.get(i) : 0L, Math::max);
+                        int[] declaredAt = lines.get(i);
+                        if (declaredAt[1] > 0) {
+                            atLine.computeIfAbsent(declaredAt[1], l -> new ArrayList<>()).add(new long[] {declaredAt[0], i < counts.size() ? counts.get(i) : 0L});
                         }
                     }
+                    // those at one line are told apart by where the module has them, which is the order of the source
+                    // in every module emitted for it, whatever order a record lists them in
+                    atLine.forEach((line, functions) -> {
+                        functions.sort(Comparator.comparingLong(function -> function[0]));
+                        for (int before = 0; before < functions.size(); before++) {
+                            source.functions.merge(new Declaration(line, name, before), functions.get(before)[1], Math::max);
+                        }
+                    });
                 });
             }
             declared.clear();
