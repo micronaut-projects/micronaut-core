@@ -387,7 +387,7 @@ public final class UriTemplateMatcher implements UriMatcher, Comparable<UriTempl
                     pos += segment.value.length();
                 } else {
                     int end = readText(uri, pos, i + 1 != segments.length);
-                    if (end <= pos || decodesToDotSegment(uri, pos, end) || startsWithEncodedSeparator(uri, pos)) {
+                    if (end <= pos || rejectsSegmentValue(uri, pos, end)) {
                         return null;
                     }
                     s0 = pos;
@@ -414,7 +414,7 @@ public final class UriTemplateMatcher implements UriMatcher, Comparable<UriTempl
                     pos += segment.value.length();
                 } else {
                     int end = readText(uri, pos, i + 1 != segments.length);
-                    if (end <= pos || decodesToDotSegment(uri, pos, end) || startsWithEncodedSeparator(uri, pos)) {
+                    if (end <= pos || rejectsSegmentValue(uri, pos, end)) {
                         return null;
                     }
                     if (s0 < 0) {
@@ -444,7 +444,7 @@ public final class UriTemplateMatcher implements UriMatcher, Comparable<UriTempl
                 pos += segment.value.length();
             } else {
                 int end = readText(uri, pos, i + 1 != segments.length);
-                if (end <= pos || decodesToDotSegment(uri, pos, end) || startsWithEncodedSeparator(uri, pos)) {
+                if (end <= pos || rejectsSegmentValue(uri, pos, end)) {
                     return null;
                 }
                 if (bounds == null) {
@@ -504,9 +504,7 @@ public final class UriTemplateMatcher implements UriMatcher, Comparable<UriTempl
                     boolean requiresSlash = i + 1 != segments.length;
                     int end = readText(uri, pos, requiresSlash);
                     if (end > pos) { // Deny empty path
-                        if (decodesToDotSegment(uri, pos, end) || startsWithEncodedSeparator(uri, pos)) {
-                            // the handler receives the decoded value, an encoded separator may be part of it
-                            // (see the raw values of a route), but never to climb out of the segment
+                        if (rejectsSegmentValue(uri, pos, end)) {
                             return null;
                         }
                         pos = end;
@@ -520,12 +518,9 @@ public final class UriTemplateMatcher implements UriMatcher, Comparable<UriTempl
                     if (!matcher.matches()) {
                         return null;
                     }
-                    if (uri.indexOf('%', pos) != -1
-                        && (!matchesDecoded(segment, uri.substring(pos), matcher)
-                            || needsSeparatorCheck(segment, uri, pos, length, matcher) && !matchesWithSeparators(segment, uri.substring(pos), matcher))) {
-                        // the handler receives the decoded values: an encoded backslash must still satisfy
-                        // the template, and an encoded slash may be part of them (see the raw values of a
-                        // route), but never to climb out of a template that does not take a slash itself
+                    if (uri.indexOf('%', pos) != -1 && !matchesDecoded(segment, uri.substring(pos), matcher)) {
+                        // the handler receives the decoded values, which must still satisfy the template:
+                        // an encoded separator is only accepted by a variable that takes a separator itself
                         return null;
                     }
                     return matcher;
@@ -560,11 +555,29 @@ public final class UriTemplateMatcher implements UriMatcher, Comparable<UriTempl
         }
     }
 
-    private static boolean decodesToDotSegment(String uri, int from, int to) {
+    /**
+     * Whether the raw value of a single-segment variable must not match: the handler receives the
+     * decoded value, which must still be one segment, so an encoded slash is refused, as are a
+     * dot segment and an absolute path spelled with an encoded backslash.
+     */
+    private static boolean rejectsSegmentValue(String uri, int from, int to) {
         int percent = uri.indexOf('%', from);
         if (percent == -1 || percent >= to) {
             return false;
         }
+        return decodesToSlash(uri, percent, to) || startsWithEncodedSeparator(uri, from) || decodesToDotSegment(uri, from, to);
+    }
+
+    private static boolean decodesToSlash(String uri, int from, int to) {
+        for (int i = uri.indexOf('%', from); i != -1 && i + 3 <= to; i = uri.indexOf('%', i + 1)) {
+            if (uri.regionMatches(true, i, "%2F", 0, 3)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean decodesToDotSegment(String uri, int from, int to) {
         String raw = uri.substring(from, to);
         String decoded = decodeSeparators(raw);
         if (decoded.length() == raw.length()) {
@@ -585,44 +598,8 @@ public final class UriTemplateMatcher implements UriMatcher, Comparable<UriTempl
         return uri.regionMatches(true, pos, "%2F", 0, 3) || uri.regionMatches(true, pos, "%5C", 0, 3);
     }
 
-    private static boolean needsSeparatorCheck(Segment segment, String uri, int pos, int length, Matcher rawMatcher) {
-        if (decodesToDotSegment(uri, pos, length)) {
-            return true;
-        }
-        int groupInx = 2;
-        for (int i = 0; i < segment.regexpVariables.length; i++) {
-            int start = rawMatcher.start(groupInx);
-            if (start != -1 && startsWithEncodedSeparator(uri, start)) {
-                return true;
-            }
-            groupInx += 2;
-        }
-        return false;
-    }
-
-    /**
-     * Whether the template matches the value with its separators decoded, binding each variable
-     * to its decoded raw value: a dot segment or an absolute path must not span the variables.
-     */
-    private static boolean matchesWithSeparators(Segment segment, String uri, Matcher rawMatcher) {
-        Matcher decodedMatcher = segment.pattern.matcher(decodeSeparators(uri));
-        if (!decodedMatcher.matches()) {
-            return false;
-        }
-        int groupInx = 2;
-        for (int i = 0; i < segment.regexpVariables.length; i++) {
-            String rawGroup = rawMatcher.group(groupInx);
-            String decodedGroup = decodedMatcher.group(groupInx);
-            if (rawGroup == null ? decodedGroup != null : !Objects.equals(decodeSeparators(rawGroup), decodedGroup)) {
-                return false;
-            }
-            groupInx += 2;
-        }
-        return true;
-    }
-
     private static boolean matchesDecoded(Segment segment, String uri, Matcher rawMatcher) {
-        String decodedUri = decodeBackslashes(uri);
+        String decodedUri = decodeSeparators(uri);
         Matcher decodedMatcher = segment.pattern.matcher(decodedUri);
         if (!decodedMatcher.matches()) {
             return false;
@@ -631,7 +608,7 @@ public final class UriTemplateMatcher implements UriMatcher, Comparable<UriTempl
         for (int i = 0; i < segment.regexpVariables.length; i++) {
             String rawGroup = rawMatcher.group(groupInx);
             String decodedGroup = decodedMatcher.group(groupInx);
-            if (rawGroup == null ? decodedGroup != null : !Objects.equals(decodeBackslashes(rawGroup), decodedGroup)) {
+            if (rawGroup == null ? decodedGroup != null : !Objects.equals(decodeSeparators(rawGroup), decodedGroup)) {
                 return false;
             }
             groupInx += 2;
@@ -648,14 +625,6 @@ public final class UriTemplateMatcher implements UriMatcher, Comparable<UriTempl
      */
     private static String decodeSeparators(String value) {
         return value.replace("%2F", "/").replace("%2f", "/").replace("%5C", "\\").replace("%5c", "\\");
-    }
-
-    /**
-     * @param value The raw value
-     * @return The value with {@code %5C} decoded
-     */
-    private static String decodeBackslashes(String value) {
-        return value.replace("%5C", "\\").replace("%5c", "\\");
     }
 
     private static int readText(String input, int from, boolean requiresSlash) {
