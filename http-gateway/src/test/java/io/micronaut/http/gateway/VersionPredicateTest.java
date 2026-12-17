@@ -68,6 +68,10 @@ class VersionPredicateTest extends GatewayTestBase {
         assertEquals("/inspect/v2", get("/ver/a", "X-API-VERSION: 3").inspected("path"));
         assertEquals("/inspect/none", get("/ver/a", "X-API-VERSION: 1.9").inspected("path"));
         assertEquals("/inspect/none", get("/ver/a", "X-API-VERSION: two").inspected("path"));
+        // every part is a number, also after the first one that decides
+        assertEquals("/inspect/none", get("/ver/a", "X-API-VERSION: 3.beta").inspected("path"));
+        assertEquals("/inspect/none", get("/ver/a", "X-API-VERSION: 3.0.x").inspected("path"));
+        assertEquals("/inspect/none", get("/ver/a", "X-API-VERSION: 3.").inspected("path"));
         assertEquals("/inspect/none", get("/ver/a").inspected("path"));
     }
 

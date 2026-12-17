@@ -51,6 +51,7 @@ import java.time.Instant;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -295,14 +296,16 @@ final class BuiltInGatewayFactories {
     static int compareVersions(String a, String b) {
         String[] left = a.split("\\.", -1);
         String[] right = b.split("\\.", -1);
-        for (int i = 0; i < Math.max(left.length, right.length); i++) {
-            long l = i < left.length ? versionPart(left[i], a) : 0;
-            long r = i < right.length ? versionPart(right[i], b) : 0;
-            if (l != r) {
-                return Long.compare(l, r);
-            }
+        // every part of both is checked, not only those before the first that differs: 3.beta
+        // is not a version
+        int length = Math.max(left.length, right.length);
+        long[] l = new long[length];
+        long[] r = new long[length];
+        for (int i = 0; i < length; i++) {
+            l[i] = i < left.length ? versionPart(left[i], a) : 0;
+            r[i] = i < right.length ? versionPart(right[i], b) : 0;
         }
-        return 0;
+        return Arrays.compare(l, r);
     }
 
     private static long versionPart(String part, String version) {
