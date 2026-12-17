@@ -922,6 +922,17 @@ if TYPE_CHECKING:
         global Mark
         Mark = None
 '''
+        new File(packageDir, "guardedwrite.py").text = '''\
+from typing import TYPE_CHECKING
+from .markers import Mark
+
+def setup():
+    global Mark
+    if TYPE_CHECKING:
+        Mark = None
+
+setup()
+'''
         // a class whose own __all__ a finally binds again after a handler deleted it has its own after it
         new File(packageDir, "finallybound.py").text = '''\
 from .markers import Mark
@@ -1141,6 +1152,7 @@ from .flagstar import Mark as flagstar
 from .copiedstar import Mark as copiedstar
 from .setupbound import Mark as setupmark
 from .guardedsetup import Mark as guardedsetup
+from .guardedwrite import Mark as guardedwrite
 from .afterbranch import Mark as afterbranch
 from .localstar import Mark as localstar
 
@@ -1195,6 +1207,7 @@ flagstar()(handler)
 copiedstar()(handler)  # copied flag
 setupmark()(handler)
 guardedsetup()(handler)  # guarded setup
+guardedwrite()(handler)  # guarded write
 afterbranch()(handler)
 localstar()(handler)  # local all
 
@@ -1243,12 +1256,13 @@ def looped():
             lineOf(routes, '# else listed'),
             lineOf(routes, '# copied flag'),
             lineOf(routes, '# guarded setup'),
+            lineOf(routes, '# guarded write'),
             lineOf(routes, '# local all'),
             lineOf(routes, '# later route'),
             lineOf(routes, '# before loop'),
             lineOf(routes, '# in loop'),
         ] as Set
-        found.size() == 24
+        found.size() == 25
 
         cleanup:
         sourceDir?.deleteDir()

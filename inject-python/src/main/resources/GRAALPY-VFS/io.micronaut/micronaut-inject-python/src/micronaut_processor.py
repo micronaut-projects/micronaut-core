@@ -4918,18 +4918,12 @@ _TYPING_MODULES = ("typing", "typing_extensions")
 
 def _typing_star_names(module):
     """
-    The names ``from <module> import *`` binds, for typing and typing_extensions: those of typing_extensions where
-    it is installed, else those of typing, which it exports too; for another module not known (``None``).
+    The names ``from <module> import *`` binds, for typing; for another module not known (``None``), typing_extensions
+    among them: the application's version of it may export names the processor's does not, if it has one.
     """
-    import typing
     if module == "typing":
+        import typing
         return set(typing.__all__)
-    if module == "typing_extensions":
-        try:
-            import typing_extensions
-            return set(typing_extensions.__all__)
-        except ImportError:
-            return set(typing.__all__)
     return None
 
 
@@ -4937,8 +4931,10 @@ def _rebound_by_functions(tree, name, guard=lambda test: False):
     """
     Whether a function of the module declares ``name`` global in its own scope and binds it there, by any binding
     of the scope (``_module_scope_names``), a match capture among them. A function in a block only type checkers
-    read (``guard``) is never defined.
+    read (``guard``, or such a block of a function, ``_guard_in_functions``) is never defined, and what such a block
+    of a function binds is never bound.
     """
+    guard = _guard_in_functions(tree, guard)
     unread = {id(node) for branch in ast.walk(tree) if isinstance(branch, ast.If) and guard(branch.test)
               for statement in branch.body for node in ast.walk(statement)}
     for scope in ast.walk(tree):
@@ -4947,7 +4943,7 @@ def _rebound_by_functions(tree, name, guard=lambda test: False):
         declared = {declared_name for node in _scope_own_nodes(scope.body) if isinstance(node, ast.Global)
                     for declared_name in node.names}
         if name in declared:
-            bound = _module_scope_names(scope.body)
+            bound = _module_scope_names(scope.body, guard)
             if name in bound or "*" in bound:
                 return True
     return False
@@ -4996,10 +4992,13 @@ def _module_scope_nodes(statements, guard=None):
             pending.extend(ast.iter_child_nodes(node))
 
 
-def _module_scope_names(statements):
-    """The names statements bind in the module's scope; ``*`` where a star import in them may bind any name."""
+def _module_scope_names(statements, guard=None):
+    """
+    The names statements bind in the module's scope; ``*`` where a star import in them may bind any name. With
+    ``guard``, what an if only type checkers read binds is left out.
+    """
     names = set()
-    for node in _module_scope_nodes(statements):
+    for node in _module_scope_nodes(statements, guard):
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             names.add(node.name)
         elif isinstance(node, (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)):

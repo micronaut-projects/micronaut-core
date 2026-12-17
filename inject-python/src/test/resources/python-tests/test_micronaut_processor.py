@@ -517,6 +517,10 @@ class ExportListChangesTest(unittest.TestCase):
         guarded = ast.parse("from typing import TYPE_CHECKING\nfrom .markers import Mark\nif TYPE_CHECKING:\n"
                             "    def setup():\n        global Mark\n        Mark = None\n")
         self.assertFalse(processor._rebound_by_functions(guarded, "Mark", processor._type_checking_guard(guarded)))
+        # and a write of a function only type checkers read is never made
+        guarded = ast.parse("from typing import TYPE_CHECKING\nfrom .markers import Mark\n\ndef setup():\n"
+                            "    global Mark\n    if TYPE_CHECKING:\n        Mark = None\n")
+        self.assertFalse(processor._rebound_by_functions(guarded, "Mark", processor._type_checking_guard(guarded)))
         # a local of an enclosing function is its own, and a match capture binds the global
         self.assertFalse(processor._rebound_by_functions(ast.parse(
             "from .markers import Mark\n\ndef outer():\n    Mark = None\n    def inner():\n        global Mark\n"
@@ -601,10 +605,11 @@ class ExportListChangesTest(unittest.TestCase):
         self.assertEqual({"Mark"}, processor._declared_all(ast.parse(
             "from typing import TYPE_CHECKING as List\nfrom typing import *\nif TYPE_CHECKING:\n    __all__ = ['Other']\n"
             "else:\n    __all__ = ['Mark']\n")))
-        # nor one typing_extensions does not export
-        self.assertEqual({"Mark"}, processor._declared_all(ast.parse(
-            "from typing import TYPE_CHECKING as CHECK\nfrom typing_extensions import *\nif CHECK:\n"
-            "    __all__ = ['Other']\nelse:\n    __all__ = ['Mark']\n")))
+        # what a star import of typing_extensions binds depends on the application's version of it: no alias is known
+        for alias in ("CHECK", "Doc"):
+            self.assertIs(processor._UNKNOWN_ALL, processor._declared_all(ast.parse(
+                f"from typing import TYPE_CHECKING as {alias}\nfrom typing_extensions import *\nif {alias}:\n"
+                "    __all__ = ['Mark']\nelse:\n    __all__ = []\n")))
         # an alias typing does not export stays the flag
         self.assertEqual({"Mark"}, processor._declared_all(ast.parse(
             "from typing import TYPE_CHECKING as CHECK\nfrom typing import *\nif CHECK:\n    __all__ = ['Other']\n"
