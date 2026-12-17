@@ -97,7 +97,7 @@ public final class DefaultJdkHttpClientRegistry implements AutoCloseable, HttpCl
     private final BeanContext beanContext;
     private final LoadBalancerResolver loadBalancerResolver;
     private final DefaultJdkHttpClientConfiguration defaultHttpClientConfiguration;
-    private final JsonMapper jsonMapper;
+    private final @Nullable JsonMapper jsonMapper;
     @Nullable
     private final MediaTypeCodecRegistry mediaTypeCodecRegistry;
     private final MessageBodyHandlerRegistry messageBodyHandlerRegistry;
@@ -111,7 +111,7 @@ public final class DefaultJdkHttpClientRegistry implements AutoCloseable, HttpCl
         LoadBalancerResolver loadBalancerResolver,
         DefaultJdkHttpClientConfiguration defaultHttpClientConfiguration,
         HttpClientFilterResolver<ClientFilterResolutionContext> httpClientFilterResolver,
-        JsonMapper jsonMapper,
+        @Nullable JsonMapper jsonMapper,
         @Nullable MediaTypeCodecRegistry mediaTypeCodecRegistry,
         MessageBodyHandlerRegistry messageBodyHandlerRegistry,
         BeanProvider<RequestBinderRegistry> requestBinderRegistryProvider,
@@ -318,7 +318,7 @@ public final class DefaultJdkHttpClientRegistry implements AutoCloseable, HttpCl
             .getAnnotationNamesByStereotype(FilterMatcher.class);
         final Class<?> configurationClass =
             metadata.classValue(Client.class, "configuration").orElse(null);
-        JsonFeatures jsonFeatures = jsonMapper.detectFeatures(metadata).orElse(null);
+        JsonFeatures jsonFeatures = jsonMapper == null ? null : jsonMapper.detectFeatures(metadata).orElse(null);
 
         return new ClientKey(httpVersionSelection, clientId, filterAnnotation, path, configurationClass, jsonFeatures);
     }
@@ -471,7 +471,7 @@ public final class DefaultJdkHttpClientRegistry implements AutoCloseable, HttpCl
     @Override
     public DefaultJdkHttpClient createIsolatedClient(HttpClientConfiguration configuration) {
         return new DefaultJdkHttpClient(null, new IsolatedHttpClientConfiguration(configuration),
-            null, JdkHttpClientFactory.createDefaultMessageBodyHandlerRegistry(), ConversionService.SHARED);
+            mediaTypeCodecRegistry, messageBodyHandlerRegistry, ConversionService.SHARED);
     }
 
     @Override

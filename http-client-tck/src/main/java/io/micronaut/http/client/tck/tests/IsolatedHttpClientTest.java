@@ -41,6 +41,7 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.Proxy;
 import java.net.URI;
+import java.security.cert.CertificateException;
 import java.util.Map;
 
 @SuppressWarnings("java:S5960")
@@ -85,7 +86,11 @@ class IsolatedHttpClientTest {
             String url = server.getURL().orElseThrow() + PATH;
             Assertions.assertEquals("clean", registry.getDefaultClient().toBlocking().retrieve(url));
             try (HttpClient isolated = registry.createIsolatedClient(context.getBean(DefaultHttpClientConfiguration.class))) {
-                Assertions.assertThrows(HttpClientException.class, () -> isolated.toBlocking().retrieve(url));
+                Throwable failure = Assertions.assertThrows(HttpClientException.class, () -> isolated.toBlocking().retrieve(url));
+                while (!(failure instanceof CertificateException) && failure.getCause() != null) {
+                    failure = failure.getCause();
+                }
+                Assertions.assertInstanceOf(CertificateException.class, failure);
             }
         }
     }

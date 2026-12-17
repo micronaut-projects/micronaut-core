@@ -23,6 +23,8 @@ import io.micronaut.http.ssl.ClientSslConfiguration;
 import io.micronaut.runtime.server.EmbeddedServer;
 import org.junit.jupiter.api.Test;
 
+import java.time.Duration;
+import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -52,10 +54,12 @@ class IsolatedClientTest {
             ssl.setEndpointIdentification(false);
             source.setSslConfiguration(ssl);
             source.setMaxContentLength(12345);
+            source.setExpectContinueTimeout(null);
             source.getConnectionPoolConfiguration().setEnabled(false);
             try (var isolated = (DefaultHttpClient) registry.createIsolatedClient(source)) {
                 var copy = isolated.getConfiguration();
                 assertEquals(12345, copy.getMaxContentLength());
+                assertTrue(copy.getExpectContinueTimeout().isEmpty());
                 assertNotSame(source.getConnectionPoolConfiguration(), copy.getConnectionPoolConfiguration());
                 assertFalse(copy.getConnectionPoolConfiguration().isEnabled());
                 var isolatedSsl = (ClientSslConfiguration) copy.getSslConfiguration();
@@ -68,6 +72,10 @@ class IsolatedClientTest {
                 assertEquals(0, calls.get());
                 assertEquals(404, assertThrows(HttpClientResponseException.class, () -> regular.toBlocking().exchange(url)).code());
                 assertTrue(calls.get() > 0);
+            }
+            source.setExpectContinueTimeout(Duration.ofMillis(120));
+            try (var isolated = (DefaultHttpClient) registry.createIsolatedClient(source)) {
+                assertEquals(Optional.of(Duration.ofMillis(120)), isolated.getConfiguration().getExpectContinueTimeout());
             }
         }
     }

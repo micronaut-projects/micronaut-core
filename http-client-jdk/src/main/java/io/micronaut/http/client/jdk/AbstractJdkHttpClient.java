@@ -270,7 +270,9 @@ abstract class AbstractJdkHttpClient {
         // the JDK client never follows redirects itself: sendAsync follows them, so that the
         // redirect header settings of the configuration apply
         this.client = buildClient();
-        Supplier<HttpClient> raw = SupplierUtil.memoized(this::buildClient);
+        // The isolated client owns one transport and shuts it down on close.
+        Supplier<HttpClient> raw = configuration instanceof IsolatedHttpClientConfiguration
+            ? () -> client : SupplierUtil.memoized(this::buildClient);
         this.rawClient = raw;
         this.rawNoRedirectClient = raw;
     }

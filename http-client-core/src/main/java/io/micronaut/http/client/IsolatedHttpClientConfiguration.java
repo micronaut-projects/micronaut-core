@@ -21,7 +21,7 @@ import io.micronaut.core.annotation.Internal;
  * Settings for a client that sends requests outside the application's trust boundary.
  * Only copy transport limits so that new application settings are opt-in here.
  *
- * @since 5.3.0
+ * @since 5.3.3
  */
 @Internal
 public final class IsolatedHttpClientConfiguration extends HttpClientConfiguration {
@@ -37,6 +37,7 @@ public final class IsolatedHttpClientConfiguration extends HttpClientConfigurati
         setConnectTtl(source.getConnectTtl().orElse(null));
         setConnectionPoolIdleTimeout(source.getConnectionPoolIdleTimeout().orElse(null));
         setReadTimeout(source.getReadTimeout().orElse(null));
+        setExpectContinueTimeout(source.getExpectContinueTimeout().orElse(null));
         setReadIdleTimeout(source.getReadIdleTimeout().orElse(null));
         setRequestTimeout(source.getRequestTimeout());
         setHandshakeTimeout(source.getHandshakeTimeout().orElse(null));

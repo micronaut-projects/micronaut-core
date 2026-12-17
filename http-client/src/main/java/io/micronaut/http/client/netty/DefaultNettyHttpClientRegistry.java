@@ -196,7 +196,7 @@ class DefaultNettyHttpClientRegistry implements AutoCloseable,
     private final NettyZlibCodecFactory zlibCodecFactory;
     private final EventLoopGroupFactory eventLoopGroupFactory;
     private final HttpClientFilterResolver<ClientFilterResolutionContext> clientFilterResolver;
-    private final JsonMapper jsonMapper;
+    private final @Nullable JsonMapper jsonMapper;
     private final Collection<ChannelPipelineListener> pipelineListeners = new CopyOnWriteArrayList<>();
     private final CompositeNettyClientCustomizer clientCustomizer = new CompositeNettyClientCustomizer();
     @Nullable
@@ -234,7 +234,7 @@ class DefaultNettyHttpClientRegistry implements AutoCloseable,
         EventLoopGroupRegistry eventLoopGroupRegistry,
         EventLoopGroupFactory eventLoopGroupFactory,
         BeanContext beanContext,
-        JsonMapper jsonMapper,
+        @Nullable JsonMapper jsonMapper,
         @Nullable @Named(TaskExecutors.BLOCKING) ExecutorService blockingExecutor) {
         this.clientFilterResolver = httpClientFilterResolver;
         this.defaultHttpClientConfiguration = defaultHttpClientConfiguration;
@@ -263,6 +263,8 @@ class DefaultNettyHttpClientRegistry implements AutoCloseable,
         // filters, customizers, certificate providers and connections retained across restarts.
         DefaultHttpClient client = DefaultHttpClient.builder()
             .configuration(isolated)
+            .codecRegistry(codecRegistry)
+            .handlerRegistry(handlerRegistry)
             .eventLoopGroup(resolveEventLoopGroup(isolated, beanContext))
             .socketChannelFactory(resolveSocketChannelFactory(NettyChannelType.CLIENT_SOCKET, isolated, beanContext))
             .blockingExecutor(blockingExecutor)
@@ -807,7 +809,7 @@ class DefaultNettyHttpClientRegistry implements AutoCloseable,
                 .getAnnotationNamesByStereotype(FilterMatcher.class);
         final Class<?> configurationClass =
                 metadata.classValue(Client.class, "configuration").orElse(null);
-        JsonFeatures jsonFeatures = jsonMapper.detectFeatures(metadata).orElse(null);
+        JsonFeatures jsonFeatures = jsonMapper == null ? null : jsonMapper.detectFeatures(metadata).orElse(null);
 
         return new ClientKey(httpVersionSelection, clientId, filterAnnotation, path, configurationClass, jsonFeatures);
     }

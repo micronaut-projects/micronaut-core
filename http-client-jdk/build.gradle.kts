@@ -27,6 +27,13 @@ tasks.named<Test>("test") {
 // the tests of the client without Netty: the default test classpath has the Netty server
 testing {
     suites {
+        register<JvmTestSuite>("testWithoutJson") {
+            useJUnitJupiter(libs.versions.junit5)
+            dependencies {
+                implementation(project())
+                implementation(projects.micronautHttpClient)
+            }
+        }
         register<JvmTestSuite>("testWithNetty") {
             useJUnitJupiter(libs.versions.junit5)
             dependencies {
@@ -47,5 +54,5 @@ testing {
 }
 
 tasks.named("test") {
-    dependsOn(testing.suites.named("testWithoutNetty"), testing.suites.named("testWithNetty"))
+    dependsOn(testing.suites.named("testWithoutJson"), testing.suites.named("testWithoutNetty"), testing.suites.named("testWithNetty"))
 }

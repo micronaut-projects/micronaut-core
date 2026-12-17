@@ -37,6 +37,7 @@ import io.micronaut.http.client.BlockingHttpClient;
 import io.micronaut.http.client.DefaultHttpClientConfiguration;
 import io.micronaut.http.client.HttpClient;
 import io.micronaut.http.client.HttpClientConfiguration;
+import io.micronaut.http.client.IsolatedHttpClientConfiguration;
 import io.micronaut.http.client.HttpVersionSelection;
 import io.micronaut.http.client.LoadBalancer;
 import io.micronaut.http.client.exceptions.HttpClientException;
@@ -264,7 +265,15 @@ public class DefaultJdkHttpClient extends AbstractHttpClient<JdkByteBodyResponse
 
     @Override
     public boolean isRunning() {
-        return false;
+        return configuration instanceof IsolatedHttpClientConfiguration && !transport.client.isTerminated();
+    }
+
+    @Override
+    public HttpClient stop() {
+        if (configuration instanceof IsolatedHttpClientConfiguration) {
+            transport.client.shutdownNow();
+        }
+        return this;
     }
 
     @Override

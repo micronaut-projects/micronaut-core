@@ -42,7 +42,7 @@ public interface HttpClientRegistry<T extends HttpClient> {
      *                      All other settings, including SSL and proxy settings, are ignored.
      * @return A new client with its own connections
      * @throws UnsupportedOperationException If this implementation does not support isolated clients
-     * @since 5.3.0
+     * @since 5.3.3
      */
     @Experimental
     default T createIsolatedClient(HttpClientConfiguration configuration) {
