@@ -2,6 +2,7 @@ package io.micronaut.http.client.netty
 
 import io.micronaut.context.ApplicationContext
 import io.micronaut.context.annotation.Requires
+import io.micronaut.http.HttpRequest
 import io.micronaut.http.annotation.Controller
 import io.micronaut.http.annotation.Get
 import io.micronaut.http.client.DefaultHttpClientConfiguration
@@ -12,6 +13,7 @@ import io.micronaut.http.client.exceptions.HttpClientException
 import io.micronaut.http.client.HttpClientConfiguration
 import io.micronaut.runtime.server.EmbeddedServer
 import io.netty.channel.nio.NioEventLoopGroup
+import io.netty.handler.ssl.util.SelfSignedCertificate
 import io.netty.resolver.AbstractAddressResolver
 import io.netty.resolver.AddressResolver
 import io.netty.resolver.AddressResolverGroup
@@ -21,6 +23,10 @@ import jakarta.inject.Named
 import jakarta.inject.Singleton
 import spock.lang.Specification
 
+import reactor.core.publisher.Mono
+
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.stream.Stream
 
@@ -93,6 +99,7 @@ class DnsSpec extends Specification {
         def ctx = server.applicationContext
         def resolver = ctx.getBean(TestResolverGroup)
         def config = new DefaultHttpClientConfiguration()
+        config.dnsResolutionMode = HttpClientConfiguration.DnsResolutionMode.NOOP
         config.addressResolverGroupName = 'test-resolver'
         config.addressPolicy = { host, port, addresses ->
             if (host != 'example.com' || port != server.port || addresses != [InetAddress.ofLiteral('127.0.0.1')]) {
@@ -121,13 +128,79 @@ class DnsSpec extends Specification {
         server.close()
     }
 
+    def "the checked IP retains the hostname for TLS and the HTTP authority"() {
+        given:
+        def certificate = new SelfSignedCertificate("example.com")
+        def server = ApplicationContext.run(EmbeddedServer, [
+                'spec.name': 'DnsSpec',
+                'micronaut.server.ssl.enabled': true,
+                'micronaut.server.ssl.port': -1,
+                'micronaut.server.ssl.key-store.key-path': certificate.privateKey().toURI().toString(),
+                'micronaut.server.ssl.key-store.certificate-path': certificate.certificate().toURI().toString()
+        ])
+        def config = new DefaultHttpClientConfiguration()
+        config.addressResolverGroupName = 'test-resolver'
+        config.sslConfiguration.trustStore.path = certificate.certificate().toURI().toString()
+        config.addressPolicy = { host, port, addresses ->
+            if (addresses != [InetAddress.ofLiteral('127.0.0.1')]) {
+                throw new HttpClientException("Unexpected addresses")
+            }
+        } as HttpClientAddressPolicy
+        def client = server.applicationContext.createBean(HttpClient, LoadBalancer.empty(), config)
+
+        expect:
+        client.toBlocking().retrieve("https://example.com:${server.port}/dns-spec/host".toString()) == "example.com:${server.port}"
+
+        cleanup:
+        client?.close()
+        server?.close()
+        certificate.delete()
+    }
+
+    def "a primary lookup waits for a busy worker"() {
+        given:
+        def server = ApplicationContext.run(EmbeddedServer, ['spec.name': 'DnsSpec', 'micronaut.server.port': -1])
+        def ctx = server.applicationContext
+        def resolver = ctx.getBean(TestResolverGroup)
+        resolver.started = new CountDownLatch(8)
+        resolver.release = new CountDownLatch(1)
+        def config = new DefaultHttpClientConfiguration()
+        config.addressResolverGroupName = 'test-resolver'
+        config.addressPolicy = { host, port, addresses -> } as HttpClientAddressPolicy
+        def client = ctx.createBean(HttpClient, LoadBalancer.empty(), config)
+        def fetch = { int n ->
+            Mono.from(client.retrieve(HttpRequest.GET("http://host${n}.example.com:${server.port}/dns-spec/foo".toString()), String)).toFuture()
+        }
+
+        when:
+        def pending = (1..8).collect(fetch)
+
+        then:
+        resolver.started.await(10, TimeUnit.SECONDS)
+
+        when:
+        def waiting = fetch(9)
+        resolver.release.countDown()
+
+        then:
+        waiting.get(10, TimeUnit.SECONDS) == 'foo'
+        pending.every { it.get(10, TimeUnit.SECONDS) == 'foo' }
+        resolver.lookups.get() == 9
+
+        cleanup:
+        resolver.release.countDown()
+        client?.close()
+        server.close()
+    }
+
     @Singleton
     @Requires(property = "spec.name", value = "DnsSpec")
     @Named("test-resolver")
     static class TestResolverGroup extends AddressResolverGroup<InetSocketAddress> {
         final AtomicInteger lookups = new AtomicInteger()
         volatile boolean mixed
-
+        volatile CountDownLatch started = new CountDownLatch(0)
+        volatile CountDownLatch release = new CountDownLatch(0)
 
         @Override
         protected AddressResolver<InetSocketAddress> newResolver(EventExecutor executor) throws Exception {
@@ -150,7 +223,9 @@ class DnsSpec extends Specification {
                 @Override
                 protected void doResolveAll(InetSocketAddress unresolvedAddress, Promise<List<InetSocketAddress>> promise) throws Exception {
                     lookups.incrementAndGet()
-                    if (unresolvedAddress.hostString == "example.com") {
+                    started.countDown()
+                    release.await(15, TimeUnit.SECONDS)
+                    if (unresolvedAddress.hostString == "example.com" || unresolvedAddress.hostString.endsWith(".example.com")) {
                         def answers = [new InetSocketAddress("127.0.0.1", unresolvedAddress.port)]
                         if (mixed) {
                             answers.add(new InetSocketAddress("127.0.0.2", unresolvedAddress.port))
@@ -167,6 +242,11 @@ class DnsSpec extends Specification {
     @Controller("/dns-spec")
     @Requires(property = "spec.name", value = "DnsSpec")
     static class MyCtrl {
+        @Get("/host")
+        String host(HttpRequest<?> request) {
+            request.headers.get("Host")
+        }
+
         @Get("/foo")
         String foo() {
             return "foo"

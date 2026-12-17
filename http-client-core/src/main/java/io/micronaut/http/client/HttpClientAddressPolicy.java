@@ -46,9 +46,11 @@ public interface HttpClientAddressPolicy {
     void validate(String host, int port, List<InetAddress> addresses);
 
     /**
-     * Reject a destination if any candidate is a private, loopback, link-local, multicast,
-     * documentation or other special-use address. IPv6 is restricted to global unicast and
-     * excludes transition prefixes. Also excludes the Azure platform address 168.63.129.16.
+     * Reject the entire destination for private, shared, loopback, link-local, multicast,
+     * reserved, benchmarking and documentation ranges. IPv6 is restricted to global unicast
+     * and excludes transition and IETF protocol assignment prefixes. Also excludes the Azure
+     * platform address 168.63.129.16. Some globally reachable special-purpose addresses such
+     * as AS112 remain allowed.
      * This cannot account for site-specific routing of public addresses.
      *
      * @return A conservative policy for fetching public resources

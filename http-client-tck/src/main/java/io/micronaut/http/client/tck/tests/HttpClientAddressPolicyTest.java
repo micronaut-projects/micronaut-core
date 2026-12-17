@@ -25,6 +25,8 @@ import io.micronaut.http.annotation.Get;
 import io.micronaut.http.client.DefaultHttpClientConfiguration;
 import io.micronaut.http.client.HttpClient;
 import io.micronaut.http.client.HttpClientAddressPolicy;
+import io.micronaut.http.client.HttpClientConfiguration;
+import io.micronaut.http.client.HttpVersionSelection;
 import io.micronaut.http.client.exceptions.HttpClientException;
 import io.micronaut.http.tck.ServerUnderTest;
 import io.micronaut.http.tck.ServerUnderTestProviderUtils;
@@ -86,6 +88,12 @@ class HttpClientAddressPolicyTest {
     void refusesIndirectConnections() {
         var settings = new DefaultHttpClientConfiguration();
         settings.setAddressPolicy(HttpClientAddressPolicy.publicAddresses());
+        settings.setDnsResolutionMode(HttpClientConfiguration.DnsResolutionMode.NOOP);
+        Assertions.assertThrows(ConfigurationException.class, () -> HttpClient.create(null, settings));
+        settings.setDnsResolutionMode(HttpClientConfiguration.DnsResolutionMode.DEFAULT);
+        settings.setAlpnModes(List.of(HttpVersionSelection.ALPN_HTTP_3));
+        Assertions.assertThrows(ConfigurationException.class, () -> HttpClient.create(null, settings));
+        settings.setAlpnModes(List.of(HttpVersionSelection.ALPN_HTTP_1));
         settings.setFollowAltSvc(true);
         Assertions.assertThrows(ConfigurationException.class, () -> HttpClient.create(null, settings));
         settings.setFollowAltSvc(false);

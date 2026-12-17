@@ -170,6 +170,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.SynchronousQueue;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ThreadFactory;
@@ -197,6 +198,7 @@ public class ConnectionManager {
      * resolver, so one that is slow must not hold up the lookups of other origins, which a single thread would.
      */
     private static final int MAX_RESOLUTION_THREADS = 8;
+    private static final int MAX_PENDING_RESOLUTIONS = 64;
     private static final String HANDLER_CONNECTION_CLEANER = "connection-cleaner";
     private static final String HANDLER_UNSOLICITED_BYTES = "unsolicited-bytes";
     private static final String HANDLER_UNSOLICITED_MESSAGES = "unsolicited-messages";
@@ -265,7 +267,7 @@ public class ConnectionManager {
      * Runs policy and HTTP/3 alternative lookups, see {@link #MAX_RESOLUTION_THREADS}. It is shut down by
      * {@link #shutdown()} and made again by {@link #start()}.
      */
-    private final AtomicReference<ResolutionExecutor> resolutionExecutor = new AtomicReference<>(new ResolutionExecutor());
+    private final AtomicReference<ResolutionExecutor> resolutionExecutor = new AtomicReference<>();
     /**
      * The {@link HttpClientConfiguration#getDnsResolutionMode() DNS resolution mode} {@link #resolverGroup} was made
      * from, or {@code null} if the group was given to the builder, such as a named {@link AddressResolverGroup} bean.
@@ -338,6 +340,7 @@ public class ConnectionManager {
         this.group = from.group;
         this.shutdownGroup = from.shutdownGroup;
         this.resolverGroup = from.resolverGroup;
+        this.resolutionExecutor.set(new ResolutionExecutor(resolverGroup instanceof PolicyAddressResolverGroup));
         this.resolverGroupMode = from.resolverGroupMode;
         this.threadFactory = from.threadFactory;
         this.socketChannelFactory = from.socketChannelFactory;
@@ -378,7 +381,7 @@ public class ConnectionManager {
         if (policy != null && (httpVersion.isHttp3() || configuration.isFollowAltSvc()
             || configuration.getProxySelector().isPresent() || configuration.getProxyAddress().isPresent()
             || configuration.getProxyType() != Proxy.Type.DIRECT
-            || configuration.getDnsResolutionMode() == HttpClientConfiguration.DnsResolutionMode.NOOP)) {
+            || builder.resolverGroup == null && configuration.getDnsResolutionMode() == HttpClientConfiguration.DnsResolutionMode.NOOP)) {
             throw new ConfigurationException("An HTTP client address policy requires direct TCP connections with DNS resolution and no Alt-Svc");
         }
         this.threadFactory = builder.threadFactory == null ? new DefaultThreadFactory(MultithreadEventLoopGroup.class) : builder.threadFactory;
@@ -416,6 +419,7 @@ public class ConnectionManager {
             shutdownGroup = true;
         }
 
+        resolutionExecutor.set(new ResolutionExecutor(policy != null));
         AddressResolverGroup<?> resolver = builder.resolverGroup == null ? getResolver(configuration.getDnsResolutionMode()) : builder.resolverGroup;
         this.resolverGroup = policy == null ? resolver : new PolicyAddressResolverGroup(
             resolver, policy, task -> lookupExecutor().execute(task));
@@ -626,7 +630,7 @@ public class ConnectionManager {
         if (running.compareAndSet(false, true)) {
             drain.set(null);
             if (lookupExecutor().isShutdown()) {
-                resolutionExecutor.set(new ResolutionExecutor());
+                resolutionExecutor.set(new ResolutionExecutor(resolverGroup instanceof PolicyAddressResolverGroup));
             }
             // only need to start new group if it's managed by us
             if (shutdownGroup) {
@@ -3547,16 +3551,21 @@ public class ConnectionManager {
     }
 
     /**
-     * The pool of daemon threads for policy and HTTP/3 alternative lookups, see {@link #MAX_RESOLUTION_THREADS}:
-     * a lookup that finds no thread free is rejected rather than queued. The connection manager shuts it down.
+     * Primary connections can wait for a worker in a bounded queue. HTTP/3 alternatives
+     * instead fall back to the origin immediately if all workers are busy.
      */
     private static final class ResolutionExecutor {
-        private final ThreadPoolExecutor executor = new ThreadPoolExecutor(0, MAX_RESOLUTION_THREADS, 60, TimeUnit.SECONDS,
-            new SynchronousQueue<>(), runnable -> {
-                Thread thread = new Thread(runnable, "micronaut-http-resolver");
-                thread.setDaemon(true);
-                return thread;
-            });
+        private final ThreadPoolExecutor executor;
+
+        ResolutionExecutor(boolean primary) {
+            executor = new ThreadPoolExecutor(primary ? MAX_RESOLUTION_THREADS : 0, MAX_RESOLUTION_THREADS, 60, TimeUnit.SECONDS,
+                primary ? new ArrayBlockingQueue<>(MAX_PENDING_RESOLUTIONS) : new SynchronousQueue<>(), runnable -> {
+                    Thread thread = new Thread(runnable, "micronaut-http-resolver");
+                    thread.setDaemon(true);
+                    return thread;
+                });
+            executor.allowCoreThreadTimeOut(true);
+        }
 
         void execute(Runnable task) {
             executor.execute(task);
