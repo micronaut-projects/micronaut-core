@@ -822,7 +822,7 @@ public abstract class AbstractHttpClient<R extends ByteBodyHttpResponse<?>> impl
             MutableHttpRequest<?> filtered = MutableHttpRequestWrapper.wrapIfNecessary(conversionService, request);
             // a filter may have changed the URI of the request
             return afterFilters(resolvedUri, selection, filtered).flatMap(sent -> {
-                ExecutionFlow<HttpResponse<?>> sending = propagatedContext.propagate(() -> sendRequestWithRedirectsNoFilter(
+                ExecutionFlow<HttpResponse<?>> sending = PermitHandOff.started(() -> propagatedContext.propagate(() -> sendRequestWithRedirectsNoFilter(
                     propagatedContext,
                     preferredScheduler,
                     blockedThread,
@@ -830,7 +830,7 @@ public abstract class AbstractHttpClient<R extends ByteBodyHttpResponse<?>> impl
                     sent.selection(),
                     bufferedHeaders,
                     readResponse
-                ));
+                ))); // a synchronous failure still releases the selection of the filtered request
                 LoadBalancerSelection other = sent.selection();
                 // a selection made for the filtered request ends with its exchange too
                 return other == null || other == selection ? sending : releaseWhenDone(sending, other);

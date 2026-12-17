@@ -90,6 +90,7 @@ public class ServiceHttpClientConfiguration extends HttpClientConfiguration impl
     private String loadBalancerKeyHeader;
     private int maxConcurrentRequests;
     private final AtomicReference<@Nullable ClientConcurrencyLimiter> concurrencyLimiter = new AtomicReference<>();
+    private boolean concurrencyLimitUsed;
 
     /**
      * Creates a new client configuration for the given service ID.
@@ -465,31 +466,37 @@ public class ServiceHttpClientConfiguration extends HttpClientConfiguration impl
         if (maxConcurrentRequests < 0) {
             throw new IllegalArgumentException("max-concurrent-requests must not be negative: " + maxConcurrentRequests);
         }
-        this.maxConcurrentRequests = maxConcurrentRequests;
-        ClientConcurrencyLimiter limiter = concurrencyLimiter.get();
-        if (limiter != null && maxConcurrentRequests > 0) {
-            // the clients built before share the one counter, with the new cap
-            limiter.setMaxConcurrent(maxConcurrentRequests);
+        synchronized (concurrencyLimiter) {
+            if (concurrencyLimitUsed && maxConcurrentRequests != this.maxConcurrentRequests) {
+                // clients hold the limiter: a different cap would not apply to all of them
+                throw new IllegalStateException("max-concurrent-requests cannot change once the clients of the service use it");
+            }
+            this.maxConcurrentRequests = maxConcurrentRequests;
         }
     }
 
     /**
      * The limiter of {@link #getMaxConcurrentRequests()}, shared by all the clients of this
-     * service, created on first use. Its state can be read by a metrics module. Changing the
-     * maximum updates the cap of the shared limiter.
+     * service, created on first use. Its state can be read by a metrics module. The maximum
+     * cannot change once it was looked up.
      *
      * @return The limiter, or {@code null} if there is no cap
      * @since 5.3.0
      */
     @Experimental
     public @Nullable ClientConcurrencyLimiter getConcurrencyLimiter() {
-        if (maxConcurrentRequests <= 0) {
-            return null;
+        synchronized (concurrencyLimiter) {
+            concurrencyLimitUsed = true;
+            if (maxConcurrentRequests <= 0) {
+                return null;
+            }
+            ClientConcurrencyLimiter limiter = concurrencyLimiter.get();
+            if (limiter == null) {
+                limiter = new ClientConcurrencyLimiter(serviceId, maxConcurrentRequests);
+                concurrencyLimiter.set(limiter);
+            }
+            return limiter;
         }
-        ClientConcurrencyLimiter limiter = Objects.requireNonNull(concurrencyLimiter.updateAndGet(current ->
-            current != null ? current : new ClientConcurrencyLimiter(serviceId, maxConcurrentRequests)));
-        limiter.setMaxConcurrent(maxConcurrentRequests);
-        return limiter;
     }
 
     /**

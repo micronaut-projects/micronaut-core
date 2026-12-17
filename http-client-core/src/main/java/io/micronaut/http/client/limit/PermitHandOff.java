@@ -237,4 +237,17 @@ public final class PermitHandOff {
             }
         }, carried, release);
     }
+
+    /**
+     * @param start Starts the flow
+     * @param <T>   The type of the result
+     * @return The flow, or a failed flow if starting it threw
+     */
+    public static <T> ExecutionFlow<T> started(Supplier<ExecutionFlow<T>> start) {
+        try {
+            return start.get();
+        } catch (RuntimeException e) {
+            return ExecutionFlow.error(e);
+        }
+    }
 }
