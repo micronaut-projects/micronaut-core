@@ -1,6 +1,8 @@
 package io.micronaut.jackson.databind;
 
 import com.fasterxml.jackson.annotation.JsonFormat;
+import com.fasterxml.jackson.annotation.JsonMerge;
+import com.fasterxml.jackson.annotation.JsonTypeInfo;
 import io.micronaut.core.type.Argument;
 import io.micronaut.json.JsonMapper;
 import io.micronaut.json.JsonReadOptions;
@@ -266,6 +268,43 @@ class JsonReadOptionsTest {
         BinaryVectors decoded = strict.readValue(json, BinaryVectors.class);
         assertArrayEquals(vectors.floats, decoded.floats);
         assertArrayEquals(vectors.doubles, decoded.doubles);
+    }
+
+    @Test
+    void checksScalarValuesOfPropertiesWithTypeInformation() throws IOException {
+        JsonMapper original = new JacksonDatabindMapper();
+        JsonMapper strict = original.cloneWithReadOptions(JsonReadOptions.strict(8));
+        assertEquals(1.5, strict.readValue("{\"number\":1.5}", TypedValues.class).number);
+        assertThrows(MismatchedInputException.class, () -> strict.readValue("{\"number\":\"NaN\"}", TypedValues.class));
+        assertTrue(original.readValue("{\"number\":\"NaN\"}", TypedValues.class).number.isNaN());
+
+        // a value wrapped with its type id is checked once Jackson has unwrapped it
+        String wrapped = "{\"text\":[\"java.lang.StringBuilder\",%s]}";
+        assertEquals("a", strict.readValue(wrapped.formatted("\"a\""), TypedValues.class).text.toString());
+        assertThrows(MismatchedInputException.class, () -> strict.readValue(wrapped.formatted("1"), TypedValues.class));
+        assertEquals("1", original.readValue(wrapped.formatted("1"), TypedValues.class).text.toString());
+    }
+
+    static final class TypedValues {
+        @JsonTypeInfo(use = JsonTypeInfo.Id.CLASS)
+        public Double number;
+
+        @JsonTypeInfo(use = JsonTypeInfo.Id.CLASS, include = JsonTypeInfo.As.WRAPPER_ARRAY)
+        public StringBuilder text;
+    }
+
+    @Test
+    void checksElementsMergedIntoAnExistingArray() throws IOException {
+        JsonMapper original = new JacksonDatabindMapper();
+        JsonMapper strict = original.cloneWithReadOptions(JsonReadOptions.strict(8));
+        assertArrayEquals(new double[]{1, 2}, strict.readValue("{\"values\":[2]}", MergedVector.class).values);
+        assertThrows(MismatchedInputException.class, () -> strict.readValue("{\"values\":[\"NaN\"]}", MergedVector.class));
+        assertTrue(Double.isNaN(original.readValue("{\"values\":[\"NaN\"]}", MergedVector.class).values[1]));
+    }
+
+    static final class MergedVector {
+        @JsonMerge
+        public double[] values = {1};
     }
 
     static final class BinaryVectors {
