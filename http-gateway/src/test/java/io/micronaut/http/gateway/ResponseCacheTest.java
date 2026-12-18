@@ -367,6 +367,54 @@ class ResponseCacheTest extends GatewayTestBase {
     }
 
     @Test
+    void theCopiesInFlightAreBoundedByTheMaximumSize() throws Exception {
+        // the cache of the route stores up to 1000 bytes: a copy of 600 bytes in flight leaves 400
+        String big = "b".repeat(600);
+        java.util.concurrent.CountDownLatch headSent = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch finish = new java.util.concurrent.CountDownLatch(1);
+        scripted.on("/slow-copy", (request, in, out, socket) -> {
+            request.readBody(in);
+            int n = calls.computeIfAbsent("/slow-copy", p -> new AtomicInteger()).incrementAndGet();
+            ScriptedUpstream.write(out, "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nCache-Control: max-age=60\r\nContent-Length: 600\r\n\r\n" + big.substring(0, 100));
+            if (n == 1) {
+                headSent.countDown();
+                try {
+                    finish.await(10, java.util.concurrent.TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+            ScriptedUpstream.write(out, big.substring(100));
+            return true;
+        });
+        scripted.on("/other-copy", (request, in, out, socket) -> {
+            request.readBody(in);
+            int n = calls.computeIfAbsent("/other-copy", p -> new AtomicInteger()).incrementAndGet();
+            String body = n + big.substring(1);
+            ScriptedUpstream.write(out, "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nCache-Control: max-age=60\r\nContent-Length: 600\r\n\r\n" + body);
+            return true;
+        });
+        java.util.concurrent.CompletableFuture<RawHttp.Response> slow = java.util.concurrent.CompletableFuture.supplyAsync(() -> {
+            try {
+                return get("/cached/slow-copy");
+            } catch (IOException e) {
+                throw new java.io.UncheckedIOException(e);
+            }
+        });
+        assertTrue(headSent.await(10, java.util.concurrent.TimeUnit.SECONDS));
+        Thread.sleep(300);
+        // 600 more bytes do not fit while the first copy is in flight: relayed, not stored
+        assertEquals('1', get("/cached/other-copy").text().charAt(0));
+        finish.countDown();
+        assertEquals(600, slow.get(10, java.util.concurrent.TimeUnit.SECONDS).text().length());
+        Thread.sleep(200);
+        assertEquals('2', get("/cached/other-copy").text().charAt(0), "not stored while the other copy was in flight");
+        assertEquals('2', get("/cached/other-copy").text().charAt(0), "stored once the other copy ended");
+        assertEquals(600, get("/cached/slow-copy").text().length());
+        assertEquals(1, calls("/slow-copy"));
+    }
+
+    @Test
     void theChangesOfOtherResourcesDoNotExpireAStoredResponse() throws IOException {
         // the cache of the route remembers the changes of 4 resources
         answer("/kept", "Cache-Control: max-age=60");

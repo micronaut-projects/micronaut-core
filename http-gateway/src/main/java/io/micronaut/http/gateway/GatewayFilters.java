@@ -556,7 +556,9 @@ public final class GatewayFilters {
      * the same credentials and the same values of the headers of its {@code Vary}, with an
      * {@code Age}, or {@code 304} to a matching {@code If-None-Match} or
      * {@code If-Modified-Since}. The body is copied as it streams to the client, which is never
-     * slowed down; an incomplete body, or one over the maximum size, is not stored. Not stored:
+     * slowed down; an incomplete body, or one over the maximum size, is not stored. The copies in
+     * flight together hold at most the maximum size: a response that does not fit while others
+     * are copied is relayed and not stored. Not stored:
      * {@code no-store}, {@code private} and {@code no-cache} responses, responses with
      * {@code Set-Cookie} or {@code Vary: *}, and responses to a request with
      * {@code Authorization}, unless {@code public} or {@code s-maxage}. A request with

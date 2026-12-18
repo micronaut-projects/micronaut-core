@@ -26,6 +26,7 @@ import io.micronaut.http.MutableHttpResponse;
 import io.micronaut.http.ServerHttpRequest;
 import io.micronaut.http.body.ByteBody;
 import io.micronaut.http.body.ByteBodyFactory;
+import io.micronaut.http.body.CloseableAvailableByteBody;
 import io.micronaut.http.body.CloseableByteBody;
 import io.micronaut.http.body.DirectByteBodyAccess;
 import io.micronaut.http.server.ServerResponseAttributes;
@@ -53,6 +54,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.LongSupplier;
 
 /**
@@ -85,6 +87,10 @@ final class LocalResponseCache implements GatewayFilter {
      */
     private final Map<String, List<String>> varyByBase;
     private final Invalidations invalidations;
+    /**
+     * The bytes reserved for the copies of the responses in flight.
+     */
+    private final AtomicLong copying = new AtomicLong();
 
     LocalResponseCache(ResponseCacheStore store, Duration timeToLive, long maxEntryBytes, LongSupplier clock) {
         this(store, timeToLive, maxEntryBytes, clock, MAX_TRACKED_URIS);
@@ -360,19 +366,36 @@ final class LocalResponseCache implements GatewayFilter {
         long storedAt = clock.getAsLong();
         long initialAge = initialAge(response, storedAt);
         int status = response.code();
+        // the copies in flight of all responses together are bounded by the maximum size of one:
+        // a response that does not fit while others are copied is relayed, and not stored
+        long reserved = reserve(length);
+        if (reserved < 0) {
+            return;
+        }
         // a copy of the bytes at the pace of the relay to the client, which drives the demand: the
         // copy never runs ahead of the client beyond the buffer of the relay
-        CloseableByteBody copy = mutable.byteBody().split(ByteBody.SplitBackpressureMode.ORIGINAL);
-        ByteBodyFactory factory = request instanceof ServerHttpRequest<?> server
-            ? server.byteBodyFactory() : ByteBodyFactory.createDefault(io.micronaut.core.io.buffer.ByteArrayBufferFactory.INSTANCE);
-        factory.limit(copy, maxEntryBytes).buffer().whenComplete((bytes, failure) -> {
-            if (failure != null) {
-                // incomplete, failed or too large: not cached
-                return;
-            }
+        CompletableFuture<? extends CloseableAvailableByteBody> buffered;
+        try {
+            CloseableByteBody copy = mutable.byteBody().split(ByteBody.SplitBackpressureMode.ORIGINAL);
+            ByteBodyFactory factory = request instanceof ServerHttpRequest<?> server
+                ? server.byteBodyFactory() : ByteBodyFactory.createDefault(io.micronaut.core.io.buffer.ByteArrayBufferFactory.INSTANCE);
+            buffered = factory.limit(copy, reserved).buffer();
+        } catch (RuntimeException e) {
+            copying.addAndGet(-reserved);
+            throw e;
+        }
+        buffered.whenComplete((bytes, failure) -> {
             byte[] body;
-            try (bytes) {
-                body = bytes.toByteArray();
+            try {
+                if (failure != null) {
+                    // incomplete, failed or too large: not cached
+                    return;
+                }
+                try (bytes) {
+                    body = bytes.toByteArray();
+                }
+            } finally {
+                copying.addAndGet(-reserved);
             }
             if (invalidations.invalidatedSince(base, epoch)) {
                 return;
@@ -548,6 +571,25 @@ final class LocalResponseCache implements GatewayFilter {
      * @param base The resource
      * @return The stage of the removal, never failed
      */
+    /**
+     * @param length The length of a body to copy, {@code -1} if unknown
+     * @return The number of bytes reserved for its copy, all that are left for one of unknown
+     * length, or {@code -1} if it does not fit
+     */
+    private long reserve(long length) {
+        while (true) {
+            long used = copying.get();
+            long free = maxEntryBytes - used;
+            long wanted = length >= 0 ? length : free;
+            if (wanted > free || length < 0 && free <= 0) {
+                return -1;
+            }
+            if (copying.compareAndSet(used, used + wanted)) {
+                return wanted;
+            }
+        }
+    }
+
     private CompletionStage<?> invalidate(String base) {
         invalidations.invalidate(base, clock.getAsLong());
         CompletionStage<?> removal;

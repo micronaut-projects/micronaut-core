@@ -205,7 +205,7 @@ micronaut:
 * the cache runs after the other filters of the route, e.g. its rate limit, also when it is a default filter: a hit goes through them;
 * `no-store`, `private` and `no-cache` responses, responses with `Set-Cookie` or `Vary: *`, and responses to a request with `Authorization` (unless `public` or `s-maxage`) are not stored; a `200` with `no-store` or `private` also removes what is stored for the URI, while a `304`, an error status or a response of one user leaves it; a `POST`, `PUT`, `PATCH` or `DELETE` of the URI that the upstream answers without an error status removes its responses, and no response stored before it is served after it;
 * a request with `no-cache`, `max-age=0` or `Pragma: no-cache` goes to the upstream, a request with `no-store` is not stored; `Range` requests and protocol switches bypass the cache;
-* the body is copied at the pace of the client while it streams to the client; a response that does not complete, or is larger than the size, is not stored; the `X-RateLimit-*` headers of the request that stored it are not stored.
+* the body is copied at the pace of the client while it streams to the client; a response that does not complete, or is larger than the size, is not stored; the copies in flight together hold at most the size, and a response that does not fit while others are copied is not stored; the `X-RateLimit-*` headers of the request that stored it are not stored.
 
 The responses are kept by a api:http.gateway.ResponseCacheStore[]: api:http.gateway.InMemoryResponseCacheStore[] by default, least recently used out first, or a bean named in `store`, e.g. one backed by micronaut-cache. A cache lock for concurrent misses and serving stale responses on errors are not supported.
 
