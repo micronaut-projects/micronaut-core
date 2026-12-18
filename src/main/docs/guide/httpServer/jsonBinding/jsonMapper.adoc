@@ -47,8 +47,10 @@ To select the nesting limit, coercion mode, syntax and trailing token checks ind
 See api:json.JsonReadOptions[] for the available options.
 Call `cloneWithReadOptions` before `createSpecific` or `cloneWithViewClass`.
 
-Micronaut Jackson Databind supports these options with its standard JSON mapper and factory.
-Mappers that do not support them throw `UnsupportedOperationException`; this currently includes Micronaut Serialization.
+Micronaut Jackson Databind supports these options with its standard JSON mapper and factory, and has been tested with the Jackson version that Micronaut manages, 3.3.
+Strict coercion relies on Jackson's built-in deserializers, so the first copy with strict coercion checks once that the Jackson version in use rejects a set of conversions, and throws `UnsupportedOperationException` if it does not.
+Mappers that do not support the options throw `UnsupportedOperationException`; this currently includes Micronaut Serialization.
+Do not fall back to an unrestricted mapper to read untrusted input when the options are not supported: reject the input or fail instead.
 
 The options do not cover:
 
@@ -58,6 +60,7 @@ The options do not cover:
 * duplicate member names in an object: the last value wins,
 * conversions that classes define themselves, through a custom deserializer or a constructor with a single argument,
 * date and time types, which read their own array formats and with Micronaut Jackson Databind read an empty array as `null`,
+* `java.time.Month`, which reads month numbers such as `1` or `"1"` with Micronaut Jackson Databind,
 * an empty string for a URI or a locale, which reads as an empty URI or the root locale,
 * the encoding of the input: a byte order mark, UTF-16 and UTF-32 input, and escaped lone surrogates are accepted,
 * stream limits other than the nesting depth, such as the maximum length of a string or a number, which stay those of the mapper,

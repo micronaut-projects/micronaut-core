@@ -419,6 +419,10 @@ public interface JsonMapper {
      * Mappers derived from the returned mapper, for example with {@link #cloneWithFeatures},
      * may relax these restrictions.
      *
+     * <p>A mapper that does not support read options throws
+     * {@link UnsupportedOperationException}. Do not fall back to an unrestricted mapper to read
+     * untrusted input in that case: reject the input or fail instead.
+     *
      * <p>A read that breaks a restriction throws an exception, whose type depends on the
      * implementation: invalid syntax is reported as a {@link JsonSyntaxException}, but other
      * violations may be reported with unchecked exceptions of the underlying library.

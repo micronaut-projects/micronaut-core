@@ -17,6 +17,7 @@ package io.micronaut.jackson.databind;
 
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.json.JsonReadOptions;
+import tools.jackson.core.JacksonException;
 import tools.jackson.core.StreamReadConstraints;
 import tools.jackson.core.json.JsonFactory;
 import tools.jackson.core.json.JsonFactoryBuilder;
@@ -30,6 +31,7 @@ import tools.jackson.databind.cfg.CoercionConfigs;
 import tools.jackson.databind.cfg.CoercionInputShape;
 import tools.jackson.databind.cfg.ConfigOverrides;
 import tools.jackson.databind.cfg.EnumFeature;
+import tools.jackson.databind.cfg.PackageVersion;
 import tools.jackson.databind.introspect.ClassIntrospector;
 import tools.jackson.databind.introspect.MixInHandler;
 import tools.jackson.databind.json.JsonMapper;
@@ -38,12 +40,35 @@ import tools.jackson.databind.type.LogicalType;
 import tools.jackson.databind.type.TypeFactory;
 import tools.jackson.databind.util.RootNameLookup;
 
+import java.net.URI;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.regex.Pattern;
+
 /**
  * Jackson's builder has no public setter for the stream factory. Copy its state so the
  * parser can enforce a lower nesting limit while retaining the mapper's modules and settings.
  */
 @Internal
 final class ReadOptionsBuilder extends JsonMapper.Builder {
+
+    /**
+     * One input for each mechanism: the token checks of the deserializer modifier, the
+     * coercion configs that answer before the mapper's class rules, and its blank string and
+     * character rules.
+     */
+    private static final List<Map.Entry<String, Class<?>>> PROBES = List.of(
+        Map.entry("1", Pattern.class),
+        Map.entry("1", UUID.class),
+        Map.entry("1", URI.class),
+        Map.entry("\"NaN\"", double.class),
+        Map.entry("[\"NaN\"]", double[].class),
+        Map.entry("\"1\"", Integer.class),
+        Map.entry("\" \"", Long.class),
+        Map.entry("65", char.class)
+    );
 
     private final boolean strictCoercion;
 
@@ -88,7 +113,46 @@ final class ReadOptionsBuilder extends JsonMapper.Builder {
 
     static JsonMapper apply(ObjectMapper mapper, JsonReadOptions options) {
         checkSupported(mapper);
+        if (options.coercionMode() == JsonReadOptions.CoercionMode.STRICT) {
+            checkStrictCoercion(SelfCheck.GAPS);
+        }
         return new ReadOptionsBuilder((JsonMapper) mapper, options).build();
+    }
+
+    /**
+     * Throw if strict coercion does not reject every probe with the Jackson version in use.
+     *
+     * @param gaps The probes that a mapper with strict coercion accepts
+     */
+    static void checkStrictCoercion(List<String> gaps) {
+        if (!gaps.isEmpty()) {
+            throw new UnsupportedOperationException("Strict coercion does not support Jackson " + PackageVersion.VERSION
+                + ", which accepts " + String.join(", ", gaps));
+        }
+    }
+
+    /**
+     * Read inputs that strict coercion must reject. Strict coercion depends on Jackson classes
+     * and methods that another Jackson version may move or change without an error, so check
+     * that each mechanism still applies.
+     *
+     * @param strict A mapper with strict coercion
+     * @return The inputs the mapper accepts, empty if it rejects them all
+     */
+    static List<String> strictnessGaps(JsonMapper strict) {
+        List<String> gaps = new ArrayList<>();
+        for (Map.Entry<String, Class<?>> probe : PROBES) {
+            String accepted = probe.getKey() + " as " + probe.getValue().getName();
+            try {
+                strict.readValue(probe.getKey(), probe.getValue());
+                gaps.add(accepted);
+            } catch (JacksonException e) {
+                // rejected, as expected
+            } catch (LinkageError e) {
+                gaps.add(accepted + " (" + e + ")");
+            }
+        }
+        return gaps;
     }
 
     @Override
@@ -119,5 +183,16 @@ final class ReadOptionsBuilder extends JsonMapper.Builder {
                 }
             }
         }
+    }
+
+    /**
+     * Checks once per class loader whether strict coercion works with the Jackson version in use.
+     */
+    private static final class SelfCheck {
+        static final List<String> GAPS = strictnessGaps(new ReadOptionsBuilder(
+            JsonMapper.builder()
+                .withCoercionConfig(Integer.class, config -> config.setCoercion(CoercionInputShape.String, CoercionAction.TryConvert))
+                .build(),
+            JsonReadOptions.DEFAULT.withCoercionMode(JsonReadOptions.CoercionMode.STRICT)).build());
     }
 }

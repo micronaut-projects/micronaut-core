@@ -28,9 +28,11 @@ import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.net.InetAddress;
 import java.net.URI;
+import java.time.DayOfWeek;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.Month;
 import java.util.ArrayList;
 import java.util.Currency;
 import java.util.Date;
@@ -373,6 +375,10 @@ class JsonReadOptionsStrictnessTest {
         assertEquals(Map.of("a", 2), strict.readValue("{\"a\":1,\"a\":2}", Argument.mapOf(String.class, Integer.class)));
         // java.time types read an empty array as null on their own
         assertNull(strict.readValue("[]", LocalDate.class));
+        // a month reads from its number, quoted or not, unlike other enums
+        assertEquals(Month.JANUARY, strict.readValue("1", Month.class));
+        assertEquals(Month.JANUARY, strict.readValue("\"1\"", Month.class));
+        assertThrows(MismatchedInputException.class, () -> strict.readValue("1", DayOfWeek.class));
         // an empty string is an empty URI and the root locale, which are not null
         assertEquals(URI.create(""), strict.readValue("\"\"", URI.class));
         assertEquals(Locale.ROOT, strict.readValue("\"\"", Locale.class));
