@@ -42,6 +42,40 @@ class StringUtilsTest {
     }
 
     @ParameterizedTest
+    @MethodSource("sanitizeForLogArguments")
+    void sanitizeForLog(String input, int maxLength, String expected) {
+        assertEquals(expected, StringUtils.sanitizeForLog(input, maxLength));
+    }
+
+    private static Stream<Arguments> sanitizeForLogArguments() {
+        return Stream.of(
+            Arguments.of(null, 10, null),
+            Arguments.of("", 10, ""),
+            Arguments.of("abc", 10, "abc"),
+            Arguments.of("abc", 3, "abc"),
+            Arguments.of("abcd", 3, "abc..."),
+            Arguments.of("abc", 0, "..."),
+            Arguments.of("line1\nFORGED", 20, "line1 FORGED"),
+            Arguments.of("a\r\nb\tc\u0000d\u007Fe\u0085f", 20, "a  b c d e f"),
+            Arguments.of("a\nbcdef", 3, "a b..."),
+            Arguments.of("ab\uD83D\uDE00c", 3, "ab..."),
+            Arguments.of("ab\uD83D\uDE00c", 4, "ab\uD83D\uDE00..."),
+            Arguments.of("ab\uD83D\uDE00", 4, "ab\uD83D\uDE00")
+        );
+    }
+
+    @Test
+    void sanitizeForLogReturnsSameInstanceWhenUnchanged() {
+        String str = "safe text";
+        assertSame(str, StringUtils.sanitizeForLog(str, 100));
+    }
+
+    @Test
+    void sanitizeForLogRejectsNegativeMaxLength() {
+        assertThrows(IllegalArgumentException.class, () -> StringUtils.sanitizeForLog("abc", -1));
+    }
+
+    @ParameterizedTest
     @MethodSource("trimTrailingSlashExceptRootArguments")
     void trimTrailingSlashExceptRoot(String input, String expected) {
         assertEquals(expected, StringUtils.trimTrailingSlashExceptRoot(input));

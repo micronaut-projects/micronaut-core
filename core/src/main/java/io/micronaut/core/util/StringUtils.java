@@ -284,6 +284,83 @@ public final class StringUtils {
     }
 
     /**
+     * Makes untrusted text safe to include in a log message or an exception message.
+     *
+     * <p>Use it for text that the application does not control, such as a header, a request parameter, a file name or
+     * an error message returned by a remote service, before you log it or put it in an exception message. It does two
+     * things:</p>
+     * <ul>
+     *     <li>It replaces every ISO control character (see {@link Character#isISOControl(char)}), such as a line feed,
+     *     a carriage return, a tab or a {@code NUL}, with a space. Without this, text that contains a line break can
+     *     start what looks like a new log entry, which an attacker can use to forge log entries
+     *     (<a href="https://cwe.mitre.org/data/definitions/117.html">CWE-117</a>).</li>
+     *     <li>If the text is longer than {@code maxLength}, it keeps the first {@code maxLength} characters and appends
+     *     {@code ...}, so that a large payload cannot flood the logs. When the cut would split a surrogate pair, it
+     *     keeps one character less, so the result never ends with half a code point.</li>
+     * </ul>
+     *
+     * <p>Lengths count UTF-16 {@code char} values, like {@link String#length()}. A truncated result is therefore at
+     * most {@code maxLength + 3} characters long. When the text needs no change, the method returns the same
+     * instance.</p>
+     *
+     * <pre>{@code
+     * StringUtils.sanitizeForLog("Invalid name\nINFO Login succeeded", 100); // "Invalid name INFO Login succeeded"
+     * StringUtils.sanitizeForLog("abcdef", 3);                               // "abc..."
+     * StringUtils.sanitizeForLog(null, 3);                                   // null
+     * }</pre>
+     *
+     * <p>This method does not escape text for HTML, JSON, SQL or any other output format. Use an encoder meant for
+     * that format instead.</p>
+     *
+     * @param str       The text to sanitize, can be {@code null}
+     * @param maxLength The maximum number of characters to keep from {@code str}, not counting the appended
+     *                  {@code ...}. Zero keeps no characters.
+     * @return The text with control characters replaced by spaces, truncated to {@code maxLength} characters, or
+     * {@code null} when {@code str} is {@code null}
+     * @throws IllegalArgumentException if {@code maxLength} is negative
+     * @since 5.3.3
+     */
+    @Contract("null, _ -> null; !null, _ -> !null")
+    @Nullable
+    public static String sanitizeForLog(@Nullable String str, int maxLength) {
+        if (maxLength < 0) {
+            throw new IllegalArgumentException("maxLength must not be negative: " + maxLength);
+        }
+        if (str == null) {
+            return null;
+        }
+        int end = str.length();
+        boolean truncated = end > maxLength;
+        if (truncated) {
+            end = maxLength;
+            if (end > 0 && Character.isHighSurrogate(str.charAt(end - 1))) {
+                end--;
+            }
+        }
+        StringBuilder sb = null;
+        for (int i = 0; i < end; i++) {
+            if (Character.isISOControl(str.charAt(i))) {
+                if (sb == null) {
+                    sb = new StringBuilder(end + 3).append(str, 0, i);
+                }
+                sb.append(SPACE);
+            } else if (sb != null) {
+                sb.append(str.charAt(i));
+            }
+        }
+        if (sb == null) {
+            if (!truncated) {
+                return str;
+            }
+            sb = new StringBuilder(end + 3).append(str, 0, end);
+        }
+        if (truncated) {
+            sb.append("...");
+        }
+        return sb.toString();
+    }
+
+    /**
      * Returns a new string without any leading characters that match the supplied predicate.
      *
      * @param str       The string
