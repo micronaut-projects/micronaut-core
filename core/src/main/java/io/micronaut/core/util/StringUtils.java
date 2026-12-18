@@ -326,7 +326,9 @@ public final class StringUtils {
      *
      * <p>Pass the result as a parameter of the log call, not as its message pattern, for example
      * {@code LOG.warn("Invalid name {}", StringUtils.sanitizeForLog(name, 100))}: the method does not remove
-     * placeholders such as {@code {}}.</p>
+     * placeholders such as {@code {}}. The method runs even when the log level is disabled, so guard debug and
+     * trace calls on hot paths, for example
+     * {@code if (LOG.isDebugEnabled()) { LOG.debug("Invalid name {}", StringUtils.sanitizeForLog(name, 100)); }}.</p>
      *
      * <p>Invisible characters that do not break or reorder a line, such as zero-width spaces and joiners, are kept, so
      * two values that look the same in a log viewer can still differ.</p>
@@ -365,7 +367,7 @@ public final class StringUtils {
         for (int i = 0; i < end; i++) {
             if (isUnsafeForLog(str.charAt(i))) {
                 if (sb == null) {
-                    sb = new StringBuilder(end + LOG_ELLIPSIS.length()).append(str, 0, i);
+                    sb = new StringBuilder(truncated ? end + LOG_ELLIPSIS.length() : end).append(str, 0, i);
                 }
                 sb.append(SPACE);
             } else if (sb != null) {
