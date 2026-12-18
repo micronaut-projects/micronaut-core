@@ -119,10 +119,13 @@ snippet::io.micronaut.docs.client.addresspolicy.ExternalHttpClientConfiguration[
 <1> Copy the settings of the default client, such as `micronaut.http.client.read-timeout`, so that only the policy differs.
 <2> Restrict the destinations of the clients that use this configuration.
 
+The copied settings must not include `proxy-type`, `proxy-address`, `proxy-selector`, `h3` in `alpn-modes`, `follow-alt-svc` or the `NOOP` `dns-resolution-mode`: the client refuses them when it is created, which for a lazy bean is the first request that needs it.
+To find such a combination at startup instead, inject the restricted client into a `@Context` bean.
+
 snippet::io.micronaut.docs.client.addresspolicy.ExternalFetcher[tags="clazz", indent=0, title="Injecting a restricted HTTP client"]
 
 <1> The `configuration` member selects the restricted configuration. It works the same way for a declarative client interface annotated with `@Client`.
-<2> Log the cause and return one generic error.
+<2> Log the cause at a level that your production logging keeps, and return one generic error. The client logs refusals only at `DEBUG` level, so this line is what makes repeated refusals visible.
 
 IMPORTANT: Do not return the failure of a refused, unknown or unreachable destination to the party that supplied the URL.
 The failures differ, so the difference reveals which internal host names exist.
@@ -147,8 +150,9 @@ If your network uses a NAT64 or SIIT prefix of its own, or runs in a cloud whose
 Validate URLs separately and restrict outbound network access as appropriate.
 
 Address lookups run on up to 8 worker threads per client, and up to 64 more lookups wait for a free worker.
-A new connection fails at once when that queue is full, and the client logs a warning the first time this happens.
-A lookup that waits longer than `pool.acquire-timeout`, or the connect timeout when no acquire timeout is set (30 seconds by default), fails without running, so lookups for requests that already gave up do not hold the workers.
+A new connection fails at once when that queue is full, and the client logs a warning at most once a minute, with the number of lookups refused since the previous warning.
+A lookup that waits longer than `pool.acquire-timeout`, or the connect timeout when no acquire timeout is set, fails without running, so lookups for requests that already gave up do not hold the workers.
+When neither timeout is set to a positive duration, the limit is 30 seconds.
 Each client with a policy has its own workers: share one restricted client rather than creating one per tenant or per request.
 
 WARNING: The default resolver blocks a worker for the full system DNS timeout when a name server does not answer, so a few host names under such a domain occupy every worker and the client refuses new connections to other hosts. For clients that fetch user-supplied URLs, use a resolver that does not block and has a short query timeout.
@@ -169,7 +173,9 @@ snippet::io.micronaut.docs.client.addresspolicy.ExternalResolverFactory[tags="cl
 The policy requires direct TCP connections with DNS resolution.
 Netty rejects proxies, HTTP/3, following Alt-Svc and disabled resolution when a policy is set.
 A `NettyClientCustomizer` cannot change the resolver or the remote address of the bootstrap while a policy is set. A pipeline handler that a customizer adds and that intercepts `connect` is not covered.
-The JDK HTTP client rejects a configured policy because it cannot pin the validated destination address.
+An application whose only route to the internet is a proxy cannot use a policy.
+The JDK HTTP client rejects a configured policy when the client is created, because it cannot pin the validated destination address. An application that only has `micronaut-http-client-jdk` therefore needs `micronaut-http-client` to use a policy.
+Keep the versions of the HTTP client modules aligned, for example with the Micronaut BOM: a `micronaut-http-client-jdk` older than the policy does not know it and ignores it.
 
 === Connection Pooling and HTTP/2
 

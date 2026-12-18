@@ -48,6 +48,7 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Function;
 import java.util.stream.Stream;
 
@@ -308,7 +309,7 @@ class PolicyAddressResolverGroupTest {
     }
 
     @Test
-    void aFullQueueIsLoggedOnce() throws InterruptedException {
+    void aFullQueueIsLoggedAtMostOncePerIntervalWithTheNumberOfRefusals() throws InterruptedException {
         occupyAllWorkers();
         for (int i = 0; i < 64; i++) {
             executor.execute(() -> { });
@@ -317,25 +318,37 @@ class PolicyAddressResolverGroupTest {
         var events = new ListAppender<ILoggingEvent>();
         events.start();
         logger.addAppender(events);
+        var clock = new AtomicLong();
         EventExecutor eventExecutor = new DefaultEventExecutor();
         var group = new PolicyAddressResolverGroup(new FixedAnswerResolverGroup(target -> List.of(loopback(target.getPort()))),
-            (host, port, addresses) -> { }, () -> executor, null);
+            (host, port, addresses) -> { }, () -> executor, null, clock::get);
         try {
-            for (int i = 0; i < 2; i++) {
-                Future<List<InetSocketAddress>> lookup = group.getResolver(eventExecutor)
-                    .resolveAll(InetSocketAddress.createUnresolved("full.example.com", 80));
-                assertTrue(lookup.await(10, TimeUnit.SECONDS));
-                assertInstanceOf(RejectedExecutionException.class, lookup.cause().getCause());
-            }
+            refuse(group, eventExecutor);
+            clock.set(PolicyAddressResolverGroup.FULL_QUEUE_WARNING_INTERVAL_NANOS - 1);
+            refuse(group, eventExecutor);
+            refuse(group, eventExecutor);
+            clock.set(PolicyAddressResolverGroup.FULL_QUEUE_WARNING_INTERVAL_NANOS);
+            refuse(group, eventExecutor);
 
+            String refusal = "The address lookup for full.example.com was refused";
             // other tests running at the same time may log through the same logger: keep this host only
-            assertEquals(1, List.copyOf(events.list).stream().filter(event -> event.getLevel() == Level.WARN
-                && event.getFormattedMessage().startsWith("The address lookup for full.example.com was refused")).count());
+            List<String> warnings = List.copyOf(events.list).stream()
+                .filter(event -> event.getLevel() == Level.WARN && event.getFormattedMessage().startsWith(refusal))
+                .map(event -> event.getFormattedMessage().substring(event.getFormattedMessage().lastIndexOf(" (")))
+                .toList();
+            assertEquals(List.of(" (1 lookups refused since the last warning)", " (3 lookups refused since the last warning)"), warnings);
         } finally {
             logger.detachAppender(events);
             group.close();
             eventExecutor.shutdownGracefully(0, 0, TimeUnit.SECONDS);
         }
+    }
+
+    private static void refuse(PolicyAddressResolverGroup group, EventExecutor eventExecutor) throws InterruptedException {
+        Future<List<InetSocketAddress>> lookup = group.getResolver(eventExecutor)
+            .resolveAll(InetSocketAddress.createUnresolved("full.example.com", 80));
+        assertTrue(lookup.await(10, TimeUnit.SECONDS));
+        assertInstanceOf(RejectedExecutionException.class, lookup.cause().getCause());
     }
 
     private <T> Future<T> withResolver(Function<InetSocketAddress, List<? extends SocketAddress>> answers,

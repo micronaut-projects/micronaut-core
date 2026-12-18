@@ -34,7 +34,7 @@ class ExternalFetcher(
         try {
             httpClient.toBlocking().retrieve(url)
         } catch (e: HttpClientException) {
-            LOG.debug("Fetching {} failed", url, e) // <2>
+            LOG.warn("Fetching {} failed: {}", url, e.message) // <2>
             throw HttpStatusException(HttpStatus.BAD_GATEWAY, "The URL could not be fetched")
         }
 

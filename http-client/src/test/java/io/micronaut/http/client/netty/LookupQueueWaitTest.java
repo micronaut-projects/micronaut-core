@@ -21,7 +21,6 @@ import org.junit.jupiter.api.Test;
 import java.time.Duration;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNull;
 
 /**
  * How long an address policy lookup may wait for a worker.
@@ -54,11 +53,11 @@ class LookupQueueWaitTest {
     }
 
     @Test
-    void aConnectTimeoutOfZeroOrLessWaitsWithoutLimit() {
+    void aConnectTimeoutOfZeroOrLessKeepsTheDefaultLimit() {
         configuration.setConnectTimeout(Duration.ZERO);
-        assertNull(ConnectionManager.maxLookupQueueWait(configuration));
+        assertEquals(Duration.ofSeconds(30), ConnectionManager.maxLookupQueueWait(configuration));
 
         configuration.setConnectTimeout(Duration.ofSeconds(-1));
-        assertNull(ConnectionManager.maxLookupQueueWait(configuration));
+        assertEquals(Duration.ofSeconds(30), ConnectionManager.maxLookupQueueWait(configuration));
     }
 }

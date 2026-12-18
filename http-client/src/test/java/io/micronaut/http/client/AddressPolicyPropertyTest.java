@@ -24,8 +24,9 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.assertNull;
 
 /**
- * The address policy can only be set in code. These tests pin down what a configuration value does
- * today: it is ignored, so the documentation must keep saying so until the value is supported or refused.
+ * The address policy can only be set in code. The configuration classes exclude it from binding, so
+ * it is not listed as a configuration property, and a value for it is ignored. The documentation must
+ * keep saying so until the value is supported or refused.
  */
 class AddressPolicyPropertyTest {
 

@@ -206,7 +206,7 @@ public class ConnectionManager {
     static final int MAX_PENDING_RESOLUTIONS = 64;
     /**
      * How long an address policy lookup waits for a worker when neither the acquire timeout of the
-     * pool nor the connect timeout is set: the connect timeout of Netty.
+     * pool nor the connect timeout is set to a positive duration: the connect timeout of Netty.
      */
     static final Duration DEFAULT_LOOKUP_QUEUE_WAIT = Duration.ofSeconds(30);
     private static final String HANDLER_CONNECTION_CLEANER = "connection-cleaner";
@@ -679,20 +679,19 @@ public class ConnectionManager {
 
     /**
      * How long an address policy lookup may wait for a worker: the acquire timeout of the pool, after
-     * which the request gives up, else the connect timeout. A connect timeout of zero or less
-     * disables the timeout, so the lookup waits without limit.
+     * which the request gives up, else the connect timeout, else {@link #DEFAULT_LOOKUP_QUEUE_WAIT}.
+     * A timeout of zero or less disables that timeout, but the wait for a worker keeps the default
+     * limit, so that a queue of slow lookups always drains.
      */
-    static @Nullable Duration maxLookupQueueWait(HttpClientConfiguration configuration) {
-        Optional<Duration> acquireTimeout = configuration.getConnectionPoolConfiguration().getAcquireTimeout()
-            .filter(timeout -> !timeout.isNegative() && !timeout.isZero());
-        if (acquireTimeout.isPresent()) {
-            return acquireTimeout.get();
-        }
-        Optional<Duration> connectTimeout = configuration.getConnectTimeout();
-        if (connectTimeout.isEmpty()) {
-            return DEFAULT_LOOKUP_QUEUE_WAIT;
-        }
-        return connectTimeout.get().isNegative() || connectTimeout.get().isZero() ? null : connectTimeout.get();
+    static Duration maxLookupQueueWait(HttpClientConfiguration configuration) {
+        return configuration.getConnectionPoolConfiguration().getAcquireTimeout()
+            .filter(ConnectionManager::isPositive)
+            .or(() -> configuration.getConnectTimeout().filter(ConnectionManager::isPositive))
+            .orElse(DEFAULT_LOOKUP_QUEUE_WAIT);
+    }
+
+    private static boolean isPositive(Duration timeout) {
+        return !timeout.isNegative() && !timeout.isZero();
     }
 
     private boolean hasAddressPolicy() {

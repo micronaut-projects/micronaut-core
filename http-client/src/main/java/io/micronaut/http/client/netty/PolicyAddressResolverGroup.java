@@ -33,7 +33,10 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.RejectedExecutionException;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.LongAdder;
+import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 
 /**
@@ -41,13 +44,19 @@ import java.util.function.Supplier;
  * The delegate and its resolvers remain owned by the connection manager or the application.
  */
 final class PolicyAddressResolverGroup extends AddressResolverGroup<InetSocketAddress> {
+    /**
+     * How often a client that keeps refusing lookups because its queue is full logs a warning.
+     */
+    static final long FULL_QUEUE_WARNING_INTERVAL_NANOS = TimeUnit.MINUTES.toNanos(1);
     private static final Logger LOG = LoggerFactory.getLogger(PolicyAddressResolverGroup.class);
 
     private final AddressResolverGroup<?> delegate;
     private final HttpClientAddressPolicy policy;
     private final Supplier<ConnectionManager.ResolutionExecutor> lookupExecutor;
     private final @Nullable Duration maxQueueWait;
-    private final AtomicBoolean warnedFull = new AtomicBoolean();
+    private final LongSupplier nanoClock;
+    private final AtomicLong nextFullQueueWarning;
+    private final LongAdder refusedSinceWarning = new LongAdder();
 
     /**
      * @param delegate The resolver group that looks the addresses up
@@ -58,10 +67,18 @@ final class PolicyAddressResolverGroup extends AddressResolverGroup<InetSocketAd
      */
     PolicyAddressResolverGroup(AddressResolverGroup<?> delegate, HttpClientAddressPolicy policy,
                                Supplier<ConnectionManager.ResolutionExecutor> lookupExecutor, @Nullable Duration maxQueueWait) {
+        this(delegate, policy, lookupExecutor, maxQueueWait, System::nanoTime);
+    }
+
+    PolicyAddressResolverGroup(AddressResolverGroup<?> delegate, HttpClientAddressPolicy policy,
+                               Supplier<ConnectionManager.ResolutionExecutor> lookupExecutor, @Nullable Duration maxQueueWait,
+                               LongSupplier nanoClock) {
         this.delegate = delegate;
         this.policy = policy;
         this.lookupExecutor = lookupExecutor;
         this.maxQueueWait = maxQueueWait;
+        this.nanoClock = nanoClock;
+        this.nextFullQueueWarning = new AtomicLong(nanoClock.getAsLong());
     }
 
     AddressResolverGroup<?> delegate() {
@@ -134,14 +151,24 @@ final class PolicyAddressResolverGroup extends AddressResolverGroup<InetSocketAd
                     String message = "The address lookup for " + address.getHostString() + " was refused: all "
                         + ConnectionManager.MAX_RESOLUTION_THREADS + " lookup workers are busy and " + ConnectionManager.MAX_PENDING_RESOLUTIONS
                         + " lookups are waiting. A resolver that does not block, selected with address-resolver-group-name, avoids this limit";
-                    // the first time only: a saturated client would otherwise flood the log
-                    if (warnedFull.compareAndSet(false, true)) {
-                        LOG.warn(message);
-                    }
+                    warnFullQueue(message);
                     promise.tryFailure(new HttpClientException(message, e));
                 }
             }
         };
+    }
+
+    /**
+     * Logs a refusal because the queue is full at most once per {@link #FULL_QUEUE_WARNING_INTERVAL_NANOS}, with the
+     * number of lookups refused since the previous warning, so that a saturated client stays visible without flooding the log.
+     */
+    private void warnFullQueue(String message) {
+        refusedSinceWarning.increment();
+        long now = nanoClock.getAsLong();
+        long next = nextFullQueueWarning.get();
+        if (now - next >= 0 && nextFullQueueWarning.compareAndSet(next, now + FULL_QUEUE_WARNING_INTERVAL_NANOS)) {
+            LOG.warn("{} ({} lookups refused since the last warning)", message, refusedSinceWarning.sumThenReset());
+        }
     }
 
     private List<InetSocketAddress> validate(InetSocketAddress target, List<? extends SocketAddress> candidates) {

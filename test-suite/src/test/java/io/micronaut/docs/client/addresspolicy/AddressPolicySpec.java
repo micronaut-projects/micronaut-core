@@ -16,6 +16,8 @@
 package io.micronaut.docs.client.addresspolicy;
 
 import io.micronaut.context.ApplicationContext;
+import io.micronaut.context.exceptions.BeanInstantiationException;
+import io.micronaut.context.exceptions.ConfigurationException;
 import io.micronaut.http.HttpStatus;
 import io.micronaut.http.client.DefaultHttpClientConfiguration;
 import io.micronaut.http.client.HttpClient;
@@ -59,6 +61,21 @@ class AddressPolicySpec {
             HttpStatusException e = assertThrows(HttpStatusException.class, () -> fetcher.fetch(LOOPBACK));
             assertEquals(HttpStatus.BAD_GATEWAY, e.getStatus());
             assertEquals("The URL could not be fetched", e.getMessage());
+        }
+    }
+
+    @Test
+    void aProxyCopiedFromTheDefaultsFailsWhenTheRestrictedClientIsCreated() {
+        try (ApplicationContext context = ApplicationContext.run(Map.of(
+            "spec.name", "AddressPolicySpec",
+            "micronaut.http.client.proxy-type", "http",
+            "micronaut.http.client.proxy-address", "127.0.0.1:3128"))) {
+            BeanInstantiationException e = assertThrows(BeanInstantiationException.class, () -> context.getBean(ExternalFetcher.class));
+            Throwable cause = e;
+            while (cause != null && !(cause instanceof ConfigurationException)) {
+                cause = cause.getCause();
+            }
+            assertTrue(cause != null && cause.getMessage().contains("cannot be used with a proxy"), e::toString);
         }
     }
 
