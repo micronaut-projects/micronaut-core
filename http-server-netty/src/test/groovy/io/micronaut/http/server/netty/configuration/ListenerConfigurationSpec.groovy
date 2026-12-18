@@ -6,6 +6,7 @@ import org.jspecify.annotations.NonNull
 import io.micronaut.core.io.socket.SocketUtils
 import io.micronaut.http.client.HttpClient
 import io.micronaut.http.client.exceptions.HttpClientResponseException
+import io.micronaut.http.server.exceptions.ServerStartupException
 import io.micronaut.http.server.netty.NettyEmbeddedServer
 import io.micronaut.http.server.netty.NettyServerCustomizer
 import io.micronaut.runtime.server.event.ServerShutdownEvent
@@ -21,6 +22,8 @@ import io.netty.channel.epoll.EpollDomainSocketChannel
 import io.netty.channel.epoll.EpollEventLoopGroup
 import io.netty.channel.epoll.EpollServerSocketChannel
 import io.netty.channel.nio.NioEventLoopGroup
+import io.netty.channel.socket.DatagramChannel
+import io.netty.channel.socket.ServerSocketChannel
 import io.netty.channel.socket.nio.NioDomainSocketChannel
 import io.netty.channel.unix.DomainSocketAddress
 import io.netty.channel.unix.Socket
@@ -34,6 +37,7 @@ import io.netty.handler.codec.http.HttpVersion
 import io.netty.handler.ssl.util.InsecureTrustManagerFactory
 import spock.lang.IgnoreIf
 import spock.lang.Specification
+import spock.lang.Timeout
 import spock.util.concurrent.PollingConditions
 
 import javax.net.ssl.HttpsURLConnection
@@ -41,7 +45,9 @@ import javax.net.ssl.SSLContext
 import java.net.UnixDomainSocketAddress
 import java.nio.file.Files
 import java.security.SecureRandom
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
 
 class ListenerConfigurationSpec extends Specification {
     def 'custom port'() {
@@ -99,10 +105,9 @@ class ListenerConfigurationSpec extends Specification {
 
         then:
         // a dual-stack JDK can report the IPv4 wildcard as the IPv6 one, so compare its kind, not its bytes
-        snapshot.collect { [it.address.loopbackAddress, it.address.anyLocalAddress, it.port] } == [
-                [true, false, (server.boundPorts as List)[0]],
-                [false, true, (server.boundPorts as List)[1]],
-        ]
+        snapshot.collect { [it.address.loopbackAddress, it.address.anyLocalAddress] } as Set == [[true, false], [false, true]] as Set
+        snapshot.every { it.port > 0 }
+        snapshot*.port as Set == server.boundPorts
 
         when:
         snapshot.clear()
@@ -196,6 +201,40 @@ class ListenerConfigurationSpec extends Specification {
         context.close()
     }
 
+    def 'bound addresses are empty after a server startup event listener fails'() {
+        given:
+        def context = ApplicationContext.run([
+                'micronaut.server.netty.listeners.a.host': '127.0.0.1',
+                'micronaut.server.netty.listeners.a.port': -1,
+        ])
+        def server = context.getBean(NettyEmbeddedServer)
+        List<Set<SocketAddress>> seenAtStartup = new CopyOnWriteArrayList<>()
+        context.registerSingleton(ApplicationEventListener, new ApplicationEventListener<Object>() {
+            @Override
+            boolean supports(Object event) {
+                return event instanceof ServerStartupEvent
+            }
+
+            @Override
+            void onApplicationEvent(Object event) {
+                seenAtStartup.add(server.boundAddresses)
+                throw new IllegalStateException('startup check failed')
+            }
+        })
+
+        when:
+        server.start()
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains('startup check failed') || e.cause?.message?.contains('startup check failed')
+        seenAtStartup*.size() == [1]
+        server.boundAddresses.empty
+
+        cleanup:
+        context.close()
+    }
+
     def 'bound addresses are empty once the listeners are closed during shutdown'() {
         given:
         def context = ApplicationContext.run([
@@ -252,13 +291,27 @@ class ListenerConfigurationSpec extends Specification {
                 'micronaut.server.netty.listeners.b.port': taken.localPort,
         ])
         def server = context.getBean(NettyEmbeddedServer)
+        List<Channel> listenerChannels = new CopyOnWriteArrayList<>()
+        server.register(new NettyServerCustomizer() {
+            @Override
+            NettyServerCustomizer specializeForChannel(Channel channel, NettyServerCustomizer.ChannelRole role) {
+                if (role == NettyServerCustomizer.ChannelRole.LISTENER) {
+                    listenerChannels.add(channel)
+                }
+                return this
+            }
+        })
 
         when:
         server.start()
 
         then:
-        thrown(RuntimeException)
+        thrown(ServerStartupException)
         server.boundAddresses.empty
+
+        and: 'the listener that was bound before the failure is closed'
+        !listenerChannels.empty
+        listenerChannels.every { !it.open }
 
         cleanup:
         context.close()
@@ -267,7 +320,8 @@ class ListenerConfigurationSpec extends Specification {
 
     def 'bound addresses report a unix domain socket of an NIO server'() {
         given:
-        def path = Files.createTempDirectory(null).resolve('s')
+        def directory = Files.createTempDirectory(null)
+        def path = directory.resolve('s')
         def server = ApplicationContext.run(EmbeddedServer, [
                 'micronaut.netty.event-loops.default.transport': 'nio',
                 'micronaut.netty.event-loops.parent.transport' : 'nio',
@@ -281,6 +335,120 @@ class ListenerConfigurationSpec extends Specification {
         cleanup:
         server?.close()
         Files.deleteIfExists(path)
+        Files.deleteIfExists(directory)
+    }
+
+    def 'one unknown listener address empties the set although another listener is bound'() {
+        given:
+        def context = ApplicationContext.run([
+                'micronaut.server.netty.listeners.a.host': '127.0.0.1',
+                'micronaut.server.netty.listeners.a.port': -1,
+                'micronaut.server.netty.listeners.b.host': '127.0.0.1',
+                'micronaut.server.netty.listeners.b.port': -1,
+                'micronaut.server.netty.listeners.b.bind': false,
+        ])
+        def server = context.getBean(NettyEmbeddedServer)
+
+        when:
+        server.start()
+
+        then: 'listener a is bound, listener b is only registered'
+        server.boundPorts.size() == 1
+        server.boundAddresses.empty
+
+        cleanup:
+        context.close()
+    }
+
+    def 'bound addresses report an HTTPS listener and its implicit HTTP/3 listener once'() {
+        given:
+        def context = ApplicationContext.run([
+                'micronaut.server.ssl.enabled'          : true,
+                'micronaut.server.ssl.build-self-signed': true,
+                'micronaut.server.ssl.port'             : -1,
+                'micronaut.server.netty.http3.enabled'  : true,
+        ])
+        def server = context.getBean(NettyEmbeddedServer)
+        List<Channel> listenerChannels = new CopyOnWriteArrayList<>()
+        server.register(new NettyServerCustomizer() {
+            @Override
+            NettyServerCustomizer specializeForChannel(Channel channel, NettyServerCustomizer.ChannelRole role) {
+                if (role == NettyServerCustomizer.ChannelRole.LISTENER) {
+                    listenerChannels.add(channel)
+                }
+                return this
+            }
+        })
+        server.start()
+
+        expect: 'a TCP and a UDP listener are bound'
+        listenerChannels.count { it instanceof ServerSocketChannel } == 1
+        listenerChannels.count { it instanceof DatagramChannel } == 1
+
+        and: 'their sockets share one address'
+        server.boundAddresses.size() == 1
+        with((InetSocketAddress) server.boundAddresses.first()) {
+            it.address.anyLocalAddress
+            it.port > 0
+        }
+
+        cleanup:
+        context.close()
+    }
+
+    def 'bound addresses report both listeners of a dual protocol server'() {
+        given:
+        def server = ApplicationContext.run(EmbeddedServer, [
+                'micronaut.server.dual-protocol'        : true,
+                'micronaut.server.port'                 : -1,
+                'micronaut.server.ssl.enabled'          : true,
+                'micronaut.server.ssl.build-self-signed': true,
+                'micronaut.server.ssl.port'             : -1,
+        ])
+
+        expect:
+        server.boundAddresses.size() == 2
+        server.boundAddresses.every { ((InetSocketAddress) it).port > 0 }
+        (server.boundAddresses*.port as Set).size() == 2
+
+        cleanup:
+        server?.close()
+    }
+
+    @Timeout(60)
+    def 'a concurrent reader sees either no bound address or all of them'() {
+        given:
+        def context = ApplicationContext.run([
+                'micronaut.server.netty.listeners.a.host': '127.0.0.1',
+                'micronaut.server.netty.listeners.a.port': -1,
+                'micronaut.server.netty.listeners.b.host': '127.0.0.1',
+                'micronaut.server.netty.listeners.b.port': -1,
+                'micronaut.server.netty.listeners.c.host': '127.0.0.1',
+                'micronaut.server.netty.listeners.c.port': -1,
+        ])
+        def server = context.getBean(NettyEmbeddedServer)
+        Set<Integer> seenSizes = ConcurrentHashMap.newKeySet()
+        def reading = new AtomicBoolean(true)
+        def reader = Thread.start {
+            while (reading.get()) {
+                seenSizes.add(server.boundAddresses.size())
+            }
+        }
+
+        when:
+        5.times {
+            server.start()
+            server.stopServerOnly()
+        }
+        reading.set(false)
+        reader.join()
+
+        then:
+        seenSizes.every { it == 0 || it == 3 }
+
+        cleanup:
+        reading.set(false)
+        context.close()
     }
 
     def 'bound addresses report a QUIC listener whose server-socket flag is disabled'() {
@@ -295,7 +463,11 @@ class ListenerConfigurationSpec extends Specification {
         ])
 
         expect:
-        server.boundAddresses == [new InetSocketAddress(InetAddress.getByName('127.0.0.1'), server.port)] as Set
+        server.boundAddresses.size() == 1
+        with((InetSocketAddress) server.boundAddresses.first()) {
+            it.address == InetAddress.getByName('127.0.0.1')
+            it.port > 0
+        }
 
         cleanup:
         server?.close()
@@ -560,6 +732,9 @@ class ListenerConfigurationSpec extends Specification {
         client.retrieve("/")
         then:
         thrown HttpClientResponseException
+
+        and: 'the inherited socket is bound and listening, so its address is reported'
+        server.boundAddresses == [sock.localAddress()] as Set
 
         cleanup:
         client.close()
