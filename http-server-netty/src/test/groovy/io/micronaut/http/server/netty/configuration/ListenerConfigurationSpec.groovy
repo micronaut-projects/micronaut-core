@@ -37,6 +37,7 @@ import spock.util.concurrent.PollingConditions
 
 import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SSLContext
+import java.net.UnixDomainSocketAddress
 import java.nio.file.Files
 import java.security.SecureRandom
 import java.util.concurrent.CopyOnWriteArrayList
@@ -96,10 +97,11 @@ class ListenerConfigurationSpec extends Specification {
         def snapshot = server.boundAddresses
 
         then:
-        snapshot.size() == 2
-        snapshot*.port.toSet() == server.boundPorts
-        snapshot.any { it.address.loopbackAddress }
-        snapshot.any { it.address.anyLocalAddress }
+        // a dual-stack JDK can report the IPv4 wildcard as the IPv6 one, so compare its kind, not its bytes
+        snapshot.collect { [it.address.loopbackAddress, it.address.anyLocalAddress, it.port] } == [
+                [true, false, (server.boundPorts as List)[0]],
+                [false, true, (server.boundPorts as List)[1]],
+        ]
 
         when:
         snapshot.clear()
@@ -148,8 +150,12 @@ class ListenerConfigurationSpec extends Specification {
         when:
         server.start()
 
-        then: 'the first listener is bound when the second is set up, yet no partial set is reported'
-        seenWhileBinding == [Set.of(), Set.of()]
+        then: 'nothing is bound when the first listener is set up'
+        seenWhileBinding.size() == 2
+        seenWhileBinding[0].empty
+
+        and: 'the first listener is bound when the second is set up, yet no partial set is reported'
+        seenWhileBinding[1].empty
         server.boundAddresses.size() == 2
 
         cleanup:
@@ -185,6 +191,62 @@ class ListenerConfigurationSpec extends Specification {
 
         cleanup:
         context.close()
+    }
+
+    def 'bound addresses report the implicit listener'() {
+        given:
+        def server = ApplicationContext.run(EmbeddedServer, ['micronaut.server.port': -1])
+
+        expect:
+        server.boundAddresses.size() == 1
+        with((InetSocketAddress) server.boundAddresses.first()) {
+            it.address.anyLocalAddress
+            it.port == server.port
+        }
+
+        cleanup:
+        server?.close()
+    }
+
+    def 'bound addresses are empty after a listener fails to bind'() {
+        given:
+        def taken = new ServerSocket(0, 1, InetAddress.getByName('127.0.0.1'))
+        def context = ApplicationContext.run([
+                'micronaut.server.netty.listeners.a.host': '127.0.0.1',
+                'micronaut.server.netty.listeners.a.port': -1,
+                'micronaut.server.netty.listeners.b.host': '127.0.0.1',
+                'micronaut.server.netty.listeners.b.port': taken.localPort,
+        ])
+        def server = context.getBean(NettyEmbeddedServer)
+
+        when:
+        server.start()
+
+        then:
+        thrown(RuntimeException)
+        server.boundAddresses.empty
+
+        cleanup:
+        context.close()
+        taken.close()
+    }
+
+    def 'bound addresses report a unix domain socket of an NIO server'() {
+        given:
+        def path = Files.createTempDirectory(null).resolve('s')
+        def server = ApplicationContext.run(EmbeddedServer, [
+                'micronaut.netty.event-loops.default.transport': 'nio',
+                'micronaut.netty.event-loops.parent.transport' : 'nio',
+                'micronaut.server.netty.listeners.a.family'    : 'UNIX',
+                'micronaut.server.netty.listeners.a.path'      : path.toString(),
+        ])
+
+        expect:
+        server.boundAddresses == [UnixDomainSocketAddress.of(path)] as Set
+
+        cleanup:
+        server?.close()
+        Files.deleteIfExists(path)
     }
 
     def 'bound addresses report a QUIC listener whose server-socket flag is disabled'() {
