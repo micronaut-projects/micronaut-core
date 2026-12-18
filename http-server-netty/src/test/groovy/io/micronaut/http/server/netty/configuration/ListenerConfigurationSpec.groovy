@@ -9,6 +9,7 @@ import io.micronaut.http.client.exceptions.HttpClientResponseException
 import io.micronaut.http.server.netty.NettyEmbeddedServer
 import io.micronaut.http.server.netty.NettyServerCustomizer
 import io.micronaut.runtime.server.event.ServerShutdownEvent
+import io.micronaut.runtime.server.event.ServerStartupEvent
 import io.micronaut.runtime.server.EmbeddedServer
 import io.netty.bootstrap.Bootstrap
 import io.netty.channel.Channel
@@ -157,6 +158,39 @@ class ListenerConfigurationSpec extends Specification {
         and: 'the first listener is bound when the second is set up, yet no partial set is reported'
         seenWhileBinding[1].empty
         server.boundAddresses.size() == 2
+
+        cleanup:
+        context.close()
+    }
+
+    def 'bound addresses are complete when the server startup event is published'() {
+        given:
+        def context = ApplicationContext.run([
+                'micronaut.server.netty.listeners.a.host': '127.0.0.1',
+                'micronaut.server.netty.listeners.a.port': -1,
+                'micronaut.server.netty.listeners.b.host': '0.0.0.0',
+                'micronaut.server.netty.listeners.b.port': -1,
+        ])
+        def server = context.getBean(NettyEmbeddedServer)
+        List<Set<SocketAddress>> seenAtStartup = new CopyOnWriteArrayList<>()
+        context.registerSingleton(ApplicationEventListener, new ApplicationEventListener<Object>() {
+            @Override
+            boolean supports(Object event) {
+                return event instanceof ServerStartupEvent
+            }
+
+            @Override
+            void onApplicationEvent(Object event) {
+                seenAtStartup.add(server.boundAddresses)
+            }
+        })
+
+        when:
+        server.start()
+
+        then:
+        seenAtStartup == [server.boundAddresses]
+        seenAtStartup[0].size() == 2
 
         cleanup:
         context.close()
