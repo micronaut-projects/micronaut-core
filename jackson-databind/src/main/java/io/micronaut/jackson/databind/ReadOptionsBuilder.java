@@ -73,7 +73,8 @@ final class ReadOptionsBuilder extends JsonMapper.Builder {
         // rebuild() returns a plain mapper with a copy of the factory, which would drop the
         // overrides of a subclass of either
         if (mapper.getClass() != JsonMapper.class || mapper.tokenStreamFactory().getClass() != JsonFactory.class) {
-            throw new UnsupportedOperationException("Read options require a Jackson JSON mapper with a standard JSON factory");
+            throw new UnsupportedOperationException("Read options require a Jackson JsonMapper with a standard JsonFactory, found "
+                + mapper.getClass().getName() + " with " + mapper.tokenStreamFactory().getClass().getName());
         }
         return new ReadOptionsBuilder((JsonMapper) mapper, options).build();
     }

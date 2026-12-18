@@ -65,7 +65,7 @@ class JsonReadOptionsTest {
         for (JsonMapper specialized : List.of(original.createSpecific(Argument.STRING), original.cloneWithViewClass(Object.class))) {
             UnsupportedOperationException e = assertThrows(UnsupportedOperationException.class,
                 () -> specialized.cloneWithReadOptions(JsonReadOptions.strict(8)));
-            assertEquals("Apply read options before specializing the JSON mapper", e.getMessage());
+            assertEquals("Call cloneWithReadOptions before createSpecific or cloneWithViewClass", e.getMessage());
         }
     }
 
@@ -84,12 +84,16 @@ class JsonReadOptionsTest {
         JsonFactory customFactory = new JsonFactory() { };
         JsonMapper custom = new JacksonDatabindMapper(tools.jackson.databind.json.JsonMapper.builder(customFactory).build());
         JsonMapper xml = new JacksonDatabindMapper(new XmlMapper());
-        JsonMapper subclass = new JacksonDatabindMapper(new tools.jackson.databind.json.JsonMapper() { });
-        for (JsonMapper mapper : List.of(custom, xml, subclass)) {
+        tools.jackson.databind.json.JsonMapper subclass = new tools.jackson.databind.json.JsonMapper() { };
+        Map<JsonMapper, String> found = Map.of(
+            custom, "tools.jackson.databind.json.JsonMapper with " + customFactory.getClass().getName(),
+            xml, "tools.jackson.dataformat.xml.XmlMapper with tools.jackson.dataformat.xml.XmlFactory",
+            new JacksonDatabindMapper(subclass), subclass.getClass().getName() + " with tools.jackson.core.json.JsonFactory");
+        found.forEach((mapper, classes) -> {
             UnsupportedOperationException e = assertThrows(UnsupportedOperationException.class,
                 () -> mapper.cloneWithReadOptions(JsonReadOptions.strict(8)));
-            assertEquals("Read options require a Jackson JSON mapper with a standard JSON factory", e.getMessage());
-        }
+            assertEquals("Read options require a Jackson JsonMapper with a standard JsonFactory, found " + classes, e.getMessage());
+        });
     }
 
     @Test
