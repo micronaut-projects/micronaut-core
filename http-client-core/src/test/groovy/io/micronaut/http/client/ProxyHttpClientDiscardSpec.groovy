@@ -95,24 +95,28 @@ class ProxyHttpClientDiscardSpec extends Specification {
         noExceptionThrown()
     }
 
-    void "a failure to close is swallowed (#description)"() {
+    void "a failure to close the response bytes is swallowed"() {
         given:
         CloseableByteBody body = Mock()
         body.close() >> { throw new IllegalStateException('already closed') }
-        AutoCloseable closeable = Mock()
-        closeable.close() >> { throw new IOException('closed') }
-        HttpResponse<?> response = description == 'bytes'
-            ? ByteBodyHttpResponseWrapper.wrap(HttpResponse.ok(), body)
-            : HttpResponse.ok(closeable)
 
         when:
-        new ReactiveClient().discard(response)
+        new ReactiveClient().discard(ByteBodyHttpResponseWrapper.wrap(HttpResponse.ok(), body))
 
         then:
         noExceptionThrown()
+    }
 
-        where:
-        description << ['bytes', 'body']
+    void "a failure to close the body is swallowed"() {
+        given:
+        AutoCloseable closeable = Mock()
+        closeable.close() >> { throw new IOException('closed') }
+
+        when:
+        new ReactiveClient().discard(HttpResponse.ok(closeable))
+
+        then:
+        noExceptionThrown()
     }
 
     void "a closeable body is closed before the response bytes, and a failure does not skip the bytes"() {

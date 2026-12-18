@@ -5,6 +5,7 @@ import io.micronaut.context.annotation.Requires
 import io.micronaut.http.HttpHeaders
 import io.micronaut.http.ByteBodyHttpResponse
 import io.micronaut.http.HttpRequest
+import io.micronaut.http.HttpResponse
 import io.micronaut.http.HttpStatus
 import io.micronaut.http.MutableHttpResponse
 import io.micronaut.http.annotation.Body
@@ -13,6 +14,7 @@ import io.micronaut.http.annotation.Get
 import io.micronaut.http.annotation.Post
 import io.micronaut.http.body.CloseableByteBody
 import io.micronaut.http.client.AsyncProxyHttpClient
+import io.micronaut.http.client.ProxyHttpClient
 import io.micronaut.http.client.ProxyRequestOptions
 import io.micronaut.http.client.exceptions.HttpClientException
 import io.micronaut.runtime.server.EmbeddedServer
@@ -100,6 +102,24 @@ class JdkAsyncProxyHttpClientSpec extends Specification {
 
         cleanup:
         client?.close()
+    }
+
+    void "a discarded proxied response releases its bytes (#description)"() {
+        given:
+        AsyncProxyHttpClient client = server.applicationContext.getBean(AsyncProxyHttpClient)
+        MutableHttpResponse<?> response = await(client, HttpRequest.GET(server.URI.toString() + '/async-proxy/hello'))
+
+        when:
+        discard(server.applicationContext, response)
+        ((ByteBodyHttpResponse<?>) response).byteBody().buffer()
+
+        then:
+        thrown(IllegalStateException)
+
+        where:
+        description | discard
+        'async'     | { ApplicationContext ctx, HttpResponse<?> r -> ctx.getBean(AsyncProxyHttpClient).discard(r) }
+        'reactive'  | { ApplicationContext ctx, HttpResponse<?> r -> ctx.getBean(ProxyHttpClient).discard(r) }
     }
 
     @Controller('/async-proxy')

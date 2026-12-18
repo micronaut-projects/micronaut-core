@@ -77,6 +77,15 @@ class ProxyDiscardTest {
         return Mono.from(proxyClient.proxy(HttpRequest.GET(server.getURI().resolve(path)))).block(Duration.ofSeconds(10));
     }
 
+    private static <B> NettyMutableHttpResponse<B> fullResponse(B body) {
+        return new NettyMutableHttpResponse<>(HttpVersion.HTTP_1_1, HttpResponseStatus.OK, body, ConversionService.SHARED);
+    }
+
+    private static NettyStreamedHttpResponse<?> streamedResponse(Flux<HttpContent> content) {
+        return new NettyStreamedHttpResponse<>(
+            new DefaultStreamedHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.OK, content), ConversionService.SHARED);
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"/proxy-discard/full", "/proxy-discard/stream"})
     void aDiscardedProxiedResponseReleasesItsBytesAndTheConnection(String path) {
@@ -109,7 +118,7 @@ class ProxyDiscardTest {
     @Test
     void aFullNettyResponseReleasesItsBuffer() {
         ByteBuf body = Unpooled.copiedBuffer("full", StandardCharsets.UTF_8);
-        NettyMutableHttpResponse<ByteBuf> response = new NettyMutableHttpResponse<>(HttpVersion.HTTP_1_1, HttpResponseStatus.OK, body, ConversionService.SHARED);
+        NettyMutableHttpResponse<ByteBuf> response = fullResponse(body);
 
         proxyClient.discard(response);
 
@@ -119,7 +128,7 @@ class ProxyDiscardTest {
     @Test
     void aWrappedFullNettyResponseReleasesItsBuffer() {
         ByteBuf body = Unpooled.copiedBuffer("full", StandardCharsets.UTF_8);
-        HttpResponse<?> response = new HttpResponseWrapper<>(new NettyMutableHttpResponse<>(HttpVersion.HTTP_1_1, HttpResponseStatus.OK, body, ConversionService.SHARED));
+        HttpResponse<?> response = new HttpResponseWrapper<>(fullResponse(body));
 
         proxyClient.discard(response);
 
@@ -138,8 +147,7 @@ class ProxyDiscardTest {
             new DefaultHttpContent(chunks.get(1)),
             new DefaultLastHttpContent(chunks.get(2))
         );
-        NettyStreamedHttpResponse<?> response = new NettyStreamedHttpResponse<>(
-            new DefaultStreamedHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.OK, content), ConversionService.SHARED);
+        NettyStreamedHttpResponse<?> response = streamedResponse(content);
 
         proxyClient.discard(response);
 
@@ -152,8 +160,7 @@ class ProxyDiscardTest {
     void aStreamedNettyResponseWhoseStreamFailsDoesNotThrow() {
         ByteBuf first = Unpooled.copiedBuffer("one", StandardCharsets.UTF_8);
         Flux<HttpContent> content = Flux.concat(Flux.just(new DefaultHttpContent(first)), Flux.error(new IllegalStateException("upstream failed")));
-        NettyStreamedHttpResponse<?> response = new NettyStreamedHttpResponse<>(
-            new DefaultStreamedHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.OK, content), ConversionService.SHARED);
+        NettyStreamedHttpResponse<?> response = streamedResponse(content);
 
         Assertions.assertDoesNotThrow(() -> proxyClient.discard(response));
         Assertions.assertEquals(0, first.refCnt());
@@ -165,8 +172,7 @@ class ProxyDiscardTest {
         released.release();
         ByteBuf last = Unpooled.copiedBuffer("last", StandardCharsets.UTF_8);
         Flux<HttpContent> content = Flux.just(new DefaultHttpContent(released), new DefaultLastHttpContent(last));
-        NettyStreamedHttpResponse<?> response = new NettyStreamedHttpResponse<>(
-            new DefaultStreamedHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.OK, content), ConversionService.SHARED);
+        NettyStreamedHttpResponse<?> response = streamedResponse(content);
 
         Assertions.assertDoesNotThrow(() -> proxyClient.discard(response));
         Assertions.assertEquals(0, last.refCnt());
@@ -176,12 +182,12 @@ class ProxyDiscardTest {
     void aReleasedOrForeignResponseDoesNotThrow() {
         ByteBuf released = Unpooled.copiedBuffer("gone", StandardCharsets.UTF_8);
         released.release();
-        NettyMutableHttpResponse<ByteBuf> releasedResponse = new NettyMutableHttpResponse<>(HttpVersion.HTTP_1_1, HttpResponseStatus.OK, released, ConversionService.SHARED);
+        NettyMutableHttpResponse<ByteBuf> releasedResponse = fullResponse(released);
 
         Assertions.assertDoesNotThrow(() -> proxyClient.discard(releasedResponse));
         Assertions.assertDoesNotThrow(() -> proxyClient.discard(HttpResponse.ok("text")));
         Assertions.assertDoesNotThrow(() -> proxyClient.discard(HttpResponse.noContent()));
-        Assertions.assertDoesNotThrow(() -> proxyClient.discard(new NettyMutableHttpResponse<>(HttpVersion.HTTP_1_1, HttpResponseStatus.OK, "not a buffer", ConversionService.SHARED)));
+        Assertions.assertDoesNotThrow(() -> proxyClient.discard(fullResponse("not a buffer")));
     }
 
     @Requires(property = "spec.name", value = "ProxyDiscardTest")
