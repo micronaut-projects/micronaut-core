@@ -367,6 +367,23 @@ class ResponseCacheTest extends GatewayTestBase {
     }
 
     @Test
+    void theChangesOfOtherResourcesDoNotExpireAStoredResponse() throws IOException {
+        // the cache of the route remembers the changes of 4 resources
+        answer("/kept", "Cache-Control: max-age=60");
+        answer("/changed", "Cache-Control: private");
+        assertEquals("call 1", get("/few-tracked/kept").text());
+        for (int i = 0; i < 6; i++) {
+            assertEquals(200, send("POST", "/few-tracked/changed?n=" + i, "x", "Content-Type: text/plain").status());
+            assertEquals(200, get("/few-tracked/changed?g=" + i).status());
+        }
+        assertEquals("call 1", get("/few-tracked/kept").text());
+        assertEquals(1, calls("/kept"));
+        // a change of the resource itself still expires it
+        send("POST", "/few-tracked/kept", "x", "Content-Type: text/plain");
+        assertEquals("call 3", get("/few-tracked/kept").text());
+    }
+
+    @Test
     void ca14AStoreThatFailsToInvalidateDoesNotFailTheRequest() throws IOException {
         answer("/failing", "Cache-Control: no-store");
         assertEquals(200, send("POST", "/failing-store/failing", "x", "Content-Type: text/plain").status());
@@ -407,6 +424,7 @@ class ResponseCacheTest extends GatewayTestBase {
     static class Routes implements GatewayRoutes {
         private final String scripted;
         final InMemoryResponseCacheStore store = new InMemoryResponseCacheStore(1_000_000);
+        final InMemoryResponseCacheStore fewTracked = new InMemoryResponseCacheStore(1_000_000);
 
         Routes(@Value("${test.scripted}") String scripted) {
             this.scripted = scripted;
@@ -434,6 +452,8 @@ class ResponseCacheTest extends GatewayTestBase {
             };
             gateway.route("failing-store").path("/failing-store/**").filters(GatewayFilters.stripPrefix(1),
                 new LocalResponseCache(failing, Duration.ZERO, 1000, CLOCK::get)).uri(scripted);
+            gateway.route("few-tracked").path("/few-tracked/**").filters(GatewayFilters.stripPrefix(1),
+                new LocalResponseCache(fewTracked, Duration.ZERO, 1000, CLOCK::get, 4)).uri(scripted);
             gateway.route("cached-real-clock").path("/cached-real-clock/**").filters(GatewayFilters.stripPrefix(1),
                 GatewayFilters.localResponseCache(Duration.ZERO, 100_000)).uri(scripted);
         }

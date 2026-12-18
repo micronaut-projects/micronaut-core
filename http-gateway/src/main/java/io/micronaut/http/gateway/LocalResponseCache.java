@@ -83,15 +83,21 @@ final class LocalResponseCache implements GatewayFilter {
      * The names of the request headers the responses of a URI vary by, as last stored, for the
      * most recently used URIs only: a URI that is left out is looked up without them, a miss.
      */
-    private final Map<String, List<String>> varyByBase = new LinkedHashMap<>(16, 0.75f, true) {
-        @Override
-        protected boolean removeEldestEntry(Map.Entry<String, List<String>> eldest) {
-            return size() > MAX_TRACKED_URIS;
-        }
-    };
-    private final Invalidations invalidations = new Invalidations();
+    private final Map<String, List<String>> varyByBase;
+    private final Invalidations invalidations;
 
     LocalResponseCache(ResponseCacheStore store, Duration timeToLive, long maxEntryBytes, LongSupplier clock) {
+        this(store, timeToLive, maxEntryBytes, clock, MAX_TRACKED_URIS);
+    }
+
+    LocalResponseCache(ResponseCacheStore store, Duration timeToLive, long maxEntryBytes, LongSupplier clock, int maxTrackedUris) {
+        this.varyByBase = new LinkedHashMap<>(16, 0.75f, true) {
+            @Override
+            protected boolean removeEldestEntry(Map.Entry<String, List<String>> eldest) {
+                return size() > maxTrackedUris;
+            }
+        };
+        this.invalidations = new Invalidations(maxTrackedUris);
         this.store = Objects.requireNonNull(store, "store");
         this.timeToLive = Objects.requireNonNull(timeToLive, "timeToLive");
         if (timeToLive.isNegative()) {
@@ -551,6 +557,7 @@ final class LocalResponseCache implements GatewayFilter {
             removal = CompletableFuture.failedFuture(e);
         }
         return removal.handle((ignored, failure) -> {
+            invalidations.removed(base, failure == null ? null : clock.getAsLong());
             if (failure != null) {
                 LOG.debug("The response cache could not remove the responses of {}", base, failure);
             }
@@ -605,14 +612,22 @@ final class LocalResponseCache implements GatewayFilter {
      * When the resources were last invalidated, so that a response that a request read before
      * the invalidation of its resource is not stored after it. The most recently invalidated
      * resources are remembered; for a resource that is no longer remembered, a response read
-     * before the oldest forgotten invalidation is not stored.
+     * before the oldest forgotten invalidation is not stored. A stored response is not served
+     * while the removal of its resource is in progress, or if it was stored before a removal
+     * that failed; the changes of other resources do not expire it.
      */
     private static final class Invalidations {
+        private final int maxTrackedUris;
         private final LinkedHashMap<String, Long> last = new LinkedHashMap<>(16, 0.75f, true);
         private final java.util.HashMap<String, Long> lastAt = new java.util.HashMap<>();
         private long epoch;
         private long forgotten = -1;
-        private long forgottenAt = Long.MIN_VALUE;
+        private final Map<String, Integer> removing = new java.util.HashMap<>();
+        private long distrustedUntil = Long.MIN_VALUE;
+
+        Invalidations(int maxTrackedUris) {
+            this.maxTrackedUris = maxTrackedUris;
+        }
 
         synchronized long epoch() {
             return epoch;
@@ -620,27 +635,41 @@ final class LocalResponseCache implements GatewayFilter {
 
         synchronized void invalidate(String base, long nowMillis) {
             epoch++;
+            removing.merge(base, 1, Integer::sum);
             last.put(base, epoch);
             lastAt.put(base, nowMillis);
-            if (last.size() > MAX_TRACKED_URIS) {
+            if (last.size() > maxTrackedUris) {
                 Map.Entry<String, Long> eldest = last.entrySet().iterator().next();
                 forgotten = Math.max(forgotten, eldest.getValue());
-                Long at = lastAt.remove(eldest.getKey());
-                if (at != null) {
-                    forgottenAt = Math.max(forgottenAt, at);
-                }
+                lastAt.remove(eldest.getKey());
                 last.remove(eldest.getKey());
+            }
+        }
+
+        /**
+         * @param base         A resource whose removal from the store ended
+         * @param failedAtMillis When it failed, or {@code null} if the responses were removed
+         */
+        synchronized void removed(String base, @Nullable Long failedAtMillis) {
+            removing.computeIfPresent(base, (b, n) -> n > 1 ? n - 1 : null);
+            if (failedAtMillis != null) {
+                // the store may still hold responses of the resource, and of others it failed to remove
+                distrustedUntil = Math.max(distrustedUntil, failedAtMillis);
             }
         }
 
         /**
          * @param base           A resource
          * @param storedAtMillis When a response of it was stored
-         * @return Whether the resource was invalidated at or after that time
+         * @return Whether the resource was invalidated at or after that time and the response may
+         * still be in the store
          */
         synchronized boolean invalidatedAfter(String base, long storedAtMillis) {
+            if (removing.containsKey(base)) {
+                return true;
+            }
             Long at = lastAt.get(base);
-            return at != null ? at >= storedAtMillis : forgottenAt >= storedAtMillis;
+            return at != null && at >= storedAtMillis || distrustedUntil >= storedAtMillis;
         }
 
         /**
