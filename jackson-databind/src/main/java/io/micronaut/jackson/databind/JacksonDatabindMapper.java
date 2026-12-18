@@ -595,6 +595,11 @@ public final class JacksonDatabindMapper implements JsonMapper {
         if (specializedReader != null) {
             throw new UnsupportedOperationException("Call cloneWithReadOptions before createSpecific or cloneWithViewClass");
         }
+        if (options.equals(JsonReadOptions.DEFAULT)) {
+            // nothing to restrict: a copy would only start with empty caches
+            ReadOptionsBuilder.checkSupported(objectMapper);
+            return this;
+        }
         return new JacksonDatabindMapper(ReadOptionsBuilder.apply(objectMapper, options), allowViews);
     }
 

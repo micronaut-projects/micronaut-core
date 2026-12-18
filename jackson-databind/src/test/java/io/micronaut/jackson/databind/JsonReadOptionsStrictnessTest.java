@@ -17,6 +17,7 @@ import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.cfg.CoercionAction;
 import tools.jackson.databind.cfg.CoercionInputShape;
 import tools.jackson.databind.exc.MismatchedInputException;
+import tools.jackson.databind.type.LogicalType;
 
 import java.io.IOException;
 import java.math.BigDecimal;
@@ -113,6 +114,36 @@ class JsonReadOptionsStrictnessTest {
                 assertThrows(MismatchedInputException.class, () -> strict.readValue(json, type), json);
             }
         }
+    }
+
+    @Test
+    void strictCoercionKeepsRejectionsTheMapperAlreadyMakes() throws IOException {
+        // every input shape fails by default, so the copy needs no rule of its own
+        JsonMapper original = new JacksonDatabindMapper(tools.jackson.databind.json.JsonMapper.builder()
+            .withCoercionConfigDefaults(config -> {
+                for (CoercionInputShape shape : CoercionInputShape.values()) {
+                    config.setCoercion(shape, CoercionAction.Fail);
+                }
+            })
+            .build());
+        JsonMapper strict = original.cloneWithReadOptions(JsonReadOptions.strict(8));
+        assertThrows(MismatchedInputException.class, () -> strict.readValue("1", String.class));
+        assertThrows(MismatchedInputException.class, () -> strict.readValue("\"1\"", Integer.class));
+        assertEquals("a", strict.readValue("\"a\"", String.class));
+        assertEquals(1, strict.readValue("1", Integer.class));
+    }
+
+    @Test
+    void strictCoercionRejectsNumbersForCharactersWhenTheMapperAllowsIntegers() throws IOException {
+        // Jackson looks up the coercion of a number into a char with the Integer logical type
+        JsonMapper original = new JacksonDatabindMapper(tools.jackson.databind.json.JsonMapper.builder()
+            .withCoercionConfig(LogicalType.Integer, config -> config.setCoercion(CoercionInputShape.Integer, CoercionAction.TryConvert))
+            .build());
+        JsonMapper strict = original.cloneWithReadOptions(JsonReadOptions.DEFAULT.withCoercionMode(JsonReadOptions.CoercionMode.STRICT));
+        assertThrows(MismatchedInputException.class, () -> strict.readValue("65", Character.class));
+        assertThrows(MismatchedInputException.class, () -> strict.readValue("65", char.class));
+        assertEquals('A', strict.readValue("\"A\"", Character.class));
+        assertEquals('A', original.readValue("65", Character.class));
     }
 
     @Test

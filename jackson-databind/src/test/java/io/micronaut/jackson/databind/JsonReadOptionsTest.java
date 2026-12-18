@@ -47,7 +47,9 @@ import java.util.stream.Stream;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -67,9 +69,11 @@ class JsonReadOptionsTest {
     void rejectsOptionsAfterSpecialization() {
         JacksonDatabindMapper original = new JacksonDatabindMapper();
         for (JsonMapper specialized : List.of(original.createSpecific(Argument.STRING), original.cloneWithViewClass(Object.class))) {
-            UnsupportedOperationException e = assertThrows(UnsupportedOperationException.class,
-                () -> specialized.cloneWithReadOptions(JsonReadOptions.strict(8)));
-            assertEquals("Call cloneWithReadOptions before createSpecific or cloneWithViewClass", e.getMessage());
+            for (JsonReadOptions options : List.of(JsonReadOptions.strict(8), JsonReadOptions.DEFAULT)) {
+                UnsupportedOperationException e = assertThrows(UnsupportedOperationException.class,
+                    () -> specialized.cloneWithReadOptions(options));
+                assertEquals("Call cloneWithReadOptions before createSpecific or cloneWithViewClass", e.getMessage());
+            }
         }
     }
 
@@ -94,10 +98,19 @@ class JsonReadOptionsTest {
             xml, "tools.jackson.dataformat.xml.XmlMapper with tools.jackson.dataformat.xml.XmlFactory",
             new JacksonDatabindMapper(subclass), subclass.getClass().getName() + " with tools.jackson.core.json.JsonFactory");
         found.forEach((mapper, classes) -> {
-            UnsupportedOperationException e = assertThrows(UnsupportedOperationException.class,
-                () -> mapper.cloneWithReadOptions(JsonReadOptions.strict(8)));
-            assertEquals("Read options require a Jackson JsonMapper with a standard JsonFactory, found " + classes, e.getMessage());
+            for (JsonReadOptions options : List.of(JsonReadOptions.strict(8), JsonReadOptions.DEFAULT)) {
+                UnsupportedOperationException e = assertThrows(UnsupportedOperationException.class,
+                    () -> mapper.cloneWithReadOptions(options));
+                assertEquals("Read options require a Jackson JsonMapper with a standard JsonFactory, found " + classes, e.getMessage());
+            }
         });
+    }
+
+    @Test
+    void defaultOptionsReturnTheSameMapper() {
+        JsonMapper original = new JacksonDatabindMapper();
+        assertSame(original, original.cloneWithReadOptions(JsonReadOptions.DEFAULT));
+        assertNotSame(original, original.cloneWithReadOptions(JsonReadOptions.DEFAULT.withMaximumNestingDepth(64)));
     }
 
     @Test

@@ -412,7 +412,8 @@ public interface JsonMapper {
     /**
      * Create a mapper with additional restrictions on the {@code readValue} methods, which
      * read one JSON document per call. The original mapper is unaffected. Creating the copy
-     * can be expensive: create it once and reuse it.
+     * can be expensive: create it once and reuse it. Options that add no restriction, such as
+     * {@link JsonReadOptions#DEFAULT}, may return this mapper.
      *
      * <p>Call this method before {@link #createSpecific} or {@link #cloneWithViewClass}.
      * Settings applied to the returned mapper afterwards, for example with
