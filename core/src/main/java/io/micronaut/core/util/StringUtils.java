@@ -341,7 +341,8 @@ public final class StringUtils {
      *
      * <p>Other invisible format characters, such as zero-width spaces and joiners and the tag characters
      * {@code U+E0000} to {@code U+E007F}, are kept, and right-to-left letters can still reorder the digits and
-     * punctuation next to them, so do not rely on how a value looks in a log viewer.</p>
+     * punctuation next to them, so do not rely on how a value looks in a log viewer. The set of replaced characters
+     * may grow in later releases, so do not depend on the exact output.</p>
      *
      * <p>This method does not escape text for HTML, JSON, SQL or any other output format. Use an encoder meant for
      * that format instead, such as {@code io.micronaut.http.util.HtmlSanitizer} in {@code micronaut-http} for
