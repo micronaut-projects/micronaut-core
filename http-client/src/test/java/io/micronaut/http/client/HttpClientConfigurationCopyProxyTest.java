@@ -24,13 +24,17 @@ import io.micronaut.runtime.server.EmbeddedServer;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.Proxy;
 import java.net.ServerSocket;
+import java.net.Socket;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * A copy can turn off the proxy of the configuration it was made from, as a client that must reach
@@ -40,15 +44,12 @@ class HttpClientConfigurationCopyProxyTest {
     private static final String SPEC = "HttpClientConfigurationCopyProxyTest";
 
     @Test
-    void aCopyWithoutAProxyConnectsDirectly() throws IOException {
-        int closedPort;
-        try (ServerSocket socket = new ServerSocket(0)) {
-            closedPort = socket.getLocalPort();
-        }
-        try (EmbeddedServer server = ApplicationContext.run(EmbeddedServer.class, Map.of("spec.name", SPEC))) {
+    void aCopyWithoutAProxyConnectsDirectly() throws Exception {
+        try (RejectingProxy proxy = new RejectingProxy();
+             EmbeddedServer server = ApplicationContext.run(EmbeddedServer.class, Map.of("spec.name", SPEC))) {
             var proxied = new DefaultHttpClientConfiguration();
             proxied.setProxyType(Proxy.Type.HTTP);
-            proxied.setProxyAddress(new InetSocketAddress("127.0.0.1", closedPort));
+            proxied.setProxyAddress(new InetSocketAddress("127.0.0.1", proxy.port()));
             HttpClientConfiguration direct = proxied.copy();
             direct.setProxyType(Proxy.Type.DIRECT);
             direct.setProxyAddress(null); // a DIRECT type with an address fails to connect
@@ -57,9 +58,49 @@ class HttpClientConfigurationCopyProxyTest {
             try (HttpClient viaProxy = HttpClient.create(server.getURL(), proxied);
                  HttpClient withoutProxy = HttpClient.create(server.getURL(), direct)) {
                 assertThrows(HttpClientException.class, () -> viaProxy.toBlocking().retrieve("/copy-proxy"));
+                int proxiedConnections = proxy.connections();
+                assertTrue(proxiedConnections > 0, "the original configuration goes through the proxy");
                 assertEquals("direct", withoutProxy.toBlocking().retrieve("/copy-proxy"));
+                assertEquals(proxiedConnections, proxy.connections(), "the copy does not go through the proxy");
             }
             assertEquals(Proxy.Type.HTTP, proxied.getProxyType());
+        }
+    }
+
+    /**
+     * A proxy that holds its port for the whole test, so no other listener can take it, and closes
+     * every connection it accepts.
+     */
+    private static final class RejectingProxy implements AutoCloseable {
+        private final ServerSocket socket = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
+        private final AtomicInteger connections = new AtomicInteger();
+        private final Thread acceptor = Thread.ofPlatform().daemon().start(this::rejectAll);
+
+        RejectingProxy() throws IOException {
+        }
+
+        int port() {
+            return socket.getLocalPort();
+        }
+
+        int connections() {
+            return connections.get();
+        }
+
+        private void rejectAll() {
+            while (!socket.isClosed()) {
+                try (Socket ignored = socket.accept()) {
+                    connections.incrementAndGet();
+                } catch (IOException e) {
+                    // the socket was closed at the end of the test
+                }
+            }
+        }
+
+        @Override
+        public void close() throws Exception {
+            socket.close();
+            acceptor.join(5_000);
         }
     }
 
