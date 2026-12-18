@@ -902,6 +902,7 @@ final class DefaultProxyHandler implements ProxyHandler {
         private boolean claimed;
         private boolean replayable = true;
         private boolean moved;
+        private boolean released;
 
         private RequestBody(HttpRequest<?> request, long replayLimit, long sizeLimit) {
             this.request = request;
@@ -989,7 +990,8 @@ final class DefaultProxyHandler implements ProxyHandler {
          * @param unsent The body
          */
         synchronized void giveBack(CloseableByteBody unsent) {
-            if (moved && body == null && replay == null && !replayable) {
+            // after the release, e.g. of a relay the client left, there is no one to give it to
+            if (!released && moved && body == null && replay == null && !replayable) {
                 body = unsent;
                 moved = false;
             } else {
@@ -1078,6 +1080,7 @@ final class DefaultProxyHandler implements ProxyHandler {
         }
 
         synchronized void release() {
+            released = true;
             CloseableByteBody b = body;
             body = null;
             if (b != null) {
@@ -1115,6 +1118,11 @@ final class DefaultProxyHandler implements ProxyHandler {
          * headers and body.
          */
         private final AtomicReference<@Nullable HttpResponse<?>> held = new AtomicReference<>();
+        /**
+         * The response of the last attempt, until the relay takes it: a cancel closes it when the
+         * retries drop it.
+         */
+        private final AtomicReference<@Nullable HttpResponse<?>> unclaimed = new AtomicReference<>();
         private final CompletableFuture<HttpResponse<?>> result = new CompletableFuture<>();
 
         Relay(HttpRequest<?> request, GatewayRequestContext context, PathVariables pathVariables, ProxyExchange exchange, MutableHttpRequest<Object> upstream, RequestBody body) {
@@ -1145,6 +1153,7 @@ final class DefaultProxyHandler implements ProxyHandler {
                     if (fallback != null) {
                         fallback.cancel(false);
                     }
+                    closeUnclaimed();
                     closeHeld();
                     body.release();
                 }
@@ -1156,6 +1165,7 @@ final class DefaultProxyHandler implements ProxyHandler {
                     relayed.toCompletableFuture().cancel(false);
                 }
             }
+            relayed = relayed.thenApply(this::claim);
             if (!responseRewrites.isEmpty()) {
                 relayed = relayed.thenCompose(response -> rewriteResponseBody(response, responseRewrites));
             }
@@ -1363,6 +1373,24 @@ final class DefaultProxyHandler implements ProxyHandler {
             });
         }
 
+        /**
+         * @param response The response the attempts ended with
+         * @return It, unless a cancel closed it
+         */
+        private HttpResponse<?> claim(HttpResponse<?> response) {
+            if (!unclaimed.compareAndSet(response, null)) {
+                throw new CancellationException("The relay was cancelled");
+            }
+            return response;
+        }
+
+        private void closeUnclaimed() {
+            HttpResponse<?> last = unclaimed.getAndSet(null);
+            if (last instanceof ByteBodyHttpResponse<?> byteBodyResponse) {
+                byteBodyResponse.close();
+            }
+        }
+
         private CompletionStage<HttpResponse<?>> send(int attempt, @Nullable ServiceInstance instance) {
             // what the request context, the observers, the filters and the log see: without the credentials
             URI target = RelayHeaders.shown(instance == null ? route.getUri() : instance.getURI());
@@ -1481,6 +1509,10 @@ final class DefaultProxyHandler implements ProxyHandler {
                         if (previous instanceof ByteBodyHttpResponse<?> byteBodyResponse) {
                             byteBodyResponse.close();
                         }
+                        if (result.isCancelled()) {
+                            // the client left: no next attempt takes it
+                            closeHeld();
+                        }
                     }
                     throw new RetryableAttempt(new UpstreamStatusFailure(status));
                 }
@@ -1491,7 +1523,14 @@ final class DefaultProxyHandler implements ProxyHandler {
                     }
                     throw new UpstreamStatusFailure(status);
                 }
-                return relay(response);
+                HttpResponse<?> relayed = relay(response);
+                // kept until the relay takes it: the retries drop a response that arrives after a
+                // cancel, e.g. while it was handled here
+                unclaimed.set(relayed);
+                if (result.isCancelled()) {
+                    closeUnclaimed();
+                }
+                return relayed;
             });
         }
 
