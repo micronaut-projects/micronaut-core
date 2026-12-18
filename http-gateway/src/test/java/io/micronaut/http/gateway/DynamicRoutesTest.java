@@ -126,6 +126,22 @@ class DynamicRoutesTest extends GatewayTestBase {
     }
 
     @Test
+    void twoRoutesWithTheSameIdFailTheRefresh() throws Exception {
+        locator().routes.add(() -> route("dyn", "dyn"));
+        refresh();
+        locator().routes.add(() -> route("dyn", "other"));
+        ExecutionException twice = assertThrows(ExecutionException.class, this::refresh);
+        assertTrue(twice.getCause().getMessage().contains("dyn"), twice.getCause().getMessage());
+        assertEquals(200, get("/dyn/inspect/x").status(), "the last routes stay");
+        // the id of a route that is not located
+        locator().routes.clear();
+        locator().routes.add(() -> route("static", "located-static"));
+        ExecutionException declared = assertThrows(ExecutionException.class, this::refresh);
+        assertTrue(declared.getCause().getMessage().contains("static"), declared.getCause().getMessage());
+        assertEquals(200, get("/static/inspect/x").status());
+    }
+
+    @Test
     void dr07ARequestInFlightCompletesOnTheRouteItWasMatchedWith() throws Exception {
         locator().routes.add(() -> route("dyn", "dyn"));
         refresh();

@@ -36,9 +36,11 @@ import org.slf4j.LoggerFactory;
 
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ScheduledFuture;
@@ -81,6 +83,10 @@ final class GatewayRouteRefresher implements ApplicationEventListener<RefreshEve
     @Nullable
     private final ScheduledFuture<?> schedule;
     private final TaskScheduler scheduler;
+    /**
+     * The ids of the routes that are not located, which a located route cannot have.
+     */
+    private volatile Set<String> declaredIds = Set.of();
 
     GatewayRouteRefresher(List<GatewayRouteLocator> locators,
                           ProxyHandlerFactory factory,
@@ -96,6 +102,13 @@ final class GatewayRouteRefresher implements ApplicationEventListener<RefreshEve
         Duration interval = configuration.getRefreshInterval();
         this.schedule = locators.isEmpty() || interval == null ? null
             : scheduler.scheduleWithFixedDelay(interval, interval, this::scheduledRefresh);
+    }
+
+    /**
+     * @param ids The ids of the routes that are not located
+     */
+    void declaredIds(Set<String> ids) {
+        this.declaredIds = Set.copyOf(ids);
     }
 
     /**
@@ -149,6 +162,13 @@ final class GatewayRouteRefresher implements ApplicationEventListener<RefreshEve
             List<GatewayRoute> routes = new ArrayList<>();
             for (CompletableFuture<List<GatewayRoute>> load : loads) {
                 routes.addAll(load.join());
+            }
+            // an id names one route: its weight, its rate limits and the endpoint find it
+            Set<String> ids = new HashSet<>();
+            for (GatewayRoute route : routes) {
+                if (declaredIds.contains(route.getId()) || !ids.add(route.getId())) {
+                    throw new IllegalStateException("Two gateway routes have the id " + route.getId());
+                }
             }
             List<GatewayFilter> defaults = defaultFilters == null ? List.of() : defaultFilters.filters();
             Snapshot next = new Snapshot(GatewayRouteRegistrar.handlers(routes, factory, defaults), weightGroups, factory.routeConditions(), factory.contextPath(), generation);

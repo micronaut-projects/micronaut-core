@@ -114,6 +114,19 @@ class DiscoveryLocatorTest extends GatewayTestBase {
         assertTrue(gateway.getApplicationContext().getBean(GatewayRouteRegistry.class).findRoute("discovery_orders").isPresent());
     }
 
+    @Test
+    void aServiceReportedTwiceHasOneRoute() throws Exception {
+        TestDiscoveryClient discovery = discovery();
+        discovery.services.put("billing", List.of(ServiceInstance.of("billing", upstream.getURI())));
+        discovery.alsoReported.add("billing");
+        try {
+            awaitStatus("/billing/inspect/x", 200);
+        } finally {
+            discovery.alsoReported.clear();
+            discovery.services.remove("billing");
+        }
+    }
+
     /**
      * Services the test changes.
      */
@@ -121,6 +134,7 @@ class DiscoveryLocatorTest extends GatewayTestBase {
     @Requires(property = "spec.name", value = SPEC)
     static class TestDiscoveryClient implements DiscoveryClient {
         final Map<String, List<ServiceInstance>> services = new ConcurrentHashMap<>();
+        final List<String> alsoReported = new java.util.concurrent.CopyOnWriteArrayList<>();
 
         @Override
         public Publisher<List<ServiceInstance>> getInstances(String serviceId) {
@@ -129,7 +143,10 @@ class DiscoveryLocatorTest extends GatewayTestBase {
 
         @Override
         public Publisher<List<String>> getServiceIds() {
-            return Publishers.just(new ArrayList<>(services.keySet()));
+            List<String> ids = new ArrayList<>(services.keySet());
+            // e.g. a service that two discovery clients know
+            ids.addAll(alsoReported);
+            return Publishers.just(ids);
         }
 
         @Override

@@ -24,8 +24,10 @@ import jakarta.inject.Singleton;
 import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.concurrent.CompletionStage;
 import java.util.regex.Pattern;
 
@@ -79,6 +81,9 @@ public final class DiscoveryGatewayRouteLocator implements GatewayRouteLocator {
         return DefaultProxyHandler.first(discoveryClient.getServiceIds()).thenApply(found -> {
             List<String> ids = found == null ? List.of() : found;
             List<GatewayRoute> routes = new ArrayList<>(ids.size());
+            // a service that more than one discovery client knows, or ids that differ in case only
+            // when the path is in lower case, has one route
+            Set<String> paths = new HashSet<>();
             for (String id : ids) {
                 if (include != null && !include.matcher(id).matches()) {
                     continue;
@@ -90,6 +95,10 @@ public final class DiscoveryGatewayRouteLocator implements GatewayRouteLocator {
                     continue;
                 }
                 String prefix = configuration.isLowerCaseServiceId() ? id.toLowerCase(Locale.ROOT) : id;
+                if (!paths.add(prefix)) {
+                    LOG.debug("The service id {} is reported twice, or its path is that of another service: one gateway route for it", id);
+                    continue;
+                }
                 routes.add(GatewayRoute.builder(configuration.getRouteIdPrefix() + id)
                     .path("/" + prefix + "/**")
                     .filters(GatewayFilters.stripPrefix(1))

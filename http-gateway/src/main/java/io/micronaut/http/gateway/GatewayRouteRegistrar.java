@@ -138,6 +138,7 @@ final class GatewayRouteRegistrar implements HttpRoutes, GatewayRouteRegistry {
         register(routes, created, weightGroups, factory.routeConditions(), factory.contextPath());
         handlers.set(Collections.unmodifiableList(created));
         if (refresher.hasLocators()) {
+            refresher.declaredIds(declared.keySet());
             // the routes of the locators, which a refresh replaces: after the other routes, and
             // only for a path one of them has, so that the other routes are not shadowed
             routes.group(group -> {
