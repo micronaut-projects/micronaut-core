@@ -1461,11 +1461,13 @@ public abstract class HttpClientConfiguration {
                 this.maxPendingAcquires = copy.getMaxPendingAcquires();
                 this.acquireTimeout = copy.getAcquireTimeout().orElse(null);
                 this.enabled = copy.isEnabled();
-                if (copy.connectionLocality != null) {
-                    this.connectionLocality = copy.getConnectionLocality();
+                ConnectionLocality locality = copy.getConnectionLocality();
+                if (locality != null) {
+                    this.connectionLocality = locality;
                 }
-                if (copy.version != null) {
-                    this.version = copy.getVersion();
+                PoolVersion poolVersion = copy.getVersion();
+                if (poolVersion != null) {
+                    this.version = poolVersion;
                 }
             }
         }
