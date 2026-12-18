@@ -856,7 +856,7 @@ public class NettyHttpServer implements NettyEmbeddedServer {
         }
         Set<SocketAddress> addresses = new LinkedHashSet<>();
         for (Listener listener : listeners) {
-            SocketAddress address = listeningAddress(listener.serverChannel);
+            SocketAddress address = listeningAddress(listener);
             if (address == null) {
                 return Set.of();
             }
@@ -867,10 +867,11 @@ public class NettyHttpServer implements NettyEmbeddedServer {
 
     // Only a listening channel has the address its listener was bound to: a server socket, or the
     // datagram channel of a QUIC listener, which is bound whatever the server-socket flag says.
-    // With accepted-fd alone the channel is a connection, whose address cannot tell whether the
-    // listening socket was bound to a wildcard.
-    private static @Nullable SocketAddress listeningAddress(@Nullable Channel channel) {
-        if ((channel instanceof ServerChannel || channel instanceof DatagramChannel) && channel.isActive()) {
+    // A listener with accepted-fd also serves a connection accepted by a socket of unknown address.
+    private static @Nullable SocketAddress listeningAddress(Listener listener) {
+        Channel channel = listener.serverChannel;
+        if (listener.config.getAcceptedFd() == null
+            && (channel instanceof ServerChannel || channel instanceof DatagramChannel) && channel.isActive()) {
             return channel.localAddress();
         }
         return null;

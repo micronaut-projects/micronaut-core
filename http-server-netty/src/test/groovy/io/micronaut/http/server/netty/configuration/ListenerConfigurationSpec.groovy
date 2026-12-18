@@ -21,6 +21,8 @@ import io.netty.channel.epoll.Epoll
 import io.netty.channel.epoll.EpollDomainSocketChannel
 import io.netty.channel.epoll.EpollEventLoopGroup
 import io.netty.channel.epoll.EpollServerSocketChannel
+import io.netty.channel.kqueue.KQueue
+import io.netty.channel.kqueue.KQueueServerSocketChannel
 import io.netty.channel.nio.NioEventLoopGroup
 import io.netty.channel.socket.DatagramChannel
 import io.netty.channel.socket.ServerSocketChannel
@@ -684,19 +686,16 @@ class ListenerConfigurationSpec extends Specification {
         ]
     }
 
-    @IgnoreIf({ !Epoll.isAvailable() })
+    @IgnoreIf({ !Epoll.isAvailable() && !KQueue.isAvailable() })
     def 'an accepted connection alone cannot identify the original listener address'() {
         given:
-        def listener = new EpollServerSocketChannel()
-        def socket = (Socket) listener.fd()
-        socket.bind(new InetSocketAddress("0.0.0.0", 0))
-        socket.listen(1)
+        def socket = wildcardListeningSocket()
         def peer = new java.net.Socket("127.0.0.1", socket.localAddress().port)
         int fd = socket.accept(new byte[26])
         assert fd >= 0
         def server = ApplicationContext.run(EmbeddedServer, [
-                'micronaut.netty.event-loops.default.transport': 'epoll',
-                'micronaut.netty.event-loops.parent.transport': 'epoll',
+                'micronaut.netty.event-loops.default.transport': nativeTransport(),
+                'micronaut.netty.event-loops.parent.transport': nativeTransport(),
                 'micronaut.server.netty.listeners.a.server-socket': false,
                 'micronaut.server.netty.listeners.a.accepted-fd': fd,
         ])
@@ -708,6 +707,45 @@ class ListenerConfigurationSpec extends Specification {
         peer?.close()
         server?.close()
         socket?.close()
+    }
+
+    @IgnoreIf({ !Epoll.isAvailable() && !KQueue.isAvailable() })
+    def 'a bound server socket does not stand for the listening socket of an accepted connection'() {
+        given: 'a connection accepted by a wildcard socket'
+        def socket = wildcardListeningSocket()
+        def peer = new java.net.Socket("127.0.0.1", socket.localAddress().port)
+        int fd = socket.accept(new byte[26])
+        assert fd >= 0
+
+        and: 'a listener that binds its own loopback server socket and also serves that connection'
+        def server = ApplicationContext.run(EmbeddedServer, [
+                'micronaut.netty.event-loops.default.transport': nativeTransport(),
+                'micronaut.netty.event-loops.parent.transport': nativeTransport(),
+                'micronaut.server.netty.listeners.a.host': '127.0.0.1',
+                'micronaut.server.netty.listeners.a.port': -1,
+                'micronaut.server.netty.listeners.a.accepted-fd': fd,
+        ])
+
+        expect:
+        server.boundAddresses.empty
+
+        cleanup:
+        peer?.close()
+        server?.close()
+        socket?.close()
+    }
+
+    private static String nativeTransport() {
+        return Epoll.isAvailable() ? 'epoll' : 'kqueue'
+    }
+
+    // a listening socket bound to the wildcard address, as systemd creates it for socket activation
+    private static Socket wildcardListeningSocket() {
+        def channel = Epoll.isAvailable() ? new EpollServerSocketChannel() : new KQueueServerSocketChannel()
+        def socket = (Socket) channel.fd()
+        socket.bind(new InetSocketAddress("0.0.0.0", 0))
+        socket.listen(1)
+        return socket
     }
 
     @IgnoreIf({ !Epoll.isAvailable() })
