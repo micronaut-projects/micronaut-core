@@ -38,8 +38,10 @@ public interface EmbeddedServer extends EmbeddedApplication<EmbeddedServer> {
     int getPort();
 
     /**
-     * The local socket addresses of all bound listeners, including wildcard addresses,
-     * assigned ephemeral ports and non-IP sockets. Multiple listeners can share an address.
+     * The local socket addresses of all bound listeners of this server, including wildcard
+     * addresses, assigned ephemeral ports and non-IP sockets. Multiple listeners can share an
+     * address, so the size of the set is not the number of listeners. Other servers of the same
+     * application, such as ones built with a server factory, are not included.
      * Implementations that cannot report the complete set return an empty set.
      *
      * @return An immutable snapshot, empty when the server is unbound or the addresses are unknown
