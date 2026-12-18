@@ -119,6 +119,31 @@ class ConcurrencyLimitTest {
     }
 
     @Test
+    void theDefaultLimitCapsTheClientsOfTheDefaultConfiguration() throws Exception {
+        try (ServerUnderTest server = server();
+             ApplicationContext clients = ApplicationContext.run(Map.of(
+                 "spec.name", SPEC_NAME + "-client",
+                 "micronaut.http.client.max-concurrent-requests", 1))) {
+            // the injected client, of the default configuration of the transport
+            HttpClient client = clients.getBean(HttpClient.class);
+            Gate gate = server.getApplicationContext().getBean(Gate.class);
+            CompletableFuture<String> pending = gate.close();
+            String absolute = server.getURL().orElseThrow() + "/concurrency-limit/slow";
+
+            CompletableFuture<String> first = Mono.from(client.retrieve(HttpRequest.GET(absolute), String.class)).toFuture();
+            gate.arrived().get(30, TimeUnit.SECONDS);
+            ConcurrencyLimitExceededException limit = Assertions.assertInstanceOf(ConcurrencyLimitExceededException.class,
+                failure(Mono.from(client.retrieve(HttpRequest.GET(absolute), String.class)).toFuture()));
+            Assertions.assertEquals("default", limit.getLimiterName());
+
+            pending.complete("done");
+            Assertions.assertEquals("done", first.get(30, TimeUnit.SECONDS));
+            gate.open();
+            Assertions.assertEquals("open", client.toBlocking().retrieve(absolute));
+        }
+    }
+
+    @Test
     void anExchangeOverTheCapFails() throws Exception {
         try (ServerUnderTest server = server();
              ApplicationContext clients = clients(server, Map.of())) {
