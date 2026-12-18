@@ -26,6 +26,7 @@ import com.google.devtools.ksp.symbol.KSAnnotated
 import com.google.devtools.ksp.symbol.KSAnnotation
 import com.google.devtools.ksp.symbol.KSClassDeclaration
 import com.google.devtools.ksp.symbol.KSDeclaration
+import com.google.devtools.ksp.symbol.KSFile
 import com.google.devtools.ksp.symbol.KSFunctionDeclaration
 import com.google.devtools.ksp.symbol.KSNode
 import com.google.devtools.ksp.symbol.KSPropertyAccessor
@@ -103,6 +104,13 @@ internal class KotlinVisitorContext(
      */
     var finishingCompilation: Boolean = false
     private val beanDefinitionBuilders: MutableList<AbstractBeanDefinitionBuilder> = ArrayList()
+
+    /**
+     * The source file of each class a round processed, by binary name. It outlives the round: an aggregating
+     * visitor often writes its outputs in a later round or once every round is over, when KSP2 may have invalidated
+     * the symbols of the round the class came from, and so its containing file can no longer be read from them.
+     */
+    private val sourceFiles: MutableMap<String, KSFile> = HashMap()
 
     /*
      * Memos for the three call sites that between them drive 91% of all KSP type resolutions.
@@ -185,6 +193,26 @@ internal class KotlinVisitorContext(
 
         return requireNotNull(binaryName) { "A JVM name for the property [$property] cannot be resolved." }
     }
+
+    /**
+     * Records the source file of a class of the round, so that outputs written later can name it as an originating
+     * file.
+     *
+     * @param declaration a class of the round's sources
+     * @param file the file that declares it
+     */
+    fun recordSourceFile(declaration: KSClassDeclaration, file: KSFile) {
+        // KSP reads the path of an originating file when it associates the file with an output: read it while the
+        // round's symbols are valid, since KSP2 computes it lazily
+        file.filePath
+        sourceFiles[getBinaryName(declaration)] = file
+    }
+
+    /**
+     * @param className the binary name of a class
+     * @return the source file of the class, if a round processed it
+     */
+    fun getSourceFile(className: String): KSFile? = sourceFiles[className]
 
     fun getBinaryName(declaration: KSDeclaration) =
         binaryNameCache.getOrPut(declaration) { computeBinaryName(declaration) }
