@@ -26,6 +26,7 @@ import io.micronaut.http.HttpResponse;
 import io.micronaut.http.MediaType;
 import io.micronaut.http.MutableHttpRequest;
 import io.micronaut.http.ServerHttpRequest;
+import io.micronaut.http.annotation.Body;
 import io.micronaut.http.annotation.Consumes;
 import io.micronaut.http.annotation.Controller;
 import io.micronaut.http.annotation.Get;
@@ -188,6 +189,37 @@ public final class TrailersRelayTest {
             head = readHead(in);
             Assertions.assertTrue(head.startsWith("HTTP/1.1 200 "), head);
             Assertions.assertEquals("hello, x-checksum=null", readExactly(in, "hello, x-checksum=null".length()));
+        }
+    }
+
+    /**
+     * A route that binds the body, e.g. with {@code @Body}, reads the trailers of the request
+     * from {@link ServerHttpRequest#trailers()} once the body is bound.
+     */
+    @Test
+    void routeReadsTheTrailersOfABoundBody() throws Exception {
+        assertRead("/trailers-relay/bound");
+    }
+
+    /**
+     * The body that {@link ByteBody#buffer()} completes with keeps the trailers of the request.
+     */
+    @Test
+    void routeReadsTheTrailersOfABufferedBody() throws Exception {
+        assertRead("/trailers-relay/buffered");
+    }
+
+    private static void assertRead(String path) throws IOException {
+        try (ServerUnderTest server = server();
+             Socket socket = connect(server)) {
+            OutputStream out = socket.getOutputStream();
+            InputStream in = socket.getInputStream();
+            out.write(("POST " + path + " HTTP/1.1\r\nHost: localhost\r\nContent-Type: text/plain\r\nTransfer-Encoding: chunked\r\n\r\n" + REQUEST_BODY).getBytes(StandardCharsets.US_ASCII));
+            out.flush();
+
+            String head = readHead(in);
+            Assertions.assertTrue(head.startsWith("HTTP/1.1 200 "), head);
+            Assertions.assertEquals("hello, x-checksum=abc", readExactly(in, "hello, x-checksum=abc".length()));
         }
     }
 
@@ -373,6 +405,27 @@ public final class TrailersRelayTest {
             return Mono.fromFuture(request.byteBody().buffer())
                 .map(body -> body.toString(StandardCharsets.UTF_8))
                 .flatMap(body -> Mono.fromFuture(trailers).map(t -> body + ", x-checksum=" + t.get("x-checksum")));
+        }
+
+        @Post("/bound")
+        @Consumes(MediaType.TEXT_PLAIN)
+        @Produces(MediaType.TEXT_PLAIN)
+        CompletableFuture<String> bound(ServerHttpRequest<?> request, @Body String body) {
+            // the body is bound: its trailers are known
+            return request.trailers().toCompletableFuture().thenApply(t -> body + ", x-checksum=" + t.get("x-checksum"));
+        }
+
+        @Post("/buffered")
+        @Consumes(MediaType.ALL)
+        @Produces(MediaType.TEXT_PLAIN)
+        Mono<String> buffered(ServerHttpRequest<?> request) {
+            return Mono.fromFuture(request.byteBody().buffer())
+                .map(body -> {
+                    try (body) {
+                        HttpHeaders trailers = body.trailers().toCompletableFuture().getNow(null);
+                        return body.toString(StandardCharsets.UTF_8) + ", x-checksum=" + (trailers == null ? "unknown" : trailers.get("x-checksum"));
+                    }
+                });
         }
     }
 

@@ -16,6 +16,7 @@
 package io.micronaut.http.body.stream;
 
 import io.micronaut.core.annotation.Internal;
+import io.micronaut.core.execution.DelayedExecutionFlow;
 import io.micronaut.core.execution.ExecutionFlow;
 import io.micronaut.core.io.buffer.ReadBuffer;
 import io.micronaut.http.HttpHeaders;
@@ -26,6 +27,8 @@ import org.reactivestreams.Publisher;
 
 import java.io.InputStream;
 import java.util.OptionalLong;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 
 /**
@@ -88,7 +91,26 @@ public final class TrailingByteBody extends InternalByteBody implements Closeabl
 
     @Override
     public ExecutionFlow<? extends CloseableAvailableByteBody> bufferFlow() {
-        return InternalByteBody.bufferFlow(delegate);
+        // the buffered body is complete once the trailers are, like a streaming body that
+        // completes with these trailers, see BaseSharedBuffer#complete(CompletionStage)
+        return InternalByteBody.bufferFlow(delegate).flatMap(this::awaitTrailers);
+    }
+
+    private ExecutionFlow<CloseableAvailableByteBody> awaitTrailers(CloseableAvailableByteBody buffered) {
+        CompletableFuture<HttpHeaders> future = trailers.toCompletableFuture();
+        if (future.isDone() && !future.isCompletedExceptionally()) {
+            return ExecutionFlow.just(AvailableByteArrayBody.withTrailers(buffered, trailers));
+        }
+        DelayedExecutionFlow<CloseableAvailableByteBody> result = DelayedExecutionFlow.create();
+        future.whenComplete((headers, failure) -> {
+            if (failure == null) {
+                result.complete(AvailableByteArrayBody.withTrailers(buffered, trailers));
+            } else {
+                buffered.close();
+                result.completeExceptionally(failure instanceof CompletionException ce && ce.getCause() != null ? ce.getCause() : failure);
+            }
+        });
+        return result;
     }
 
     @Override
