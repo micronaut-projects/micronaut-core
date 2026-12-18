@@ -23,7 +23,13 @@ snippet::io.micronaut.docs.client.CopyClientConfigurationTest[tags="copy", inden
 
 The load balancer argument is required: `createBean` cannot create a client from a configuration alone. Outside an application, use `HttpClient.create(URL, HttpClientConfiguration)`, which starts an event loop group of its own and waits for it to shut down when the client is closed. Either way, create the client once and reuse it, rather than creating one for each request, which repeats the connection handshakes every time.
 
+WARNING: A client created through the bean context runs the application's client filters that are not limited to a service id, and the registered Netty client customizers. If the client calls hosts you do not control, make sure that no such filter adds credentials or other sensitive headers: limit those filters with a `serviceId`, or create the client with `HttpClient.create`, which runs no application filters.
+
 To connect without a proxy, as in the example, set the proxy type to `DIRECT` and clear both the proxy address and the proxy selector: a `DIRECT` proxy type with an address fails to connect.
+
+WARNING: This applies to the Netty client only. The JDK client ignores the proxy type and the proxy selector: without a proxy address it uses the default `ProxySelector` of the JVM, so the `http.proxyHost` and `https.proxyHost` system properties still apply.
+
+NOTE: A copy keeps every setting of the configuration it was made from, including relaxed ones such as `follow-alt-svc`, `follow-alt-svc-other-hosts`, `ssl.insecure-trust-all-certificates` and a disabled `ssl.endpoint-identification`. A client for hosts you do not control should set each of these itself.
 
 NOTE: `copy()` is experimental and may change in a future release.
 

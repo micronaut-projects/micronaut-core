@@ -21,12 +21,17 @@ import io.micronaut.context.exceptions.BeanInstantiationException;
 import io.micronaut.http.HttpRequest;
 import io.micronaut.http.HttpResponse;
 import io.micronaut.http.HttpStatus;
+import io.micronaut.http.MutableHttpRequest;
+import io.micronaut.http.annotation.ClientFilter;
 import io.micronaut.http.annotation.Controller;
 import io.micronaut.http.annotation.Get;
+import io.micronaut.http.annotation.Header;
+import io.micronaut.http.annotation.RequestFilter;
 import io.micronaut.http.client.HttpClient;
 import io.micronaut.http.client.HttpClientConfiguration;
 import io.micronaut.http.client.LoadBalancer;
 import io.micronaut.runtime.server.EmbeddedServer;
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 
 import java.net.URI;
@@ -74,6 +79,29 @@ class CopiedConfigurationClientTest {
         }
     }
 
+    @Test
+    void onlyAClientTheContextCreatesRunsTheApplicationFilters() {
+        try (EmbeddedServer server = ApplicationContext.run(EmbeddedServer.class, Map.of("spec.name", SPEC))) {
+            ApplicationContext context = server.getApplicationContext();
+            HttpClientConfiguration copy = context.getBean(HttpClientConfiguration.class).copy();
+
+            try (HttpClient fromContext = context.createBean(HttpClient.class, LoadBalancer.fixed(server.getURL()), copy);
+                 HttpClient standalone = HttpClient.create(server.getURL(), copy)) {
+                assertEquals("app-secret", fromContext.toBlocking().retrieve("/copied/credential"));
+                assertEquals("none", standalone.toBlocking().retrieve("/copied/credential"));
+            }
+        }
+    }
+
+    @Requires(property = "spec.name", value = SPEC)
+    @ClientFilter("/copied/**")
+    static class CredentialFilter {
+        @RequestFilter
+        void addCredential(MutableHttpRequest<?> request) {
+            request.header("X-App-Credential", "app-secret");
+        }
+    }
+
     @Requires(property = "spec.name", value = SPEC)
     @Controller("/copied")
     static class RedirectController {
@@ -85,6 +113,11 @@ class CopiedConfigurationClientTest {
         @Get("/target")
         String target() {
             return "target";
+        }
+
+        @Get("/credential")
+        String credential(@Header("X-App-Credential") @Nullable String credential) {
+            return credential == null ? "none" : credential;
         }
     }
 }
