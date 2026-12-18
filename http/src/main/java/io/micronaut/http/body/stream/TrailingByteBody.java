@@ -99,7 +99,12 @@ public final class TrailingByteBody extends InternalByteBody implements Closeabl
     private ExecutionFlow<CloseableAvailableByteBody> awaitTrailers(CloseableAvailableByteBody buffered) {
         CompletableFuture<HttpHeaders> future = trailers.toCompletableFuture();
         if (future.isDone() && !future.isCompletedExceptionally()) {
-            return ExecutionFlow.just(AvailableByteArrayBody.withTrailers(buffered, trailers));
+            try {
+                return ExecutionFlow.just(AvailableByteArrayBody.withTrailers(buffered, trailers));
+            } catch (RuntimeException e) {
+                buffered.close();
+                return ExecutionFlow.error(e);
+            }
         }
         DelayedExecutionFlow<CloseableAvailableByteBody> result = DelayedExecutionFlow.create();
         future.whenComplete((headers, failure) -> {
@@ -110,7 +115,16 @@ public final class TrailingByteBody extends InternalByteBody implements Closeabl
                 // the result is no longer wanted: nobody takes the bytes
                 buffered.close();
             } else {
-                result.complete(AvailableByteArrayBody.withTrailers(buffered, trailers));
+                CloseableAvailableByteBody withTrailers;
+                try {
+                    withTrailers = AvailableByteArrayBody.withTrailers(buffered, trailers);
+                } catch (RuntimeException e) {
+                    // e.g. a custom buffered body that fails to hand over its bytes
+                    buffered.close();
+                    result.completeExceptionally(e);
+                    return;
+                }
+                result.complete(withTrailers);
             }
         });
         return result;

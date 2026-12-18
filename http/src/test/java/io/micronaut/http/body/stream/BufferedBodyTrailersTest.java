@@ -16,6 +16,7 @@
 package io.micronaut.http.body.stream;
 
 import io.micronaut.core.io.buffer.ByteArrayBufferFactory;
+import io.micronaut.core.io.buffer.ReadBuffer;
 import io.micronaut.http.HttpHeaders;
 import io.micronaut.http.HttpMethod;
 import io.micronaut.http.HttpRequest;
@@ -35,6 +36,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -215,6 +217,30 @@ class BufferedBodyTrailersTest {
     }
 
     @Test
+    void aCustomBufferedBodyThatFailsToHandOverItsBytesFailsTheBufferAndIsClosed() {
+        CompletableFuture<HttpHeaders> pending = new CompletableFuture<>();
+        FailingBody custom = new FailingBody(FACTORY.copyOf("body", StandardCharsets.UTF_8));
+        CloseableByteBody withTrailers = FACTORY.withTrailers(custom, pending);
+
+        CompletableFuture<? extends CloseableAvailableByteBody> buffered = withTrailers.buffer();
+        pending.complete(trailers());
+
+        ExecutionException e = assertThrows(ExecutionException.class, () -> buffered.get(10, TimeUnit.SECONDS));
+        assertSame(FailingBody.FAILURE, e.getCause());
+        assertTrue(custom.closed, "the custom buffered body is closed");
+    }
+
+    @Test
+    void aCustomBufferedBodyThatFailsToHandOverItsBytesWithKnownTrailersFailsTheBufferAndIsClosed() {
+        FailingBody custom = new FailingBody(FACTORY.copyOf("body", StandardCharsets.UTF_8));
+        CloseableByteBody withTrailers = FACTORY.withTrailers(custom, CompletableFuture.completedFuture(trailers()));
+
+        ExecutionException e = assertThrows(ExecutionException.class, () -> withTrailers.buffer().get(10, TimeUnit.SECONDS));
+        assertSame(FailingBody.FAILURE, e.getCause());
+        assertTrue(custom.closed, "the custom buffered body is closed");
+    }
+
+    @Test
     void closingABufferedBodyWithTrailersReleasesItsBytes() throws Exception {
         CountingReadBuffer buffer = new CountingReadBuffer("body");
         CloseableByteBody withTrailers = FACTORY.withTrailers(FACTORY.adapt(buffer), CompletableFuture.completedFuture(trailers()));
@@ -289,6 +315,55 @@ class BufferedBodyTrailersTest {
 
         @Override
         public void close() {
+            delegate.close();
+        }
+    }
+
+    /**
+     * A custom buffered body that fails to hand over its bytes.
+     */
+    private static final class FailingBody implements CloseableAvailableByteBody {
+        static final IllegalStateException FAILURE = new IllegalStateException("cannot hand over the bytes");
+        private final CloseableAvailableByteBody delegate;
+        volatile boolean closed;
+
+        FailingBody(CloseableAvailableByteBody delegate) {
+            this.delegate = delegate;
+        }
+
+        @Override
+        public CloseableAvailableByteBody split() {
+            return delegate.split();
+        }
+
+        @Override
+        public long length() {
+            return delegate.length();
+        }
+
+        @Override
+        public byte[] toByteArray() {
+            throw FAILURE;
+        }
+
+        @Override
+        public ReadBuffer toReadBuffer() {
+            throw FAILURE;
+        }
+
+        @Override
+        public CompletableFuture<? extends CloseableAvailableByteBody> buffer() {
+            return CompletableFuture.completedFuture(this);
+        }
+
+        @Override
+        public CloseableAvailableByteBody move() {
+            return this;
+        }
+
+        @Override
+        public void close() {
+            closed = true;
             delegate.close();
         }
     }
