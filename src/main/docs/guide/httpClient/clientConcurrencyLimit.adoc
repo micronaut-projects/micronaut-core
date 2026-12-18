@@ -48,6 +48,7 @@ snippet::io.micronaut.docs.client.ClientConcurrencyLimitSpec[tags="limit", inden
 To keep the application's settings, configure a service under `micronaut.http.services.<id>` instead: it inherits the `micronaut.http.client` settings, has permits of its own, and counts requests with an absolute URI too.
 
 The limit of a configuration cannot change once a client was created with it, or once its limiter was read.
+A later change, including one made by a configuration refresh, is ignored with a warning until the application restarts.
 
 === Requests Over the Limit
 
@@ -57,6 +58,8 @@ Connection pool settings such as `max-concurrent-http1-connections`, `max-concur
 They limit connections and the requests waiting for one, but they do not bound the total number of requests in flight over many HTTP/2 streams.
 
 A request holds its permit across redirects until the response body has been consumed, the request fails or the caller cancels it.
+A slow host therefore keeps its permits until the read timeout at most, and can use up permits that clients of other hosts share with it.
+Give the clients of slow or untrusted hosts a configuration of their own, with a short `read-timeout`.
 Both relative and absolute request URIs count towards the limit.
 A WebSocket connection takes a permit when its publisher is subscribed to and releases it when the handshake ends.
 Both the Netty and JDK clients apply the limit before acquiring a connection.

@@ -115,13 +115,18 @@ class PermitHandOffTest {
         configuration.setMaxConcurrentRequests(1);
         ClientConcurrencyLimiter first = configuration.getConcurrencyLimiter();
         Assertions.assertSame(first, configuration.getConcurrencyLimiter());
-        Assertions.assertThrows(IllegalStateException.class, () -> configuration.setMaxConcurrentRequests(0));
-        Assertions.assertThrows(IllegalStateException.class, () -> configuration.setMaxConcurrentRequests(2));
+        // a change is ignored, as it would be when a configuration refresh binds it
+        configuration.setMaxConcurrentRequests(0);
+        configuration.setMaxConcurrentRequests(2);
+        Assertions.assertEquals(1, configuration.getMaxConcurrentRequests());
+        Assertions.assertSame(first, configuration.getConcurrencyLimiter());
         configuration.setMaxConcurrentRequests(1); // the same value is fine
 
         ServiceHttpClientConfiguration disabled = new ServiceHttpClientConfiguration("off", null, null, new ApplicationConfiguration());
         Assertions.assertNull(disabled.getConcurrencyLimiter());
-        Assertions.assertThrows(IllegalStateException.class, () -> disabled.setMaxConcurrentRequests(1));
+        disabled.setMaxConcurrentRequests(1);
+        Assertions.assertEquals(0, disabled.getMaxConcurrentRequests());
+        Assertions.assertNull(disabled.getConcurrencyLimiter());
     }
 
     @Test
@@ -131,8 +136,8 @@ class PermitHandOffTest {
         ClientConcurrencyLimiter limiter = configuration.getConcurrencyLimiter();
         Assertions.assertNotNull(limiter);
         Assertions.assertEquals("default", limiter.getName());
-        IllegalStateException e = Assertions.assertThrows(IllegalStateException.class, () -> configuration.setMaxConcurrentRequests(2));
-        Assertions.assertTrue(e.getMessage().startsWith("Cannot change max-concurrent-requests from 1 to 2"), e.getMessage());
+        configuration.setMaxConcurrentRequests(2); // ignored
+        Assertions.assertEquals(1, configuration.getMaxConcurrentRequests());
         configuration.setMaxConcurrentRequests(1); // the same value is fine
         Assertions.assertSame(limiter, configuration.getConcurrencyLimiter());
     }
@@ -164,8 +169,9 @@ class PermitHandOffTest {
         Assertions.assertThrows(IllegalArgumentException.class, () -> configuration.setMaxConcurrentRequests(-1));
         configuration.setMaxConcurrentRequests(3);
         Assertions.assertNotNull(configuration.getConcurrencyLimiter());
-        Assertions.assertThrows(IllegalStateException.class, () -> configuration.setMaxConcurrentRequests(0));
+        configuration.setMaxConcurrentRequests(0); // ignored
         Assertions.assertEquals(3, configuration.getMaxConcurrentRequests());
+        Assertions.assertEquals(3, configuration.getConcurrencyLimiter().getMaxConcurrent());
     }
 
     @Test

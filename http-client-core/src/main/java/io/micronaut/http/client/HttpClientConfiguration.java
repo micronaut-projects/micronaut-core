@@ -21,6 +21,8 @@ import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.annotation.NextMajorVersion;
 import io.micronaut.http.HttpHeaders;
 import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import io.micronaut.core.convert.format.ReadableBytes;
 import io.micronaut.core.util.ArgumentUtils;
 import io.micronaut.core.util.Toggleable;
@@ -180,6 +182,8 @@ public abstract class HttpClientConfiguration {
      */
     @SuppressWarnings("WeakerAccess")
     public static final boolean DEFAULT_FOLLOW_ALT_SVC_OTHER_HOSTS = false;
+
+    private static final Logger LOG = LoggerFactory.getLogger(HttpClientConfiguration.class);
 
     private Map<String, Object> channelOptions = Collections.emptyMap();
 
@@ -1017,13 +1021,17 @@ public abstract class HttpClientConfiguration {
      * Sets the maximum number of requests in flight at once for the clients using this
      * configuration (experimental). A request over the limit fails immediately with a
      * ConcurrencyLimitExceededException, without waiting. 0 disables the limit. Services inherit
-     * micronaut.http.client.max-concurrent-requests and count their requests separately.
+     * micronaut.http.client.max-concurrent-requests and count their requests separately. Once a
+     * client uses the configuration, a change is ignored with a warning until a restart.
      * Default value (0).
+     *
+     * <p>A different limit set after a client was created with this configuration, or after
+     * {@link #getConcurrencyLimiter()} was called, does not apply: the clients hold the limiter.
+     * It is logged and ignored rather than thrown, so that a configuration refresh that changes
+     * the limit still refreshes the other configuration beans.</p>
      *
      * @param maxConcurrentRequests The maximum number of exchanges in flight, or {@code 0} for no limit
      * @throws IllegalArgumentException If the limit is negative
-     * @throws IllegalStateException If the limit changes after a client was created with this
-     * configuration or {@link #getConcurrencyLimiter()} was called
      * @since 5.3.0
      */
     @Experimental
@@ -1033,10 +1041,13 @@ public abstract class HttpClientConfiguration {
         }
         synchronized (concurrencyLimitLock) {
             if (concurrencyLimitUsed && maxConcurrentRequests != this.maxConcurrentRequests) {
-                // clients hold the limiter: a different limit would not apply to all of them
-                throw new IllegalStateException("Cannot change max-concurrent-requests from " + this.maxConcurrentRequests + " to "
-                    + maxConcurrentRequests + ": a client or getConcurrencyLimiter() already uses the limit of this configuration. "
-                    + "Set it before creating clients, or use a new configuration.");
+                // clients hold the limiter: a different limit would not apply to all of them. A
+                // refresh binds through this setter too, and an exception would stop it from
+                // refreshing the configuration beans after this one
+                LOG.warn("The change of max-concurrent-requests of [{}] from {} to {} is ignored: clients already use the limit. "
+                    + "Restart the application to apply it, or set the limit before creating clients.",
+                    concurrencyLimiterName(), this.maxConcurrentRequests, maxConcurrentRequests);
+                return;
             }
             this.maxConcurrentRequests = maxConcurrentRequests;
         }
@@ -1045,7 +1056,7 @@ public abstract class HttpClientConfiguration {
     /**
      * Returns the limiter that counts the requests in flight of this configuration, or
      * {@code null} if there is no limit. Calling it fixes the limit, even when it is {@code 0}:
-     * {@link #setMaxConcurrentRequests(int)} can no longer change it. The clients created with
+     * {@link #setMaxConcurrentRequests(int)} ignores a change after that. The clients created with
      * this configuration share the limiter. A {@link ServiceHttpClientConfiguration service}
      * inherits the limit of the default configuration with a limiter of its own.
      *
