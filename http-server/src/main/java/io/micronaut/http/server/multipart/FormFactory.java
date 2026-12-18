@@ -22,9 +22,12 @@ import io.micronaut.core.execution.ExecutionFlow;
 import io.micronaut.core.io.buffer.ReadBuffer;
 import io.micronaut.core.io.buffer.ReadBufferFactory;
 import io.micronaut.core.io.file.TemporaryFileResource;
+import io.micronaut.http.BasicHttpAttributes;
 import io.micronaut.http.HttpRequest;
 import io.micronaut.http.HttpStatus;
+import io.micronaut.http.body.AvailableByteBody;
 import io.micronaut.http.body.InternalByteBody;
+import io.micronaut.http.body.stream.ReadBufferCoalescing;
 import io.micronaut.http.exceptions.ContentLengthExceededException;
 import io.micronaut.http.exceptions.HttpStatusException;
 import io.micronaut.http.form.FormCapableHttpRequest;
@@ -57,6 +60,7 @@ import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.Executor;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -128,6 +132,9 @@ public final class FormFactory {
         FormBinding.checkFieldsCanBeRead(fchr);
         completer = new FormRouteCompleter(fchr);
         request.setAttribute(COMPLETER, completer);
+        // if the route fails before it returns, the fields of parameters that would only be
+        // subscribed to by the route are released
+        BasicHttpAttributes.addUnconsumedBodyDiscard(request, completer::discardUnsubscribed);
         return completer;
     }
 
@@ -186,12 +193,46 @@ public final class FormFactory {
             formField.close();
             return ExecutionFlow.error(new HttpStatusException(HttpStatus.BAD_REQUEST, "Field [" + formField.metadata().name() + "] was expected to be a file upload, but is missing a file name"));
         }
+        if (formField.byteBody() instanceof AvailableByteBody abb) {
+            var mc = configuration.getMultipart();
+            long length = abb.length();
+            if (length > mc.getMaxFileSize()) {
+                formField.close();
+                return ExecutionFlow.error(new ContentLengthExceededException("The part named [" + formField.metadata().name() + "] exceeds the maximum allowed content length [" + mc.getMaxFileSize() + "]"));
+            }
+            if (!mc.isDisk() && (!mc.isMixed() || length <= mc.getThreshold())) {
+                CompletedFileUpload cfu = CompletedFileUpload.ofMemory(formField.metadata(), abb.toReadBuffer());
+                AtomicBoolean closed = new AtomicBoolean();
+                request.addDisposalResource(() -> {
+                    if (closed.compareAndSet(false, true)) {
+                        cfu.closeAsync(diskWriteExecutor);
+                    }
+                });
+                if (closed.get()) {
+                    return ExecutionFlow.error(new IllegalStateException(CONCURRENT_CLOSE_MESSAGE));
+                }
+                return ExecutionFlow.just(cfu);
+            }
+        }
         ToDiskSubscriber tds = new ToDiskSubscriber(formField.metadata(), request.byteBodyFactory().readBufferFactory());
         // register the cleanup before subscribing: the upload may complete synchronously, and
         // a cleanup registered after the request was released runs right away
         request.addDisposalResource(tds::cleanup);
         formField.byteBody().toReadBufferPublisher().subscribe(tds);
         return tds.result;
+    }
+
+    /**
+     * Limit the content of a part to the {@code max-file-size} of the server: reading more fails
+     * with a {@link ContentLengthExceededException}, like a buffered upload.
+     *
+     * @param request   The request
+     * @param formField The field
+     * @return The field with the limited content
+     * @since 5.3.0
+     */
+    public RawFormField limitFileSize(FormCapableHttpRequest<?> request, RawFormField formField) {
+        return new RawFormField(formField.metadata(), request.byteBodyFactory().limit(formField.byteBody(), configuration.getMultipart().getMaxFileSize()));
     }
 
     /**
@@ -335,7 +376,7 @@ public final class FormFactory {
                     latestPieceWritten = file;
                 } else {
                     // no transfer, just save to memory
-                    Objects.requireNonNull(memory).add(buffer);
+                    ReadBufferCoalescing.add(Objects.requireNonNull(memory), buffer, bufferFactory);
                     Objects.requireNonNull(subscription).request(1);
                     return;
                 }

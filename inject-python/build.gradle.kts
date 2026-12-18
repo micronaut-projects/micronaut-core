@@ -9,7 +9,7 @@ micronautBuild {
         usesMicronautTest()
     }
     binaryCompatibility {
-        enabledAfter("5.2.0")
+        enabledAfter("5.3.0")
     }
 }
 
@@ -33,6 +33,8 @@ dependencies {
     testImplementation(projects.micronautAop)
     testImplementation(projects.micronautContextPython)
     testImplementation(projects.micronautHttp)
+    // the Java stub of a Python enum carries Jackson's @JsonValue
+    testImplementation(libs.managed.jackson.annotations)
 }
 tasks.withType<Test>().configureEach {
     useJUnitPlatform()
@@ -58,6 +60,7 @@ noReflection {
     allowIn("io.micronaut.python.compiler.IncrementalCompilation", "ENUM_CONSTANTS")
     allowIn("io.micronaut.python.compiler.JavaFileObjectClassLoader", "CLASS_LOADING")
     allowIn("io.micronaut.python.compiler.PyronautJavaCompiler", "CLASS_LOADING", "CLASS_NAMES", "SERVICE_LOADING")
+    allowIn("io.micronaut.python.processing.PythonProcessingSession", "CLASS_LOADING", "HANDLES")
     allowIn("io.micronaut.python.processing.PythonStubGenerator", "CLASS_MEMBERS", "REFLECTIVE_ACCESS")
     allowIn("io.micronaut.python.processing.annotation.AnnotationMemberReflection", "CLASS_MEMBERS")
     allowIn("io.micronaut.python.processing.annotation.PythonAnnotationValues", "REFLECTIVE_ACCESS")
@@ -75,4 +78,26 @@ noReflection {
 tasks.withType<Checkstyle>().configureEach {
     // a worker of its own: in a shared Checkstyle worker the large stub generator exhausts the default heap
     maxHeapSize = "1g"
+}
+// pytest for the tests of pytest's assertion rewriting: -Ppytest-path names the site-packages of an environment that has
+// it, and otherwise the Python CI installs it into the build directory with the python3 of the runner (pytest and its
+// dependencies are pure Python, which the processor's GraalPy context imports)
+val pytestVersion = libs.versions.pytest.get()
+val pytestPath = providers.gradleProperty("pytest-path")
+val installedPytest = layout.buildDirectory.dir("pytest/$pytestVersion")
+val installPytest = tasks.register<Exec>("installPytest") {
+    group = "verification"
+    description = "Installs pytest for the tests of pytest's assertion rewriting"
+    inputs.property("pytestVersion", pytestVersion)
+    outputs.dir(installedPytest)
+    commandLine("python3", "-m", "pip", "install", "--quiet", "--disable-pip-version-check", "--no-compile",
+        "--target", installedPytest.get().asFile.absolutePath, "pytest==$pytestVersion")
+}
+tasks.withType<Test>().configureEach {
+    if (pytestPath.isPresent) {
+        systemProperty("micronaut.test.pytest.path", pytestPath.get())
+    } else if (providers.gradleProperty("python-ci").isPresent) {
+        dependsOn(installPytest)
+        systemProperty("micronaut.test.pytest.path", installedPytest.get().asFile.absolutePath)
+    }
 }

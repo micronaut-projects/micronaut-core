@@ -38,6 +38,7 @@ import io.micronaut.core.util.NativeImageUtils;
 import io.micronaut.dev.agent.DynamicAttach;
 import io.micronaut.dev.change.ChangeSet;
 import io.micronaut.dev.change.OutputSnapshot;
+import io.micronaut.dev.compile.CompileDiagnostic;
 import io.micronaut.dev.compile.CompileMode;
 import io.micronaut.dev.compile.OutputLock;
 import io.micronaut.dev.compile.SourceCompiler;
@@ -73,6 +74,7 @@ import java.lang.instrument.Instrumentation;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.EnumMap;
@@ -81,6 +83,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.ServiceLoader;
 import java.util.Set;
@@ -144,6 +147,12 @@ public final class DevRuntime implements Closeable {
     private static final Duration APP_STOP_TIMEOUT = Duration.ofSeconds(30);
     private static final Duration FAILURE_WAIT = Duration.ofSeconds(2);
     private static final Duration START_TIMEOUT = Duration.ofMinutes(5);
+    /**
+     * Stands for what a generation's main threw once the generation was found running: a main that finds it there
+     * reports its failure itself.
+     */
+    @SuppressWarnings("StaticAssignmentOfThrowable") // a shared marker by design
+    private static final Throwable JUDGED_RUNNING = new Throwable("The generation was found running", null, false, false) { };
 
     private final DevManifest manifest;
     private final DevClassLoader classLoader;
@@ -159,6 +168,7 @@ public final class DevRuntime implements Closeable {
     private final AtomicLong batchesHandled = new AtomicLong();
     private final Object lifecycle = new Object();
     private final CountDownLatch closedLatch = new CountDownLatch(1);
+    private final StartFailures startFailures = new StartFailures(closedLatch);
     private volatile CompletableFuture<ApplicationContext> started = new CompletableFuture<>(); // NOSONAR java:S3077 swapped whole per generation; the future is thread-safe
     private volatile CompletableFuture<Void> ready = CompletableFuture.completedFuture(null); // NOSONAR java:S3077 swapped whole per generation; the future is thread-safe
     private volatile @Nullable ApplicationContext context; // NOSONAR java:S3077 only the reference is published; the context is thread-safe
@@ -169,9 +179,8 @@ public final class DevRuntime implements Closeable {
      */
     private volatile AtomicReference<@Nullable Throwable> applicationFailure = new AtomicReference<>(); // NOSONAR java:S3077 replaced whole per generation; the reference is thread-safe
     private volatile @Nullable CompileFailure lastFailure; // NOSONAR java:S3077 immutable failure, replaced whole
-    private volatile Collection<BeanRegistration<?>> retainedForNext = List.of(); // NOSONAR java:S3077 replaced whole, never mutated once published
+    private final RetainedBeans retained = new RetainedBeans();
     private volatile String[] arguments = new String[0]; // NOSONAR java:S3077 copied in and out, never mutated in place
-    private volatile int retainedCount;
     private volatile boolean closed;
     private final GenerationMemory memory;
     /**
@@ -179,11 +188,7 @@ public final class DevRuntime implements Closeable {
      */
     private volatile boolean relaunchRequested;
     private final Consumer<DevRuntime> relaunch;
-    /**
-     * Whether the last generation failed to start, so that the next batch must launch one whether or not a class changed.
-     */
-    private volatile boolean startFailed;
-    private boolean contextClaimed; // guarded by lifecycle: whether the generation adopted its context, the first it created
+    private volatile boolean contextClaimed; // written under lifecycle: whether the generation adopted its context, the first it created
     private volatile List<Path> watchedRoots = List.of(); // NOSONAR java:S3077 an immutable list, replaced whole
     private @Nullable DirectoryWatcher watcher;
     /**
@@ -297,6 +302,21 @@ public final class DevRuntime implements Closeable {
      * @throws IllegalStateException if another runtime runs the process or the application failed to start
      */
     public ApplicationContext start(String[] args) {
+        return Objects.requireNonNull(start(args, false));
+    }
+
+    /**
+     * As {@link #start(String[])}, except that an application that cannot start at all is reported and watched too.
+     *
+     * @param args The application's arguments
+     * @return The started context, or null when no context started
+     * @throws IllegalStateException if another runtime runs the process
+     */
+    @Nullable ApplicationContext startAwaitingChange(String[] args) {
+        return start(args, true);
+    }
+
+    private @Nullable ApplicationContext start(String[] args, boolean awaitChange) {
         if (tests != null) {
             throw new IllegalStateException("The manifest is in test mode: startTests() runs the tests");
         }
@@ -328,7 +348,24 @@ public final class DevRuntime implements Closeable {
             thread.setDaemon(true);
             thread.start();
             worker = thread;
-            first = launch("first start");
+            int generation = classLoader.generation();
+            try {
+                first = launch("first start");
+            } catch (StartFailures.Failed e) {
+                if (!awaitChange) {
+                    throw e;
+                }
+                // unless a change launched the next generation meanwhile, which answers for itself
+                boolean current = startFailures.holdIf(() -> classLoader.generation() == generation, requests::startFailed);
+                reconcileOutputs();
+                if (current) {
+                    settleRetained();
+                    StartFailures.reportStart(e);
+                } else {
+                    whenReady().join(); // this non-daemon thread keeps the JVM until that generation has threads of its own
+                }
+                return null;
+            }
             // as after a restart: the servers bind a moment after the context starts, and the first generation is
             // only reported started once they accept, when a retained socket was handed to one
             ApplicationContext launched = first;
@@ -353,7 +390,8 @@ public final class DevRuntime implements Closeable {
         reconcileOutputs();
         if (notRunning != null) {
             // as after a failed reload: the runtime keeps watching, and the next change launches a generation
-            LOG.error("Development mode: {}; a change restarts it", notRunning.getMessage(), notRunning.getCause());
+            settleRetained();
+            StartFailures.reportStart(notRunning);
             return first;
         }
         LOG.info("Development mode: generation {} started with strategy {}, {} compiler(s), watching {} root(s)",
@@ -461,7 +499,7 @@ public final class DevRuntime implements Closeable {
      * @return How many beans the current generation was handed from the previous one
      */
     public int retainedCount() {
-        return retainedCount;
+        return retained.count();
     }
 
     /**
@@ -518,7 +556,7 @@ public final class DevRuntime implements Closeable {
      * @return True when it failed
      */
     public boolean isStartFailed() {
-        return startFailed;
+        return startFailures.failed();
     }
 
     /**
@@ -739,16 +777,13 @@ public final class DevRuntime implements Closeable {
     }
 
     /**
-     * The registrations retained from the previous generation, handed over once.
+     * The registrations retained from the previous generation, handed over once per generation.
      *
      * @return The registrations
      */
     @Internal
     Collection<BeanRegistration<?>> takeRetainedRegistrations() {
-        Collection<BeanRegistration<?>> retained = retainedForNext;
-        retainedForNext = List.of();
-        retainedCount = retained.size();
-        return retained;
+        return retained.take();
     }
 
     /**
@@ -993,6 +1028,7 @@ public final class DevRuntime implements Closeable {
             }
             relaunchRequested = true;
         }
+        Compilations.markRelaunch(manifest);
         LOG.info("Generation {} reached the budget of {} generations ({}): closing for the process to be relaunched",
             classLoader.generation(), manifest.maxGenerations(), DevManifest.MAX_GENERATIONS);
         // not on the reload thread, which close() interrupts and which may hold the lock of a batch
@@ -1047,6 +1083,9 @@ public final class DevRuntime implements Closeable {
                 // a context whose startup listeners still run is stopped once they ran: stop waits for start
                 GenerationStop.stop(current);
             }
+            // a generation that failed to start left what was retained for one that never comes
+            settleRetained();
+            retained.destroy();
             requests.close();
             for (SourceCompiler compiler : new LinkedHashSet<>(compilers.values())) {
                 compiler.close();
@@ -1118,7 +1157,7 @@ public final class DevRuntime implements Closeable {
         }
         Set<Path> roots = new LinkedHashSet<>();
         for (SourceRoot root : manifest.sourceRoots()) {
-            if (!Files.isDirectory(root.path())) {
+            if (!Files.isDirectory(root.path()) || Compilations.toldByTrigger(manifest, root.kind())) {
                 continue;
             }
             if (manifest.compileMode(root.kind()) == CompileMode.EMBEDDED && !compilers.containsKey(root.kind())) {
@@ -1130,7 +1169,7 @@ public final class DevRuntime implements Closeable {
             roots.add(root.path().toAbsolutePath().normalize());
         }
         for (SourceRoot root : manifest.testSourceRoots()) {
-            if (tests != null && Files.isDirectory(root.path())) {
+            if (tests != null && Files.isDirectory(root.path()) && !Compilations.toldByTrigger(tests.tests(), root.kind())) {
                 String[] globs = root.kind().extensions().stream().flatMap(extension -> Stream.of("*." + extension, "**/*." + extension)).toArray(String[]::new);
                 directoryWatcher.directory(root.path()).include(globs).watch(batch -> {
                     Pending sources = sourceBatch(root, batch);
@@ -1368,7 +1407,7 @@ public final class DevRuntime implements Closeable {
                     // the runtime closing interrupted the reload
                     LOG.debug("Reload ended by the runtime closing: {}", e.getMessage(), e);
                 } else {
-                    LOG.error("Reload failed: {}", e.getMessage(), e);
+                    StartFailures.report("Reload failed: " + e.getMessage(), e);
                 }
             } finally {
                 // the timeouts follow the generation's configuration before whoever awaits the batch sees it done
@@ -1452,6 +1491,30 @@ public final class DevRuntime implements Closeable {
             failedBatch = null;
             batch = Pending.merge(List.of(failed, next));
         }
+        OutputSnapshot before = snapshot;
+        ApplicationContext running = context;
+        try {
+            compileAndReload(batch, start);
+        } catch (RuntimeException | Error e) { // NOSONAR recorded for the failure page, then reported by the reload loop
+            SourceKind kind = batch.sources.keySet().stream().map(k -> jointOwners.getOrDefault(k, k))
+                .filter(k -> Compilations.embedded(manifest, k)).findFirst().orElse(null);
+            ApplicationContext now = context;
+            // a generation the batch started serves it: what threw after, a listener of the reload, is only logged
+            boolean started = now != running && now != null && now.isRunning();
+            if (kind != null && !closed && !started && !startFailures.failed()) {
+                // anything else that fails mid-reload is shown as a compilation that threw: the sources come again with
+                // the next batch that compiles, and what it compiled is compared with the output as it was before
+                CompileDiagnostic thrown = new CompileDiagnostic(CompileDiagnostic.Severity.ERROR, "The reload threw " + Compilations.trace(e), null, 0, 0);
+                lastFailure = new CompileFailure(kind, List.of(thrown), Instant.now());
+                Pending sources = new Pending(batch.sources, batch.testSources, Map.of(), batch.full, batch.requested);
+                failedBatch = failedBatch == null ? sources : Pending.merge(List.of(failedBatch, sources));
+                snapshot = before;
+            }
+            throw e;
+        }
+    }
+
+    private void compileAndReload(Pending batch, long start) {
         // compile what changed, or everything on the manual trigger; a failure leaves the generation as it is
         CompileRound round = compileRound(manifest, jointOwners, batch.sources, batch.full, Set.of());
         if (round.failure() != null) {
@@ -1484,10 +1547,15 @@ public final class DevRuntime implements Closeable {
             // the broken language compiles again; a batch that did not touch it leaves the failure shown
             lastFailure = null;
         }
-        // every resource change reaches the running context's watches, those under the configuration root too;
-        // a configuration file changed also refreshes the configuration
+        // every resource change reaches the running context's watches; a configuration file also refreshes the configuration
         ApplicationContext current = context;
         boolean configurationChanged = ResourceNotifier.notify(current, settledResources(batch.resources), this::rootsOf, this::refreshBrowsers);
+        ConfigurationStaleness.Requirements requirements = ConfigurationStaleness.beforeRefresh(configurationChanged ? current : null);
+        RefreshResult refresh = configurationChanged ? ConfigurationStaleness.refreshConfiguration(current) : null;
+        if (refresh == ConfigurationStaleness.UNREADABLE && !batch.forcesRestart()) {
+            failedBatch = failedBatch == null ? batch : Pending.merge(List.of(failedBatch, batch)); // a new generation could not read it either
+            return;
+        }
         OutputSnapshot previous = snapshot;
         OutputSnapshot latest = outputSnapshot();
         ChangeSet changeSet = previous.diff(latest);
@@ -1499,16 +1567,16 @@ public final class DevRuntime implements Closeable {
             // rebound, the refreshable beans disposed of, the watches told; a watch that cannot apply its change
             // answers REQUIRES_RESTART, and a bean retained across restarts that watched a touched prefix is not
             // kept when the restart comes
-            ConfigurationStaleness.Requirements requirements = ConfigurationStaleness.beforeRefresh(current);
-            RefreshResult refresh = ConfigurationStaleness.refreshConfiguration(current);
-            if (refresh == null) {
+            if (refresh == null || refresh == ConfigurationStaleness.UNREADABLE) {
                 configurationChange = ConfigurationChange.ofAll();
             } else {
                 configurationChange = refresh.change();
                 String stale = ConfigurationStaleness.afterRefresh(current, refresh.change(), requirements);
                 if (stale != null) {
                     LOG.info("Restarting for the configuration change: {}", stale);
-                } else if (!refresh.requiresRestart() && changeSet.isEmpty() && !batch.forcesRestart() && !startFailed) {
+                } else if (inPlaceUpdates.restartRequired(current)) {
+                    LOG.info("Restarting: a bean the running application depends on could not be recreated in place for the configuration change");
+                } else if (!refresh.requiresRestart() && changeSet.isEmpty() && !batch.forcesRestart() && !startFailures.failed()) {
                     LOG.info("Configuration refreshed in place: {} bean(s) rebound, {} recreated, {} refreshable disposed of, {} watch(es) told",
                         refresh.rebound().size(), refresh.recreated().size(), refresh.disposed(), refresh.outcomes().size());
                     return;
@@ -1518,18 +1586,19 @@ public final class DevRuntime implements Closeable {
                 }
             }
         }
+        boolean refused = inPlaceUpdates.restartRequired(current);
         // a generation reads its snapshot: a resource the build wrote under a reloadable root, such as a service
         // descriptor, needs a new generation as a class does; a failed start needs one whatever changed
-        if (changeSet.isEmpty() && configurationChange == null && !batch.forcesRestart() && !startFailed) {
+        if (changeSet.isEmpty() && configurationChange == null && !refused && !batch.forcesRestart() && !startFailures.failed()) {
             if (compiled) {
                 LOG.info("Nothing to reload: the classes did not change");
             }
             return;
         }
-        if (configurationChange == null && !batch.forcesRestart() && !startFailed && inPlaceUpdates.patchInPlace(context, changeSet, previous, start)) {
+        if (configurationChange == null && !refused && !batch.forcesRestart() && !startFailures.failed() && inPlaceUpdates.patchInPlace(context, changeSet, previous, start)) {
             return;
         }
-        if (configurationChange == null && !batch.forcesRestart() && !startFailed && inPlaceUpdates.redefine(instrumentation, context, changeSet, start)) {
+        if (configurationChange == null && !refused && !batch.forcesRestart() && !startFailures.failed() && inPlaceUpdates.redefine(instrumentation, context, changeSet, previous, start)) {
             return;
         }
         restart(changeSet, configurationChange, start);
@@ -1570,18 +1639,22 @@ public final class DevRuntime implements Closeable {
             }
         }
         GenerationClassLoader retired = swapGeneration();
-        Collection<BeanRegistration<?>> retained = List.of();
         if (old != null) {
-            ClassChangeEvent event = new ClassChangeEvent(this, classLoader.retiredLoaders(), classLoader.current(), changeSet.classes(), ReloadStrategy.RESTART);
-            try {
-                old.publishEvent(event);
-            } catch (RuntimeException e) {
-                LOG.warn("A listener of the class change failed: {}", e.getMessage(), e);
+            // a context that no longer runs refuses to look its listeners up
+            if (old.isRunning()) {
+                ClassChangeEvent event = new ClassChangeEvent(this, classLoader.retiredLoaders(), classLoader.current(), changeSet.classes(), ReloadStrategy.RESTART);
+                try {
+                    old.publishEvent(event);
+                } catch (RuntimeException e) {
+                    LOG.warn("A listener of the class change failed: {}", e.getMessage(), e);
+                }
             }
             if (old instanceof DefaultBeanContext defaultBeanContext && old.isRunning()) {
-                retained = defaultBeanContext.stopRetaining(retentionCriteria(old, configurationChange));
+                retained.stopRetaining(defaultBeanContext, retentionCriteria(old, configurationChange));
             } else if (old.isRunning()) {
                 old.stop();
+            } else {
+                retained.afterGenerationThatDoesNotRun(old, configurationChange != null);
             }
             awaitApplicationThread();
             // the swap emptied the shared caches, but what read the retired generation since, a restart watcher or
@@ -1591,23 +1664,17 @@ public final class DevRuntime implements Closeable {
         // a thread a retained bean started in a retired generation took that generation's loader as its context
         // class loader, and keeps it as long as the bean lives
         memory.releaseThreads(Thread.currentThread(), applicationThread);
-        retainedForNext = retained;
         started = new CompletableFuture<>();
         ApplicationContext fresh;
         try {
             fresh = launch("reload");
         } catch (RuntimeException e) {
-            startFailed = true;
+            startFailures.hold();
             requests.startFailed();
-            // the retained beans belong to nobody now: the old context, stopped, still knows how to dispose them
-            for (BeanRegistration<?> registration : takeRetainedRegistrations()) {
-                try {
-                    if (old != null) {
-                        old.destroyBean(registration);
-                    }
-                } catch (RuntimeException destroyFailure) {
-                    LOG.debug("Cannot destroy retained bean {}", registration, destroyFailure);
-                }
+            if (e instanceof StartFailures.Failed) {
+                settleRetained();
+            } else {
+                retained.abandon();
             }
             throw e;
         }
@@ -1617,13 +1684,16 @@ public final class DevRuntime implements Closeable {
         RuntimeException notRunning = notRunning(fresh, launching, failure, definesServer, "reload");
         if (notRunning != null && markStartFailed(fresh, notRunning)) {
             // its context started, and stopped again: as when it cannot start at all, the next batch launches one
+            settleRetained();
             throw notRunning;
         }
-        startFailed = false;
+        settleRetained();
+        // unless its main failed since it was found running, which says so
+        startFailures.released(() -> failure.get() == JUDGED_RUNNING);
         Duration elapsed = Duration.ofNanos(System.nanoTime() - startNanos);
         List<BeanDefinition<?>> added = ConfigurationStaleness.definitionsNamed(fresh, changeSet.classNames());
-        fresh.publishEvent(new ReloadCompletedEvent(this, new ClassChangeEvent(this, classLoader.retiredLoaders(), classLoader.current(), changeSet.classes(), ReloadStrategy.RESTART), added, List.of(), elapsed));
-        LOG.info("Reloaded: generation {} started in {} ms ({} class(es) changed, {} bean(s) retained)", classLoader.generation(), elapsed.toMillis(), changeSet.classes().size(), retainedCount);
+        inPlaceUpdates.restarted(fresh, new ReloadCompletedEvent(this, new ClassChangeEvent(this, classLoader.retiredLoaders(), classLoader.current(), changeSet.classes(), ReloadStrategy.RESTART), added, List.of(), elapsed));
+        LOG.info("Reloaded: generation {} started in {} ms ({} class(es) changed, {} bean(s) retained)", classLoader.generation(), elapsed.toMillis(), changeSet.classes().size(), retained.count());
         // when the first generation did not run, the first that does logs the note
         notice.logOnce(LOG, liveReload, definesServer, fresh, access());
         LiveReloadServer server = liveReload;
@@ -1673,7 +1743,7 @@ public final class DevRuntime implements Closeable {
             @Override
             public boolean retain(BeanRegistration<?> registration) {
                 // a bean of the application is never retained, whatever a policy says, and needs no word in the log
-                return !isStale(registration) && criteria.retain(registration);
+                return !RetainedBeans.isStale(registration) && criteria.retain(registration);
             }
 
             @Override
@@ -1698,14 +1768,6 @@ public final class DevRuntime implements Closeable {
         };
     }
 
-    private static boolean isStale(BeanRegistration<?> registration) {
-        if (registration.getBeanDefinition().getClass().getClassLoader() instanceof GenerationClassLoader) {
-            return true;
-        }
-        Object bean = registration.getBean();
-        return bean.getClass().getClassLoader() instanceof GenerationClassLoader;
-    }
-
     private ApplicationContext launch(String reason) {
         String[] args = arguments.clone();
         CompletableFuture<ApplicationContext> future = started;
@@ -1717,6 +1779,7 @@ public final class DevRuntime implements Closeable {
         synchronized (lifecycle) {
             contextClaimed = false;
         }
+        retained.nextGeneration();
         logging.beforeGeneration(generation);
         Thread thread = new Thread(() -> {
             Thread.currentThread().setContextClassLoader(generation);
@@ -1727,8 +1790,11 @@ public final class DevRuntime implements Closeable {
                     future.completeExceptionally(new IllegalStateException("The application's main returned without starting a context"));
                 }
             } catch (Throwable e) { // NOSONAR an Error from main fails the start at once, rather than when the start times out
-                failure.set(e);
+                boolean unjudged = failure.compareAndSet(null, e);
                 future.completeExceptionally(e);
+                if (!unjudged) {
+                    mainFailedLate(generation, failure, e);
+                }
             }
         }, "micronaut-dev-app");
         thread.setDaemon(false);
@@ -1752,16 +1818,57 @@ public final class DevRuntime implements Closeable {
             throw new IllegalStateException("Interrupted while the application started (" + reason + ")", e);
         } catch (ExecutionException e) {
             Throwable cause = e.getCause() != null ? e.getCause() : e;
-            throw new IllegalStateException("The application failed to start (" + reason + "): " + cause.getMessage(), cause);
+            throw new StartFailures.Failed("The application failed to start (" + reason + "): " + cause.getMessage(), cause);
         } catch (TimeoutException e) {
             throw new IllegalStateException("The application did not start within " + START_TIMEOUT + " (" + reason + ")", e);
         }
     }
 
     /**
+     * Why a generation whose context started does not run, as {@link #whyNotRunning} tells it. Should the generation be
+     * found running, a main that fails from here on reports that itself, in {@link #mainFailedLate}: nothing else looks
+     * at its failure, and with no thread left to keep it alive the JVM would exit with status 0.
+     */
+    private @Nullable RuntimeException notRunning(ApplicationContext generation, @Nullable Thread launching, AtomicReference<@Nullable Throwable> failure,
+                                                  boolean definesServer, String reason) {
+        RuntimeException why = whyNotRunning(generation, launching, failure, definesServer, reason);
+        if (why == null && !failure.compareAndSet(null, JUDGED_RUNNING)) {
+            // main failed: a moment ago, which needs a second look, or with its servers running
+            why = whyNotRunning(generation, launching, failure, definesServer, reason);
+            if (why == null) {
+                StartFailures.reportMain(failure.get());
+                // it runs, as far as anyone asks from here on
+                failure.set(JUDGED_RUNNING);
+            }
+        }
+        return why;
+    }
+
+    /**
+     * Main failed after its generation was found running, on the thread that ran it: a main that goes on after it
+     * started the application, or that takes longer than its servers are waited for. A generation already replaced, by a
+     * restart that stopped the context under its main, did not fail.
+     */
+    private void mainFailedLate(GenerationClassLoader generation, AtomicReference<@Nullable Throwable> failure, Throwable thrown) {
+        failure.set(thrown);
+        ApplicationContext current = context;
+        if (closed || current == null || classLoader.current() != generation) {
+            LOG.debug("The main of a generation no longer running failed: {}", thrown.getMessage(), thrown);
+            return;
+        }
+        RuntimeException why = whyNotRunning(current, null, failure, true, "its main failed after its context started");
+        if (why == null) {
+            StartFailures.reportMain(thrown);
+        } else if (markStartFailed(current, why)) {
+            StartFailures.reportStart(why);
+        }
+    }
+
+    /**
      * Why a generation whose context started does not run, once its servers were waited for: its context stopped
-     * again, as it does when its HTTP server cannot bind its port, or a server it created does not run once its main
-     * returned. A command line application whose main ran its context and stopped it, with no server, did not fail.
+     * again, as it does when its HTTP server cannot bind its port, a server it created does not run once its main
+     * returned, or its main failed before it created one, as it does when a bean of the server cannot be created. A
+     * command line application whose main ran its context and stopped it, with no server, did not fail.
      *
      * @param generation The generation's context
      * @param launching The thread running its main
@@ -1770,14 +1877,17 @@ public final class DevRuntime implements Closeable {
      * @param reason What launched it, for the message
      * @return Why it does not run, or null when it does, or when it is no longer the current generation
      */
-    private @Nullable RuntimeException notRunning(ApplicationContext generation, @Nullable Thread launching, AtomicReference<@Nullable Throwable> failure,
-                                                  boolean definesServer, String reason) {
+    private @Nullable RuntimeException whyNotRunning(ApplicationContext generation, @Nullable Thread launching, AtomicReference<@Nullable Throwable> failure,
+                                                     boolean definesServer, String reason) {
         if (context != generation) {
             return null;
         }
         boolean running = generation.isRunning();
-        boolean mainRunning = launching != null && launching.isAlive();
-        if (running && (mainRunning || RestartRequests.serversRun(generation))) {
+        boolean failed = failure.get() != null;
+        boolean mainRunning = !failed && launching != null && launching.isAlive();
+        // having no server to run is what a main that returned may leave, not one that failed before it created one
+        boolean serving = RestartRequests.serversRun(generation) && (!failed || RestartRequests.anyServer(generation));
+        if (running && (mainRunning || serving)) {
             return null;
         }
         if (launching != null && mainRunning) {
@@ -1800,14 +1910,7 @@ public final class DevRuntime implements Closeable {
         if (cause == null) {
             why = running ? "its HTTP server is not running" : "its context stopped right after it started";
         } else {
-            why = cause.getMessage() == null ? cause.getClass().getName() : cause.getMessage();
-            Throwable root = cause;
-            while (root.getCause() != null && root.getCause() != root) {
-                root = root.getCause();
-            }
-            if (root != cause && root.getMessage() != null && !why.contains(root.getMessage())) {
-                why += " (" + root.getMessage() + ")";
-            }
+            why = StartFailures.why(cause);
         }
         return new IllegalStateException("generation " + classLoader.generation() + " failed to start (" + reason + "): " + why, cause);
     }
@@ -1826,9 +1929,13 @@ public final class DevRuntime implements Closeable {
             return false;
         }
         started = CompletableFuture.failedFuture(failure);
-        startFailed = true;
+        startFailures.hold();
         requests.startFailed();
         return true;
+    }
+
+    private void settleRetained() {
+        retained.settle(contextClaimed ? context : null);
     }
 
     private void awaitApplicationThread() {
@@ -1888,35 +1995,5 @@ public final class DevRuntime implements Closeable {
 
     void detectLeaks() {
         memory.detectLeaks();
-    }
-
-    /**
-     * How the application's main is run, on the thread the runtime provides.
-     */
-    @FunctionalInterface
-    interface ApplicationLauncher {
-        /**
-         * Runs the application. Returns when main returns, which for a server is when the context stops.
-         *
-         * @param classLoader The loader to load the main class from
-         * @param mainClass The main class name
-         * @param args The arguments
-         * @throws Exception if main throws
-         */
-        void launch(ClassLoader classLoader, String mainClass, String[] args) throws Exception; // NOSONAR the application's main may throw any exception
-    }
-
-    /**
-     * What a compile round did.
-     *
-     * @param failure The compilation that failed, if one did: nothing after it was compiled
-     * @param compiled Whether anything was compiled
-     * @param compiledKinds The languages compiled
-     * @param affectedClasses The classes the round changed, for the dependents in other languages and the tests
-     */
-    record CompileRound(@Nullable CompileFailure failure, boolean compiled, Set<SourceKind> compiledKinds, Set<String> affectedClasses) {
-        static CompileRound failed(CompileFailure failure) {
-            return new CompileRound(failure, false, Set.of(), Set.of());
-        }
     }
 }

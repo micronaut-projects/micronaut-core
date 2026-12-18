@@ -93,6 +93,11 @@ class PyronautCompilerStaticCompilationTest {
                 if doubled > 10:
                     raise IllegalArgumentException("too big: " + str(doubled))
                 return doubled
+
+            def first(self, names: list[str]) -> str:
+                if len(names) == 0:
+                    raise IllegalArgumentException("no names")
+                return names[0]
         """;
 
     @Test
@@ -176,7 +181,7 @@ class PyronautCompilerStaticCompilationTest {
         assertTrue(reader.contains("\"rate\""), reader);
         assertTrue(reader.contains("graalpyInternalFixedAttributes"), reader);
         assertTrue(reader.contains("asDouble()"), reader);
-        assertTrue(generated.contains("private transient PythonFixedAttributes.Slot graalpyInternalFixed0;"), generated);
+        assertTrue(generated.contains("private transient volatile PythonFixedAttributes.Slot graalpyInternalFixed0;"), generated);
         // the delegate Python callers run reads the Python object, as the Python body does
         assertTrue(generated.contains("__mnSelf.getMember(\"rate\").asDouble()"), generated);
         // the method that is not compiled keeps its bridge
@@ -199,12 +204,79 @@ class PyronautCompilerStaticCompilationTest {
             generated = Files.readString(paths.filter(path -> path.getFileName().toString().equals("PricingService.java")).findFirst().orElseThrow());
         }
         assertTrue(generated.contains("PythonStatic.entered(\"python.PricingService#total\")"), generated);
-        assertTrue(generated.contains("PythonStatic.bindCompiled(value, \"python.PricingService\", new python.PricingService.PyronautCompiled())"), generated);
+        assertTrue(generated.contains("PythonStatic.bindCompiled(value, \"python.PricingService\", PyronautCompiled.INSTANCE)"), generated);
         assertTrue(generated.contains("public static final class PyronautCompiled"), generated);
         // stateless: the delegate takes the Python object, so binding an object keeps nothing alive
         assertTrue(generated.contains("public double total(Value __mnSelf, int quantity, double unit_price)"), generated);
         assertTrue(generated.contains("throw PythonStatic.forPython(__mnSelf, "), generated);
         assertEquals(2, generated.split("Compiled from ", -1).length - 1, generated);
+    }
+
+    @Test
+    void theCompiledDelegateNamesItsPythonObjectUnlikeAnyLocalOfTheBody(@TempDir Path directory) throws IOException {
+        Path output = Files.createDirectories(directory.resolve("output"));
+        PyronautCompiler.builder()
+            .pythonCode("""
+                from jakarta.inject import Singleton
+
+                @Singleton
+                class Shadowing:
+                    def __init__(self, rate: float):
+                        self.rate = rate
+
+                    def total(self, quantity: int, unit_price: float) -> float:
+                        __mnSelf = quantity * unit_price
+                        return __mnSelf * self.rate
+                """)
+            .staticCompilation(StaticCompilationMode.ALL)
+            .targetDir(output.toFile())
+            .build()
+            .compile();
+
+        String generated;
+        try (var paths = Files.walk(output)) {
+            generated = Files.readString(paths.filter(path -> path.getFileName().toString().equals("Shadowing.java")).findFirst().orElseThrow());
+        }
+        assertTrue(generated.contains("public static final class PyronautCompiled"), generated);
+        String delegate = generated.substring(generated.indexOf("public static final class PyronautCompiled"));
+        assertTrue(delegate.contains("public double total(Value ___mnSelf, int quantity, double unit_price)"), delegate);
+    }
+
+    @Test
+    void theConverterOfACalledPythonMethodAndOfItsElementsNameTheirParametersApart(@TempDir Path directory) throws IOException {
+        Path output = Files.createDirectories(directory.resolve("output"));
+        PyronautCompiler.builder()
+            .pythonCode("""
+                from jakarta.inject import Singleton
+                from micronaut.context.python.annotation import CompileStatic
+
+                class Row:
+                    def __init__(self, name: str):
+                        self.name = name
+
+                @Singleton
+                class Holder:
+                    def __init__(self, rate: float):
+                        self.rate = rate
+
+                    @CompileStatic(False)
+                    def rows_of(self) -> list[Row]:
+                        return [Row("a")]
+
+                    def count(self) -> int:
+                        rows = self.rows_of()
+                        return len(rows)
+                """)
+            .staticCompilation(StaticCompilationMode.ALL)
+            .targetDir(output.toFile())
+            .build()
+            .compile();
+        String generated;
+        try (var paths = Files.walk(output)) {
+            generated = Files.readString(paths.filter(path -> path.getFileName().toString().equals("Holder.java")).findFirst().orElseThrow());
+        }
+        // the element converter is a lambda inside the lambda converting the result: their parameters differ
+        assertTrue(generated.contains("($mnRead) -> (List) PythonConversion.asObject(PythonConversion.convertList($mnRead, ($mnValue) -> Row.fromPolyglotValue($mnValue)))"), generated);
     }
 
     @Test
@@ -271,6 +343,139 @@ class PyronautCompilerStaticCompilationTest {
         assertTrue(generated.contains("StaticOverloads.which(none0)"), generated);
         assertTrue(generated.contains("StaticOverloads.which(value)"), generated);
         assertTrue(generated.contains("StaticOverloads.sequence((CharSequence) value)"), generated);
+    }
+
+    @Test
+    void aRawResultReturnedAtAHintWithTypeArgumentsIsLeftToPython(@TempDir Path directory) throws IOException {
+        Path output = Files.createDirectories(directory.resolve("output"));
+        // Mono.just(T) is typed as a raw Mono, while the stub declares Mono<HttpResponse<Object>>: returned as it is,
+        // javac would infer T from it and fail the build on the MutableByteBodyHttpResponse<?>; returned through the
+        // raw type, the String of Mono.just("text") would reach a Java caller reading an HttpResponse unchecked
+        PyronautCompiler.builder()
+            .pythonCode("""
+                import java
+                from micronaut.http import HttpResponse
+                from micronaut.http.annotation import Controller, Get
+
+                Mono = java.type("reactor.core.publisher.Mono")
+                Publisher = java.type("org.reactivestreams.Publisher")
+                MutableByteBodyHttpResponse = java.type("io.micronaut.http.MutableByteBodyHttpResponse")
+                AvailableByteArrayBody = java.type("io.micronaut.http.body.stream.AvailableByteArrayBody")
+                ReadBufferFactory = java.type("io.micronaut.core.io.buffer.ReadBufferFactory")
+                StandardCharsets = java.type("java.nio.charset.StandardCharsets")
+
+                @Controller("/raw-results")
+                class RawResults:
+                    @Get(value="/mono", produces="text/plain")
+                    def mono(self) -> Mono[HttpResponse]:
+                        body = AvailableByteArrayBody.create(ReadBufferFactory.getJdkFactory().copyOf("abc", StandardCharsets.UTF_8))
+                        return Mono.just(MutableByteBodyHttpResponse.of(HttpResponse.ok(), body))
+
+                    @Get(value="/text", produces="text/plain")
+                    def text(self) -> Mono[HttpResponse]:
+                        return Mono.just("text")
+
+                    @Get(value="/published", produces="text/plain")
+                    def published(self) -> Publisher[HttpResponse]:
+                        return Mono.just("text")
+                """)
+            .staticCompilation(StaticCompilationMode.ALL)
+            .targetDir(output.toFile())
+            .build()
+            .compile();
+
+        String generated;
+        try (var paths = Files.walk(output)) {
+            generated = Files.readString(paths.filter(path -> path.getFileName().toString().equals("RawResults.java")).findFirst().orElseThrow());
+        }
+        // the build passes, and no body is compiled: each calls the Python method, a Mono returned
+        // where the hint names its supertype among them
+        assertFalse(generated.contains("Mono.just("), generated);
+        assertTrue(generated.contains("public Mono<HttpResponse<Object>> mono()"), generated);
+        assertTrue(generated.contains("public Mono<HttpResponse<Object>> text()"), generated);
+        assertTrue(generated.contains("public Publisher<HttpResponse<Object>> published()"), generated);
+    }
+
+    @Test
+    void aValueOfATypeTakingNoTypeArgumentsIsReturnedAtAHintWithTypeArgumentsInStrictMode() {
+        // a String is a Comparable<String>: javac checks it against Comparable<String>, so the explicit
+        // switch is honoured and strict mode passes, while a raw Mono would be left to Python
+        PyronautCompiler compiler = PyronautCompiler.builder()
+            .pythonCode("""
+                from jakarta.inject import Singleton
+                from java.lang import Comparable
+                from micronaut.context.python.annotation import CompileStatic
+
+                @Singleton
+                class Labels:
+                    @CompileStatic
+                    def label(self) -> Comparable[str]:
+                        return "text"
+                """)
+            .staticCompilation(StaticCompilationMode.ANNOTATED)
+            .options(List.of("-A" + StaticCompilationMode.STRICT_OPTION + "=true"))
+            .build();
+
+        assertNotNull(compiler.buildClassLoader());
+    }
+
+    @Test
+    void aValueWhoseTypeGivesTheHintedTypeOtherTypeArgumentsIsLeftToPython(@TempDir Path directory) throws IOException {
+        Path output = Files.createDirectories(directory.resolve("output"));
+        // a String is a Comparable<String>, which javac refuses where the stub declares a Comparable[int]
+        PyronautCompiler.builder()
+            .pythonCode("""
+                from jakarta.inject import Singleton
+                from java.lang import Comparable
+
+                @Singleton
+                class Numbers:
+                    def label(self) -> Comparable[int]:
+                        return "text"
+                """)
+            .staticCompilation(StaticCompilationMode.ALL)
+            .targetDir(output.toFile())
+            .build()
+            .compile();
+
+        String generated;
+        try (var paths = Files.walk(output)) {
+            generated = Files.readString(paths.filter(path -> path.getFileName().toString().equals("Numbers.java")).findFirst().orElseThrow());
+        }
+        // the build passes, and the body is not compiled: it calls the Python method
+        assertFalse(generated.contains("return \"text\";"), generated);
+    }
+
+    @Test
+    void aParameterWithTypeArgumentsIsReadAtItsJavaType(@TempDir Path directory) throws IOException {
+        Path output = Files.createDirectories(directory.resolve("output"));
+        PyronautCompiler.builder()
+            .pythonCode("""
+                import java
+                from jakarta.inject import Singleton
+
+                Mono = java.type("reactor.core.publisher.Mono")
+
+                @Singleton
+                class Forwarding:
+                    def forward(self, value: Mono[str]) -> Mono[str]:
+                        return value
+                """)
+            .staticCompilation(StaticCompilationMode.ALL)
+            .targetDir(output.toFile())
+            .build()
+            .compile();
+
+        String generated;
+        try (var paths = Files.walk(output)) {
+            generated = Files.readString(paths.filter(path -> path.getFileName().toString().equals("Forwarding.java")).findFirst().orElseThrow());
+        }
+        // compiled, and the Mono<String> parameter is returned as it is: not through Object and the raw type,
+        // which would let any Mono through unchecked
+        String compiled = generated.substring(generated.indexOf("Mono<String> forward("));
+        compiled = compiled.substring(0, compiled.indexOf("\n  }"));
+        assertTrue(compiled.contains("return value;"), generated);
+        assertFalse(compiled.contains("asObject("), generated);
     }
 
     @Test
@@ -537,6 +742,16 @@ class PyronautCompilerStaticCompilationTest {
             assertEquals("example.Checks", frame.getClassName(), frame.toString());
             assertEquals("checks.py", frame.getFileName(), frame.toString());
             assertEquals(10, frame.getLineNumber(), frame.toString());
+
+            // a body taking a list runs in its shared entry, which keeps the Python lines as well
+            Method first = checks.getMethod("first", List.class);
+            assertEquals("a", first.invoke(bean, List.of("a", "b")));
+            failure = assertThrows(InvocationTargetException.class, () -> first.invoke(bean, List.of()));
+            assertEquals(IllegalArgumentException.class, failure.getCause().getClass());
+            frame = failure.getCause().getStackTrace()[0];
+            assertEquals("example.Checks", frame.getClassName(), frame.toString());
+            assertEquals("checks.py", frame.getFileName(), frame.toString());
+            assertEquals(15, frame.getLineNumber(), frame.toString());
         }
 
         // the classes of an in-memory compilation are mapped as well

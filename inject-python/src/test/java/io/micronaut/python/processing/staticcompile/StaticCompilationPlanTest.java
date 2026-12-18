@@ -23,7 +23,9 @@ import java.util.List;
 import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class StaticCompilationPlanTest {
 
@@ -48,6 +50,9 @@ class StaticCompilationPlanTest {
 
         assertEquals(methods, plan.bodiesOf("app.Pet").stream().map(Ir.CompiledBody::methodName).toList());
         assertEquals(methods, plan.bodiesOf("app.Owner").stream().map(Ir.CompiledBody::methodName).toList());
+        assertTrue(plan.bodiesOf("app.Missing").isEmpty());
+        assertTrue(plan.compilesAnyMethodOf("app.Pet"));
+        assertFalse(plan.compilesAnyMethodOf("app.Missing"));
         assertEquals(lowered.stream().map(Ir.CompiledBody::key).toList(), List.copyOf(plan.bodies().keySet()));
         assertEquals(plan.bodies().keySet().stream().toList(), List.copyOf(plan.withTrace(true).bodies().keySet()));
         assertThrows(UnsupportedOperationException.class, () -> plan.bodies().clear());

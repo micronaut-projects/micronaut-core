@@ -54,9 +54,13 @@ public class CorsSimpleRequestTest {
     private static final String PROPERTY_MICRONAUT_SERVER_CORS_LOCALHOST_PASS_THROUGH = "micronaut.server.cors.localhost-pass-through";
     private static final String ENDPOINTS_REFRESH_ENABLED = "endpoints.refresh.enabled";
     private static final String ENDPOINTS_REFRESH_SENSITIVE = "endpoints.refresh.sensitive";
+    private static final String ORIGIN_CHECK = "micronaut.server.cors.origin-check";
+    // the refresh endpoint is the target of the requests: the origin check, which refuses an origin that is not the
+    // host of the request, is turned off so that the tests see what the drive-by localhost protection answers
     private static final Map<String, Object> BASE_CONFIG = Map.of(
         ENDPOINTS_REFRESH_ENABLED, StringUtils.TRUE,
         ENDPOINTS_REFRESH_SENSITIVE, StringUtils.FALSE,
+        ORIGIN_CHECK, "none",
         PROPERTY_MICRONAUT_SERVER_CORS_ENABLED, StringUtils.TRUE);
 
     /**

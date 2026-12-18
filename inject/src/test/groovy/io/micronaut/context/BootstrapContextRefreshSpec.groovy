@@ -24,6 +24,7 @@ class BootstrapContextRefreshSpec extends Specification {
         CountingLocator.failure = null
         CountingLocator.remoteValue = null
         OnceLoader.instances.set(0)
+        OnceLoader.readNames.clear()
         OnceLoader.failNextBootstrapRead = false
     }
 
@@ -262,6 +263,49 @@ class BootstrapContextRefreshSpec extends Specification {
         servicesDir.toFile().deleteDir()
     }
 
+    void "a loader is #outcome in both bootstrap and application environments"() {
+        given:
+        Path configDir = Files.createTempDirectory("bootstrap-loader-filter-")
+        Files.writeString(configDir.resolve("bootstrap.properties"), "loader-filter.bootstrap=loaded")
+        Files.writeString(configDir.resolve("application.properties"), "loader-filter.application=loaded")
+        URLClassLoader classLoader = onceLoaderClassLoader(configDir)
+
+        when:
+        ApplicationContext ctx = new LoaderFilteringContextBuilder(allowed)
+                .classLoader(classLoader)
+                .overrideConfigLocations("file:" + configDir)
+                .bootstrapEnvironment(true)
+                .start()
+
+        then:
+        ctx.getRequiredProperty("loader-filter.bootstrap", String) == "loaded"
+        ctx.getRequiredProperty("loader-filter.application", String) == "loaded"
+        OnceLoader.readNames.toSet() == expectedReads
+
+        cleanup:
+        ctx?.close()
+        classLoader?.close()
+        configDir?.toFile()?.deleteDir()
+
+        where:
+        outcome    | allowed || expectedReads
+        "allowed"  | true    || ["bootstrap", "application"] as Set
+        "rejected" | false   || [] as Set
+    }
+
+    private static class LoaderFilteringContextBuilder extends DefaultApplicationContextBuilder {
+        private final boolean allowLoader
+
+        LoaderFilteringContextBuilder(boolean allowLoader) {
+            this.allowLoader = allowLoader
+        }
+
+        @Override
+        boolean isPropertySourceLoaderAllowed(PropertySourceLoader loader) {
+            !(loader instanceof OnceLoader) || allowLoader
+        }
+    }
+
     private static ApplicationContext startContext() {
         ApplicationContext.builder()
                 .properties(['spec.name': 'BootstrapContextRefreshSpec'])
@@ -298,6 +342,7 @@ class BootstrapContextRefreshSpec extends Specification {
      */
     static class OnceLoader implements PropertySourceLoader {
         static final AtomicInteger instances = new AtomicInteger()
+        static final List<String> readNames = new CopyOnWriteArrayList<>()
         static volatile boolean failNextBootstrapRead
         private boolean loaded
 
@@ -312,6 +357,7 @@ class BootstrapContextRefreshSpec extends Specification {
 
         @Override
         synchronized Optional<PropertySource> load(String resourceName, ResourceLoader resourceLoader) {
+            readNames.add(resourceName)
             // only the bootstrap environment asks for "bootstrap"
             if (resourceName == 'bootstrap' && failNextBootstrapRead) {
                 failNextBootstrapRead = false

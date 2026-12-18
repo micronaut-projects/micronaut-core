@@ -26,6 +26,8 @@ import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.beans.Introspector;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -48,7 +50,10 @@ final class GenerationMemory {
      * launched with, not those an application's {@code main} would set before it runs Micronaut. H2's {@code DbException}
      * preallocates the exceptions it reports an out of memory error with, whose stack traces hold the classes on the stack
      * of the thread that first opened a connection; it loads its messages then, in the locale the JVM was launched with,
-     * not one an application's {@code main} would set before it opens a connection. UCP's
+     * not one an application's {@code main} would set before it opens a connection. H2's {@code OnExitDatabaseCloser}
+     * creates, as it initializes, the shutdown hook that closes the databases opened with {@code DB_CLOSE_ON_EXIT}, the
+     * default for a database in a file, and registers it as the first such database opens: a thread never started until
+     * the JVM exits, with the context class loader of the thread that opened the database. UCP's
      * {@code UniversalConnectionPoolManagerBase} registers a shutdown hook as it initializes, a thread that is never
      * started until the JVM exits and so has the context class loader of the thread that first used a pool; it is not
      * among the live threads a restart gives the parent tier's loader. It reads {@code oracle.ucp.*} system properties
@@ -63,12 +68,37 @@ final class GenerationMemory {
         "io.micronaut.http.netty.channel.loom.PrivateLoomSupport",
         "io.netty.handler.ssl.OpenSsl",
         "org.h2.message.DbException",
+        "org.h2.engine.OnExitDatabaseCloser",
         "oracle.ucp.admin.UniversalConnectionPoolManagerBase"
+    );
+    /**
+     * What a library of the parent tier initializes once per JVM and keeps only on HotSpot: Truffle's
+     * {@code LibGraalObject}, on a JVM with libgraal, registers a shutdown hook as it initializes, as UCP does, which the
+     * first polyglot engine asks for. In a native image, such as a native development launcher, Truffle runs without
+     * libgraal, and the {@code truffle-runtime} classes a parent tier may hold cannot initialize there: they fail with an
+     * {@link InternalError}, since the image keeps only the polyglot internals its own Truffle runtime uses.
+     */
+    private static final List<String> HOTSPOT_PARENT_TIER_STATICS = List.of(
+        "com.oracle.truffle.runtime.hotspot.libgraal.LibGraalObject"
     );
     /**
      * Reactor's schedulers: the shared ones live as long as the JVM and create their threads as work needs them.
      */
     private static final String REACTOR_SCHEDULERS = "reactor.core.scheduler.Schedulers";
+    /**
+     * Hikari's connection bag keeps, in a thread local of each platform thread that returned a connection to it, the
+     * pool's connections, which hold the pool and, through it, the thread local itself: the entry never clears, and a
+     * closed pool stays as long as such a thread lives. In development mode the threads outlive the pools: the event
+     * loops are retained across restarts, while a change to the data sources closes a pool and creates another. Hikari
+     * holds those connections weakly when this property says so, as it does on its own when a loader other than the
+     * system class loader defines it.
+     */
+    private static final String HIKARI_WEAK_REFERENCES = "com.zaxxer.hikari.useWeakReferences";
+    private static final String HIKARI_BAG = "com.zaxxer.hikari.util.ConcurrentBag";
+    /**
+     * Whether there is a {@link Introspector} to flush: {@code java.desktop} may be left out of the runtime.
+     */
+    private static final boolean JAVA_DESKTOP = ModuleLayer.boot().findModule("java.desktop").isPresent();
 
     private final DevClassLoader classLoader;
     // at most one check pending: reloads in quick succession start one thread and one collection
@@ -90,19 +120,21 @@ final class GenerationMemory {
      * generation's loader as its context class loader. They are initialized with the parent tier's loader as the
      * context class loader. The threads of Reactor's schedulers, which live as long as the JVM, are
      * given the parent tier's loader as their context class loader, not the loader of the generation they are created
-     * from, and run each task with the current generation's. A library missing from the classpath is skipped.
+     * from, and run each task with the current generation's. Hikari holds weakly what its pools keep in the threads that
+     * use them, unless the application says otherwise. A library missing from the classpath is skipped.
      */
     void initializeParentTierStatics() {
         ClassLoader parentTier = parentTier();
+        useWeakHikariThreadLocals(parentTier);
         Thread thread = Thread.currentThread();
         ClassLoader previous = thread.getContextClassLoader();
         // a thread a library creates as it initializes, such as UCP's shutdown hook, takes the parent tier's loader
         thread.setContextClassLoader(parentTier);
         try {
-            for (String name : PARENT_TIER_STATICS) {
+            for (String name : parentTierStatics(NativeImageUtils.inImageRuntimeCode())) {
                 try {
                     Class.forName(name, true, parentTier);
-                } catch (ClassNotFoundException | LinkageError e) {
+                } catch (ClassNotFoundException | LinkageError | InternalError e) {
                     // not there, or not initializable outside the application: the generation that uses it initializes it
                     LOG.trace("Not initialized ahead of the first generation: {}", name, e);
                 }
@@ -120,6 +152,36 @@ final class GenerationMemory {
         } catch (ClassNotFoundException | LinkageError e) {
             LOG.trace("The threads of Reactor's schedulers keep the context class loader of the thread that creates them", e);
         }
+    }
+
+    /**
+     * The classes of the parent tier to initialize ahead of the first generation, without those that only HotSpot can
+     * initialize when the runtime is a native image.
+     *
+     * @param inImage Whether the runtime is a native image
+     * @return The classes of the parent tier to initialize ahead of the first generation
+     */
+    static List<String> parentTierStatics(boolean inImage) {
+        if (inImage) {
+            return PARENT_TIER_STATICS;
+        }
+        List<String> statics = new ArrayList<>(PARENT_TIER_STATICS);
+        statics.addAll(HOTSPOT_PARENT_TIER_STATICS);
+        return statics;
+    }
+
+    private static void useWeakHikariThreadLocals(ClassLoader parentTier) {
+        if (System.getProperty(HIKARI_WEAK_REFERENCES) != null) {
+            // the application's own choice
+            return;
+        }
+        try {
+            Class.forName(HIKARI_BAG, false, parentTier);
+        } catch (ClassNotFoundException | LinkageError e) {
+            return;
+        }
+        // read as each pool is created: the first generation's pools hold their connections weakly too
+        System.setProperty(HIKARI_WEAK_REFERENCES, "true");
     }
 
     /**
@@ -153,7 +215,8 @@ final class GenerationMemory {
 
     /**
      * Forgets what the process-wide caches hold of a retired generation: the introspections the shared introspector
-     * indexed for its loader, held softly so that they would keep it until the memory runs short, and its service entries.
+     * indexed for its loader, held softly so that they would keep it until the memory runs short, its service entries,
+     * and what the JDK's {@code java.beans} caches hold softly of the classes read through its {@code Introspector}.
      *
      * @param retired The retired generation
      */
@@ -162,6 +225,36 @@ final class GenerationMemory {
         ReloadableBeanIntrospector.invalidateShared(retired);
         // what a stopping context cached again after the swap goes too
         AnnotationMetadataSupport.retireClassLoader(retired);
+        flushBeanInfos();
+    }
+
+    /**
+     * Flushes the caches of {@link Introspector}, which cannot be flushed for one class loader. A flush empties the bean
+     * infos of the calling thread's group only, so it runs on a thread of each group: a template rendered on a virtual
+     * thread, say, reads its model in the group of the virtual threads.
+     */
+    @SuppressWarnings("java:S3014") // the JDK keys this cache by thread group, so an executor cannot reach it
+    private static void flushBeanInfos() {
+        if (NativeImageUtils.inImageRuntimeCode() || !JAVA_DESKTOP) {
+            // a native image never unloads a class it defined at runtime
+            return;
+        }
+        ThreadGroup root = Thread.currentThread().getThreadGroup();
+        while (root.getParent() != null) {
+            root = root.getParent();
+        }
+        ThreadGroup[] groups = new ThreadGroup[root.activeGroupCount()];
+        int count = root.enumerate(groups);
+        // enumerating a group leaves the group itself out
+        groups = Arrays.copyOf(groups, count + 1);
+        groups[count] = root;
+        try {
+            for (ThreadGroup group : groups) {
+                Thread.ofPlatform().group(group).daemon().name("micronaut-dev-bean-info-flush").start(Introspector::flushCaches).join();
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     /**

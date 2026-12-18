@@ -16,6 +16,7 @@
 package io.micronaut.dev.compile;
 
 import io.micronaut.python.compiler.PyronautCompiler;
+import io.micronaut.python.compiler.PythonIncrementalMode;
 import io.micronaut.python.processing.PythonProcessingSession;
 import org.jspecify.annotations.Nullable;
 
@@ -66,6 +67,14 @@ final class PythonCompilation implements AutoCloseable {
     private static final String VFS_PREFIX = "META-INF/GRAALPY-VFS/";
     private static final String INDEX_PREFIX = "META-INF/micronaut/";
     private static final String APPLICATION_PACKAGE = "pyronaut_application/";
+    /**
+     * The suffix of the TargetTypeMapping the Pyronaut compiler generates, as a class file without a source, for a stub.
+     */
+    private static final String TARGET_TYPE_MAPPING_SUFFIX = "TargetTypeMapping";
+    /**
+     * The service descriptor directory under which the Pyronaut compiler registers the TargetTypeMapping of a stub.
+     */
+    private static final String TARGET_TYPE_MAPPING_SERVICE = INDEX_PREFIX + "io.micronaut.context.python.TargetTypeMapping/";
 
     private final PythonProcessingSession session = new PythonProcessingSession();
     // the class outputs compiled in this session: the first compilation of each starts over
@@ -98,6 +107,7 @@ final class PythonCompilation implements AutoCloseable {
             PyronautCompiler.Builder builder = PyronautCompiler.builder()
                 .targetDir(work.toFile())
                 .incremental(true)
+                .pythonIncrementalMode(request.incrementalMode() == IncrementalMode.OPTIMISTIC ? PythonIncrementalMode.OPTIMISTIC : PythonIncrementalMode.CONSERVATIVE)
                 .incrementalCacheDirectory(cache.toFile())
                 .classpath(files(classpath(request, work, foreignClasses(classOutput))))
                 .options(request.options())
@@ -226,7 +236,8 @@ final class PythonCompilation implements AutoCloseable {
     /**
      * The outputs of a build by the Pyronaut compiler: the Python modules under {@code META-INF/GRAALPY-VFS},
      * the generated application class, and the stubs, whose sources the compiler writes beside their classes,
-     * with their classes, the classes generated for them and their index entries. A module deleted before
+     * with their classes, the classes generated for them (the target type mapping of a stub among them, which
+     * has no source, when its service descriptor registers it) and their index entries. A module deleted before
      * the first compilation in development mode takes these with it; the classes of a Java source deleted
      * then stay, as they do for the other compilers, until the build tool cleans them.
      */
@@ -238,15 +249,33 @@ final class PythonCompilation implements AutoCloseable {
                 stubs.add(file.substring(0, file.length() - ".java".length()).replace('/', '.'));
             }
         }
+        Set<String> stubClasses = stubClasses(stubs, files);
         Set<String> built = new TreeSet<>();
         for (String file : files) {
             Set<String> classes = topLevelClasses(List.of(file));
-            boolean stubClass = !classes.isEmpty() && stubs.containsAll(classes);
-            if (file.startsWith(VFS_PREFIX) || file.startsWith(APPLICATION_PACKAGE) || isSource(file) || stubClass || isIndexEntryOf(file, stubs)) {
+            boolean stubClass = !classes.isEmpty() && stubClasses.containsAll(classes);
+            if (file.startsWith(VFS_PREFIX) || file.startsWith(APPLICATION_PACKAGE) || isSource(file) || stubClass || isIndexEntryOf(file, stubClasses)) {
                 built.add(file);
             }
         }
         return built;
+    }
+
+    /**
+     * The classes of the stubs: the stubs themselves and the target type mapping the compiler generated for
+     * each, when its service descriptor registers it.
+     */
+    private static Set<String> stubClasses(Set<String> stubs, Set<String> files) {
+        Set<String> stubClasses = new LinkedHashSet<>(stubs);
+        for (String stub : stubs) {
+            String mapping = stub + TARGET_TYPE_MAPPING_SUFFIX;
+            // only a mapping the compiler registered for the stub is its own: a stub of an annotation with no
+            // generated mapping leaves a separately compiled class of that name to whoever wrote it
+            if (files.contains(TARGET_TYPE_MAPPING_SERVICE + mapping)) {
+                stubClasses.add(mapping);
+            }
+        }
+        return stubClasses;
     }
 
     private static boolean isIndexEntryOf(String file, Set<String> classes) {

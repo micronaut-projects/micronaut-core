@@ -26,6 +26,8 @@ dependencies {
     compileOnly(libs.ksp.aaEmbeddable)
     // the embedded Python compiler exists when the Pyronaut compiler is on the launch classpath
     compileOnly(projects.micronautInjectPython)
+    // the launch of a Python application warms up GraalPy when the Python runtime is on the classpath
+    compileOnly(projects.micronautContextPython)
     // the built-in test runner exists when the project's JUnit Platform launcher is on the launch classpath
     compileOnly(libs.junit.platform.launcher)
     // attaches the agent to a JVM launched without -javaagent, when the project puts it on the classpath
@@ -55,6 +57,8 @@ dependencies {
     // a UCP pool of H2 retained across generations, in a JVM of its own, to see what UCP's JVM-wide threads keep
     testImplementation(libs.ucp)
     testImplementation(libs.ojdbc)
+    // a Hikari pool closed while the threads that used it live on, in a JVM of its own, to see what they keep of it
+    testImplementation(libs.hikari)
     testImplementation(libs.logback.classic)
     testImplementation(projects.micronautInjectGroovy)
     testImplementation(libs.bytebuddy.agent)
@@ -69,7 +73,20 @@ dependencies {
     testImplementation(projects.micronautInjectKotlin)
     // the compile-error page
     testImplementation(projects.micronautHttpServer)
+    // the Python warm-up builds its engine and context through the polyglot API; without GraalPy itself, its
+    // context finds no Python language, so the test runs on any JDK, in the Java build
+    testRuntimeOnly("org.graalvm.truffle:truffle-api:${libs.versions.managed.graalpy.get()}")
     testAnnotationProcessor(projects.micronautInjectJava)
+}
+
+// a Kotlin older than the embedded compiler supports, on the classpath of a JVM of its own in one test
+val unsupportedKotlin: Configuration by configurations.creating {
+    isCanBeConsumed = false
+    isCanBeResolved = true
+}
+
+dependencies {
+    unsupportedKotlin("org.jetbrains.kotlin:kotlin-build-tools-impl:2.3.21")
 }
 
 tasks.named<Jar>("jar") {
@@ -86,6 +103,11 @@ tasks.named<Jar>("jar") {
 tasks.withType<Test>().configureEach {
     // the fast path test attaches the agent to the test JVM
     jvmArgs("-Djdk.attach.allowAttachSelf=true", "-XX:+EnableDynamicAgentLoading")
+    val unsupportedKotlinFiles: FileCollection = unsupportedKotlin
+    inputs.files(unsupportedKotlinFiles).withNormalizer(ClasspathNormalizer::class)
+    jvmArgumentProviders.add(CommandLineArgumentProvider {
+        listOf("-Dmicronaut.dev.test.unsupported-kotlin-classpath=" + unsupportedKotlinFiles.asPath)
+    })
 }
 
 micronautBuild {
@@ -98,9 +120,11 @@ noReflection {
     // the loaders of the reloadable tier are classloaders; the manifest and the kinds parse names into enums
     allowIn("io.micronaut.dev.loader.GenerationClassLoader", "CLASS_LOADING")
     allowIn("io.micronaut.dev.loader.DevClassLoader", "CLASS_LOADING")
-    // the processors of an embedded Java compilation load from the processor path first
-    allowIn("io.micronaut.dev.compile.JavacSourceCompiler", "CLASS_LOADING")
+    // what runs inside an embedded compiler loads from its own path first
+    allowIn("io.micronaut.dev.compile.CompilerPluginLoader", "CLASS_LOADING")
     allowIn("io.micronaut.dev.manifest.DevManifest", "ENUM_CONSTANTS")
+    // whether the Python runtime is on the classpath
+    allowIn("io.micronaut.dev.PythonWarmUp", "CLASS_LOADING")
     allowIn("io.micronaut.dev.compile.SourceKind", "ENUM_CONSTANTS")
     allowIn("io.micronaut.dev.compile.CompileMode", "ENUM_CONSTANTS")
     // MicronautDevMain.launchApplication, which looks up and invokes the application's main, suppresses the check itself

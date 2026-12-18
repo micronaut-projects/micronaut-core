@@ -43,8 +43,10 @@ import java.util.concurrent.ConcurrentHashMap;
  * at construction ({@code PythonFixedAttributes#prime}).
  * <p>
  * {@link PythonExecutorSelector} keeps a route on the event loop only when its bean was created
- * here: a bean of another scope is created again (a prototype, per request), and one that failed to
- * be created here is created when it is first needed, both on the IO executor.
+ * here. A bean of another scope is not created here: a prototype (a {@code @ContextPooled} module or
+ * class included) is created by the execution handle of each route, once, on the first request of
+ * that route, so creating one here would not serve the route. A bean that failed to be created here is
+ * created when it is first needed. The routes of both run on the IO executor.
  *
  * @author Graeme Rocher
  * @since 5.3.0

@@ -4,7 +4,7 @@ plugins {
 
 micronautBuild {
     binaryCompatibility {
-        enabledAfter("5.2.0")
+        enabledAfter("5.3.0")
     }
 }
 
@@ -30,7 +30,7 @@ dependencies {
     testImplementation(libs.managed.reactor)
     testImplementation("io.micronaut.email:micronaut-email:3.2.0")
     // @Cacheable advice on Python beans, keyed by a subset of the parameters
-    testImplementation("io.micronaut.cache:micronaut-cache-caffeine:6.1.1") {
+    testImplementation("io.micronaut.cache:micronaut-cache-caffeine:6.2.0") {
         exclude(group = "io.micronaut")
     }
     testImplementation(projects.micronautInjectJavaHelper)
@@ -53,7 +53,7 @@ dependencies {
     testImplementation("io.micronaut.serde:micronaut-serde-api") {
         exclude(group = "io.micronaut")
     }
-    testImplementation("jakarta.data:jakarta.data-api:1.1.0-M3")
+    testImplementation("jakarta.data:jakarta.data-api:1.1.0-M4")
     // A non-Micronaut io.* package: Python's stdlib io module must not shadow it
     testImplementation(libs.swagger.annotations)
     testImplementation(projects.micronautHttpServerNetty)

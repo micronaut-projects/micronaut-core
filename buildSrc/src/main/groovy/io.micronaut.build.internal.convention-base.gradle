@@ -14,10 +14,6 @@ micronautBuild {
     javaVersion.set(25)
 }
 
-repositories {
-    mavenCentral()
-}
-
 configurations.all {
     resolutionStrategy.cacheChangingModulesFor 0, 'seconds'
     resolutionStrategy.cacheDynamicVersionsFor 0, 'seconds'
@@ -41,6 +37,30 @@ tasks.withType(Test).configureEach {
     if (!project.path.contains("python")) {
         // GraalPy needs the Graal compiler for Python code
         jvmArgs C2_JVM_ARGS
+    }
+}
+
+if (System.getenv("CI")) {
+    // The CI log keeps the failed tests with their output and stack traces: a line for every passed
+    // or skipped test makes it too long to read on GitHub
+    pluginManager.withPlugin("com.adarshr.test-logger") {
+        testlogger {
+            showPassed false
+            showSkipped false
+        }
+    }
+}
+
+def hasTestLogging = ["logback.xml", "logback-test.xml"].any { project.file("src/test/resources/$it").exists() }
+if (!hasTestLogging && !project.name.contains("logback")) {
+    // A default logging configuration for the tests of a module without one of its own: logback
+    // logs everything at DEBUG without any. Only then, since logback warns of a logback.xml that
+    // occurs twice on the classpath and prints its whole status at every start. The logback test
+    // suites check what logback does without one.
+    pluginManager.withPlugin("java") {
+        dependencies {
+            testRuntimeOnly files(rootProject.layout.projectDirectory.dir("config/test-logging"))
+        }
     }
 }
 
