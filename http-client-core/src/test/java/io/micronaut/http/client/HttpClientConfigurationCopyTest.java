@@ -15,18 +15,25 @@
  */
 package io.micronaut.http.client;
 
+import io.micronaut.http.HttpVersion;
 import io.micronaut.http.ssl.ClientSslConfiguration;
 import io.micronaut.http.ssl.SslConfiguration;
 import org.junit.jupiter.api.Test;
 
 import javax.net.ssl.SSLContext;
+import java.net.InetSocketAddress;
+import java.net.ProxySelector;
+import java.net.SocketAddress;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalInt;
+import java.util.concurrent.ThreadFactory;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -69,6 +76,75 @@ class HttpClientConfigurationCopyTest {
         var copy = original.copy();
         assertEquals(Duration.ofSeconds(2), copy.getConnectTimeout().orElseThrow());
         assertSame(context, copy.getSslConfiguration().getSslContext());
+    }
+
+    @Test
+    @SuppressWarnings("deprecation")
+    void copiesSettingsThatOverridesHide() {
+        var original = new DefaultHttpClientConfiguration() {
+            @Override
+            public OptionalInt getNumOfThreads() {
+                return OptionalInt.empty();
+            }
+
+            @Override
+            public Optional<Class<? extends ThreadFactory>> getThreadFactory() {
+                return Optional.empty();
+            }
+
+            @Override
+            public Optional<SocketAddress> getProxyAddress() {
+                return Optional.empty();
+            }
+
+            @Override
+            public Optional<ProxySelector> getProxySelector() {
+                return Optional.empty();
+            }
+
+            @Override
+            public Optional<SslConfiguration> getProxySslConfiguration() {
+                return Optional.empty();
+            }
+
+            @Override
+            public HttpVersion getHttpVersion() {
+                return null;
+            }
+
+            @Override
+            public String getPcapLoggingPathPattern() {
+                return null;
+            }
+        };
+        original.setNumOfThreads(4);
+        original.setThreadFactory(TestThreadFactory.class);
+        original.setProxyAddress(InetSocketAddress.createUnresolved("proxy.example", 8080));
+        original.setProxySelector(ProxySelector.getDefault());
+        original.setProxySslConfiguration(new SslConfiguration());
+        original.setHttpVersion(HttpVersion.HTTP_2_0);
+        original.setPcapLoggingPathPattern("capture.pcap");
+
+        var copy = original.copy();
+        assertTrue(copy.getNumOfThreads().isEmpty());
+        assertTrue(copy.getThreadFactory().isEmpty());
+        assertTrue(copy.getProxyAddress().isEmpty());
+        assertTrue(copy.getProxySelector().isEmpty());
+        assertTrue(copy.getProxySslConfiguration().isEmpty());
+        assertNull(copy.getHttpVersion());
+        assertNull(copy.getPcapLoggingPathPattern());
+
+        copy.setHttpVersion(HttpVersion.HTTP_1_1);
+        copy.setHttpVersion(null);
+        assertEquals(HttpVersion.HTTP_1_1, copy.getHttpVersion());
+    }
+
+    @Test
+    @SuppressWarnings("deprecation")
+    void copiesTheLegacyHttpVersion() {
+        var original = new DefaultHttpClientConfiguration();
+        original.setHttpVersion(HttpVersion.HTTP_2_0);
+        assertEquals(HttpVersion.HTTP_2_0, original.copy().getHttpVersion());
     }
 
     @Test
@@ -132,5 +208,12 @@ class HttpClientConfigurationCopyTest {
         assertEquals("TLSv1.3", client.getProtocols().orElseThrow()[0]);
         assertTrue(client.isEndpointIdentification());
         assertEquals("proxy.p12", proxy.getTrustStore().getPath().orElseThrow());
+    }
+
+    static final class TestThreadFactory implements ThreadFactory {
+        @Override
+        public Thread newThread(Runnable runnable) {
+            return new Thread(runnable);
+        }
     }
 }

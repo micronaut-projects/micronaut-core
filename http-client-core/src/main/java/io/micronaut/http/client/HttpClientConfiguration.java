@@ -991,7 +991,7 @@ public abstract class HttpClientConfiguration {
      *
      * @param threadFactory The thread factory
      */
-    public void setThreadFactory(Class<? extends ThreadFactory> threadFactory) {
+    public void setThreadFactory(@Nullable Class<? extends ThreadFactory> threadFactory) {
         this.threadFactory = threadFactory;
     }
 
@@ -1105,7 +1105,7 @@ public abstract class HttpClientConfiguration {
      *
      * @param proxyAddress The proxy address
      */
-    public void setProxyAddress(SocketAddress proxyAddress) {
+    public void setProxyAddress(@Nullable SocketAddress proxyAddress) {
         this.proxyAddress = proxyAddress;
     }
 
@@ -1182,7 +1182,7 @@ public abstract class HttpClientConfiguration {
      *
      * @param proxySelector The proxy selector to use
      */
-    public void setProxySelector(ProxySelector proxySelector) {
+    public void setProxySelector(@Nullable ProxySelector proxySelector) {
         this.proxySelector = proxySelector;
     }
 
@@ -1405,7 +1405,7 @@ public abstract class HttpClientConfiguration {
      * @param pcapLoggingPathPattern The path pattern, or {@code null} to disable logging.
      */
     @Internal
-    public void setPcapLoggingPathPattern(String pcapLoggingPathPattern) {
+    public void setPcapLoggingPathPattern(@Nullable String pcapLoggingPathPattern) {
         this.pcapLoggingPathPattern = pcapLoggingPathPattern;
     }
 

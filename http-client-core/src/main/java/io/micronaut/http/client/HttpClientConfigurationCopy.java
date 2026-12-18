@@ -15,11 +15,13 @@
  */
 package io.micronaut.http.client;
 
+import io.micronaut.http.HttpVersion;
 import io.micronaut.http.ssl.SslConfiguration;
 import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.OptionalInt;
 
 /**
  * An independent copy of the common client configuration, without configuration binding.
@@ -28,6 +30,8 @@ final class HttpClientConfigurationCopy extends HttpClientConfiguration {
     private final ConnectionPoolConfiguration pool;
     private final @Nullable Http2ClientConfiguration http2;
     private final @Nullable WebSocketCompressionConfiguration compression;
+    // The inherited setter ignores null, so it cannot copy a version that a getter override hides.
+    private @Nullable HttpVersion httpVersion;
 
     @SuppressWarnings("deprecation")
     HttpClientConfigurationCopy(HttpClientConfiguration source) {
@@ -35,8 +39,9 @@ final class HttpClientConfigurationCopy extends HttpClientConfiguration {
         // Never promote credentials resolved from system properties to explicit settings.
         super(source);
         setChannelOptions(new LinkedHashMap<>(source.getChannelOptions()));
-        source.getNumOfThreads().ifPresent(this::setNumOfThreads);
-        source.getThreadFactory().ifPresent(this::setThreadFactory);
+        OptionalInt numOfThreads = source.getNumOfThreads();
+        setNumOfThreads(numOfThreads.isPresent() ? numOfThreads.getAsInt() : null);
+        setThreadFactory(source.getThreadFactory().orElse(null));
         setConnectTimeout(source.getConnectTimeout().orElse(null));
         setConnectTtl(source.getConnectTtl().orElse(null));
         setRequestTimeout(source.getRequestTimeout());
@@ -67,18 +72,17 @@ final class HttpClientConfigurationCopy extends HttpClientConfiguration {
         setBlockingCallerStackTrace(source.isBlockingCallerStackTrace());
         setLoggerName(source.getLoggerName().orElse(null));
         setLogLevel(source.getLogLevel().orElse(null));
-        if (source.getHttpVersion() != null) {
-            setHttpVersion(source.getHttpVersion());
-        }
+        httpVersion = source.getHttpVersion();
         setPlaintextMode(source.getPlaintextMode());
         setAlpnModes(new ArrayList<>(source.getAlpnModes()));
         setDnsResolutionMode(source.getDnsResolutionMode());
         setAddressResolverGroupName(source.getAddressResolverGroupName());
         setProxyType(source.getProxyType());
-        source.getProxyAddress().ifPresent(this::setProxyAddress);
-        source.getProxySelector().ifPresent(this::setProxySelector);
+        setProxyAddress(source.getProxyAddress().orElse(null));
+        setProxySelector(source.getProxySelector().orElse(null));
         setSslConfiguration(SslConfiguration.copyOf(source.getSslConfiguration()));
-        source.getProxySslConfiguration().ifPresent(ssl -> setProxySslConfiguration(SslConfiguration.copyOf(ssl)));
+        setProxySslConfiguration(source.getProxySslConfiguration().map(SslConfiguration::copyOf).orElse(null));
+        setPcapLoggingPathPattern(source.getPcapLoggingPathPattern());
         pool = new ConnectionPoolConfiguration(source.getConnectionPoolConfiguration());
         Http2ClientConfiguration http2Source = source.getHttp2Configuration();
         http2 = http2Source == null ? null : new Http2ClientConfiguration(http2Source);
@@ -88,6 +92,20 @@ final class HttpClientConfigurationCopy extends HttpClientConfiguration {
         } else {
             compression = new WebSocketCompressionConfiguration();
             compression.setEnabled(compressionSource.isEnabled());
+        }
+    }
+
+    @Override
+    @Deprecated
+    public @Nullable HttpVersion getHttpVersion() {
+        return httpVersion;
+    }
+
+    @Override
+    @Deprecated
+    public void setHttpVersion(HttpVersion httpVersion) {
+        if (httpVersion != null) {
+            this.httpVersion = httpVersion;
         }
     }
 
