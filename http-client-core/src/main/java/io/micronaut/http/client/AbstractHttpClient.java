@@ -98,6 +98,7 @@ import java.net.URISyntaxException;
 import java.nio.charset.Charset;
 import java.time.Duration;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -898,19 +899,38 @@ public abstract class AbstractHttpClient<R extends ByteBodyHttpResponse<?>> impl
      * @param a The first URI
      * @param b The second URI
      * @return Whether both URIs name the same server: scheme and host ignoring case, and port,
-     * the default port of the scheme when there is none
+     * the default port of the scheme when there is none. A host that {@link URI#getHost()} does
+     * not parse, e.g. one with an underscore, is taken from the authority
      */
     protected static boolean sameServer(URI a, URI b) {
-        return a.getScheme() != null && a.getScheme().equalsIgnoreCase(b.getScheme())
-            && a.getHost() != null && a.getHost().equalsIgnoreCase(b.getHost())
-            && effectivePort(a) == effectivePort(b);
+        if (a.getScheme() == null || !a.getScheme().equalsIgnoreCase(b.getScheme())) {
+            return false;
+        }
+        String server = server(a);
+        return server != null && server.equals(server(b));
     }
 
-    private static int effectivePort(URI uri) {
-        if (uri.getPort() != -1) {
-            return uri.getPort();
+    private static @Nullable String server(URI uri) {
+        String host = uri.getHost();
+        int port = uri.getPort();
+        String authority = uri.getRawAuthority();
+        if (host == null && authority != null) {
+            String hostAndPort = authority.substring(authority.lastIndexOf('@') + 1);
+            int colon = hostAndPort.lastIndexOf(':');
+            host = colon < 0 ? hostAndPort : hostAndPort.substring(0, colon);
+            try {
+                port = colon < 0 || colon == hostAndPort.length() - 1 ? -1 : Integer.parseInt(hostAndPort.substring(colon + 1));
+            } catch (NumberFormatException e) {
+                return null;
+            }
         }
-        return "https".equalsIgnoreCase(uri.getScheme()) || "wss".equalsIgnoreCase(uri.getScheme()) ? 443 : 80;
+        if (host == null || host.isEmpty()) {
+            return null;
+        }
+        if (port == -1) {
+            port = "https".equalsIgnoreCase(uri.getScheme()) || "wss".equalsIgnoreCase(uri.getScheme()) ? 443 : 80;
+        }
+        return host.toLowerCase(Locale.ROOT) + ":" + port;
     }
 
     /**
