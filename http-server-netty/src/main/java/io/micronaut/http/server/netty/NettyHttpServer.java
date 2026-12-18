@@ -849,8 +849,7 @@ public class NettyHttpServer implements NettyEmbeddedServer {
     @Override
     public final Set<SocketAddress> getBoundAddresses() {
         List<Listener> listeners = activeListeners;
-        // startInternal creates one Listener per configuration and publishes the list after each
-        // bind, so a shorter list means binding is still in progress.
+        // startInternal publishes one Listener per configuration after each bind: a shorter list is still binding
         if (listeners == null || listeners.size() != listenerConfigurations.size()) {
             return Set.of();
         }
@@ -865,14 +864,15 @@ public class NettyHttpServer implements NettyEmbeddedServer {
         return Collections.unmodifiableSet(addresses);
     }
 
-    // Only a listening channel has the address its listener was bound to: a server socket, or the
-    // datagram channel of a QUIC listener, which is bound whatever the server-socket flag says.
-    // A listener with accepted-fd also serves a connection accepted by a socket of unknown address.
+    // Only a bound listening channel has the address of its listener: a server socket, or the QUIC datagram
+    // channel, bound whatever the server-socket flag says. An inherited fd that was never bound is active
+    // on port 0. A listener with accepted-fd also serves a connection accepted by a socket of unknown address.
     private static @Nullable SocketAddress listeningAddress(Listener listener) {
         Channel channel = listener.serverChannel;
         if (listener.config.getAcceptedFd() == null
             && (channel instanceof ServerChannel || channel instanceof DatagramChannel) && channel.isActive()) {
-            return channel.localAddress();
+            SocketAddress address = channel.localAddress();
+            return address instanceof InetSocketAddress inet && inet.getPort() == 0 ? null : address;
         }
         return null;
     }

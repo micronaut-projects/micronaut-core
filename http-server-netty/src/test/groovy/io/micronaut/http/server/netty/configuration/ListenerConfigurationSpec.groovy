@@ -735,6 +735,25 @@ class ListenerConfigurationSpec extends Specification {
         socket?.close()
     }
 
+    @IgnoreIf({ !Epoll.isAvailable() && !KQueue.isAvailable() })
+    def 'an inherited socket that was never bound has no bound address'() {
+        given:
+        def channel = Epoll.isAvailable() ? new EpollServerSocketChannel() : new KQueueServerSocketChannel()
+        def socket = (Socket) channel.fd()
+        def server = ApplicationContext.run(EmbeddedServer, [
+                'micronaut.netty.event-loops.default.transport': nativeTransport(),
+                'micronaut.netty.event-loops.parent.transport': nativeTransport(),
+                'micronaut.server.netty.listeners.a.bind': false,
+                'micronaut.server.netty.listeners.a.fd': socket.intValue(),
+        ])
+
+        expect: 'the channel is active, but on port 0'
+        server.boundAddresses.empty
+
+        cleanup: 'the server owns the inherited fd and closes it'
+        server?.close()
+    }
+
     private static String nativeTransport() {
         return Epoll.isAvailable() ? 'epoll' : 'kqueue'
     }
