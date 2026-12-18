@@ -17,6 +17,7 @@ package io.micronaut.http.client.limit;
 
 import io.micronaut.core.execution.DelayedExecutionFlow;
 import io.micronaut.core.execution.ExecutionFlow;
+import io.micronaut.http.client.DefaultHttpClientConfiguration;
 import io.micronaut.http.client.ServiceHttpClientConfiguration;
 import io.micronaut.http.client.exceptions.ConcurrencyLimitExceededException;
 import io.micronaut.runtime.ApplicationConfiguration;
@@ -113,6 +114,40 @@ class PermitHandOffTest {
         ServiceHttpClientConfiguration disabled = new ServiceHttpClientConfiguration("off", null, null, new ApplicationConfiguration());
         Assertions.assertNull(disabled.getConcurrencyLimiter());
         Assertions.assertThrows(IllegalStateException.class, () -> disabled.setMaxConcurrentRequests(1));
+    }
+
+    @Test
+    void theLimitOfAnyConfigurationCannotChangeOnceLookedUp() {
+        DefaultHttpClientConfiguration configuration = new DefaultHttpClientConfiguration();
+        configuration.setMaxConcurrentRequests(1);
+        ClientConcurrencyLimiter limiter = configuration.getConcurrencyLimiter();
+        Assertions.assertNotNull(limiter);
+        Assertions.assertEquals("default", limiter.getName());
+        IllegalStateException e = Assertions.assertThrows(IllegalStateException.class, () -> configuration.setMaxConcurrentRequests(2));
+        Assertions.assertTrue(e.getMessage().contains("use a copy of the configuration"), e.getMessage());
+        configuration.setMaxConcurrentRequests(1); // the same value is fine
+        Assertions.assertSame(limiter, configuration.getConcurrencyLimiter());
+    }
+
+    @Test
+    void aCopyInheritsTheLimitWithALimiterOfItsOwn() {
+        DefaultHttpClientConfiguration defaults = new DefaultHttpClientConfiguration();
+        defaults.setMaxConcurrentRequests(2);
+        ClientConcurrencyLimiter shared = defaults.getConcurrencyLimiter();
+        Assertions.assertNotNull(shared);
+
+        ServiceHttpClientConfiguration inherited = new ServiceHttpClientConfiguration("inherited", null, null, defaults);
+        Assertions.assertEquals(2, inherited.getMaxConcurrentRequests());
+        ClientConcurrencyLimiter own = inherited.getConcurrencyLimiter();
+        Assertions.assertNotNull(own);
+        Assertions.assertNotSame(shared, own);
+        Assertions.assertEquals("inherited", own.getName());
+
+        // the original was looked up, the copy was not: the copy can still change its limit
+        ServiceHttpClientConfiguration overridden = new ServiceHttpClientConfiguration("overridden", null, null, defaults);
+        overridden.setMaxConcurrentRequests(5);
+        Assertions.assertEquals(5, overridden.getConcurrencyLimiter().getMaxConcurrent());
+        Assertions.assertEquals(2, shared.getMaxConcurrent());
     }
 
     @Test

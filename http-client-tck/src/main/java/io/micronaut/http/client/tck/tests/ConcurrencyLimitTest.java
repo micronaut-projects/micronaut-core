@@ -17,7 +17,10 @@ package io.micronaut.http.client.tck.tests;
 
 import io.micronaut.context.ApplicationContext;
 import io.micronaut.context.annotation.Requires;
+import io.micronaut.context.annotation.Value;
 import io.micronaut.core.io.buffer.ByteBuffer;
+import io.micronaut.discovery.ServiceInstance;
+import io.micronaut.discovery.ServiceInstanceList;
 import io.micronaut.http.HttpRequest;
 import io.micronaut.http.HttpResponse;
 import io.micronaut.http.MutableHttpRequest;
@@ -28,6 +31,7 @@ import io.micronaut.http.annotation.Controller;
 import io.micronaut.http.annotation.Get;
 import io.micronaut.http.client.DefaultHttpClientConfiguration;
 import io.micronaut.http.client.HttpClient;
+import io.micronaut.http.client.HttpClientConfiguration;
 import io.micronaut.http.client.HttpClientRegistry;
 import io.micronaut.http.client.HttpVersionSelection;
 import io.micronaut.http.client.ServiceHttpClientConfiguration;
@@ -71,6 +75,7 @@ import java.util.concurrent.locks.LockSupport;
 class ConcurrencyLimitTest {
     static final String SPEC_NAME = "ConcurrencyLimitTest";
     private static final String SERVICE = "capped";
+    private static final String DISCOVERY_SPEC_NAME = SPEC_NAME + "-discovery";
 
     @Test
     void programmaticClientsShareTheLimitOfTheirConfiguration() throws Exception {
@@ -108,13 +113,58 @@ class ConcurrencyLimitTest {
              ApplicationContext clients = ApplicationContext.run(Map.of(
                  "micronaut.http.client.max-concurrent-requests", 2,
                  "micronaut.http.services." + SERVICE + ".url", server.getURL().orElseThrow().toString(),
-                 "micronaut.http.services.unlimited.max-concurrent-requests", 0))) {
+                 "micronaut.http.services.unlimited.max-concurrent-requests", 0,
+                 "micronaut.http.services.wider.max-concurrent-requests", 5))) {
             DefaultHttpClientConfiguration defaults = clients.getBean(DefaultHttpClientConfiguration.class);
             ClientConcurrencyLimiter service = limiter(clients);
             Assertions.assertEquals(2, service.getMaxConcurrent());
             Assertions.assertEquals(SERVICE, service.getName());
             Assertions.assertNotSame(defaults.getConcurrencyLimiter(), service);
             Assertions.assertNull(clients.getBean(ServiceHttpClientConfiguration.class, Qualifiers.byName("unlimited")).getConcurrencyLimiter());
+            ClientConcurrencyLimiter wider = clients.getBean(ServiceHttpClientConfiguration.class, Qualifiers.byName("wider")).getConcurrencyLimiter();
+            Assertions.assertNotNull(wider);
+            Assertions.assertEquals(5, wider.getMaxConcurrent());
+
+            // the inherited limit of one service is used up, another service still has permits
+            Runnable first = service.tryAcquire();
+            Runnable second = service.tryAcquire();
+            Assertions.assertNotNull(first);
+            Assertions.assertNotNull(second);
+            Assertions.assertNull(service.tryAcquire());
+            Runnable other = wider.tryAcquire();
+            Assertions.assertNotNull(other);
+            first.run();
+            second.run();
+            other.run();
+        }
+    }
+
+    @Test
+    void aServiceFoundOnlyThroughDiscoverySharesTheDefaultPermits() throws Exception {
+        try (ServerUnderTest server = server();
+             ApplicationContext clients = ApplicationContext.run(Map.of(
+                 "spec.name", DISCOVERY_SPEC_NAME,
+                 DiscoveredInstances.URL_PROPERTY, server.getURL().orElseThrow().toString(),
+                 "micronaut.http.client.max-concurrent-requests", 1))) {
+            // no micronaut.http.services entry: the client of the service uses the default configuration
+            Assertions.assertTrue(clients.findBean(ServiceHttpClientConfiguration.class, Qualifiers.byName(DiscoveredInstances.ID)).isEmpty());
+            HttpClient injected = clients.getBean(HttpClient.class);
+            HttpClient discovered = clients.getBean(HttpClientRegistry.class).getClient(
+                HttpVersionSelection.forClientConfiguration(clients.getBean(HttpClientConfiguration.class)), DiscoveredInstances.ID, null);
+            Gate gate = server.getApplicationContext().getBean(Gate.class);
+            CompletableFuture<String> pending = gate.close();
+
+            CompletableFuture<String> first = Mono.from(injected.retrieve(
+                HttpRequest.GET(server.getURL().orElseThrow() + "/concurrency-limit/slow"), String.class)).toFuture();
+            gate.arrived().get(30, TimeUnit.SECONDS);
+            ConcurrencyLimitExceededException limit = Assertions.assertInstanceOf(ConcurrencyLimitExceededException.class,
+                failure(Mono.from(discovered.retrieve(HttpRequest.GET("/concurrency-limit/slow"), String.class)).toFuture()));
+            Assertions.assertEquals("default", limit.getLimiterName());
+
+            pending.complete("done");
+            Assertions.assertEquals("done", first.get(30, TimeUnit.SECONDS));
+            gate.open();
+            Assertions.assertEquals("open", discovered.toBlocking().retrieve("/concurrency-limit/slow"));
         }
     }
 
@@ -422,6 +472,33 @@ class ConcurrencyLimitTest {
 
     private static ServerUnderTest server() {
         return ServerUnderTestProviderUtils.getServerUnderTestProvider().getServer(SPEC_NAME);
+    }
+
+    /**
+     * The instances of a service that has no {@code micronaut.http.services} entry, as a
+     * discovery client would find them.
+     */
+    @Singleton
+    @Requires(property = "spec.name", value = DISCOVERY_SPEC_NAME)
+    static class DiscoveredInstances implements ServiceInstanceList {
+        static final String ID = "discovered";
+        static final String URL_PROPERTY = "concurrency-limit.discovered-url";
+
+        private final URI uri;
+
+        DiscoveredInstances(@Value("${" + URL_PROPERTY + "}") URI uri) {
+            this.uri = uri;
+        }
+
+        @Override
+        public String getID() {
+            return ID;
+        }
+
+        @Override
+        public List<ServiceInstance> getInstances() {
+            return List.of(ServiceInstance.of(ID, uri));
+        }
     }
 
     @Singleton
