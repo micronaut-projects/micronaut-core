@@ -134,6 +134,28 @@ public final class JsonReadOptions {
         return new JsonReadOptions(maximumNestingDepth, coercionMode, strictSyntax, failOnTrailingTokens);
     }
 
+    @Override
+    public boolean equals(Object o) {
+        return o instanceof JsonReadOptions other
+            && maximumNestingDepth == other.maximumNestingDepth
+            && coercionMode == other.coercionMode
+            && strictSyntax == other.strictSyntax
+            && failOnTrailingTokens == other.failOnTrailingTokens;
+    }
+
+    @Override
+    public int hashCode() {
+        return Objects.hash(maximumNestingDepth, coercionMode, strictSyntax, failOnTrailingTokens);
+    }
+
+    @Override
+    public String toString() {
+        return "JsonReadOptions{maximumNestingDepth=" + maximumNestingDepth
+            + ", coercionMode=" + coercionMode
+            + ", strictSyntax=" + strictSyntax
+            + ", failOnTrailingTokens=" + failOnTrailingTokens + '}';
+    }
+
     /**
      * Default conversions performed when binding a JSON value to a Java type.
      * Explicit property settings and custom deserializers still control their own conversions.

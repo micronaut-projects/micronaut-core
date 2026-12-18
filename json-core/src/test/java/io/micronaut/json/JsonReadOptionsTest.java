@@ -13,6 +13,7 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -45,6 +46,24 @@ class JsonReadOptionsTest {
         assertEquals(List.of(Integer.MAX_VALUE, CoercionMode.DEFAULT, false, true), values(base.withFailOnTrailingTokens(true)));
         assertEquals(List.of(Integer.MAX_VALUE, CoercionMode.DEFAULT, false, false), values(base), "the original is unchanged");
         assertEquals(List.of(8, CoercionMode.STRICT, false, true), values(JsonReadOptions.strict(8).withStrictSyntax(false)));
+    }
+
+    @Test
+    void optionsWithTheSameValuesAreEqual() {
+        JsonReadOptions strict = JsonReadOptions.strict(8);
+        JsonReadOptions same = JsonReadOptions.DEFAULT.withFailOnTrailingTokens(true)
+            .withStrictSyntax(true)
+            .withCoercionMode(CoercionMode.STRICT)
+            .withMaximumNestingDepth(8);
+        assertEquals(strict, same);
+        assertEquals(strict.hashCode(), same.hashCode());
+        assertNotEquals(strict, JsonReadOptions.strict(9));
+        assertNotEquals(strict, strict.withCoercionMode(CoercionMode.DEFAULT));
+        assertNotEquals(strict, strict.withStrictSyntax(false));
+        assertNotEquals(strict, strict.withFailOnTrailingTokens(false));
+        assertNotEquals(strict, "strict");
+        assertEquals("JsonReadOptions{maximumNestingDepth=8, coercionMode=STRICT, strictSyntax=true, failOnTrailingTokens=true}",
+            strict.toString());
     }
 
     @ParameterizedTest
