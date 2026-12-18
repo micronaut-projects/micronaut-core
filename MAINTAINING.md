@@ -131,10 +131,13 @@ A row that still lists several options, or is missing, counts as not declared.
   workflow takes the highest tier that reaches `round_up_at`, so an unsure answer rounds up. Jev also answers whether
   the diff changes public API, as the rules define it, and whether it breaks users. Either at `diff_t2_at` or more
   makes the pull request T2, and these answers never lower a tier. They are an early warning: the build's binary
-  compatibility check stays the definitive test for binary breaks. The `risk-tier` check fails when the declared tier
-  is lower than the classified one, and when Jev cannot be reached, the `TYPESAFE_API_KEY` organisation secret is
-  missing or the rules are invalid: it never guesses a tier. The check's summary names the model version and the rule
-  files, and the tier that path rules alone give.
+  compatibility check stays the definitive test for binary breaks. There is no separate risk-tier check: the
+  label is the classification of record. The review policy's summary says why the pull request got its tier (the
+  model version, the rule files and the tier that path rules alone give). A declared tier lower than the classified one
+  never fails anything: the classified tier applies, and the app says so in a comment on the pull request. When the
+  latest commit cannot be classified, because Jev cannot be reached, the `TYPESAFE_API_KEY` organisation secret is
+  missing or the rules are invalid, the `required-reviews` status stays pending and says why, with the details in a
+  comment: it never guesses a tier. It also waits until the latest commit has been classified.
 
   Draft pull requests are not classified: the app skips them and runs when a pull request is marked ready for
   review. Bots are never sent to Jev. A Renovate pull request gets the tier of the update it makes, read from the update
@@ -144,13 +147,13 @@ A row that still lists several options, or is missing, counts as not declared.
   request, and not again while the title, the description and the set of changed files stay the same: its last answer
   is kept by the app, so a push that only edits files the pull request already changed reuses it. After a
   push the app waits `debounce_seconds` (3 minutes by default, 0 turns it off) before asking Jev, and a newer push
-  cancels the wait, so a burst of pushes costs one call. The check stays pending during the wait.
+  cancels the wait, so a burst of pushes costs one call. `review-policy` stays pending during the wait.
 
   The rules are in two TOML files with the same format:
 
   * `.github/risk-tiers.global.toml`, the rules for every repository. It lives only in this template and is not
     synced: the workflow fetches it from this repository's `master` on every run, so a merged change applies
-    everywhere at once, and the check fails if it cannot be fetched.
+    everywhere at once, and classification fails if it cannot be fetched.
   * `.github/risk-tiers.toml`, optional and kept in each repository, never synced. Its values overwrite the global
     ones: tables merge key by key, and any other value it sets, lists included, replaces the global one. A repository
     that sets `[tiers.T0] paths`, for example, must list every T0 glob it wants.
@@ -173,7 +176,10 @@ A row that still lists several options, or is missing, counts as not declared.
   `.github/actions/**`, `.github/scripts/**`, `CODEOWNERS` in any of its three places, `buildSrc/**`, `gradle/wrapper/**`, `gradlew*`,
   `settings.gradle*`). No rules file can remove them, and a pull request's own copies of these files never classify
   it: the app runs the template's script, at a commit it pins, and the template's global rules. Renovate updates to GitHub Actions
-  or the Gradle wrapper are therefore T2.
+  are therefore T2. The one exception is a Renovate update whose only change to these paths replaces the services.gradle.org
+  `distributionUrl` in `gradle-wrapper.properties` (and at most its checksum): it takes the tier of the update the two
+  Gradle versions make (stable releases only, never a downgrade), so a patch release of Gradle is T0. A wrapper change by anyone else, any other line, or a change
+  to the wrapper JAR or `gradlew*` stays T2.
 
   Jev can raise the tier the path rules give, but not lower it: main sources stay at least T1 whatever it answers.
   Anyone who can label may relabel a pull request to a higher tier. Only people with write access may relabel it
@@ -198,8 +204,8 @@ A row that still lists several options, or is missing, counts as not declared.
     merges such a pull request.
 
   The assessment holds only while the AI reviewer's last verdict approves the head commit: a change request, a dismissed
-  approval or a push with new changes brings back the provisional tier until the next approval. The risk-tier check
-  says who changed the tier, from what, and why. A maintainer's relabel still wins over the AI reviewer's tier. The
+  approval or a push with new changes brings back the provisional tier until the next approval. The `review-policy`
+  check says who changed the tier, from what, and why. A maintainer's relabel still wins over the AI reviewer's tier. The
   workflow keeps any `risk-tier:` or `ai-use:` label that someone else added and only replaces its own.
 
   The same Jev request also picks the pull request's `type:` label, so typing costs no extra call. Jev chooses
@@ -218,9 +224,13 @@ T0 (see below); T1 and T2 still need a maintainer.
 
 ### Review policy
 
-The `review-policy` check says whether a pull request has the reviews its tier needs. The Cliponaut app reports it after
-the labels are set, and again on every review, push and finished check. While the policy is not met the check stays in
-progress, with what it is waiting for as its title, so it blocks the merge without showing as failed CI:
+The review policy says whether a pull request has the reviews its tier needs. The Cliponaut app reports it after the
+labels are set, and again on every review, push and finished check, as the `required-reviews` commit status (older
+versions of the app posted it as the `review-policy` check run). While the policy is not met the status is pending,
+with what it waits for as its one line, such as "T1 needs one approval from a maintainer", so it blocks the merge
+without reading as failed or running CI. The full explanation, including why the pull request got its tier, is in the
+script's summary; where a person should read something, such as a declared tier below the classified one or a
+classification that failed, the app keeps one comment on the pull request and links the status to it:
 
 * T0: no person's review. The AI reviewer's approval is enough, and in the repos of the T0 auto-merge pilot the pull
   request merges itself (see below). When the AI reviewer only comments or asks for changes, a maintainer's approval
@@ -294,8 +304,8 @@ requests no one.
 
 Where the policy is enforced, the check also takes back review requests that came too early: from people who have not
 reviewed the pull request yet (and team requests while nobody has), as long as the AI reviewer has given no verdict yet
-or asked for changes, a check on the head commit failed, or the pull request is a draft. It asks again once the pull
-request is ready for people. Checks still running, or an AI pass still to come on a newer push, take nothing back.
+or asked for changes, a check on the head commit failed, or the pull request is a draft, unless the AI reviewer could not finish its review of that draft, which keeps its
+request (see below). It asks again once the pull request is ready for people. Checks still running, or an AI pass still to come on a newer push, take nothing back.
 
 An approval stays valid after later pushes, as with GitHub's own review rules. The rulesets require the check from the
 Cliponaut app, so a workflow job of the same name in a pull request does not count. Pull requests opened before the
@@ -325,7 +335,9 @@ stacked draft ready only once it targets a release branch: when the one below me
 marks it ready if its review approved the head, and CI runs. Merge a stack one pull request at a time from the bottom,
 waiting after each merge for the next one's build. Merge several at once only up to the top of the stack, once its build
 passed: a pull request in the middle never builds, even when marked ready. Mark a pull request ready yourself to build it earlier, and whenever the app does not review it, such
-as a merge-up pull request, or its review could not finish.
+as a merge-up pull request. When the app's review of a draft could not finish (its review budget was used, or every
+run failed), the review policy asks the reviewers team, or the T2 owners, at once, without waiting for CI. The draft
+stays a draft until its author or a reviewer marks it ready.
 
 #### T0 auto-merge
 
@@ -333,7 +345,7 @@ When a pull request's checks finish, the Cliponaut app merges it if it is a T0 p
 `[automerge] repositories` in `.github/risk-tiers.global.toml` lists, by name or shell-style pattern: `"*"`, every
 repo of the organisation. Only the template's list counts, so a repo cannot change it. A pull request merges, squashed, when:
 
-* its only tier label is `risk-tier: T0`, added by the risk-tier check or by a maintainer other than the author, and
+* its only tier label is `risk-tier: T0`, added by the Cliponaut app's classification or by a maintainer other than the author, and
   it is not a draft;
 * its author has write access and is not a bot (Renovate and the files sync merge their own pull requests), or it is
   one of `[review] ai_reviewers`, opened by an agent;
@@ -342,7 +354,8 @@ repo of the organisation. Only the template's list counts, so a repo cannot chan
 * the AI reviewer's last verdict, by one of `[review] ai_reviewers`, approves its head commit, or an earlier commit
   with exactly the same changes. A comment is not an approval, and a push after the approval waits for a new one. On
   the AI reviewer's own pull requests, its `[review] ai_checks` check run on the head commit succeeded instead;
-* `risk-tier` and `review-policy` from the Cliponaut app succeeded (skipped or neutral is not enough), the checks that the branch's rulesets or
+* the `required-reviews` status set by the Cliponaut app is success (on a commit without it, from before the app posted
+  it, the app's `review-policy` check run succeeded instead; skipped or neutral is not enough), the checks that the branch's rulesets or
   classic protection require passed, each from the app they name, and every other check and commit status on the head
   commit passed. The checks are read again just before merging.
 
@@ -490,9 +503,9 @@ rulesets:
   the last job of the synced `gradle.yml`, and fails when any other Java CI job fails, so changing the JDK matrix never
   breaks the rule. The ruleset is only applied once the repo's `gradle.yml` has that job, so a repo whose sync pull
   request is not merged, or that keeps its own `gradle.yml`, is not blocked.
-* "Micronaut review policy" requires the `review-policy` check (see "Review policy") from the Cliponaut app on the
-  default branch, once the repo's `gradle.yml` has the `Java CI passed` job. The check passes in repos that do not
-  enforce the policy.
+* "Micronaut review policy" requires the `required-reviews` commit status (see "Review policy") from the Cliponaut app
+  on the default branch, once the repo's `gradle.yml` has the `Java CI passed` job. The status passes in repos that do
+  not enforce the policy.
 
 Organisation and repository admins can bypass all three. These are the only branch rules: the sync deletes every other
 ruleset of a repo and every classic branch protection rule, so a rule added by hand in one repo is gone the next

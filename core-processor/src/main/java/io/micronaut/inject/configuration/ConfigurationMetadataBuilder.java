@@ -252,12 +252,24 @@ public class ConfigurationMetadataBuilder {
         metadata.declaringType = owningType.getName();
         metadata.name = name;
         metadata.path = path;
-        metadata.type = propertyType.getType().getName();
+        metadata.type = typeName(propertyType);
         metadata.description = description;
         metadata.defaultValue = defaultValue;
         properties.add(metadata);
         propertyIndex.putIfAbsent(propertyKey(metadata.declaringType, name), metadata);
         return metadata;
+    }
+
+    /**
+     * The name of a property type, with a {@code []} for each array dimension: an element names its component
+     * type and keeps the dimensions apart, so {@code Map<String, String>[]} would otherwise read as a plain map.
+     *
+     * @param propertyType The property type
+     * @return The type name
+     */
+    private static String typeName(ClassElement propertyType) {
+        String name = propertyType.getType().getName();
+        return propertyType.isArray() ? name + "[]".repeat(propertyType.getArrayDimensions()) : name;
     }
 
     /**

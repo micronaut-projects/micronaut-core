@@ -1,13 +1,17 @@
 package io.micronaut.context.python;
 
 import io.micronaut.context.ApplicationContext;
+import io.micronaut.context.BeanProvider;
 import org.graalvm.polyglot.Context;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static io.micronaut.context.python.PythonContextRuntime.PYTHON;
@@ -15,6 +19,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Which context the entry points of pooled beans with constructor arguments resolve an instance in.
@@ -80,12 +85,30 @@ final class PythonPooledInstanceRoutingTest {
 
     @Test
     void anAsyncCallFromAVirtualThreadCompletesWhenTheIoExecutorIsVirtual() throws Exception {
+        AtomicInteger virtualIoTasks = new AtomicInteger();
         try (ApplicationContext applicationContext = ApplicationContext.run(Map.of(
             "micronaut.python.pool.enabled", true,
-            "micronaut.python.pool.size", 1,
-            "micronaut.executors.io.virtual", true
-        ))) {
+            "micronaut.python.pool.size", 1
+        ));
+             ExecutorService virtualIo = Executors.newThreadPerTaskExecutor(runnable -> {
+                 virtualIoTasks.incrementAndGet();
+                 return Thread.ofVirtual().unstarted(runnable);
+             })) {
             applicationContext.getBean(PythonPool.class);
+            // an application that configures micronaut.executors.io.virtual fails to start; one that replaces
+            // the io executor bean with a virtual one does not, and its calls must still complete
+            PythonApplicationRuntime runtime = applicationContext.getBean(PythonApplicationRuntime.class);
+            runtime.pooledExecutorServiceProvider(new BeanProvider<>() {
+                @Override
+                public ExecutorService get() {
+                    return virtualIo;
+                }
+
+                @Override
+                public boolean isResolvable() {
+                    return true;
+                }
+            });
             PythonPooledInstance holder = PythonPooledInstance.producedBy("Test", context -> context.eval(PYTHON, """
                 class Probe:
                     async def answer(self):
@@ -110,6 +133,8 @@ final class PythonPooledInstanceRoutingTest {
             assertFalse(caller.isAlive(), "the call was offloaded again and again");
             assertNull(failure.get());
             assertEquals(42, ((Number) result.get()).intValue());
+            // the default platform executor would answer 42 too: the call must have gone to the virtual one
+            assertTrue(virtualIoTasks.get() > 0, "the call did not run on the virtual io executor");
         }
     }
 
