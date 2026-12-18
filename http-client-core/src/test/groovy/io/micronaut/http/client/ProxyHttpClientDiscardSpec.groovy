@@ -1,5 +1,6 @@
 package io.micronaut.http.client
 
+import io.micronaut.core.io.buffer.ReferenceCounted
 import io.micronaut.http.ByteBodyHttpResponse
 import io.micronaut.http.ByteBodyHttpResponseWrapper
 import io.micronaut.http.HttpRequest
@@ -237,18 +238,50 @@ class ProxyHttpClientDiscardSpec extends Specification {
     }
 
     void "the bytes of a proxied response are closed once when it is discarded twice"() {
-        given: 'the response type the proxy clients return, whose close is idempotent'
+        given: 'the response type the proxy clients return'
         CloseableByteBody body = Mock()
         MutableHttpResponse<?> response = MutableByteBodyHttpResponse.of(HttpResponse.ok(), body)
         ProxyHttpClient client = new ReactiveClient()
 
-        when: 'discard is called twice, which its contract does not allow'
+        when: 'discard is called twice, e.g. from a catch block and a doOnDiscard hook'
         client.discard(response)
         client.discard(response)
 
         then: 'nothing is released twice, and nothing is thrown'
         1 * body.close()
         noExceptionThrown()
+    }
+
+    void "a reference-counted body is released and not also closed"() {
+        given:
+        ReferenceCounted body = Mock(ReferenceCounted, additionalInterfaces: [AutoCloseable])
+
+        when:
+        new ReactiveClient().discard(HttpResponse.ok(body))
+
+        then:
+        1 * body.release()
+        0 * ((AutoCloseable) body).close()
+    }
+
+    void "a body is released once when a mutable response is discarded twice (#description)"() {
+        given:
+        Object body = Mock(bodyType)
+        MutableHttpResponse<?> response = HttpResponse.ok(body)
+        ProxyHttpClient client = new ReactiveClient()
+
+        when:
+        client.discard(response)
+        client.discard(response)
+
+        then:
+        1 * body."$method"()
+        !response.getBody().isPresent()
+
+        where:
+        description         | bodyType         | method
+        'reference-counted' | ReferenceCounted | 'release'
+        'closeable'         | AutoCloseable    | 'close'
     }
 
     void "the async view of a reactive client discards through the client"() {

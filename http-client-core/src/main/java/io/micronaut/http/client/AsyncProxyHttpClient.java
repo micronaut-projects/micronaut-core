@@ -72,9 +72,9 @@ public interface AsyncProxyHttpClient extends Closeable {
 
     /**
      * Discard a response returned by {@link #proxy} that will not be relayed. The rules and the
-     * resources released are those of {@link ProxyHttpClient#discard(HttpResponse)}: call it at
-     * most once per response, only for a response that is not relayed, and not after the body was
-     * handed to something else. Call it in the stage that decides not to relay the response, and
+     * resources released are those of {@link ProxyHttpClient#discard(HttpResponse)}: call it only
+     * for a response that is not relayed, and not after the body was handed to something else;
+     * discarding a response that {@link #proxy} returned again does nothing. Call it in the stage that decides not to relay the response, and
      * in the exceptional path of that stage. Never throws.
      *
      * <p>This method is experimental and may change in a future release.</p>

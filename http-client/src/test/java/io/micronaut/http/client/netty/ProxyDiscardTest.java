@@ -4,6 +4,7 @@ import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
+import io.micronaut.buffer.netty.NettyByteBufferFactory;
 import io.micronaut.context.ApplicationContext;
 import io.micronaut.context.annotation.Requires;
 import io.micronaut.core.convert.ConversionService;
@@ -166,6 +167,29 @@ class ProxyDiscardTest {
 
         Assertions.assertEquals(1, body.refCnt());
         body.release();
+    }
+
+    @Test
+    void aProxiedResponseDiscardedTwiceReleasesItsBufferOnce() {
+        MutableHttpResponse<?> response = proxy("/proxy-discard/ok");
+        ByteBuf body = Unpooled.copiedBuffer("retained", StandardCharsets.UTF_8).retain();
+        response.body(body);
+
+        // e.g. from a catch block and from a doOnDiscard hook
+        proxyClient.discard(response);
+        proxyClient.discard(response);
+
+        Assertions.assertEquals(1, body.refCnt());
+        body.release();
+    }
+
+    @Test
+    void aMicronautBufferBodyIsReleased() {
+        ByteBuf buffer = Unpooled.copiedBuffer("micronaut", StandardCharsets.UTF_8);
+
+        proxyClient.discard(fullResponse(NettyByteBufferFactory.DEFAULT.wrap(buffer)));
+
+        Assertions.assertEquals(0, buffer.refCnt());
     }
 
     @Test

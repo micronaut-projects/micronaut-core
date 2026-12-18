@@ -843,16 +843,21 @@ final class NettyHttpClient extends AbstractHttpClient<NettyClientByteBodyRespon
 
     @Override
     public void discard(HttpResponse<?> response) {
-        try {
-            // a body set on the response, e.g. a buffer that replaced the proxied bytes
-            if (ProxyResponses.unwrap(response).getBody().orElse(null) instanceof ReferenceCounted body) {
-                body.release();
+        // a Netty buffer body, e.g. one that replaced the proxied bytes, is released too
+        ProxyResponses.discard(response, log, NettyHttpClient::releaseNettyBody);
+    }
+
+    private static boolean releaseNettyBody(Object body, Runnable forget) {
+        if (body instanceof ReferenceCounted referenceCounted) {
+            int references = referenceCounted.refCnt();
+            forget.run();
+            if (referenceCounted.refCnt() == references) {
+                // the response did not release its old body when it forgot it
+                referenceCounted.release();
             }
-        } catch (RuntimeException e) {
-            ProxyResponses.logFailure(log, response, e);
+            return true;
         }
-        // the proxied bytes, and a closeable body
-        ProxyResponses.discard(response, log);
+        return false;
     }
 
     private ExecutionFlow<MutableHttpResponse<?>> proxyFlow(PropagatedContext propagatedContext, io.micronaut.http.HttpRequest<?> request, MutableHttpRequest<?> httpRequest, ProxyRequestOptions options) {

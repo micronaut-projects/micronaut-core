@@ -85,19 +85,22 @@ public interface ProxyHttpClient {
      * Discard a response returned by {@link #proxy} that will not be relayed, for example because
      * a filter answers the request itself.
      *
-     * <p>Call this method at most once per response, only for a response that is not returned
-     * from the filter, and not after the body was handed to something else, such as a subscriber
-     * of its bytes or code that keeps a reference-counted body. Breaking these rules can release
-     * a body twice: on Netty that can free a buffer that has been reused by someone else.</p>
+     * <p>Call this method only for a response that is not returned from the filter, and not
+     * after the body was handed to something else, such as a subscriber of its bytes or code that
+     * keeps a reference-counted body: the body then belongs to that code. Discarding a mutable
+     * response again, for example from both a {@code catch} block and a Reactor
+     * {@code doOnDiscard} hook, does nothing, since the response forgets its body when it is
+     * discarded; the responses {@link #proxy} returns are mutable.</p>
      *
      * <p>A proxied response holds the body of the upstream response until it is written to the
      * client: dropping it unread leaks what it holds, and on a pooled connection can keep the
      * connection busy. This method releases those resources: a body that is
-     * {@link AutoCloseable} is closed, and a response that
-     * {@link io.micronaut.http.ByteBodyHttpResponse carries bytes} is closed. The Netty client
-     * also releases a reference-counted body, such as a Netty buffer that a filter set as the
-     * body of the response. It never throws, since the response is dropped anyway: a failure to
-     * release is logged at debug level by the logger of the client.</p>
+     * {@link io.micronaut.core.io.buffer.ReferenceCounted reference-counted} is released, any
+     * other {@link AutoCloseable} body is closed (this method takes ownership of it), and a
+     * response that {@link io.micronaut.http.ByteBodyHttpResponse carries bytes} is closed. The
+     * Netty client also releases a Netty reference-counted body, such as a Netty buffer that a
+     * filter set as the body of the response. It never throws, since the response is dropped
+     * anyway: a failure to release is logged at debug level by the logger of the client.</p>
      *
      * <p>What happens to the connection depends on the client: the Netty client drains the rest
      * of a body that is still arriving, up to a limit, so that the connection can be reused, and
