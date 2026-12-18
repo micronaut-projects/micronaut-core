@@ -20,10 +20,13 @@ import io.kotest.core.spec.style.StringSpec
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldEndWith
 import io.micronaut.context.ApplicationContext
+import io.micronaut.http.HttpStatus
 import io.micronaut.http.client.DefaultHttpClientConfiguration
 import io.micronaut.http.client.HttpClient
 import io.micronaut.http.client.HttpClientAddressPolicy
+import io.micronaut.http.client.LoadBalancer
 import io.micronaut.http.client.exceptions.HttpClientException
+import io.micronaut.http.exceptions.HttpStatusException
 import java.net.InetAddress
 import java.net.URI
 import java.net.URL
@@ -45,7 +48,21 @@ class AddressPolicySpec : StringSpec() {
                 "micronaut.http.client.read-timeout" to "42s"
             )).use { context ->
                 context.getBean(ExternalHttpClientConfiguration::class.java).readTimeout.get() shouldBe Duration.ofSeconds(42)
-                shouldThrow<HttpClientException> { context.getBean(ExternalFetcher::class.java).fetch(LOOPBACK) }
+                val e = shouldThrow<HttpStatusException> { context.getBean(ExternalFetcher::class.java).fetch(LOOPBACK) }
+                e.status shouldBe HttpStatus.BAD_GATEWAY
+                e.message shouldBe "The URL could not be fetched"
+            }
+        }
+
+        "a client with the non-blocking resolver refuses localhost" {
+            ApplicationContext.run(mapOf("spec.name" to "AddressPolicySpec")).use { context ->
+                val configuration = DefaultHttpClientConfiguration()
+                configuration.addressPolicy = HttpClientAddressPolicy.publicAddresses()
+                configuration.addressResolverGroupName = "external-dns"
+                context.createBean(HttpClient::class.java, LoadBalancer.empty(), configuration).use { client ->
+                    val e = shouldThrow<HttpClientException> { client.toBlocking().retrieve("http://localhost:1/") }
+                    e.message!! shouldEndWith "The HTTP client address policy rejected the destination localhost:1"
+                }
             }
         }
 

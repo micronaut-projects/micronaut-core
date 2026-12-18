@@ -16,14 +16,21 @@
 package io.micronaut.docs.client.addresspolicy
 
 import io.micronaut.context.annotation.Requires
+import io.micronaut.http.HttpStatus
 import io.micronaut.http.client.HttpClient
 import io.micronaut.http.client.annotation.Client
+import io.micronaut.http.client.exceptions.HttpClientException
+import io.micronaut.http.exceptions.HttpStatusException
 import jakarta.inject.Singleton
+import org.slf4j.Logger
+import org.slf4j.LoggerFactory
 
 @Requires(property = 'spec.name', value = 'AddressPolicySpec')
 // tag::clazz[]
 @Singleton
 class ExternalFetcher {
+    private static final Logger LOG = LoggerFactory.getLogger(ExternalFetcher)
+
     private final HttpClient httpClient
 
     ExternalFetcher(@Client(configuration = ExternalHttpClientConfiguration) HttpClient httpClient) { // <1>
@@ -31,7 +38,12 @@ class ExternalFetcher {
     }
 
     String fetch(String url) {
-        httpClient.toBlocking().retrieve(url)
+        try {
+            return httpClient.toBlocking().retrieve(url)
+        } catch (HttpClientException e) {
+            LOG.debug('Fetching {} failed', url, e) // <2>
+            throw new HttpStatusException(HttpStatus.BAD_GATEWAY, 'The URL could not be fetched')
+        }
     }
 }
 // end::clazz[]

@@ -28,6 +28,7 @@ import java.util.List;
  *
  * <p>Set the policy before creating the client. The Netty client supports direct TCP connections.
  * The JDK client cannot control the address used by its transport and rejects this setting.
+ * Any other client implementation must also reject a policy that it cannot enforce.
  * The policy cannot be set through configuration properties: a value for
  * {@code micronaut.http.client.address-policy} is ignored.</p>
  *
@@ -53,6 +54,10 @@ public interface HttpClientAddressPolicy {
      * check, such as a database query or a reverse DNS lookup, delays every connection of that
      * event loop. Any exception refuses the connection and fails the request with it.
      *
+     * <p>Do not return that failure to the party that supplied the URL. A refused, an unknown and
+     * an unreachable host fail differently, so the difference reveals which internal host names
+     * exist. Return one generic error for every failed fetch and log the cause.</p>
+     *
      * @param host The requested host as it appears in the URI, so an IPv6 literal keeps its
      *             brackets, for example {@code [2001:db8::1]}
      * @param port The requested port
@@ -68,9 +73,11 @@ public interface HttpClientAddressPolicy {
      * and excludes transition and IETF protocol assignment prefixes. Also excludes the Azure
      * platform address 168.63.129.16. Some globally reachable special-purpose addresses such
      * as AS112 remain allowed.
-     * The NAT64 prefixes are rejected too, so on an IPv6-only network that uses DNS64 every
-     * destination that only has an IPv4 address is refused.
-     * This cannot account for site-specific routing of public addresses.
+     * The well-known NAT64 prefixes 64:ff9b::/96 and 64:ff9b:1::/48 are refused too, so on an
+     * IPv6-only network that uses DNS64 every destination that only has an IPv4 address is refused.
+     * This cannot account for site-specific routing of public addresses: refuse a NAT64 or SIIT
+     * prefix of your own network, or the public ranges of internal cloud services, in a policy
+     * that delegates to this one.
      *
      * @return A conservative policy for fetching public resources
      */

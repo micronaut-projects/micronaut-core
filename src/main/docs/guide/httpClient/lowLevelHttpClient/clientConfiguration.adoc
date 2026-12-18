@@ -122,8 +122,14 @@ snippet::io.micronaut.docs.client.addresspolicy.ExternalHttpClientConfiguration[
 snippet::io.micronaut.docs.client.addresspolicy.ExternalFetcher[tags="clazz", indent=0, title="Injecting a restricted HTTP client"]
 
 <1> The `configuration` member selects the restricted configuration. It works the same way for a declarative client interface annotated with `@Client`.
+<2> Log the cause and return one generic error.
+
+IMPORTANT: Do not return the failure of a refused, unknown or unreachable destination to the party that supplied the URL.
+The failures differ, so the difference reveals which internal host names exist.
+Return one generic error for every failed fetch and log the cause, as the example above does.
 
 You can supply your own policy to enforce additional restrictions on hosts, ports and IP ranges.
+The public preset allows any port, so for user-supplied URLs also restrict the ports, as in the following example.
 To keep the public preset, delegate to it:
 
 snippet::io.micronaut.docs.client.addresspolicy.AddressPolicySpec[tags="combined", indent=0, title="Adding restrictions to the public preset"]
@@ -133,22 +139,36 @@ snippet::io.micronaut.docs.client.addresspolicy.AddressPolicySpec[tags="combined
 
 The client calls the policy on an event loop thread, so it must not block.
 It passes the host as it appears in the URI, so an IPv6 literal keeps its brackets.
-The Netty client logs each refusal at `DEBUG` level in the `io.micronaut.http.client.netty` package, with the addresses of the lookup. The exception does not name them, because its message can reach end users.
+The Netty client logs each refusal at `DEBUG` level in the `io.micronaut.http.client.netty` package, with the addresses of the lookup. The exception does not name them.
 
 The built-in policy cannot detect addresses routed internally by your network.
-It also rejects the NAT64 prefixes, so on an IPv6-only network that uses DNS64 it refuses every destination that only has an IPv4 address.
+It refuses only the well-known NAT64 prefixes `64:ff9b::/96` and `64:ff9b:1::/48`, so on an IPv6-only network that uses DNS64 it refuses every destination that only has an IPv4 address.
+If your network uses a NAT64 or SIIT prefix of its own, or runs in a cloud whose internal services use public addresses, refuse those ranges in your own policy and delegate to the preset.
 Validate URLs separately and restrict outbound network access as appropriate.
 
 Address lookups run on up to 8 worker threads per client, and up to 64 more lookups wait for a free worker.
 A new connection fails at once when that queue is full, and the client logs a warning the first time this happens.
 A lookup that waits longer than `pool.acquire-timeout`, or the connect timeout when no acquire timeout is set (30 seconds by default), fails without running, so lookups for requests that already gave up do not hold the workers.
 Each client with a policy has its own workers: share one restricted client rather than creating one per tenant or per request.
-The default resolver blocks for the full system DNS timeout when a name server does not answer, so a few such host names can occupy every worker.
-For clients that fetch user-supplied URLs, consider an asynchronous Netty `DnsAddressResolverGroup` bean with a query timeout, selected with `address-resolver-group-name`.
+
+WARNING: The default resolver blocks a worker for the full system DNS timeout when a name server does not answer, so a few host names under such a domain occupy every worker and the client refuses new connections to other hosts. For clients that fetch user-supplied URLs, use a resolver that does not block and has a short query timeout.
+
+To use the asynchronous Netty DNS resolver, add the dependency:
+
+dependency:netty-resolver-dns[groupId="io.netty"]
+
+Then define the resolver as a bean:
+
+snippet::io.micronaut.docs.client.addresspolicy.ExternalResolverFactory[tags="clazz", indent=0, title="A resolver that does not block, with a query timeout"]
+
+<1> Select the resolver in the restricted client configuration with `setAddressResolverGroupName("external-dns")`, or with `address-resolver-group-name: external-dns` for a configuration bound from properties.
+<2> The client does not close a resolver that it did not create.
+<3> Create the UDP channels with the transport of the default event loop group, which the clients use unless `event-loop-group` selects another one.
+<4> Fail a lookup after 2 seconds instead of the system DNS timeout.
 
 The policy requires direct TCP connections with DNS resolution.
 Netty rejects proxies, HTTP/3, following Alt-Svc and disabled resolution when a policy is set.
-A `NettyClientCustomizer` cannot change the resolver or the remote address of a connection while a policy is set.
+A `NettyClientCustomizer` cannot change the resolver or the remote address of the bootstrap while a policy is set. A pipeline handler that a customizer adds and that intercepts `connect` is not covered.
 The JDK HTTP client rejects a configured policy because it cannot pin the validated destination address.
 
 === Connection Pooling and HTTP/2

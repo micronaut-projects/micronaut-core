@@ -16,10 +16,13 @@
 package io.micronaut.docs.client.addresspolicy;
 
 import io.micronaut.context.ApplicationContext;
+import io.micronaut.http.HttpStatus;
 import io.micronaut.http.client.DefaultHttpClientConfiguration;
 import io.micronaut.http.client.HttpClient;
 import io.micronaut.http.client.HttpClientAddressPolicy;
+import io.micronaut.http.client.LoadBalancer;
 import io.micronaut.http.client.exceptions.HttpClientException;
+import io.micronaut.http.exceptions.HttpStatusException;
 import org.junit.jupiter.api.Test;
 
 import java.net.InetAddress;
@@ -53,7 +56,22 @@ class AddressPolicySpec {
             ExternalHttpClientConfiguration configuration = context.getBean(ExternalHttpClientConfiguration.class);
             assertEquals(Duration.ofSeconds(42), configuration.getReadTimeout().orElseThrow());
             ExternalFetcher fetcher = context.getBean(ExternalFetcher.class);
-            assertThrows(HttpClientException.class, () -> fetcher.fetch(LOOPBACK));
+            HttpStatusException e = assertThrows(HttpStatusException.class, () -> fetcher.fetch(LOOPBACK));
+            assertEquals(HttpStatus.BAD_GATEWAY, e.getStatus());
+            assertEquals("The URL could not be fetched", e.getMessage());
+        }
+    }
+
+    @Test
+    void aClientWithTheNonBlockingResolverRefusesLocalhost() {
+        try (ApplicationContext context = ApplicationContext.run(Map.of("spec.name", "AddressPolicySpec"))) {
+            DefaultHttpClientConfiguration configuration = new DefaultHttpClientConfiguration();
+            configuration.setAddressPolicy(HttpClientAddressPolicy.publicAddresses());
+            configuration.setAddressResolverGroupName("external-dns");
+            try (HttpClient client = context.createBean(HttpClient.class, LoadBalancer.empty(), configuration)) {
+                HttpClientException e = assertThrows(HttpClientException.class, () -> client.toBlocking().retrieve("http://localhost:1/"));
+                assertTrue(e.getMessage().endsWith("The HTTP client address policy rejected the destination localhost:1"), e.getMessage());
+            }
         }
     }
 

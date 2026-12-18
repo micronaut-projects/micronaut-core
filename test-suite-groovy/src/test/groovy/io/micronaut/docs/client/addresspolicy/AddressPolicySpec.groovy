@@ -16,10 +16,13 @@
 package io.micronaut.docs.client.addresspolicy
 
 import io.micronaut.context.ApplicationContext
+import io.micronaut.http.HttpStatus
 import io.micronaut.http.client.DefaultHttpClientConfiguration
 import io.micronaut.http.client.HttpClient
 import io.micronaut.http.client.HttpClientAddressPolicy
+import io.micronaut.http.client.LoadBalancer
 import io.micronaut.http.client.exceptions.HttpClientException
+import io.micronaut.http.exceptions.HttpStatusException
 import spock.lang.Specification
 
 import java.time.Duration
@@ -56,9 +59,31 @@ class AddressPolicySpec extends Specification {
         context.getBean(ExternalFetcher).fetch(LOOPBACK)
 
         then:
-        thrown(HttpClientException)
+        HttpStatusException e = thrown()
+        e.status == HttpStatus.BAD_GATEWAY
+        e.message == 'The URL could not be fetched'
 
         cleanup:
+        context.close()
+    }
+
+    void 'a client with the non-blocking resolver refuses localhost'() {
+        given:
+        ApplicationContext context = ApplicationContext.run(['spec.name': 'AddressPolicySpec'])
+        DefaultHttpClientConfiguration configuration = new DefaultHttpClientConfiguration()
+        configuration.addressPolicy = HttpClientAddressPolicy.publicAddresses()
+        configuration.addressResolverGroupName = 'external-dns'
+        HttpClient client = context.createBean(HttpClient, LoadBalancer.empty(), configuration)
+
+        when:
+        client.toBlocking().retrieve('http://localhost:1/')
+
+        then:
+        HttpClientException e = thrown()
+        e.message.endsWith('The HTTP client address policy rejected the destination localhost:1')
+
+        cleanup:
+        client.close()
         context.close()
     }
 
