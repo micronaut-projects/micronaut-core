@@ -246,7 +246,7 @@ class BufferedBodyTrailersTest {
     }
 
     @ParameterizedTest
-    @EnumSource(value = FailingBody.CloseMode.class, names = {"FAILS", "FAILS_WITH_SAME_EXCEPTION"})
+    @EnumSource(value = FailingBody.CloseMode.class, names = {"FAILS", "FAILS_WITH_SAME_EXCEPTION", "ERROR_FAILS", "ERROR_FAILS_WITH_SAME_EXCEPTION"})
     void aCustomBufferedBodyWhoseCloseAlsoFailsStillFailsTheBuffer(FailingBody.CloseMode closeMode) {
         CompletableFuture<HttpHeaders> pending = new CompletableFuture<>();
         FailingBody custom = new FailingBody(FACTORY.copyOf("body", StandardCharsets.UTF_8), closeMode);
@@ -259,7 +259,7 @@ class BufferedBodyTrailersTest {
     }
 
     @ParameterizedTest
-    @EnumSource(value = FailingBody.CloseMode.class, names = {"FAILS", "FAILS_WITH_SAME_EXCEPTION"})
+    @EnumSource(value = FailingBody.CloseMode.class, names = {"FAILS", "FAILS_WITH_SAME_EXCEPTION", "ERROR_FAILS", "ERROR_FAILS_WITH_SAME_EXCEPTION"})
     void aCustomBufferedBodyWhoseCloseAlsoFailsWithKnownTrailersStillFailsTheBuffer(FailingBody.CloseMode closeMode) {
         FailingBody custom = new FailingBody(FACTORY.copyOf("body", StandardCharsets.UTF_8), closeMode);
         CloseableByteBody withTrailers = FACTORY.withTrailers(custom, CompletableFuture.completedFuture(trailers()));
@@ -361,8 +361,8 @@ class BufferedBodyTrailersTest {
      * A custom buffered body that fails to hand over its bytes, and optionally fails to close.
      */
     private static final class FailingBody implements CloseableAvailableByteBody {
-        final IllegalStateException failure = new IllegalStateException("cannot hand over the bytes");
-        final @Nullable RuntimeException closeFailure;
+        final Throwable failure;
+        final @Nullable Throwable closeFailure;
         private final CloseableAvailableByteBody delegate;
         volatile boolean closed;
 
@@ -372,11 +372,23 @@ class BufferedBodyTrailersTest {
 
         FailingBody(CloseableAvailableByteBody delegate, CloseMode closeMode) {
             this.delegate = delegate;
+            this.failure = closeMode.isError() ? new AssertionError("cannot hand over the bytes")
+                : new IllegalStateException("cannot hand over the bytes");
             this.closeFailure = switch (closeMode) {
                 case SUCCEEDS -> null;
                 case FAILS -> new IllegalStateException("cannot close");
                 case FAILS_WITH_SAME_EXCEPTION -> failure;
+                case ERROR_FAILS -> new AssertionError("cannot close");
+                case ERROR_FAILS_WITH_SAME_EXCEPTION -> failure;
             };
+        }
+
+        /**
+         * Throws the given failure without wrapping it, so that an {@link Error} is thrown as it is.
+         */
+        @SuppressWarnings("unchecked")
+        private static <E extends Throwable> void sneakyThrow(Throwable failure) throws E {
+            throw (E) failure;
         }
 
         @Override
@@ -391,12 +403,17 @@ class BufferedBodyTrailersTest {
 
         @Override
         public byte[] toByteArray() {
-            throw failure;
+            return sneakyThrowing(failure);
         }
 
         @Override
         public ReadBuffer toReadBuffer() {
-            throw failure;
+            return sneakyThrowing(failure);
+        }
+
+        private static <T> T sneakyThrowing(Throwable failure) {
+            FailingBody.<RuntimeException>sneakyThrow(failure);
+            throw new IllegalStateException("unreachable");
         }
 
         @Override
@@ -414,12 +431,16 @@ class BufferedBodyTrailersTest {
             closed = true;
             delegate.close();
             if (closeFailure != null) {
-                throw closeFailure;
+                FailingBody.<RuntimeException>sneakyThrow(closeFailure);
             }
         }
 
         enum CloseMode {
-            SUCCEEDS, FAILS, FAILS_WITH_SAME_EXCEPTION
+            SUCCEEDS, FAILS, FAILS_WITH_SAME_EXCEPTION, ERROR_FAILS, ERROR_FAILS_WITH_SAME_EXCEPTION;
+
+            boolean isError() {
+                return this == ERROR_FAILS || this == ERROR_FAILS_WITH_SAME_EXCEPTION;
+            }
         }
     }
 

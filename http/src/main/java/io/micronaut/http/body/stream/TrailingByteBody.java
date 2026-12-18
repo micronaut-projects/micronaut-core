@@ -105,7 +105,8 @@ public final class TrailingByteBody extends InternalByteBody implements Closeabl
         if (future.isDone() && !future.isCompletedExceptionally()) {
             try {
                 return ExecutionFlow.just(AvailableByteArrayBody.withTrailers(buffered, trailers));
-            } catch (RuntimeException e) {
+            } catch (Throwable e) {
+                // an Error must fail the buffer too: nothing else completes it
                 return ExecutionFlow.error(closeAfterFailure(buffered, e));
             }
         }
@@ -121,8 +122,9 @@ public final class TrailingByteBody extends InternalByteBody implements Closeabl
                 CloseableAvailableByteBody withTrailers;
                 try {
                     withTrailers = AvailableByteArrayBody.withTrailers(buffered, trailers);
-                } catch (RuntimeException e) {
-                    // e.g. a custom buffered body that fails to hand over its bytes
+                } catch (Throwable e) {
+                    // e.g. a custom buffered body that fails to hand over its bytes, or with an Error:
+                    // the result must complete in every case, or the caller waits forever
                     result.completeExceptionally(closeAfterFailure(buffered, e));
                     return;
                 }
@@ -143,8 +145,9 @@ public final class TrailingByteBody extends InternalByteBody implements Closeabl
     private static Throwable closeAfterFailure(CloseableAvailableByteBody buffered, Throwable failure) {
         try {
             buffered.close();
-        } catch (RuntimeException closeFailure) {
-            // the same instance cannot suppress itself
+        } catch (Throwable closeFailure) {
+            // the same instance cannot suppress itself; an Error is a close failure too and must not
+            // stop the buffer from completing
             if (closeFailure != failure) {
                 failure.addSuppressed(closeFailure);
             }
@@ -160,7 +163,7 @@ public final class TrailingByteBody extends InternalByteBody implements Closeabl
     private static void closeUnwanted(CloseableAvailableByteBody buffered) {
         try {
             buffered.close();
-        } catch (RuntimeException closeFailure) {
+        } catch (Throwable closeFailure) {
             LOG.debug("Failed to close a buffered body whose buffer was cancelled", closeFailure);
         }
     }
