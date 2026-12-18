@@ -303,13 +303,14 @@ public final class StringUtils {
      *     formatting characters can make the displayed entry read differently from what it contains, which an
      *     attacker can use to forge log entries
      *     (<a href="https://cwe.mitre.org/data/definitions/117.html">CWE-117</a>).</li>
-     *     <li>If the text is longer than {@code maxLength}, it keeps the first {@code maxLength} characters and appends
+     *     <li>If the text is longer than {@code maxChars}, it keeps the first {@code maxChars} characters and appends
      *     {@code ...}, so that a large payload cannot flood the logs. When the cut would split a surrogate pair, it
-     *     keeps one character less, so the result never ends with half of that pair.</li>
+     *     keeps one character less, so the result never ends with half of that pair. Unpaired surrogates elsewhere
+     *     in the text are kept unchanged.</li>
      * </ul>
      *
      * <p>Lengths count UTF-16 {@code char} values, like {@link String#length()}. A truncated result is therefore at
-     * most {@code maxLength + 3} characters long. When the text needs no change, the method returns the same
+     * most {@code maxChars + 3} characters long. When the text needs no change, the method returns the same
      * instance.</p>
      *
      * <pre>{@code
@@ -318,30 +319,34 @@ public final class StringUtils {
      * StringUtils.sanitizeForLog(null, 3);                                   // null
      * }</pre>
      *
+     * <p>Pass the result as a parameter of the log call, not as its message pattern, for example
+     * {@code LOG.warn("Invalid name {}", StringUtils.sanitizeForLog(name, 100))}: the method does not remove
+     * placeholders such as {@code {}}.</p>
+     *
      * <p>This method does not escape text for HTML, JSON, SQL or any other output format. Use an encoder meant for
      * that format instead.</p>
      *
-     * @param str       The text to sanitize, can be {@code null}
-     * @param maxLength The maximum number of characters to keep from {@code str}, not counting the appended
-     *                  {@code ...}. Zero keeps no characters.
-     * @return The text with the characters listed above replaced by spaces, truncated to {@code maxLength} characters, or
-     * {@code null} when {@code str} is {@code null}
-     * @throws IllegalArgumentException if {@code maxLength} is negative
+     * @param str      The text to sanitize, can be {@code null}
+     * @param maxChars The maximum number of characters to keep from {@code str}, not counting the appended
+     *                 {@code ...}. Zero keeps no characters.
+     * @return The text with the characters listed above replaced by spaces, truncated to {@code maxChars}
+     * characters, or {@code null} when {@code str} is {@code null}
+     * @throws IllegalArgumentException if {@code maxChars} is negative
      * @since 5.3.3
      */
     @Contract("null, _ -> null; !null, _ -> !null")
     @Nullable
-    public static String sanitizeForLog(@Nullable String str, int maxLength) {
-        if (maxLength < 0) {
-            throw new IllegalArgumentException("maxLength must not be negative: " + maxLength);
+    public static String sanitizeForLog(@Nullable String str, int maxChars) {
+        if (maxChars < 0) {
+            throw new IllegalArgumentException("maxChars must not be negative: " + maxChars);
         }
         if (str == null) {
             return null;
         }
         int end = str.length();
-        boolean truncated = end > maxLength;
+        boolean truncated = end > maxChars;
         if (truncated) {
-            end = maxLength;
+            end = maxChars;
             if (end > 0 && Character.isSurrogatePair(str.charAt(end - 1), str.charAt(end))) {
                 end--;
             }

@@ -43,8 +43,8 @@ class StringUtilsTest {
 
     @ParameterizedTest
     @MethodSource("sanitizeForLogArguments")
-    void sanitizeForLog(String input, int maxLength, String expected) {
-        assertEquals(expected, StringUtils.sanitizeForLog(input, maxLength));
+    void sanitizeForLog(String input, int maxChars, String expected) {
+        assertEquals(expected, StringUtils.sanitizeForLog(input, maxChars));
     }
 
     private static Stream<Arguments> sanitizeForLogArguments() {
@@ -60,8 +60,10 @@ class StringUtilsTest {
             Arguments.of("line1\nFORGED", 20, "line1 FORGED"),
             Arguments.of("a\r\nb\tc\u0000d\u007Fe\u0085f", 20, "a  b c d e f"),
             Arguments.of("a\nbcdef", 3, "a b..."),
+            Arguments.of("a\u009Fb\u00A0c", 10, "a b\u00A0c"),
             // a surrogate pair is never split by the cut; an unpaired high surrogate is kept
             Arguments.of("ab\uD83D\uDE00c", 3, "ab..."),
+            Arguments.of("\uD83D\uDE00x", 1, "..."),
             Arguments.of("ab\uD83D\uDE00c", 4, "ab\uD83D\uDE00..."),
             Arguments.of("ab\uD83D\uDE00", 4, "ab\uD83D\uDE00"),
             Arguments.of("ab\uD83Dcd", 3, "ab\uD83D..."),
@@ -78,6 +80,7 @@ class StringUtilsTest {
     void sanitizeForLogReturnsSameInstanceWhenUnchanged() {
         String str = "safe text";
         assertSame(str, StringUtils.sanitizeForLog(str, 100));
+        assertSame(str, StringUtils.sanitizeForLog(str, str.length()));
     }
 
     @Test
