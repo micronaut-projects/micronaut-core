@@ -1508,7 +1508,7 @@ public final class GatewayFilters {
     record Mirror(URI uri, double percentage, long maxBodyBytes, Duration timeout, boolean shadowHost) implements GatewayFilter {
         @Override
         public String toString() {
-            return "Mirror=" + uri + ", " + percentage;
+            return "Mirror=" + RelayHeaders.redact(uri) + ", " + percentage;
         }
     }
 

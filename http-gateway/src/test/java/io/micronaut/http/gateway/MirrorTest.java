@@ -161,6 +161,12 @@ class MirrorTest extends GatewayTestBase {
     }
 
     @Test
+    void theDescriptionOfAMirrorHasNoCredentials() {
+        String shown = GatewayFilters.mirror("https://shadow:s3cret@shadow.internal", 10).toString();
+        assertEquals("Mirror=https://***@shadow.internal, 10.0", shown);
+    }
+
+    @Test
     void mi06TheShadowHostHasASuffix() throws Exception {
         assertEquals(200, get("/shadow-host/inspect/x").status());
         assertTrue(next().host().startsWith("127.0.0.1-shadow:"));
