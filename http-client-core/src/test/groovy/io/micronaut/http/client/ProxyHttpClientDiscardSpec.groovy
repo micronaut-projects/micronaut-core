@@ -252,6 +252,23 @@ class ProxyHttpClientDiscardSpec extends Specification {
         noExceptionThrown()
     }
 
+    void "an object body and the bytes of a proxied response are closed once when it is discarded twice"() {
+        given: 'a mutable response that exposes the closeable body of the response it was made from'
+        AutoCloseable closeable = Mock()
+        CloseableByteBody bytes = Mock()
+        MutableHttpResponse<?> response = MutableByteBodyHttpResponse.of(HttpResponse.ok(closeable), bytes)
+        ProxyHttpClient client = new ReactiveClient()
+
+        when: 'body(null) cannot detach that body while the response still carries its bytes'
+        client.discard(response)
+        client.discard(response)
+
+        then:
+        1 * closeable.close()
+        1 * bytes.close()
+        noExceptionThrown()
+    }
+
     void "a reference-counted body is released and not also closed"() {
         given:
         ReferenceCounted body = Mock(ReferenceCounted, additionalInterfaces: [AutoCloseable])
