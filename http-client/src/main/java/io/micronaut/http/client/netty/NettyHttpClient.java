@@ -847,14 +847,9 @@ final class NettyHttpClient extends AbstractHttpClient<NettyClientByteBodyRespon
         ProxyResponses.discard(response, log, NettyHttpClient::releaseNettyBody);
     }
 
-    private static boolean releaseNettyBody(Object body, Runnable forget) {
+    private static boolean releaseNettyBody(Object body) {
         if (body instanceof ReferenceCounted referenceCounted) {
-            int references = referenceCounted.refCnt();
-            forget.run();
-            if (referenceCounted.refCnt() == references) {
-                // the response did not release its old body when it forgot it
-                referenceCounted.release();
-            }
+            referenceCounted.release();
             return true;
         }
         return false;

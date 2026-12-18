@@ -87,10 +87,10 @@ public interface ProxyHttpClient {
      *
      * <p>Call this method only for a response that is not returned from the filter, and not
      * after the body was handed to something else, such as a subscriber of its bytes or code that
-     * keeps a reference-counted body: the body then belongs to that code. Discarding a mutable
-     * response again, for example from both a {@code catch} block and a Reactor
-     * {@code doOnDiscard} hook, does nothing, since the response forgets its body when it is
-     * discarded; the responses {@link #proxy} returns are mutable.</p>
+     * keeps a reference-counted body: the body then belongs to that code. Discarding a response
+     * again, for example from both a {@code catch} block and a Reactor {@code doOnDiscard} hook,
+     * does nothing, since the response is marked as discarded the first time. Do not change or
+     * relay a response after discarding it.</p>
      *
      * <p>A proxied response holds the body of the upstream response until it is written to the
      * client: dropping it unread leaks what it holds, and on a pooled connection can keep the

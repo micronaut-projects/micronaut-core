@@ -264,7 +264,7 @@ class ProxyHttpClientDiscardSpec extends Specification {
         0 * ((AutoCloseable) body).close()
     }
 
-    void "a body is released once when a mutable response is discarded twice (#description)"() {
+    void "a body is released once when a response is discarded twice (#description)"() {
         given:
         Object body = Mock(bodyType)
         MutableHttpResponse<?> response = HttpResponse.ok(body)
@@ -274,9 +274,9 @@ class ProxyHttpClientDiscardSpec extends Specification {
         client.discard(response)
         client.discard(response)
 
-        then:
+        then: 'the response is marked as discarded and keeps its body, which is released once'
         1 * body."$method"()
-        !response.getBody().isPresent()
+        response.getBody().get().is(body)
 
         where:
         description         | bodyType         | method

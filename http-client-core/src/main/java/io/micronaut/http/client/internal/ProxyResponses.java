@@ -16,11 +16,11 @@
 package io.micronaut.http.client.internal;
 
 import io.micronaut.core.annotation.Internal;
+import io.micronaut.core.convert.value.MutableConvertibleValues;
 import io.micronaut.core.io.buffer.ReferenceCounted;
 import io.micronaut.http.ByteBodyHttpResponse;
 import io.micronaut.http.HttpResponse;
 import io.micronaut.http.HttpResponseWrapper;
-import io.micronaut.http.MutableHttpResponse;
 import io.micronaut.http.client.ProxyHttpClient;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -36,6 +36,10 @@ import org.slf4j.LoggerFactory;
 @Internal
 public final class ProxyResponses {
     private static final Logger LOG = LoggerFactory.getLogger(ProxyResponses.class);
+    /**
+     * The attribute that marks a response as discarded.
+     */
+    private static final String DISCARDED_ATTRIBUTE = ProxyResponses.class.getName() + ".discarded";
 
     private ProxyResponses() {
     }
@@ -72,20 +76,23 @@ public final class ProxyResponses {
      * @param log      The logger of failures
      */
     public static void discard(HttpResponse<?> response, Logger log) {
-        discard(response, log, (body, forget) -> false);
+        discard(response, log, body -> false);
     }
 
     /**
      * Release what the given response holds, logging a failure at debug level with the given
-     * logger, e.g. the logger of the client. The object body is forgotten by a mutable response
-     * before it is released, so that discarding the response again, e.g. from a Reactor discard
-     * hook as well, does not release it twice. Never throws.
+     * logger, e.g. the logger of the client. The response is marked as discarded first, so that
+     * discarding it again, e.g. from a Reactor discard hook as well, releases nothing twice. Never
+     * throws.
      *
      * @param response     The response that will not be relayed
      * @param log          The logger of failures
      * @param bodyReleaser Releases an object body of a type of the runtime, e.g. a Netty buffer
      */
     public static void discard(HttpResponse<?> response, Logger log, BodyReleaser bodyReleaser) {
+        if (response == null) {
+            return;
+        }
         HttpResponse<?> current;
         try {
             current = unwrap(response);
@@ -93,11 +100,14 @@ public final class ProxyResponses {
             logFailure(log, response, e);
             return;
         }
+        if (!markDiscarded(current, response, log)) {
+            return;
+        }
         // the object body first, so that it is not read from a response that is already closed
         try {
             Object body = current.getBody().orElse(null);
             if (body != null) {
-                release(current, body, bodyReleaser, response, log);
+                release(body, bodyReleaser, response, log);
             }
         } catch (RuntimeException e) {
             // a body that cannot be read does not keep the bytes from being closed
@@ -108,18 +118,39 @@ public final class ProxyResponses {
         }
     }
 
-    private static void release(HttpResponse<?> current, Object body, BodyReleaser bodyReleaser, HttpResponse<?> response, Logger log) {
-        // a mutable response forgets its body, so that discarding it again releases nothing
-        Runnable forget = () -> {
-            if (current instanceof MutableHttpResponse<?> mutable) {
-                mutable.body(null);
-            }
-        };
+    /**
+     * Mark the given response as discarded. The body is not detached from the response to make a
+     * second discard release nothing: a response may release its old body itself when it forgets
+     * it, as the Netty response does with a buffer, and only a marker says without doubt whether
+     * the reference of the response was released.
+     *
+     * @param current  The response that holds the body and the bytes
+     * @param response The response that was discarded, for logging
+     * @param log      The logger of failures
+     * @return Whether the response was not discarded before, and its resources must be released
+     */
+    private static boolean markDiscarded(HttpResponse<?> current, HttpResponse<?> response, Logger log) {
         try {
-            if (bodyReleaser.release(body, forget)) {
+            MutableConvertibleValues<Object> attributes = current.getAttributes();
+            if (attributes == null) {
+                return true;
+            }
+            if (attributes.contains(DISCARDED_ATTRIBUTE)) {
+                return false;
+            }
+            attributes.put(DISCARDED_ATTRIBUTE, Boolean.TRUE);
+        } catch (RuntimeException e) {
+            // a response without attributes is released all the same, at the cost of idempotency
+            logFailure(log, response, e);
+        }
+        return true;
+    }
+
+    private static void release(Object body, BodyReleaser bodyReleaser, HttpResponse<?> response, Logger log) {
+        try {
+            if (bodyReleaser.release(body)) {
                 return;
             }
-            forget.run();
             // a reference-counted body is released and not also closed
             if (body instanceof ReferenceCounted referenceCounted) {
                 referenceCounted.release();
@@ -166,14 +197,12 @@ public final class ProxyResponses {
     @FunctionalInterface
     public interface BodyReleaser {
         /**
-         * Release the given body if it is of a type this releaser knows, after making the
-         * response forget it. A response may release its old body itself when it forgets it, as
-         * the Netty response does with a buffer: the releaser must then not release it again.
+         * Release the reference of the response to the given body if the body is of a type this
+         * releaser knows. It is called at most once for a response.
          *
-         * @param body   The object body of a discarded response
-         * @param forget Makes the response forget its body
+         * @param body The object body of a discarded response
          * @return Whether the body was of a type this releaser knows, and was released
          */
-        boolean release(Object body, Runnable forget);
+        boolean release(Object body);
     }
 }
