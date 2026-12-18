@@ -25,6 +25,7 @@ import org.slf4j.LoggerFactory;
 
 import javax.net.ssl.SSLContext;
 import java.time.Duration;
+import java.util.Arrays;
 import java.util.Objects;
 import java.util.Optional;
 
@@ -461,9 +462,13 @@ public class SslConfiguration implements Toggleable {
         copy.trustName = source.getTrustName();
         copy.clientAuthentication = source.getClientAuthentication().orElse(null);
         copy.ciphers = source.getCiphers().map(String[]::clone).orElse(null);
-        // getProtocols() derives TLS 1.3 from the strict policy when none are set: keep it derived, not pinned
-        boolean derivedProtocols = source.protocols == null && source.pqcPolicy == PqcPolicy.STRICT;
-        copy.protocols = derivedProtocols ? null : source.getProtocols().map(String[]::clone).orElse(null);
+        // getProtocols() derives TLS 1.3 from the strict policy when none are set: keep it derived, not pinned,
+        // unless the source returns another list, for example from an overridden getter
+        String[] protocols = source.getProtocols().orElse(null);
+        boolean derivedProtocols = source.protocols == null
+            && source.getPqcPolicy() == PqcPolicy.STRICT
+            && Arrays.equals(protocols, new String[]{KeyExchangeGroups.TLS_13});
+        copy.protocols = derivedProtocols || protocols == null ? null : protocols.clone();
         copy.keyExchangeGroups = source.getKeyExchangeGroups().map(String[]::clone).orElse(null);
         copy.pqcPolicy = source.getPqcPolicy();
         copy.protocol = source.getProtocol().orElse(DEFAULT_PROTOCOL);

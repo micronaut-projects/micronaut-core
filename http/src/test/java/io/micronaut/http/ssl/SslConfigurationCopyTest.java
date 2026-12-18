@@ -86,6 +86,23 @@ class SslConfigurationCopyTest {
     }
 
     @Test
+    void keepsTheProtocolsOfAnOverriddenGetterUnderTheStrictPolicy() {
+        var source = new ClientSslConfiguration() {
+            @Override
+            public Optional<String[]> getProtocols() {
+                return Optional.of(new String[]{"TLSv1.2", "TLSv1.3"});
+            }
+        };
+        source.setPqcPolicy(PqcPolicy.STRICT);
+
+        SslConfiguration copy = SslConfiguration.copyOf(source);
+
+        assertArrayEquals(new String[]{"TLSv1.2", "TLSv1.3"}, copy.getProtocols().orElseThrow());
+        copy.setPqcPolicy(PqcPolicy.NONE);
+        assertArrayEquals(new String[]{"TLSv1.2", "TLSv1.3"}, copy.getProtocols().orElseThrow());
+    }
+
+    @Test
     void keepsExplicitProtocolsUnderTheStrictPolicy() {
         var source = new ClientSslConfiguration();
         source.setPqcPolicy(PqcPolicy.STRICT);
