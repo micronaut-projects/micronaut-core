@@ -864,12 +864,12 @@ public class NettyHttpServer implements NettyEmbeddedServer {
         return Collections.unmodifiableSet(addresses);
     }
 
-    // Only a bound listening channel has the address of its listener: a server socket, or the QUIC datagram
-    // channel, bound whatever the server-socket flag says. An inherited fd that was never bound is active
-    // on port 0. A listener with accepted-fd also serves a connection accepted by a socket of unknown address.
+    // Only a bound listening channel has its listener's address: a server socket, or the QUIC datagram channel,
+    // bound whatever the server-socket flag says. A never-bound inherited fd is active on port 0. A TCP or UNIX
+    // listener with accepted-fd also serves a connection from a socket of unknown address (QUIC ignores accepted-fd).
     private static @Nullable SocketAddress listeningAddress(Listener listener) {
         Channel channel = listener.serverChannel;
-        if (listener.config.getAcceptedFd() == null
+        if ((listener instanceof UdpListener || listener.config.getAcceptedFd() == null)
             && (channel instanceof ServerChannel || channel instanceof DatagramChannel) && channel.isActive()) {
             SocketAddress address = channel.localAddress();
             return address instanceof InetSocketAddress inet && inet.getPort() == 0 ? null : address;

@@ -476,6 +476,28 @@ class ListenerConfigurationSpec extends Specification {
         server?.close()
     }
 
+    def 'bound addresses report a QUIC listener whose accepted-fd setting is ignored'() {
+        given: 'a QUIC listener binds only its datagram channel and registers no accepted connection'
+        def server = ApplicationContext.run(EmbeddedServer, [
+                'micronaut.server.ssl.enabled'                    : true,
+                'micronaut.server.ssl.build-self-signed'          : true,
+                'micronaut.server.netty.listeners.a.family'       : 'QUIC',
+                'micronaut.server.netty.listeners.a.host'         : '127.0.0.1',
+                'micronaut.server.netty.listeners.a.port'         : -1,
+                'micronaut.server.netty.listeners.a.accepted-fd'  : 0,
+        ])
+
+        expect:
+        server.boundAddresses.size() == 1
+        with((InetSocketAddress) server.boundAddresses.first()) {
+            it.address == InetAddress.getByName('127.0.0.1')
+            it.port > 0
+        }
+
+        cleanup:
+        server?.close()
+    }
+
     def 'port before start'() {
         given:
         def ctx = ApplicationContext.run(
