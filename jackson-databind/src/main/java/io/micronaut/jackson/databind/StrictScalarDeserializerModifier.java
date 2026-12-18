@@ -15,12 +15,14 @@
  */
 package io.micronaut.jackson.databind;
 
+import com.fasterxml.jackson.annotation.JsonFormat;
 import io.micronaut.core.annotation.Internal;
 import org.jspecify.annotations.Nullable;
 import tools.jackson.core.JsonParser;
 import tools.jackson.core.JsonToken;
 import tools.jackson.core.util.JsonParserDelegate;
 import tools.jackson.databind.BeanDescription;
+import tools.jackson.databind.BeanProperty;
 import tools.jackson.databind.DeserializationConfig;
 import tools.jackson.databind.DeserializationContext;
 import tools.jackson.databind.ValueDeserializer;
@@ -81,10 +83,12 @@ final class StrictScalarDeserializerModifier extends ValueDeserializerModifier {
         /** Jackson recognizes quoted NaN and infinities before checking string coercion. */
         NUMBER,
         /**
-         * Numbers inside a JSON array. A whole vector can be a Base64 string
-         * ({@code @JsonFormat(shape = BINARY)}), so only tokens inside an array are checked.
+         * Numbers inside a JSON array. Jackson also reads a whole vector from a Base64 string,
+         * which can hold NaN and infinities, so a string is rejected too.
          */
-        NUMBER_ELEMENTS
+        NUMBER_ELEMENTS,
+        /** Numbers inside a JSON array, or a Base64 string with {@code @JsonFormat(shape = BINARY)}. */
+        NUMBER_ELEMENTS_OR_BINARY
     }
 
     private static final class StrictDeserializer extends DelegatingDeserializer {
@@ -98,6 +102,17 @@ final class StrictScalarDeserializerModifier extends ValueDeserializerModifier {
         @Override
         protected ValueDeserializer<?> newDelegatingInstance(ValueDeserializer<?> delegate) {
             return new StrictDeserializer(delegate, expected);
+        }
+
+        @Override
+        public ValueDeserializer<?> createContextual(DeserializationContext context, @Nullable BeanProperty property) {
+            ValueDeserializer<?> contextual = super.createContextual(context, property);
+            if (expected == Expected.NUMBER_ELEMENTS
+                && contextual instanceof StrictDeserializer strict
+                && findFormatOverrides(context, property, handledType()).getShape() == JsonFormat.Shape.BINARY) {
+                return new StrictDeserializer(strict.getDelegatee(), Expected.NUMBER_ELEMENTS_OR_BINARY);
+            }
+            return contextual;
         }
 
         @Override
@@ -128,12 +143,22 @@ final class StrictScalarDeserializerModifier extends ValueDeserializerModifier {
                 case NUMBER -> parser.hasToken(JsonToken.VALUE_STRING)
                     ? context.reportInputMismatch(this, "Expected a JSON number for %s", handledType().getName())
                     : parser;
-                case NUMBER_ELEMENTS -> parser.isExpectedStartArrayToken() ? numberElements(parser, context) : parser;
+                case NUMBER_ELEMENTS, NUMBER_ELEMENTS_OR_BINARY -> numbers(parser, context);
             };
         }
 
         private static boolean isNumberOrBoolean(@Nullable JsonToken token) {
             return token != null && (token.isNumeric() || token.isBoolean());
+        }
+
+        private JsonParser numbers(JsonParser parser, DeserializationContext context) {
+            if (parser.isExpectedStartArrayToken()) {
+                return numberElements(parser, context);
+            }
+            if (expected == Expected.NUMBER_ELEMENTS && parser.hasToken(JsonToken.VALUE_STRING)) {
+                return context.reportInputMismatch(this, "Expected a JSON array for %s", handledType().getName());
+            }
+            return parser;
         }
 
         private JsonParser numberElements(JsonParser parser, DeserializationContext context) {

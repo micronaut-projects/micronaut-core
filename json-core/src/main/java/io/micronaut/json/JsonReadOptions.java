@@ -194,9 +194,11 @@ public final class JsonReadOptions {
         /**
          * Disable implicit conversions: between strings, numbers and booleans, including types
          * read from text such as URIs, locales and paths; from floating-point numbers to
-         * integers; from numeric indexes to enums; from empty strings and empty arrays to null
-         * objects; and single-value array wrapping and unwrapping. Integers still convert to
-         * floating-point types, and date and time types keep their numeric timestamp formats.
+         * integers; from numeric indexes to enums, including map keys; from empty and blank
+         * strings and empty arrays to null objects; from strings to floating-point arrays, unless
+         * the implementation's binary format is requested; and single-value array wrapping and
+         * unwrapping. Integers still convert to floating-point types, and date and time types
+         * keep their numeric timestamp formats.
          */
         STRICT
     }

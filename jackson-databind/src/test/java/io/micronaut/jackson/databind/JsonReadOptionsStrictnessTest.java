@@ -1,11 +1,13 @@
 package io.micronaut.jackson.databind;
 
+import com.fasterxml.jackson.annotation.JsonFormat;
 import io.micronaut.core.type.Argument;
 import io.micronaut.jackson.codec.JacksonFeatures;
 import io.micronaut.json.JsonMapper;
 import io.micronaut.json.JsonReadOptions;
 import io.micronaut.json.JsonSyntaxException;
 import io.micronaut.json.tree.JsonNode;
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
@@ -16,22 +18,40 @@ import tools.jackson.core.json.JsonReadFeature;
 import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.cfg.CoercionAction;
 import tools.jackson.databind.cfg.CoercionInputShape;
+import tools.jackson.databind.cfg.EnumFeature;
 import tools.jackson.databind.exc.MismatchedInputException;
 import tools.jackson.databind.type.LogicalType;
 
+import java.io.File;
 import java.io.IOException;
 import java.math.BigDecimal;
 import java.math.BigInteger;
+import java.net.InetAddress;
+import java.net.URI;
+import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.Currency;
+import java.util.Date;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
+import java.util.OptionalInt;
+import java.util.TimeZone;
+import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
@@ -81,10 +101,11 @@ class JsonReadOptionsStrictnessTest {
     }
 
     static Stream<Arguments> scalarTargets() {
-        List<String> integerRejected = List.of("\"1\"", "true", "1.5", "\"\"");
-        List<String> floatRejected = List.of("\"1.5\"", "true", "\"\"");
-        List<String> booleanRejected = List.of("\"true\"", "1", "1.5", "\"\"");
-        List<String> textRejected = List.of("1", "1.5", "true");
+        // Jackson reads empty and blank strings on separate paths
+        List<String> integerRejected = List.of("\"1\"", "true", "1.5", "\"\"", "\" \"", "\"\\t\"", "[]");
+        List<String> floatRejected = List.of("\"1.5\"", "true", "\"\"", "\" \"", "\"\\t\"", "[]");
+        List<String> booleanRejected = List.of("\"true\"", "1", "1.5", "\"\"", "\" \"", "\"\\t\"", "[]");
+        List<String> textRejected = List.of("1", "1.5", "true", "[]");
         Stream<Arguments> integers = Stream.of(byte.class, Byte.class, short.class, Short.class, int.class, Integer.class,
                 long.class, Long.class, BigInteger.class, AtomicInteger.class, AtomicLong.class)
             .map(type -> Arguments.of(type, "\"1\"", integerRejected));
@@ -103,7 +124,7 @@ class JsonReadOptionsStrictnessTest {
     void strictCoercionOverridesClassRulesOfTheMapper(Class<?> type, String converted, List<String> rejected) {
         var builder = tools.jackson.databind.json.JsonMapper.builder();
         for (CoercionInputShape shape : List.of(CoercionInputShape.Integer, CoercionInputShape.Float,
-            CoercionInputShape.Boolean, CoercionInputShape.String, CoercionInputShape.EmptyString)) {
+            CoercionInputShape.Boolean, CoercionInputShape.String, CoercionInputShape.EmptyString, CoercionInputShape.EmptyArray)) {
             builder.withCoercionConfig(type, config -> config.setCoercion(shape, CoercionAction.TryConvert));
         }
         JsonMapper original = new JacksonDatabindMapper(builder.build());
@@ -118,7 +139,7 @@ class JsonReadOptionsStrictnessTest {
 
     @Test
     void strictCoercionKeepsRejectionsTheMapperAlreadyMakes() throws IOException {
-        // every input shape fails by default, so the copy needs no rule of its own
+        // strict rules must not reject the values of the right type that the mapper reads
         JsonMapper original = new JacksonDatabindMapper(tools.jackson.databind.json.JsonMapper.builder()
             .withCoercionConfigDefaults(config -> {
                 for (CoercionInputShape shape : CoercionInputShape.values()) {
@@ -144,6 +165,131 @@ class JsonReadOptionsStrictnessTest {
         assertThrows(MismatchedInputException.class, () -> strict.readValue("65", char.class));
         assertEquals('A', strict.readValue("\"A\"", Character.class));
         assertEquals('A', original.readValue("65", Character.class));
+    }
+
+    enum Level {
+        LOW, HIGH
+    }
+
+    record Settings(@Nullable Boolean enabled, @Nullable Integer maxAge, OptionalInt retries, Optional<Long> expiresAt) {
+    }
+
+    @Test
+    void blankStringsAreNotNullScalars() throws IOException {
+        JsonMapper strict = new JacksonDatabindMapper().cloneWithReadOptions(JsonReadOptions.strict(8));
+        for (String json : List.of("{\"enabled\":\" \"}", "{\"maxAge\":\"\\t\"}", "{\"retries\":\" \"}", "{\"expiresAt\":\"\\n \"}")) {
+            assertThrows(MismatchedInputException.class, () -> strict.readValue(json, Settings.class), json);
+        }
+        assertEquals(new Settings(true, 1, OptionalInt.of(2), Optional.of(3L)),
+            strict.readValue("{\"enabled\":true,\"maxAge\":1,\"retries\":2,\"expiresAt\":3}", Settings.class));
+    }
+
+    static Stream<Arguments> classRulesOfTheMapper() {
+        return Stream.of(
+            Arguments.of(Level.class, Argument.of(Level.class), List.of("0", "\"\"", "[]")),
+            Arguments.of(Numbers.class, Argument.of(Numbers.class), List.of("\"\"", "[]")),
+            Arguments.of(LinkedHashMap.class, Argument.mapOf(String.class, String.class), List.of("\"\"", "[]")),
+            Arguments.of(ArrayList.class, Argument.listOf(String.class), List.of("\"\"")),
+            Arguments.of(UUID.class, Argument.of(UUID.class), List.of("\"\"", "\" \"", "[]")),
+            Arguments.of(Instant.class, Argument.of(Instant.class), List.of("\"\"", "\" \"", "[]")),
+            Arguments.of(OptionalInt.class, Argument.of(OptionalInt.class), List.of("\"1\"", "\"\"")));
+    }
+
+    @ParameterizedTest
+    @MethodSource("classRulesOfTheMapper")
+    void strictCoercionOverridesClassRulesOfTheMapperForEveryType(Class<?> ruleClass, Argument<?> type, List<String> rejected) throws IOException {
+        var builder = tools.jackson.databind.json.JsonMapper.builder();
+        builder.withCoercionConfig(ruleClass, config -> {
+            config.setCoercion(CoercionInputShape.Integer, CoercionAction.TryConvert);
+            config.setCoercion(CoercionInputShape.String, CoercionAction.TryConvert);
+            config.setCoercion(CoercionInputShape.EmptyString, CoercionAction.AsNull);
+            config.setCoercion(CoercionInputShape.EmptyArray, CoercionAction.AsNull);
+        });
+        JsonMapper original = new JacksonDatabindMapper(builder.build());
+        JsonMapper strict = original.cloneWithReadOptions(JsonReadOptions.strict(8));
+        for (String json : rejected) {
+            assertDoesNotThrow(() -> original.readValue(json, type), json);
+            assertThrows(MismatchedInputException.class, () -> strict.readValue(json, type), json);
+        }
+    }
+
+    static Stream<Arguments> emptyArraysForScalars() {
+        return Stream.of(String.class, Integer.class, Long.class, Boolean.class, Double.class, BigDecimal.class, Level.class,
+            UUID.class, URI.class, Locale.class, StringBuilder.class, Instant.class, Date.class, Pattern.class)
+            .map(Arguments::of);
+    }
+
+    @ParameterizedTest
+    @MethodSource("emptyArraysForScalars")
+    void emptyArraysAreNotNullScalarsDespiteMapperDefaults(Class<?> type) throws IOException {
+        JsonMapper original = emptyValuesAsNull();
+        JsonMapper strict = original.cloneWithReadOptions(JsonReadOptions.DEFAULT.withCoercionMode(JsonReadOptions.CoercionMode.STRICT));
+        assertNull(original.readValue("[]", type));
+        assertThrows(MismatchedInputException.class, () -> strict.readValue("[]", type));
+    }
+
+    static Stream<Arguments> emptyStringsForTextTypes() {
+        List<String> emptyAndBlank = List.of("\"\"", "\" \"");
+        return Stream.concat(
+            Stream.of(UUID.class, Class.class, Currency.class, TimeZone.class, File.class, InetAddress.class,
+                Instant.class, Duration.class, LocalDate.class, Date.class).map(type -> Arguments.of(type, emptyAndBlank)),
+            // a blank pattern is a pattern
+            Stream.of(Arguments.of(Pattern.class, List.of("\"\""))));
+    }
+
+    @ParameterizedTest
+    @MethodSource("emptyStringsForTextTypes")
+    void emptyStringsAreNotNullForTypesReadFromText(Class<?> type, List<String> nullValues) throws IOException {
+        for (JsonMapper original : List.of(new JacksonDatabindMapper(), emptyValuesAsNull())) {
+            JsonMapper strict = original.cloneWithReadOptions(JsonReadOptions.DEFAULT.withCoercionMode(JsonReadOptions.CoercionMode.STRICT));
+            for (String json : nullValues) {
+                assertNull(original.readValue(json, type), json);
+                assertThrows(MismatchedInputException.class, () -> strict.readValue(json, type), json);
+            }
+        }
+    }
+
+    private static JsonMapper emptyValuesAsNull() {
+        return new JacksonDatabindMapper(tools.jackson.databind.json.JsonMapper.builder()
+            .withCoercionConfigDefaults(c -> c.setCoercion(CoercionInputShape.EmptyString, CoercionAction.AsNull)
+                .setCoercion(CoercionInputShape.EmptyArray, CoercionAction.AsNull))
+            .build());
+    }
+
+    static final class Vectors {
+        public double[] doubles;
+        public float[] floats;
+        @JsonFormat(shape = JsonFormat.Shape.BINARY)
+        public double[] packed;
+    }
+
+    @Test
+    void floatingPointArraysAreBase64OnlyWithABinaryShape() throws IOException {
+        JsonMapper original = new JacksonDatabindMapper();
+        JsonMapper strict = original.cloneWithReadOptions(JsonReadOptions.strict(8));
+        // NaN and infinity
+        String doubles = "\"f/gAAAAAAAB/8AAAAAAAAA==\"";
+        for (String json : List.of("{\"doubles\":" + doubles + "}", "{\"floats\":\"f8AAAD+AAAA=\"}", "{\"doubles\":\"\"}")) {
+            assertDoesNotThrow(() -> original.readValue(json, Vectors.class), json);
+            assertThrows(MismatchedInputException.class, () -> strict.readValue(json, Vectors.class), json);
+        }
+        assertThrows(MismatchedInputException.class, () -> strict.readValue(doubles, double[].class));
+        Vectors vectors = strict.readValue("{\"doubles\":[1.5],\"floats\":[2.5],\"packed\":" + doubles + "}", Vectors.class);
+        assertArrayEquals(new double[] {1.5}, vectors.doubles);
+        assertArrayEquals(new float[] {2.5f}, vectors.floats);
+        assertArrayEquals(new double[] {Double.NaN, Double.POSITIVE_INFINITY}, vectors.packed);
+    }
+
+    @Test
+    void enumMapKeysAreNotReadByIndex() throws IOException {
+        JsonMapper original = new JacksonDatabindMapper(tools.jackson.databind.json.JsonMapper.builder()
+            .enable(EnumFeature.READ_ENUM_KEYS_USING_INDEX)
+            .build());
+        JsonMapper strict = original.cloneWithReadOptions(JsonReadOptions.strict(8));
+        Argument<Map<Level, String>> type = Argument.mapOf(Level.class, String.class);
+        assertEquals(Map.of(Level.HIGH, "x"), original.readValue("{\"1\":\"x\"}", type));
+        assertThrows(MismatchedInputException.class, () -> strict.readValue("{\"1\":\"x\"}", type));
+        assertEquals(Map.of(Level.HIGH, "x"), strict.readValue("{\"HIGH\":\"x\"}", type));
     }
 
     @Test
@@ -185,11 +331,20 @@ class JsonReadOptionsStrictnessTest {
         assertThrows(MismatchedInputException.class, () -> withFeatures.readValue("1", String.class));
         assertThrows(MismatchedInputException.class, () -> withFeatures.readValue("[1] [2]", Object.class));
         assertThrows(JsonSyntaxException.class, () -> withFeatures.readValue("[1,]", Object.class));
+        assertThrows(MismatchedInputException.class, () -> withFeatures.readValue("\" \"", Integer.class));
 
         // a feature enabled afterwards relaxes the copy, as documented
         JsonMapper relaxed = strict.cloneWithFeatures(new JacksonFeatures()
             .addFeature(DeserializationFeature.UNWRAP_SINGLE_VALUE_ARRAYS, true));
         assertEquals(1, relaxed.readValue("[1]", Integer.class));
+
+        // so do the coercion rules of the mapper for a class, as documented
+        JsonMapper lenient = new JacksonDatabindMapper(tools.jackson.databind.json.JsonMapper.builder()
+            .withCoercionConfig(Integer.class, config -> config.setCoercion(CoercionInputShape.String, CoercionAction.TryConvert))
+            .build());
+        JsonMapper strictLenient = lenient.cloneWithReadOptions(JsonReadOptions.strict(8));
+        assertThrows(MismatchedInputException.class, () -> strictLenient.readValue("\"1\"", Integer.class));
+        assertEquals(1, strictLenient.cloneWithFeatures(new JacksonFeatures()).readValue("\"1\"", Integer.class));
     }
 
     @Test
@@ -216,5 +371,11 @@ class JsonReadOptionsStrictnessTest {
         assertEquals(1.0, strict.readValue("1", Double.class));
         // duplicate member names are not rejected: the last value wins
         assertEquals(Map.of("a", 2), strict.readValue("{\"a\":1,\"a\":2}", Argument.mapOf(String.class, Integer.class)));
+        // java.time types read an empty array as null on their own
+        assertNull(strict.readValue("[]", LocalDate.class));
+        // an empty string is an empty URI and the root locale, which are not null
+        assertEquals(URI.create(""), strict.readValue("\"\"", URI.class));
+        assertEquals(Locale.ROOT, strict.readValue("\"\"", Locale.class));
+        assertEquals(" ", strict.readValue("\" \"", Pattern.class).pattern());
     }
 }

@@ -54,6 +54,11 @@ The options do not cover:
 
 * values read from an existing JSON tree, which skip the syntax and nesting checks,
 * batch reads, which do not check for values after the document,
-* features changed after creating the copy, for example with `cloneWithFeatures`, which can relax the restrictions,
+* features changed after creating the copy, for example with `cloneWithFeatures`, which can relax the restrictions: with Micronaut Jackson Databind, the derived mapper also applies the mapper's coercion rules for specific classes again,
 * duplicate member names in an object: the last value wins,
+* conversions that classes define themselves, through a custom deserializer or a constructor with a single argument,
+* date and time types, which read their own array formats and with Micronaut Jackson Databind read an empty array as `null`,
+* an empty string for a URI or a locale, which reads as an empty URI or the root locale,
+* the encoding of the input: a byte order mark, UTF-16 and UTF-32 input, and escaped lone surrogates are accepted,
+* stream limits other than the nesting depth, such as the maximum length of a string or a number, which stay those of the mapper,
 * `OptionalDouble` with Micronaut Jackson Databind, which still accepts a quoted `NaN` or infinity.

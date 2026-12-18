@@ -416,8 +416,8 @@ public interface JsonMapper {
      * {@link JsonReadOptions#DEFAULT}, may return this mapper.
      *
      * <p>Call this method before {@link #createSpecific} or {@link #cloneWithViewClass}.
-     * Settings applied to the returned mapper afterwards, for example with
-     * {@link #cloneWithFeatures}, may relax these restrictions.
+     * Mappers derived from the returned mapper, for example with {@link #cloneWithFeatures},
+     * may relax these restrictions.
      *
      * <p>A read that breaks a restriction throws an exception, whose type depends on the
      * implementation: invalid syntax is reported as a {@link JsonSyntaxException}, but other
