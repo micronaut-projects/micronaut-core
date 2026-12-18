@@ -18,6 +18,7 @@ package io.micronaut.http.client.limit;
 import io.micronaut.core.execution.DelayedExecutionFlow;
 import io.micronaut.core.execution.ExecutionFlow;
 import io.micronaut.http.client.DefaultHttpClientConfiguration;
+import io.micronaut.http.client.HttpClientConfiguration;
 import io.micronaut.http.client.ServiceHttpClientConfiguration;
 import io.micronaut.http.client.exceptions.ConcurrencyLimitExceededException;
 import io.micronaut.runtime.ApplicationConfiguration;
@@ -25,7 +26,14 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
@@ -151,9 +159,80 @@ class PermitHandOffTest {
     }
 
     @Test
+    void theLimitCannotBeDisabledOnceLookedUpAndCannotBeNegative() {
+        DefaultHttpClientConfiguration configuration = new DefaultHttpClientConfiguration();
+        Assertions.assertThrows(IllegalArgumentException.class, () -> configuration.setMaxConcurrentRequests(-1));
+        configuration.setMaxConcurrentRequests(3);
+        Assertions.assertNotNull(configuration.getConcurrencyLimiter());
+        Assertions.assertThrows(IllegalStateException.class, () -> configuration.setMaxConcurrentRequests(0));
+        Assertions.assertEquals(3, configuration.getMaxConcurrentRequests());
+    }
+
+    @Test
+    void theCopyConstructorCopiesTheLimitButNotTheLimiter() {
+        DefaultHttpClientConfiguration original = new DefaultHttpClientConfiguration();
+        original.setMaxConcurrentRequests(2);
+        ClientConcurrencyLimiter shared = original.getConcurrencyLimiter();
+        Assertions.assertNotNull(shared);
+
+        HttpClientConfiguration inherited = new CopiedConfiguration(original);
+        Assertions.assertEquals(2, inherited.getMaxConcurrentRequests());
+        ClientConcurrencyLimiter own = inherited.getConcurrencyLimiter();
+        Assertions.assertNotNull(own);
+        Assertions.assertNotSame(shared, own);
+        Assertions.assertEquals(2, own.getMaxConcurrent());
+
+        // the original is fixed, its copy is not
+        HttpClientConfiguration changed = new CopiedConfiguration(original);
+        changed.setMaxConcurrentRequests(5);
+        Assertions.assertEquals(5, changed.getConcurrencyLimiter().getMaxConcurrent());
+        Assertions.assertEquals(2, shared.getMaxConcurrent());
+    }
+
+    @Test
+    void concurrentLookupsShareOneLimiter() throws Exception {
+        DefaultHttpClientConfiguration configuration = new DefaultHttpClientConfiguration();
+        configuration.setMaxConcurrentRequests(1);
+        int threads = 32;
+        CountDownLatch start = new CountDownLatch(1);
+        ExecutorService executor = Executors.newFixedThreadPool(threads);
+        try {
+            List<Future<ClientConcurrencyLimiter>> lookups = new ArrayList<>();
+            for (int i = 0; i < threads; i++) {
+                lookups.add(executor.submit(() -> {
+                    start.await();
+                    return configuration.getConcurrencyLimiter();
+                }));
+            }
+            start.countDown();
+            Set<ClientConcurrencyLimiter> limiters = Collections.newSetFromMap(new IdentityHashMap<>());
+            for (Future<ClientConcurrencyLimiter> lookup : lookups) {
+                limiters.add(lookup.get(30, TimeUnit.SECONDS));
+            }
+            Assertions.assertEquals(1, limiters.size());
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
     void aCapRejectionIsUnprocessed() {
         Assertions.assertTrue(io.micronaut.http.client.exceptions.UnprocessedRequestException.isUnprocessed(
             new ConcurrencyLimitExceededException("svc", "over the cap")));
+    }
+
+    /** A configuration built with the copy constructor of {@link HttpClientConfiguration}. */
+    private static final class CopiedConfiguration extends HttpClientConfiguration {
+        private final ConnectionPoolConfiguration connectionPoolConfiguration = new ConnectionPoolConfiguration();
+
+        CopiedConfiguration(HttpClientConfiguration copy) {
+            super(copy);
+        }
+
+        @Override
+        public ConnectionPoolConfiguration getConnectionPoolConfiguration() {
+            return connectionPoolConfiguration;
+        }
     }
 
     private static ServiceHttpClientConfiguration service(String id, DefaultHttpClientConfiguration defaults) {
