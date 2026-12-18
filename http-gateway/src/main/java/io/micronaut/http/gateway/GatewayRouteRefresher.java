@@ -15,10 +15,12 @@
  */
 package io.micronaut.http.gateway;
 
+import io.micronaut.context.annotation.Requires;
 import io.micronaut.context.event.ApplicationEventListener;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.convert.ConversionService;
 import io.micronaut.core.type.Argument;
+import io.micronaut.core.util.StringUtils;
 import io.micronaut.runtime.context.scope.refresh.RefreshEvent;
 import io.micronaut.scheduling.TaskExecutors;
 import io.micronaut.scheduling.TaskScheduler;
@@ -58,6 +60,8 @@ import java.util.concurrent.atomic.AtomicReference;
  */
 @Internal
 @Singleton
+@Requires(property = GatewayConfiguration.PREFIX + ".enabled", notEquals = StringUtils.FALSE, defaultValue = StringUtils.TRUE)
+@Requires(beans = ProxyHandlerFactory.class)
 final class GatewayRouteRefresher implements ApplicationEventListener<RefreshEvent> {
 
     private static final Logger LOG = LoggerFactory.getLogger(GatewayRouteRefresher.class);
