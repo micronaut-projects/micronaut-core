@@ -4,17 +4,55 @@ If you are intentionally writing implementation-specific code, you can still use
 
 You can inject a bean of type `JsonMapper` or manually instantiate one via `JsonMapper.createDefault()`.
 
-To read a document with stricter rules than the rest of the application, create a reusable mapper with `mapper.cloneWithReadOptions(JsonReadOptions.strict(64))`.
+[[strictJsonReads]]
+==== Strict Reads
+
+NOTE: Strict read options are experimental and may change in a future minor release.
+
+To read a document with stricter rules than the rest of the application, such as metadata sent by a client, create a copy of the injected `JsonMapper` with `cloneWithReadOptions(JsonReadOptions.strict(64))`.
 The copy rejects comments, trailing commas and extra values after the document.
 It limits nesting to 64 objects and arrays, counting the root container, and preserves any lower limit already in effect.
 It also disables implicit type conversions such as reading a number or a single-element array as a string, a number as a URI or an enum, or an empty string as a null object.
 Integers still convert to floating-point types, and date and time types keep their numeric timestamp formats.
 The original mapper keeps its settings.
 
+Creating the copy rebuilds the underlying mapper, so create it once, for example in a constructor, and reuse it for every read:
+
+[source,java]
+----
+@Singleton
+class ClientMetadataReader {
+    private final JsonMapper strictMapper;
+
+    ClientMetadataReader(JsonMapper mapper) {
+        this.strictMapper = mapper.cloneWithReadOptions(JsonReadOptions.strict(64));
+    }
+
+    Optional<ClientMetadata> read(byte[] json) {
+        try {
+            return Optional.ofNullable(strictMapper.readValue(json, Argument.of(ClientMetadata.class)));
+        } catch (IOException | RuntimeException e) {
+            // The input breaks a rule. Do not forward e.getMessage() to the client:
+            // it describes the implementation, not the document.
+            return Optional.empty();
+        }
+    }
+}
+----
+
+With Micronaut Jackson Databind, invalid syntax throws a api:json.JsonSyntaxException[], which is an `IOException`.
+Other rejections throw Jackson's unchecked exceptions: a wrong value type or a value after the document throws a `MismatchedInputException`, and a document nested too deeply throws a `StreamConstraintsException`.
+
 To select the nesting limit, coercion mode, syntax and trailing token checks independently, start from `JsonReadOptions.DEFAULT`, which keeps every mapper setting, and enable only the checks you need, for example `JsonReadOptions.DEFAULT.withFailOnTrailingTokens(true)`.
 See api:json.JsonReadOptions[] for the available options.
-Apply these options before specializing the mapper for a type or view, and do not change its features afterwards, since features such as accepting single values as arrays can relax the restrictions.
-The options apply to reading a single value. Values read from an existing tree skip the syntax and nesting checks, and batch reads do not check for trailing tokens.
+Call `cloneWithReadOptions` before `createSpecific` or `cloneWithViewClass`.
+
 Micronaut Jackson Databind supports these options with its standard JSON mapper and factory.
-Its strict coercion mode does not check `OptionalDouble`, which still accepts a quoted `NaN` or infinity.
-Implementations that cannot enforce the requested options throw `UnsupportedOperationException`.
+Mappers that do not support them throw `UnsupportedOperationException`; this currently includes Micronaut Serialization.
+
+The options do not cover:
+
+* values read from an existing JSON tree, which skip the syntax and nesting checks,
+* batch reads, which do not check for values after the document,
+* features changed after creating the copy, for example with `cloneWithFeatures`, which can relax the restrictions,
+* `OptionalDouble` with Micronaut Jackson Databind, which still accepts a quoted `NaN` or infinity.

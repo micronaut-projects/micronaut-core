@@ -23,7 +23,10 @@ import java.util.Objects;
  * Restrictions for reading individual JSON values with {@link JsonMapper#cloneWithReadOptions}.
  * Immutable. Start from {@link #DEFAULT}, which keeps every mapper setting, or from
  * {@link #strict(int)}, and change single options with the {@code with} methods. An option
- * that is not enabled leaves the corresponding mapper setting in effect.
+ * that is not enabled leaves the corresponding mapper setting in effect: options only ever add
+ * restrictions.
+ *
+ * <p>Experimental: this API may change in a future minor release.
  *
  * @since 5.3.3
  */
@@ -50,7 +53,9 @@ public final class JsonReadOptions {
     }
 
     /**
-     * Require a single JSON value with standard syntax and disable implicit coercions.
+     * Require a single JSON value with standard syntax and disable implicit coercions: the same
+     * as {@link #DEFAULT} with the given nesting depth, {@link CoercionMode#STRICT}, strict
+     * syntax and trailing token checks enabled.
      *
      * @param maximumNestingDepth Maximum nesting depth, at least one
      * @return The strict read options
@@ -83,7 +88,7 @@ public final class JsonReadOptions {
      */
     public JsonReadOptions withMaximumNestingDepth(int maximumNestingDepth) {
         if (maximumNestingDepth < 1) {
-            throw new IllegalArgumentException("maximumNestingDepth must be positive");
+            throw new IllegalArgumentException("maximumNestingDepth must be at least 1, was " + maximumNestingDepth);
         }
         return new JsonReadOptions(maximumNestingDepth, coercionMode, strictSyntax, failOnTrailingTokens);
     }
@@ -120,6 +125,8 @@ public final class JsonReadOptions {
     /**
      * Select whether to disable JSON syntax extensions such as comments and trailing commas.
      *
+     * <p>{@code false} keeps the mapper's setting; it never enables syntax extensions.
+     *
      * @param strictSyntax Whether to accept only standard JSON syntax
      * @return A copy of these options with the given syntax setting
      */
@@ -139,6 +146,9 @@ public final class JsonReadOptions {
     /**
      * Select whether to reject additional input after the first value, except whitespace and
      * any comments allowed by the parser.
+     *
+     * <p>{@code false} keeps the mapper's setting; it never allows trailing tokens the mapper
+     * rejects.
      *
      * @param failOnTrailingTokens Whether to reject trailing tokens
      * @return A copy of these options with the given trailing token setting
@@ -170,8 +180,10 @@ public final class JsonReadOptions {
     }
 
     /**
-     * Default conversions performed when binding a JSON value to a Java type.
+     * How the mapper treats a JSON value whose type differs from the target Java type.
      * Explicit property settings and custom deserializers still control their own conversions.
+     *
+     * <p>Experimental: this API may change in a future minor release.
      *
      * @since 5.3.3
      */

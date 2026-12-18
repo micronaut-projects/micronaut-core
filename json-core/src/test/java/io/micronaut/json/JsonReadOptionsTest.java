@@ -70,7 +70,7 @@ class JsonReadOptionsTest {
     @ValueSource(ints = {0, -1})
     void nestingDepthMustBePositive(int depth) {
         IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> JsonReadOptions.DEFAULT.withMaximumNestingDepth(depth));
-        assertEquals("maximumNestingDepth must be positive", e.getMessage());
+        assertEquals("maximumNestingDepth must be at least 1, was " + depth, e.getMessage());
         assertThrows(IllegalArgumentException.class, () -> JsonReadOptions.strict(depth));
     }
 
@@ -84,7 +84,7 @@ class JsonReadOptionsTest {
     void mapperWithoutReadOptionsRejectsThem() {
         UnsupportedOperationException e = assertThrows(UnsupportedOperationException.class,
             () -> new MinimalMapper().cloneWithReadOptions(JsonReadOptions.strict(8)));
-        assertEquals("This JSON mapper does not support read options", e.getMessage());
+        assertEquals("JSON mapper " + MinimalMapper.class.getName() + " does not support read options", e.getMessage());
     }
 
     private static List<Object> values(JsonReadOptions options) {
