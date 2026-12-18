@@ -1002,6 +1002,23 @@ def setup():
 
 setup()
 '''
+        // while a class body that only reads the flag through nonlocal leaves it a guard
+        new File(packageDir, "readflag.py").text = '''\
+from .markers import Mark
+
+def setup():
+    from typing import TYPE_CHECKING as flag
+
+    class Enable:
+        nonlocal flag
+        enabled = flag
+
+    global Mark
+    if flag:
+        Mark = lambda: (lambda target: target)
+
+setup()
+'''
         // a class whose own __all__ a finally binds again after a handler deleted it has its own after it
         new File(packageDir, "finallybound.py").text = '''\
 from .markers import Mark
@@ -1226,6 +1243,7 @@ from .localguard import Mark as localguard
 from .nonlocalflag import Mark as nonlocalflag
 from .shadowedflag import Mark as shadowedflag
 from .classflag import Mark as classflag
+from .readflag import Mark as readflag
 from .afterbranch import Mark as afterbranch
 from .localstar import Mark as localstar
 
@@ -1285,6 +1303,7 @@ localguard()(handler)  # local guard
 nonlocalflag()(handler)
 shadowedflag()(handler)  # shadowed flag
 classflag()(handler)
+readflag()(handler)  # read flag
 afterbranch()(handler)
 localstar()(handler)  # local all
 
@@ -1336,12 +1355,13 @@ def looped():
             lineOf(routes, '# guarded write'),
             lineOf(routes, '# local guard'),
             lineOf(routes, '# shadowed flag'),
+            lineOf(routes, '# read flag'),
             lineOf(routes, '# local all'),
             lineOf(routes, '# later route'),
             lineOf(routes, '# before loop'),
             lineOf(routes, '# in loop'),
         ] as Set
-        found.size() == 27
+        found.size() == 28
 
         cleanup:
         sourceDir?.deleteDir()
