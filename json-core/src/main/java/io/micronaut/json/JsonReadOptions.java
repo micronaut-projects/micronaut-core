@@ -64,8 +64,10 @@ public final class JsonReadOptions {
     }
 
     /**
-     * @return The maximum number of open objects and arrays during parsing, counting the root
-     * container as one, or {@link Integer#MAX_VALUE} to keep the mapper's limit
+     * Returns the maximum number of open objects and arrays during parsing.
+     *
+     * @return The maximum nesting depth, counting the root container as one, or
+     * {@link Integer#MAX_VALUE} to keep the mapper's limit
      */
     public int maximumNestingDepth() {
         return maximumNestingDepth;
@@ -87,14 +89,18 @@ public final class JsonReadOptions {
     }
 
     /**
-     * @return How to handle values whose JSON type differs from the target type
+     * Returns how to handle values whose JSON type differs from the target type.
+     *
+     * @return The coercion mode
      */
     public CoercionMode coercionMode() {
         return coercionMode;
     }
 
     /**
-     * @param coercionMode How to handle values whose JSON type differs from the target type
+     * Select how to handle values whose JSON type differs from the target type.
+     *
+     * @param coercionMode The coercion mode
      * @return A copy of these options with the given coercion mode
      */
     public JsonReadOptions withCoercionMode(CoercionMode coercionMode) {
@@ -103,15 +109,18 @@ public final class JsonReadOptions {
     }
 
     /**
-     * @return Whether JSON syntax extensions such as comments and trailing commas are disabled
+     * Returns whether JSON syntax extensions such as comments and trailing commas are disabled.
+     *
+     * @return Whether only standard JSON syntax is accepted
      */
     public boolean strictSyntax() {
         return strictSyntax;
     }
 
     /**
-     * @param strictSyntax Whether to disable JSON syntax extensions such as comments and trailing
-     *                     commas
+     * Select whether to disable JSON syntax extensions such as comments and trailing commas.
+     *
+     * @param strictSyntax Whether to accept only standard JSON syntax
      * @return A copy of these options with the given syntax setting
      */
     public JsonReadOptions withStrictSyntax(boolean strictSyntax) {
@@ -119,15 +128,19 @@ public final class JsonReadOptions {
     }
 
     /**
-     * @return Whether additional input after the first value is rejected
+     * Returns whether additional input after the first value is rejected.
+     *
+     * @return Whether trailing tokens are rejected
      */
     public boolean failOnTrailingTokens() {
         return failOnTrailingTokens;
     }
 
     /**
-     * @param failOnTrailingTokens Whether to reject additional input after the first value,
-     *                             except whitespace and any comments allowed by the parser
+     * Select whether to reject additional input after the first value, except whitespace and
+     * any comments allowed by the parser.
+     *
+     * @param failOnTrailingTokens Whether to reject trailing tokens
      * @return A copy of these options with the given trailing token setting
      */
     public JsonReadOptions withFailOnTrailingTokens(boolean failOnTrailingTokens) {
@@ -167,8 +180,11 @@ public final class JsonReadOptions {
         /** Keep the mapper's configured conversions. */
         DEFAULT,
         /**
-         * Disable implicit conversions between strings, numbers and booleans, floating-point
-         * to integer conversion and single-value array wrapping and unwrapping.
+         * Disable implicit conversions: between strings, numbers and booleans, including types
+         * read from text such as URIs, locales and paths; from floating-point numbers to
+         * integers; from numeric indexes to enums; from empty strings and empty arrays to null
+         * objects; and single-value array wrapping and unwrapping. Integers still convert to
+         * floating-point types, and date and time types keep their numeric timestamp formats.
          */
         STRICT
     }

@@ -412,7 +412,9 @@ public interface JsonMapper {
     /**
      * Create a reusable mapper with additional restrictions on single-value reads.
      * The original mapper is unaffected. Apply the options before specializing the mapper
-     * with {@link #createSpecific} or {@link #cloneWithViewClass}.
+     * with {@link #createSpecific} or {@link #cloneWithViewClass}. Settings applied to the
+     * returned mapper afterwards, for example with {@link #cloneWithFeatures}, may relax
+     * these restrictions.
      *
      * <p>For example, to read a single JSON document with at most 64 levels of nesting:
      * {@snippet :
