@@ -45,14 +45,18 @@ import io.micronaut.core.annotation.Introspected;
 import io.micronaut.core.annotation.Nullable;
 import io.micronaut.python.processing.model.ArgumentDef;
 import io.micronaut.python.processing.model.ArgumentsDef;
+import io.micronaut.python.processing.model.AssignedInInitDef;
 import io.micronaut.python.processing.model.AttributeDef;
 import io.micronaut.python.processing.model.ClassDef;
 import io.micronaut.python.processing.model.DecoratorDef;
+import io.micronaut.python.processing.model.DefaultFactoryDef;
 import io.micronaut.python.processing.model.ElementDef;
+import io.micronaut.python.processing.model.ExcludedFromInitDef;
 import io.micronaut.python.processing.model.FunctionDef;
 import io.micronaut.python.processing.model.PropertyDef;
 import io.micronaut.python.processing.model.TypeRef;
 import io.micronaut.python.processing.model.TypeVar;
+import io.micronaut.python.processing.model.UnevaluatedDefaultDef;
 import io.micronaut.python.processing.util.AnnotationNames;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.ConstructorElement;
@@ -80,7 +84,8 @@ public sealed class PythonClassElement extends AbstractPythonClassElement permit
     private Map<String, ClassElement> resolvedTypeArguments;
     private FunctionDef constructor;
     private List<PythonClassElement> inheritedPythonClasses;
-    private Map<String, AttributeDef> dataclassFields;
+    private @Nullable Map<String, @Nullable ArgumentDef> dataclassFields;
+    private @Nullable Map<String, AttributeDef> fieldAttributes;
     private final List<ClassElement> introductionInterfaces = new ArrayList<>();
 
     public PythonClassElement(ClassDef classDef, PythonProcessingEnvironment environment) {
@@ -388,7 +393,8 @@ public sealed class PythonClassElement extends AbstractPythonClassElement permit
      *
      * @return The inherited Python classes in method resolution order
      */
-    private List<PythonClassElement> inheritedPythonClasses() {
+    @Internal
+    public List<PythonClassElement> inheritedPythonClasses() {
         if (inheritedPythonClasses == null) {
             List<PythonClassElement> linearization = linearize(new LinkedHashSet<>());
             inheritedPythonClasses = List.copyOf(linearization.subList(1, linearization.size()));
@@ -465,54 +471,36 @@ public sealed class PythonClassElement extends AbstractPythonClassElement permit
 
     /**
      * Completes the {@code __init__} the processor derived from the fields of a dataclass with the fields of its
-     * dataclass bases. Python collects the fields of every dataclass in the method resolution order, walked from
-     * the most distant base to the class itself. A plain intermediate class inherits a dataclass's field map but
-     * does not add its own attributes. The fields of the bases come first and a field declared again keeps the
-     * position of its first declaration. An explicit
-     * {@code __init__} is used as declared, as in Python.
+     * dataclass bases, as {@code dataclasses._process_class} does: it walks the method resolution order from the
+     * most distant base to the class itself and merges the fields of each base (its {@code __dataclass_fields__},
+     * which a plain class inherits from the nearest dataclass of its own method resolution order) into one map
+     * keyed by name, and then the fields the class declares. A field merged again keeps the position of its first
+     * declaration and takes the latest one, so a field a subclass declares again as {@code field(init=False)} is
+     * not an argument of its {@code __init__}, and neither is one it declares again as a {@code ClassVar}. An
+     * explicit {@code __init__} is used as declared, as in Python.
      *
      * @param constructor The constructor of the class definition, may be {@code null}
      * @return The constructor to use, may be {@code null}
      */
     private @Nullable FunctionDef withInheritedDataclassFields(@Nullable FunctionDef constructor) {
-        if (!isDataclass() || (constructor != null && !hasDataclassDecorator(constructor.decorators()))) {
+        if (!isDataclass() || !generatesDataclassInit()
+            || (constructor != null && !hasDataclassDecorator(constructor.decorators()))) {
+            // @dataclass(init=False) generates no __init__: the class inherits one, as in Python
             return constructor;
         }
-        Map<String, ArgumentDef> fields = new LinkedHashMap<>();
-        List<PythonClassElement> mro = pythonMro();
-        mro.addFirst(this);
-        for (int i = mro.size() - 1; i >= 0; i--) {
-            PythonClassElement base = mro.get(i).dataclassFieldsOwner();
-            if (base == null) {
-                continue;
-            }
-            Map<String, AttributeDef> attributes = base.dataclassFieldAttributes();
-            // ClassVar pseudo-fields keep their position if a later subclass makes them instance fields.
-            for (AttributeDef attribute : attributes.values()) {
-                fields.putIfAbsent(attribute.name(), null);
-            }
-            FunctionDef baseConstructor = base == this ? constructor : base.getPrimaryConstructor()
-                .filter(PythonConstructorElement.class::isInstance)
-                .map(superConstructor -> ((PythonConstructorElement) superConstructor).getNativeType())
-                .orElse(null);
-            if (baseConstructor != null) {
-                for (ArgumentDef field : baseConstructor.arguments().arguments()) {
-                    fields.put(field.name(), field);
-                }
-            }
-            for (AttributeDef attribute : attributes.values()) {
-                if (attribute.isStatic()) {
-                    fields.put(attribute.name(), null);
-                }
-            }
-        }
-        if (fields.isEmpty()) {
+        if (inheritedPythonClasses().stream().allMatch(base -> base.visibleDataclassFields().isEmpty())) {
             return constructor;
+        }
+        List<ArgumentDef> arguments = new ArrayList<>();
+        for (ArgumentDef field : dataclassFields().values()) {
+            if (field != null) {
+                arguments.add(field);
+            }
         }
         FunctionDef template = constructor != null ? constructor : new FunctionDef(FunctionDef.CONSTRUCTOR_NAME, dataclassConstructorDecorators());
         return new FunctionDef(
             template.name(),
-            ArgumentsDef.of(fields.values().stream().filter(field -> field != null).toList()),
+            ArgumentsDef.of(List.copyOf(arguments)),
             template.decorators(),
             template.returnType(),
             template.typeComment(),
@@ -537,17 +525,17 @@ public sealed class PythonClassElement extends AbstractPythonClassElement permit
     }
 
     private Map<String, AttributeDef> dataclassFieldAttributes() {
-        if (dataclassFields != null) {
-            return dataclassFields;
+        if (fieldAttributes != null) {
+            return fieldAttributes;
         }
         PythonClassElement owner = dataclassFieldsOwner();
         if (owner == null) {
-            dataclassFields = Map.of();
-            return dataclassFields;
+            fieldAttributes = Map.of();
+            return fieldAttributes;
         }
         if (owner != this) {
-            dataclassFields = owner.dataclassFieldAttributes();
-            return dataclassFields;
+            fieldAttributes = owner.dataclassFieldAttributes();
+            return fieldAttributes;
         }
         // Python merges each base's complete __dataclass_fields__, including inherited ClassVars.
         Map<String, AttributeDef> fields = new LinkedHashMap<>();
@@ -560,8 +548,8 @@ public sealed class PythonClassElement extends AbstractPythonClassElement permit
                 fields.put(attribute.name(), attribute);
             }
         }
-        dataclassFields = Collections.unmodifiableMap(fields);
-        return dataclassFields;
+        fieldAttributes = Collections.unmodifiableMap(fields);
+        return fieldAttributes;
     }
 
     final boolean isDataclassClassVar(String name) {
@@ -573,64 +561,124 @@ public sealed class PythonClassElement extends AbstractPythonClassElement permit
      * The Python bases of the class in method resolution order (the C3 linearization Python uses), the class
      * itself excluded. Bases that are not Python classes (Java types) carry no dataclass fields and are left out.
      *
-     * @return The linearized Python bases
+     * @return The linearized Python bases, a list the caller may change
      */
     public List<PythonClassElement> pythonMro() {
-        List<PythonClassElement> bases = new ArrayList<>();
-        for (TypeRef base : getNativeType().bases()) {
-            if (findPythonClass(base) instanceof PythonClassElement pythonBase && !pythonBase.getName().equals(getName())) {
-                bases.add(pythonBase);
-            }
-        }
-        List<List<PythonClassElement>> sequences = new ArrayList<>(bases.size() + 1);
-        for (PythonClassElement base : bases) {
-            List<PythonClassElement> baseMro = new ArrayList<>();
-            baseMro.add(base);
-            baseMro.addAll(base.pythonMro());
-            sequences.add(baseMro);
-        }
-        sequences.add(new ArrayList<>(bases));
-        return c3Merge(sequences);
+        return new ArrayList<>(inheritedPythonClasses());
     }
 
     /**
-     * Merges the linearizations of the bases: the next class is the first head that appears in no tail. Python
-     * rejects a hierarchy without such a head; here the first head is taken so that a constructor is still derived.
+     * The fields of this dataclass in the order of its generated {@code __init__}, as Python's
+     * {@code __dataclass_fields__}: a field that is an {@code __init__} argument maps to that argument, a field
+     * declared {@code field(init=False)} to {@code null}, which keeps its position for a subclass that makes it an
+     * argument again.
      */
-    private static List<PythonClassElement> c3Merge(List<List<PythonClassElement>> sequences) {
-        List<PythonClassElement> result = new ArrayList<>();
-        while (true) {
-            sequences.removeIf(List::isEmpty);
-            if (sequences.isEmpty()) {
-                return result;
+    private Map<String, @Nullable ArgumentDef> dataclassFields() {
+        if (dataclassFields == null) {
+            Map<String, @Nullable ArgumentDef> fields = new LinkedHashMap<>();
+            List<PythonClassElement> mro = inheritedPythonClasses();
+            for (int i = mro.size() - 1; i >= 0; i--) {
+                fields.putAll(mro.get(i).visibleDataclassFields());
             }
-            PythonClassElement next = null;
-            for (List<PythonClassElement> sequence : sequences) {
-                PythonClassElement head = sequence.getFirst();
-                if (sequences.stream().noneMatch(other -> indexOfClass(other, head) > 0)) {
-                    next = head;
-                    break;
+            putDeclaredFields(getNativeType(), getNativeType().constructor(), fields);
+            dataclassFields = Collections.unmodifiableMap(fields);
+        }
+        return dataclassFields;
+    }
+
+    /**
+     * The fields {@code getattr(cls, "__dataclass_fields__")} returns: those of a dataclass, those of the nearest
+     * dataclass in the method resolution order of a plain class, none otherwise.
+     */
+    private Map<String, @Nullable ArgumentDef> visibleDataclassFields() {
+        if (isDataclass()) {
+            return dataclassFields();
+        }
+        for (PythonClassElement base : inheritedPythonClasses()) {
+            if (base.isDataclass()) {
+                return base.dataclassFields();
+            }
+        }
+        return Map.of();
+    }
+
+    /**
+     * Records the fields a dataclass declares, in declaration order: a field that is an {@code __init__} argument
+     * maps to that argument, a field declared {@code field(init=False)} to {@code null}. A field already collected
+     * keeps its position and takes this declaration, as in Python. The argument is the one of the {@code __init__}
+     * the processor derived from the fields; a dataclass whose {@code __init__} is written by hand still has
+     * fields, which a dataclass subclass generates arguments for, so their arguments are derived from the field
+     * declarations.
+     *
+     * @param classDef The dataclass
+     * @param constructor The {@code __init__} of the class definition, may be {@code null}
+     * @param fields The fields collected so far
+     */
+    private static void putDeclaredFields(ClassDef classDef, @Nullable FunctionDef constructor, Map<String, @Nullable ArgumentDef> fields) {
+        boolean derived = constructor != null && hasDataclassDecorator(constructor.decorators());
+        Map<String, ArgumentDef> arguments = new LinkedHashMap<>();
+        if (derived) {
+            for (ArgumentDef argument : constructor.arguments().arguments()) {
+                arguments.put(argument.name(), argument);
+            }
+        }
+        for (AttributeDef attribute : classDef.attributes()) {
+            if (attribute.annotation() == null || attribute.value() instanceof AssignedInInitDef) {
+                // an attribute a handwritten __init__ assigns: not a dataclass field
+                continue;
+            }
+            if (attribute.isStatic() || attribute.value() instanceof ExcludedFromInitDef) {
+                // a ClassVar pseudo-field, or a field declared field(init=False): not an argument, but its position
+                // is kept for a subclass that makes it an argument
+                fields.put(attribute.name(), null);
+                arguments.remove(attribute.name());
+            } else {
+                ArgumentDef argument = arguments.remove(attribute.name());
+                if (argument == null && !derived) {
+                    argument = fieldArgument(attribute);
+                }
+                if (argument != null) {
+                    fields.put(attribute.name(), argument);
                 }
             }
-            if (next == null) {
-                next = sequences.getFirst().getFirst();
-            }
-            result.add(next);
-            for (List<PythonClassElement> sequence : sequences) {
-                if (indexOfClass(sequence, next) == 0) {
-                    sequence.removeFirst();
-                }
-            }
+        }
+        // an argument of the derived __init__ without a matching annotated attribute
+        for (ArgumentDef argument : arguments.values()) {
+            fields.put(argument.name(), argument);
         }
     }
 
-    private static int indexOfClass(List<PythonClassElement> sequence, PythonClassElement classElement) {
-        for (int i = 0; i < sequence.size(); i++) {
-            if (sequence.get(i).getName().equals(classElement.getName())) {
-                return i;
-            }
+    /**
+     * The {@code __init__} argument the processor derives from a dataclass field (see {@code micronaut_processor}),
+     * for a dataclass whose own {@code __init__} is written by hand. A default that is not a literal is left to
+     * Python, as the processor does: a field's attribute does not tell an explicit {@code None} from a default
+     * Python has to evaluate, and Python applies either.
+     */
+    private static @Nullable ArgumentDef fieldArgument(AttributeDef attribute) {
+        TypeRef type = attribute.typeName();
+        if (type == null || type.name() == null || "None".equals(type.name())) {
+            return null;
         }
-        return -1;
+        Object defaultValue;
+        if (attribute.defaultFactoryName() != null) {
+            defaultValue = new DefaultFactoryDef(attribute.defaultFactoryName());
+        } else if (attribute.hasDefaultValue() && attribute.value() == null) {
+            defaultValue = new UnevaluatedDefaultDef("None");
+        } else {
+            defaultValue = attribute.value();
+        }
+        return ArgumentDef.of(attribute.name(), attribute.annotation(), type, defaultValue, attribute.hasDefaultValue(), attribute.decorators(), null);
+    }
+
+    /**
+     * Whether the {@code @dataclass} decorator of this class generates an {@code __init__}: not with
+     * {@code init=False}, which the processor records as the {@code init} member of the decorator.
+     */
+    private boolean generatesDataclassInit() {
+        return getNativeType().decorators().stream()
+            .filter(decorator -> hasDataclassDecorator(List.of(decorator)))
+            .map(DecoratorDef::members)
+            .noneMatch(members -> members != null && "false".equalsIgnoreCase(String.valueOf(members.get("init"))));
     }
 
     private static List<DecoratorDef> dataclassConstructorDecorators() {
@@ -707,24 +755,56 @@ public sealed class PythonClassElement extends AbstractPythonClassElement permit
         return false;
     }
 
+    /**
+     * Whether the interface comes from an {@code @Introduction} of the class alone: the class does not also
+     * declare it as a base, which makes it the class's own to implement.
+     *
+     * @param anInterface The interface
+     * @return Whether only the introduction contributes it
+     */
+    @Internal
+    public boolean isIntroducedOnly(ClassElement anInterface) {
+        if (!isIntroductionInterface(anInterface)) {
+            return false;
+        }
+        for (TypeRef base : getNativeType().bases()) {
+            ClassElement baseElement = findPythonClass(base);
+            if (baseElement == null) {
+                baseElement = toJavaType(base).orElse(null);
+            }
+            if (baseElement != null && baseElement.getName().equals(anInterface.getName())) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * The introduction interfaces of the class, then the interfaces it declares as bases, each listed once: a
+     * declared base replaces an introduction interface of the same name, as it carries the type arguments the
+     * class gives it ({@code Supplier[str]} rather than the raw {@code Supplier} an advice introduces).
+     */
     @Override
     public Collection<ClassElement> getInterfaces() {
         List<TypeRef> bases = getNativeType().bases();
-        Set<ClassElement> interfaces = new LinkedHashSet<>(introductionInterfaces);
+        Map<String, ClassElement> interfaces = new LinkedHashMap<>();
+        for (ClassElement introductionInterface : introductionInterfaces) {
+            interfaces.putIfAbsent(introductionInterface.getName(), introductionInterface);
+        }
         for (TypeRef basis : bases) {
             ClassElement baseElement = findPythonClass(basis);
             if (baseElement != null) {
                 if (baseElement.isInterface()) {
-                    interfaces.add(resolveTypeArguments(baseElement, basis));
+                    interfaces.put(baseElement.getName(), resolveTypeArguments(baseElement, basis));
                 }
             } else {
                 ClassElement javaInterface = toJavaType(basis).orElse(null);
                 if (javaInterface != null && javaInterface.isInterface()) {
-                    interfaces.add(javaInterface);
+                    interfaces.put(javaInterface.getName(), javaInterface);
                 }
             }
         }
-        return interfaces;
+        return interfaces.values();
     }
 
     /**
@@ -850,7 +930,8 @@ public sealed class PythonClassElement extends AbstractPythonClassElement permit
             return;
         }
         Set<String> interfaceNames = new LinkedHashSet<>();
-        collectIntroductionInterfaceNames(javaVisitorContext, getNativeType().decorators(), interfaceNames);
+        Set<String> visited = new LinkedHashSet<>();
+        collectIntroductionInterfaceNames(javaVisitorContext, getNativeType().decorators(), interfaceNames, visited);
         if (interfaceNames.isEmpty()) {
             return;
         }
@@ -866,33 +947,47 @@ public sealed class PythonClassElement extends AbstractPythonClassElement permit
         }
     }
 
-    private void collectIntroductionInterfaceNames(JavaVisitorContext javaVisitorContext, List<DecoratorDef> decorators, Set<String> interfaceNames) {
+    private void collectIntroductionInterfaceNames(JavaVisitorContext javaVisitorContext,
+                                                   List<DecoratorDef> decorators,
+                                                   Set<String> interfaceNames,
+                                                   Set<String> visited) {
         for (DecoratorDef decorator : decorators) {
-            if (Introduction.class.getName().equals(decorator.annotationName())) {
+            String annotationName = decorator.annotationName();
+            if (Introduction.class.getName().equals(annotationName)) {
                 collectIntroductionInterfaceNames(decorator.members().get("interfaces"), interfaceNames);
             }
-            javaVisitorContext.getClassElement(decorator.annotationName())
+            if (!Introduction.class.getName().equals(annotationName) && !visited.add("D:" + annotationName)) {
+                continue;
+            }
+            javaVisitorContext.getClassElement(annotationName)
                 .map(annotationElement -> annotationElement.getAnnotation(Introduction.class))
                 .ifPresent(introduction -> collectIntroductionInterfaceNames(introduction, interfaceNames));
-            javaVisitorContext.getClassElement(decorator.annotationName()).filter(annotationElement -> decorator.members().isEmpty()).ifPresent(annotationElement ->
+            javaVisitorContext.getClassElement(annotationName).filter(annotationElement -> decorator.members().isEmpty()).ifPresent(annotationElement ->
                 environment.annotationMetadataBuilder()
                     .mapAnnotation(decorator)
-                    .forEach(annotationValue -> collectIntroductionInterfaceNames(javaVisitorContext, annotationValue, interfaceNames))
+                    .forEach(annotationValue -> collectIntroductionInterfaceNames(javaVisitorContext, annotationValue, interfaceNames, visited))
             );
-            collectIntroductionInterfaceNames(javaVisitorContext, decorator.stereotypes(), interfaceNames);
+            collectIntroductionInterfaceNames(javaVisitorContext, decorator.stereotypes(), interfaceNames, visited);
         }
     }
 
-    private void collectIntroductionInterfaceNames(JavaVisitorContext javaVisitorContext, AnnotationValue<?> annotationValue, Set<String> interfaceNames) {
-        if (Introduction.class.getName().equals(annotationValue.getAnnotationName())) {
+    private void collectIntroductionInterfaceNames(JavaVisitorContext javaVisitorContext,
+                                                   AnnotationValue<?> annotationValue,
+                                                   Set<String> interfaceNames,
+                                                   Set<String> visited) {
+        String annotationName = annotationValue.getAnnotationName();
+        if (Introduction.class.getName().equals(annotationName)) {
             collectIntroductionInterfaceNames(annotationValue, interfaceNames);
         }
-        javaVisitorContext.getClassElement(annotationValue.getAnnotationName())
+        if (!Introduction.class.getName().equals(annotationName) && !visited.add("A:" + annotationName)) {
+            return;
+        }
+        javaVisitorContext.getClassElement(annotationName)
             .map(annotationElement -> annotationElement.getAnnotation(Introduction.class))
             .ifPresent(introduction -> collectIntroductionInterfaceNames(introduction, interfaceNames));
         List<AnnotationValue<?>> stereotypes = annotationValue.getStereotypes();
         if (stereotypes != null) {
-            stereotypes.forEach(stereotype -> collectIntroductionInterfaceNames(javaVisitorContext, stereotype, interfaceNames));
+            stereotypes.forEach(stereotype -> collectIntroductionInterfaceNames(javaVisitorContext, stereotype, interfaceNames, visited));
         }
     }
 

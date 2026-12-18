@@ -107,7 +107,7 @@ public abstract class AbstractTypeAwareJavaElement extends AbstractJavaElement {
     protected final boolean canBeMarkedWithNonNull(ClassElement classElement) {
         return !classElement.isVoid()
             && !classElement.isPrimitive()
-            && !classElement.isNullable()
-            && hasNullMarked();
+            && hasNullMarked()
+            && !classElement.isNullable();
     }
 }

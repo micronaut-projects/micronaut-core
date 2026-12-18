@@ -102,13 +102,14 @@ final class PyronautJavaCompiler {
     // package is initialised at build time in native images, so such a value would be baked in
     // from the image build host.
 
-    private final JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();
+    private final @Nullable JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();
     private Consumer<ClassElement> classElementCallback;
     private Consumer<PythonDiagnostic> pythonDiagnosticCallback;
     private Consumer<StaticCompilationDecision> staticCompilationDecisionCallback;
     private boolean verboseErrors;
     private File errorDumpDirectory;
     private List<SourceSnapshot> sourceSnapshots = List.of();
+    private java.util.function.Supplier<List<SourceSnapshot>> sourceSnapshotSupplier;
     private boolean compilePythonBytecode;
     private List<PythonSourceVisitor> pythonSourceVisitors = List.of();
     private List<Processor> annotationProcessors = List.of();
@@ -187,6 +188,12 @@ final class PyronautJavaCompiler {
      */
     public void setSourceSnapshots(List<SourceSnapshot> sourceSnapshots) {
         this.sourceSnapshots = sourceSnapshots == null ? List.of() : List.copyOf(sourceSnapshots);
+        this.sourceSnapshotSupplier = null;
+    }
+
+    void setSourceSnapshotSupplier(java.util.function.Supplier<List<SourceSnapshot>> sourceSnapshotSupplier) {
+        this.sourceSnapshots = List.of();
+        this.sourceSnapshotSupplier = sourceSnapshotSupplier;
     }
 
     /**
@@ -397,7 +404,7 @@ final class PyronautJavaCompiler {
                                              List<File> annotationProcessorPath,
                                              List<String> compilerOptions) {
         DiagnosticCollector<JavaFileObject> diagnosticCollector = new DiagnosticCollector<>();
-        try (StandardJavaFileManager fileManager = compiler.getStandardFileManager(diagnosticCollector, null, null)) {
+        try (StandardJavaFileManager fileManager = requireCompiler().getStandardFileManager(diagnosticCollector, null, null)) {
             InMemoryJavaFileManager inMemoryJavaFileManager = new InMemoryJavaFileManager(fileManager);
 
             compileJava(sources, classpath, bootclasspath, annotationProcessorPath, compilerOptions, inMemoryJavaFileManager, diagnosticCollector);
@@ -505,7 +512,7 @@ final class PyronautJavaCompiler {
         boolean success;
         boolean completed = false;
         try {
-            JavaCompiler.CompilationTask task = compiler.getTask(
+            JavaCompiler.CompilationTask task = requireCompiler().getTask(
                 null, // Writer for additional output
                 fileManager, // File manager
                 diagnosticCollector, // Diagnostic collector
@@ -514,22 +521,22 @@ final class PyronautJavaCompiler {
                 Arrays.asList(sources) // Source files
             );
 
+            // the tracker records the dependencies of an incremental compilation, which only a compilation
+            // to a directory has, and counts the rounds and times the phases of a profiled one, in memory too
+            TrackingJavaFileManager trackingFileManager = fileManager instanceof TrackingJavaFileManager tracking ? tracking : null;
             JavaCompilationTracker compilationTracker = null;
-            IncrementalProcessorTracker processorTracker = null;
-            if (task instanceof JavacTask javacTask) {
+            if (task instanceof JavacTask javacTask && (trackingFileManager != null || profiler != null)) {
                 compilationTracker = new JavaCompilationTracker(javacTask);
                 compilationTracker.setProfiler(profiler);
                 javacTask.addTaskListener(compilationTracker);
-                if (fileManager instanceof TrackingJavaFileManager trackingFileManager) {
-                    trackingFileManager.setSourceResolver(
-                        compilationTracker::sourceKey,
-                        compilationTracker::isPythonGeneratedSource
-                    );
-                }
             }
+            IncrementalProcessorTracker processorTracker = null;
             List<Processor> taskProcessors = processors;
-            if (compilationTracker != null
-                && fileManager instanceof TrackingJavaFileManager trackingFileManager) {
+            if (trackingFileManager != null && compilationTracker != null) {
+                trackingFileManager.setSourceResolver(
+                    compilationTracker::sourceKey,
+                    compilationTracker::isPythonGeneratedSource
+                );
                 processorTracker = new IncrementalProcessorTracker(
                     compilationTracker,
                     trackingFileManager.targetDirectory()
@@ -546,33 +553,8 @@ final class PyronautJavaCompiler {
             if (success) {
                 reportProcessorMessages(diagnosticCollector);
             }
-            if (success && compilationTracker != null) {
-                Map<String, Set<String>> outputs = new LinkedHashMap<>();
-                if (fileManager instanceof TrackingJavaFileManager trackingFileManager) {
-                    mergeOutputs(outputs, trackingFileManager.outputs());
-                }
-                if (processorTracker != null) {
-                    mergeOutputs(outputs, processorTracker.isolatingOutputs());
-                }
-                Set<String> pythonProcessorOutputs = new LinkedHashSet<>();
-                if (fileManager instanceof TrackingJavaFileManager trackingFileManager) {
-                    pythonProcessorOutputs.addAll(trackingFileManager.pythonGeneratedOutputs());
-                }
-                if (processorTracker != null) {
-                    pythonProcessorOutputs.addAll(processorTracker.pythonProcessorOutputs());
-                }
-                IncrementalCompilationTrace trace = compilationTracker.trace(outputs);
-                return new IncrementalCompilationTrace(
-                    trace.analyzedSources(),
-                    trace.dependencies(),
-                    trace.declaredTypes(),
-                    trace.outputs(),
-                    processorTracker == null ? Set.of() : processorTracker.aggregatingInputs(),
-                    processorTracker == null ? Set.of() : processorTracker.aggregatingOutputs(),
-                    Set.copyOf(pythonProcessorOutputs),
-                    processorTracker == null ? Set.of() : processorTracker.contractViolatingOutputs(),
-                    processorTracker == null || processorTracker.processorCompatible()
-                );
+            if (success && processorTracker != null) {
+                return incrementalTrace(compilationTracker, processorTracker, trackingFileManager, processors);
             }
         } catch (RuntimeException e) {
             RuntimeException propagated = propagatedException(e);
@@ -593,6 +575,30 @@ final class PyronautJavaCompiler {
             throw processingFailure(diagnosticCollector, null, outputDirectory);
         }
         return IncrementalCompilationTrace.empty();
+    }
+
+    private IncrementalCompilationTrace incrementalTrace(JavaCompilationTracker compilationTracker,
+                                                         IncrementalProcessorTracker processorTracker,
+                                                         TrackingJavaFileManager trackingFileManager,
+                                                         List<Processor> processors) {
+        Map<String, Set<String>> outputs = new LinkedHashMap<>();
+        mergeOutputs(outputs, trackingFileManager.outputs());
+        mergeOutputs(outputs, processorTracker.isolatingOutputs());
+        Set<String> pythonProcessorOutputs = new LinkedHashSet<>(trackingFileManager.pythonGeneratedOutputs());
+        pythonProcessorOutputs.addAll(processorTracker.pythonProcessorOutputs());
+        IncrementalCompilationTrace trace = compilationTracker.trace(outputs);
+        return new IncrementalCompilationTrace(
+            trace.analyzedSources(),
+            trace.dependencies(),
+            trace.declaredTypes(),
+            trace.outputs(),
+            processorTracker.aggregatingInputs(),
+            processorTracker.aggregatingOutputs(),
+            Set.copyOf(pythonProcessorOutputs),
+            processorTracker.contractViolatingOutputs(),
+            processorTracker.processorCompatible(),
+            pythonTypeSources(processors)
+        );
     }
 
     /**
@@ -801,16 +807,22 @@ final class PyronautJavaCompiler {
     }
 
     private SourceSnapshot findSourceSnapshot(String message) {
+        List<SourceSnapshot> snapshots = this.sourceSnapshots;
+        if (snapshots.isEmpty() && sourceSnapshotSupplier != null) {
+            snapshots = List.copyOf(sourceSnapshotSupplier.get());
+            this.sourceSnapshots = snapshots;
+            this.sourceSnapshotSupplier = null;
+        }
         Matcher matcher = SOURCE_IN_MESSAGE.matcher(message);
         if (matcher.find()) {
             String sourceName = matcher.group(1);
-            for (SourceSnapshot snapshot : sourceSnapshots) {
+            for (SourceSnapshot snapshot : snapshots) {
                 if (snapshot.name().equals(sourceName) || snapshot.path().endsWith(sourceName)) {
                     return snapshot;
                 }
             }
         }
-        return sourceSnapshots.size() == 1 ? sourceSnapshots.get(0) : null;
+        return snapshots.size() == 1 ? snapshots.get(0) : null;
     }
 
     private static int findLine(String message) {
@@ -989,7 +1001,7 @@ final class PyronautJavaCompiler {
                                               List<File> annotationProcessorPath,
                                               List<String> compilerOptions) {
         DiagnosticCollector<JavaFileObject> diagnosticCollector = new DiagnosticCollector<>();
-        try (StandardJavaFileManager fileManager = compiler.getStandardFileManager(diagnosticCollector, null, null)) {
+        try (StandardJavaFileManager fileManager = requireCompiler().getStandardFileManager(diagnosticCollector, null, null)) {
             TrackingJavaFileManager trackingFileManager = new TrackingJavaFileManager(
                 fileManager,
                 targetDir.toPath()
@@ -1015,6 +1027,13 @@ final class PyronautJavaCompiler {
         } catch (IOException e) {
             throw new UncheckedIOException("Failed to release the files of a compilation", e);
         }
+    }
+
+    private JavaCompiler requireCompiler() {
+        if (compiler == null) {
+            throw new IllegalStateException("No system Java compiler is available; ensure you are running on a JDK");
+        }
+        return compiler;
     }
 
     private List<String> buildCompilerOptions(List<File> classpath,
@@ -1134,6 +1153,19 @@ final class PyronautJavaCompiler {
         processors.add(pythonProcessor);
 
         return processors;
+    }
+
+    /**
+     * The path of the Python source each Java type the Python processing generated is built from.
+     */
+    private static Map<String, String> pythonTypeSources(List<Processor> processors) {
+        Map<String, String> typeSources = new LinkedHashMap<>();
+        for (Processor processor : processors) {
+            if (processor instanceof PythonAnnotationProcessor pythonProcessor) {
+                typeSources.putAll(pythonProcessor.generatedTypeSources());
+            }
+        }
+        return typeSources;
     }
 
     private static RuntimeException propagatedException(RuntimeException exception) {

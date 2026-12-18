@@ -157,6 +157,10 @@ public final class StaticCompilationHints {
                 if (text.contains("as the Java method declares")) {
                     return "Hint the parameter with the Java type the method declares, or a subtype of it, as the message spells it.";
                 }
+                if (text.contains("is held by the module's bean")) {
+                    return "Pass the bean the function needs as a parameter, or make the function an @Executable or a route of the module, "
+                        + "which compiles into a method of the module's bean and reads its injected beans.";
+                }
                 break;
             case "unknown-self-attribute":
                 if (text.contains("has no return hint")) {

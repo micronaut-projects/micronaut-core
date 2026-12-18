@@ -27,7 +27,6 @@ import io.micronaut.http.annotation.ClientFilter;
 import io.micronaut.http.annotation.Controller;
 import io.micronaut.http.annotation.Get;
 import io.micronaut.http.annotation.RequestFilter;
-import io.micronaut.http.client.AbstractHttpClient;
 import io.micronaut.http.client.HttpClient;
 import io.micronaut.http.client.HttpClientRegistry;
 import io.micronaut.http.client.HttpVersionSelection;
@@ -136,13 +135,38 @@ class ConcurrencyCapPathsTest {
     }
 
     @Test
+    void aRewriteToARelativeUriDoesNotLeaveTheBypassOnTheRequest() throws Exception {
+        try (Fixture f = new Fixture()) {
+            MutableHttpRequest<?> request = HttpRequest.GET(f.server.getURL() + "/cap-paths/to-relative");
+            for (int i = 0; i < 2; i++) {
+                Assertions.assertEquals("ok", f.client.toBlocking().retrieve(request));
+                Assertions.assertTrue(request.getAttribute(PermitHandOff.NO_CONCURRENCY_LIMIT).isEmpty());
+                f.awaitInFlight(0);
+            }
+            Assertions.assertEquals(2, f.limiter.getAcquiredCount());
+        }
+    }
+
+    @Test
+    void aTransportThatThrowsAfterAFilterRewriteGivesThePermitBack() throws Exception {
+        // the pool rejects a caller outside the client event loop synchronously
+        try (Fixture f = new Fixture(Map.of("micronaut.http.services.capped.pool.connection-locality", "enforced-always"))) {
+            for (String path : List.of("/cap-paths/rewrite", "/cap-paths/slow")) {
+                Throwable failure = f.failure(Mono.from(f.client.retrieve(HttpRequest.GET(path), String.class)).toFuture());
+                Assertions.assertTrue(String.valueOf(failure.getMessage()).contains("ENFORCED_ALWAYS"), path + ": " + failure);
+                f.awaitInFlight(0);
+            }
+        }
+    }
+
+    @Test
     void anExchangeWithTheBypassAttributeIsNotCounted() throws Exception {
         try (Fixture f = new Fixture()) {
             CompletableFuture<String> pending = f.gate.close();
             CompletableFuture<String> first = Mono.from(f.client.retrieve(HttpRequest.GET("/cap-paths/slow"), String.class)).toFuture();
             f.awaitInFlight(1);
             MutableHttpRequest<?> bypass = HttpRequest.GET("/cap-paths/health");
-            bypass.setAttribute(AbstractHttpClient.NO_CONCURRENCY_LIMIT, true);
+            bypass.setAttribute(PermitHandOff.NO_CONCURRENCY_LIMIT, true);
             Assertions.assertEquals("ok", f.client.toBlocking().retrieve(bypass));
             Assertions.assertEquals(1, f.limiter.getInFlight());
             pending.complete("done");
@@ -293,6 +317,15 @@ class ConcurrencyCapPathsTest {
         @Get("/redirect-invalid")
         HttpResponse<?> redirectInvalid() {
             return HttpResponse.status(HttpStatus.FOUND).header("Location", "http://bad host/^{}");
+        }
+    }
+
+    @ClientFilter("/cap-paths/to-relative")
+    @Requires(property = "spec.name", value = SPEC + "-client")
+    static class RelativeRewritingFilter {
+        @RequestFilter
+        void rewrite(MutableHttpRequest<?> request) {
+            request.uri(URI.create("/cap-paths/health"));
         }
     }
 

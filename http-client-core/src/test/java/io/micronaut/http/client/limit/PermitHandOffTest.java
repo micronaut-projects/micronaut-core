@@ -100,6 +100,27 @@ class PermitHandOffTest {
         Assertions.assertNull(configuration.getConcurrencyLimiter());
     }
 
+    @Test
+    void theCapCannotChangeOnceLookedUp() {
+        ServiceHttpClientConfiguration configuration = new ServiceHttpClientConfiguration("svc", null, null, new ApplicationConfiguration());
+        configuration.setMaxConcurrentRequests(1);
+        ClientConcurrencyLimiter first = configuration.getConcurrencyLimiter();
+        Assertions.assertSame(first, configuration.getConcurrencyLimiter());
+        Assertions.assertThrows(IllegalStateException.class, () -> configuration.setMaxConcurrentRequests(0));
+        Assertions.assertThrows(IllegalStateException.class, () -> configuration.setMaxConcurrentRequests(2));
+        configuration.setMaxConcurrentRequests(1); // the same value is fine
+
+        ServiceHttpClientConfiguration disabled = new ServiceHttpClientConfiguration("off", null, null, new ApplicationConfiguration());
+        Assertions.assertNull(disabled.getConcurrencyLimiter());
+        Assertions.assertThrows(IllegalStateException.class, () -> disabled.setMaxConcurrentRequests(1));
+    }
+
+    @Test
+    void aCapRejectionIsUnprocessed() {
+        Assertions.assertTrue(io.micronaut.http.client.exceptions.UnprocessedRequestException.isUnprocessed(
+            new ConcurrencyLimitExceededException("svc", "over the cap")));
+    }
+
     private Runnable acquire() {
         Runnable permit = limiter.tryAcquire();
         Assertions.assertNotNull(permit);

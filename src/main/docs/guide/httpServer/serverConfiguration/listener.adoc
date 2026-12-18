@@ -28,7 +28,7 @@ The embedded server also supports binding to unix domain sockets using netty. Th
 
 dependency:netty-transport-native-unix-common[groupId="io.netty",artifactId="netty-transport-native-unix-common"]
 
-The server must also be configured to <<serverConfiguration, use native transport>> (epoll or kqueue).
+The server must also be configured to <<serverConfiguration, use native transport>> (epoll or io_uring on Linux, kqueue on macOS).
 
 [configuration]
 ----

@@ -43,6 +43,7 @@ import java.io.Writer;
 import java.lang.annotation.Annotation;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -71,6 +72,7 @@ public final class JsonSchemaConfigurationMetadataWriter implements Configuratio
     private static final String ATTR_TYPE = "type";
     private static final String ATTR_ENUM = "enum";
     private static final String ATTR_PROPERTIES = "properties";
+    private static final String ATTR_ITEMS = "items";
     private static final String JV_NOT_NULL = "jakarta.validation.constraints.NotNull";
     private static final String JV_NOT_BLANK = "jakarta.validation.constraints.NotBlank";
     private static final String JV_ASSERT_TRUE = "jakarta.validation.constraints.AssertTrue";
@@ -207,7 +209,7 @@ public final class JsonSchemaConfigurationMetadataWriter implements Configuratio
             // type: array; minItems:1; items: $ref $defs.Entry
             out.name(ATTR_TYPE).value(ARRAY);
             out.name(ATTR_MIN_ITEMS).value(1);
-            out.name("items");
+            out.name(ATTR_ITEMS);
             refEntry(out);
             emitEntryDefs(cm, basePrefix, allProps, vc, out, false, vc.resolve(cm.getType()));
         } else {
@@ -417,7 +419,7 @@ public final class JsonSchemaConfigurationMetadataWriter implements Configuratio
             // Collection/Array
             if (t.isArray() || t.isIterable()) {
                 out.name(ATTR_TYPE).value(ARRAY);
-                out.name("items");
+                out.name(ATTR_ITEMS);
                 if (t.isArray()) {
                     ClassElement item = t.fromArray();
                     while (item.isArray()) {
@@ -455,7 +457,34 @@ public final class JsonSchemaConfigurationMetadataWriter implements Configuratio
             writeSimpleTypeSchema(out, t, allowed);
             return;
         }
-        // Fallback: map simple by name
+        // Fallback: no bean property describes it, as for a method of a @ConfigurationBuilder, so only the
+        // raw type is known.
+        writeRawTypeSchema(out, fqcn, vc);
+    }
+
+    /**
+     * The schema of a type known only by its raw name: an array ({@code []} per dimension) is an array of its
+     * component, a map an object and a collection an array, whatever their elements, and anything else is mapped
+     * by name.
+     */
+    private void writeRawTypeSchema(JsonWriter out, String fqcn, TypeResolver vc) {
+        if (fqcn.endsWith("[]")) {
+            out.name(ATTR_TYPE).value(ARRAY);
+            out.name(ATTR_ITEMS);
+            out.beginObject();
+            writeRawTypeSchema(out, fqcn.substring(0, fqcn.length() - 2), vc);
+            out.endObject();
+            return;
+        }
+        ClassElement rawType = vc.resolve(fqcn);
+        if (rawType != null && rawType.isAssignable(Map.class)) {
+            out.name(ATTR_TYPE).value(OBJECT);
+            return;
+        }
+        if (rawType != null && rawType.isAssignable(Collection.class)) {
+            out.name(ATTR_TYPE).value(ARRAY);
+            return;
+        }
         writeSimpleTypeName(out, fqcn, null);
     }
 

@@ -807,7 +807,7 @@ class Holder:
         ["branches", true, 4], ["branches", false, 4],
         ["checked", 3], ["checked", 0],
         ["boxed", 3, 2.5d], ["boxed", 2147483647, 1e16d],
-        ["signed", 1.0d, 0.1d], ["signed", -4.0d, 2.0d], ["signed", 4.0d, -2.0d],
+        ["signed", 1.0d, 0.1d], ["signed", -4.0d, 2.0d], ["signed", 4.0d, -2.0d], ["signed", 1.0d, -0.1d], ["signed", -1.0d, Double.POSITIVE_INFINITY], ["signed", Double.POSITIVE_INFINITY, 2.0d],
         ["parsed", "1, 2,3"], ["parsed", "-7"], ["parsed", "x"],
         ["host", "http://example.com/x"], ["host", "not a url"],
         ["entry", "k", 3],
@@ -1063,7 +1063,7 @@ class Holder:
         results[StaticCompilationMode.OFF][["sequence_str", "x"].toString()] == "CharSequence x"
         results[StaticCompilationMode.OFF]['holder'] == [true, "python", "Ticket(name='f', count=3)"]
         results[StaticCompilationMode.OFF][["checked", 0].toString()] == "raised"
-        results[StaticCompilationMode.OFF][["signed", 1.0d, 0.1d].toString()] == "10.0 0.09999999999999995"  // GraalPy floors the quotient; CPython would say 9.0
+        results[StaticCompilationMode.OFF][["signed", 1.0d, 0.1d].toString()] == "9.0 0.09999999999999995"  // GraalPy 25.6 derives the quotient from the remainder, as CPython does
         results[StaticCompilationMode.OFF][["signed", -4.0d, 2.0d].toString()] == "-2.0 0.0"
         results[StaticCompilationMode.OFF][["signed", 4.0d, -2.0d].toString()] == "-2.0 -0.0"
     }

@@ -6,6 +6,10 @@ The link:{api}/io/micronaut/context/env/PropertySource.html[PropertySource.of] m
 
 Alternatively one can register a link:{api}/io/micronaut/context/env/PropertySourceLoader.html[PropertySourceLoader] by creating a `META-INF/services/io.micronaut.context.env.PropertySourceLoader` file containing a reference to the class name of the `PropertySourceLoader`.
 
+Override `isPropertySourceLoaderAllowed(PropertySourceLoader)` in api:context.ApplicationContextConfiguration[] to exclude a discovered loader.
+The environment instantiates discovered loaders before applying this filter. Rejecting a loader prevents it from reading configuration, but its constructor still runs.
+Built-in loaders, including YAML and `.properties`, bypass the filter.
+
 === Included PropertySource Loaders
 
 Micronaut framework by default contains `PropertySourceLoader` implementations that load properties from the given locations and priority:

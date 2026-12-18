@@ -54,18 +54,34 @@ public final class InterceptorBindings {
             final List<AnnotationValue<InterceptorBinding>> parentValues =
                 annotationMetadataHierarchy.getRootMetadata()
                     .getAnnotationValuesByType(InterceptorBinding.class);
-            if (CollectionUtils.isEmpty(declaredValues) && CollectionUtils.isEmpty(parentValues)) {
-                return Collections.emptyList();
+            final int declaredSize = declaredValues.size();
+            final int parentSize = parentValues.size();
+            if (declaredSize == 0) {
+                return parentSize == 0 ? Collections.emptyList() : resolveFlatBindings(parentValues, kind);
             }
-            Set<AnnotationValue<?>> resolved = CollectionUtils.newHashSet(declaredValues.size() + parentValues.size());
-            Set<String> declared = CollectionUtils.newHashSet(declaredValues.size());
+            if (parentSize == 0) {
+                return resolveFlatBindings(declaredValues, kind);
+            }
+            Set<AnnotationValue<?>> resolved = null;
+            String singleDeclaredName = null;
+            Set<String> declared = null;
             for (AnnotationValue<InterceptorBinding> declaredValue : declaredValues) {
                 final String annotationName = declaredValue.stringValue().orElse(null);
                 if (annotationName != null) {
                     final InterceptorKind specifiedKind = declaredValue.enumValue("kind", InterceptorKind.class).orElse(null);
-                    if (specifiedKind == null || specifiedKind.equals(kind)) {
+                    if (specifiedKind == null || specifiedKind == kind) {
                         if (!annotationMetadata.isRepeatableAnnotation(annotationName)) {
-                            declared.add(annotationName);
+                            if (declaredSize == 1) {
+                                singleDeclaredName = annotationName;
+                            } else {
+                                if (declared == null) {
+                                    declared = CollectionUtils.newHashSet(declaredSize);
+                                }
+                                declared.add(annotationName);
+                            }
+                        }
+                        if (resolved == null) {
+                            resolved = CollectionUtils.newHashSet(declaredSize + parentSize);
                         }
                         resolved.add(declaredValue);
                     }
@@ -73,32 +89,53 @@ public final class InterceptorBindings {
             }
             for (AnnotationValue<InterceptorBinding> parentValue : parentValues) {
                 final String annotationName = parentValue.stringValue().orElse(null);
-                if (annotationName != null && !declared.contains(annotationName)) {
+                if (annotationName != null
+                    && !annotationName.equals(singleDeclaredName)
+                    && (declared == null || !declared.contains(annotationName))) {
                     final InterceptorKind specifiedKind = parentValue.enumValue("kind", InterceptorKind.class).orElse(null);
-                    if (specifiedKind == null || specifiedKind.equals(kind)) {
+                    if (specifiedKind == null || specifiedKind == kind) {
+                        if (resolved == null) {
+                            resolved = CollectionUtils.newHashSet(parentSize);
+                        }
                         resolved.add(parentValue);
                     }
                 }
             }
 
-            return resolved;
+            return resolved != null ? resolved : Collections.emptyList();
         } else {
-            List<AnnotationValue<InterceptorBinding>> bindings = annotationMetadata
-                .getAnnotationValuesByType(InterceptorBinding.class);
-            if (CollectionUtils.isEmpty(bindings)) {
-                return Collections.emptyList();
-            }
-            Set<AnnotationValue<?>> selectedBindings = CollectionUtils.newHashSet(bindings.size());
-            for (AnnotationValue<InterceptorBinding> av : bindings) {
-                if (av.stringValue().isEmpty()) {
-                    continue;
-                }
-                final InterceptorKind specifiedKind = av.enumValue("kind", InterceptorKind.class).orElse(null);
-                if (specifiedKind == null || specifiedKind.equals(kind)) {
-                    selectedBindings.add(av);
-                }
-            }
-            return selectedBindings;
+            return resolveFlatBindings(annotationMetadata.getAnnotationValuesByType(InterceptorBinding.class), kind);
         }
+    }
+
+    private static Collection<AnnotationValue<?>> resolveFlatBindings(List<AnnotationValue<InterceptorBinding>> bindings, InterceptorKind kind) {
+        int size = bindings.size();
+        if (size == 0) {
+            return Collections.emptyList();
+        }
+        if (size == 1) {
+            AnnotationValue<InterceptorBinding> av = bindings.get(0);
+            if (av.stringValue().isPresent()) {
+                InterceptorKind specifiedKind = av.enumValue("kind", InterceptorKind.class).orElse(null);
+                if (specifiedKind == null || specifiedKind == kind) {
+                    return List.of(av);
+                }
+            }
+            return Collections.emptyList();
+        }
+        Set<AnnotationValue<?>> selectedBindings = null;
+        for (AnnotationValue<InterceptorBinding> av : bindings) {
+            if (av.stringValue().isEmpty()) {
+                continue;
+            }
+            final InterceptorKind specifiedKind = av.enumValue("kind", InterceptorKind.class).orElse(null);
+            if (specifiedKind == null || specifiedKind == kind) {
+                if (selectedBindings == null) {
+                    selectedBindings = CollectionUtils.newHashSet(size);
+                }
+                selectedBindings.add(av);
+            }
+        }
+        return selectedBindings != null ? selectedBindings : Collections.emptyList();
     }
 }
