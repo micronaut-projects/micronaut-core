@@ -19,12 +19,9 @@ import io.micronaut.context.ApplicationContext;
 import io.micronaut.http.client.DefaultHttpClientConfiguration;
 import io.micronaut.http.client.HttpClientRegistry;
 import io.micronaut.http.client.exceptions.HttpClientResponseException;
-import io.micronaut.http.ssl.ClientSslConfiguration;
 import io.micronaut.runtime.server.EmbeddedServer;
 import org.junit.jupiter.api.Test;
 
-import java.time.Duration;
-import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -34,9 +31,26 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+// The settings an isolated client copies are covered by IsolatedHttpClientConfigurationTest.
 class IsolatedClientTest {
     @Test
-    void sharesEventLoopsButSkipsApplicationCustomizersAndTlsSettings() {
+    void sharesTheEventLoopsButNotTheConnections() {
+        try (ApplicationContext context = ApplicationContext.run()) {
+            var registry = context.getBean(HttpClientRegistry.class);
+            var regular = (DefaultHttpClient) registry.getDefaultClient();
+            try (var isolated = (DefaultHttpClient) registry.createIsolatedClient(new DefaultHttpClientConfiguration())) {
+                assertSame(regular.connectionManager().getGroup(), isolated.connectionManager().getGroup(), "event loop group");
+                assertNotSame(regular.connectionManager(), isolated.connectionManager(), "connection manager");
+                assertTrue(isolated.isRunning(), "running before close");
+                isolated.close();
+                assertFalse(isolated.isRunning(), "running after close");
+                assertTrue(regular.isRunning(), "regular client still running");
+            }
+        }
+    }
+
+    @Test
+    void skipsTheApplicationClientCustomizers() {
         try (EmbeddedServer server = ApplicationContext.run(EmbeddedServer.class)) {
             var context = server.getApplicationContext();
             var registry = context.getBean(HttpClientRegistry.class);
@@ -48,35 +62,13 @@ class IsolatedClientTest {
                 }
             });
             var regular = (DefaultHttpClient) registry.getDefaultClient();
-            var source = new DefaultHttpClientConfiguration();
-            var ssl = new ClientSslConfiguration();
-            ssl.setInsecureTrustAllCertificates(true);
-            ssl.setEndpointIdentification(false);
-            source.setSslConfiguration(ssl);
-            source.setMaxContentLength(12345);
-            source.setExpectContinueTimeout(null);
-            source.getConnectionPoolConfiguration().setEnabled(false);
-            try (var isolated = (DefaultHttpClient) registry.createIsolatedClient(source)) {
-                var copy = isolated.getConfiguration();
-                assertEquals(12345, copy.getMaxContentLength());
-                assertTrue(copy.getExpectContinueTimeout().isEmpty());
-                assertNotSame(source.getConnectionPoolConfiguration(), copy.getConnectionPoolConfiguration());
-                assertFalse(copy.getConnectionPoolConfiguration().isEnabled());
-                var isolatedSsl = (ClientSslConfiguration) copy.getSslConfiguration();
-                assertFalse(isolatedSsl.isInsecureTrustAllCertificates());
-                assertTrue(isolatedSsl.isEndpointIdentification());
-                assertSame(regular.connectionManager().getGroup(), isolated.connectionManager().getGroup());
-                assertNotSame(regular.connectionManager(), isolated.connectionManager());
-                String url = server.getURL() + "/missing-isolated";
+            String url = server.getURL() + "/missing-isolated";
+            try (var isolated = (DefaultHttpClient) registry.createIsolatedClient(new DefaultHttpClientConfiguration())) {
                 assertEquals(404, assertThrows(HttpClientResponseException.class, () -> isolated.toBlocking().exchange(url)).code());
-                assertEquals(0, calls.get());
-                assertEquals(404, assertThrows(HttpClientResponseException.class, () -> regular.toBlocking().exchange(url)).code());
-                assertTrue(calls.get() > 0);
+                assertEquals(0, calls.get(), "customizer calls for the isolated client");
             }
-            source.setExpectContinueTimeout(Duration.ofMillis(120));
-            try (var isolated = (DefaultHttpClient) registry.createIsolatedClient(source)) {
-                assertEquals(Optional.of(Duration.ofMillis(120)), isolated.getConfiguration().getExpectContinueTimeout());
-            }
+            assertEquals(404, assertThrows(HttpClientResponseException.class, () -> regular.toBlocking().exchange(url)).code());
+            assertTrue(calls.get() > 0, "customizer calls for the regular client");
         }
     }
 }

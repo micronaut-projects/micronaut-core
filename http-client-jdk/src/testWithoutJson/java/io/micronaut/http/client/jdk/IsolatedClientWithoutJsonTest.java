@@ -56,8 +56,10 @@ class IsolatedClientWithoutJsonTest {
             var isolated = jdk.createIsolatedClient(new DefaultHttpClientConfiguration());
             try (isolated) {
                 assertArrayEquals(response, isolated.toBlocking().retrieve(url, byte[].class));
+                assertTrue(isolated.isRunning(), "isolated client running before close");
             }
-            assertTrue(isolated.transport().client.awaitTermination(Duration.ofSeconds(5)));
+            assertTrue(isolated.transport().client.awaitTermination(Duration.ofSeconds(5)), "transport terminated");
+            assertFalse(isolated.isRunning(), "isolated client running after close");
             assertArrayEquals(response, regular.toBlocking().retrieve(url, byte[].class));
         } finally {
             server.stop(0);
