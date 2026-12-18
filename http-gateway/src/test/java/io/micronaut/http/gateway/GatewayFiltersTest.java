@@ -189,7 +189,7 @@ class GatewayFiltersTest {
     @Test
     void responseHeaders() throws Exception {
         MutableHttpResponse<?> response = HttpResponse.ok()
-            .header("X-Dup", "a").header("X-Dup", "b, a")
+            .header("X-Dup", "a").header("X-Dup", "b, a").header("X-Dup", "a")
             .header("Access-Control-Allow-Origin", "*").header("Access-Control-Allow-Origin", "https://x")
             .header("X-Rewrite", "password=secret")
             .header("X-Remove", "r");
@@ -203,7 +203,7 @@ class GatewayFiltersTest {
             GatewayFilters.setResponseHeader("X-Added", "2"))) {
             filter.filterResponse(exchange, response);
         }
-        assertEquals(List.of("a", "b"), response.getHeaders().getAll("X-Dup"));
+        assertEquals(List.of("a", "b, a"), response.getHeaders().getAll("X-Dup"));
         assertEquals(List.of("https://x"), response.getHeaders().getAll("Access-Control-Allow-Origin"));
         assertEquals("password=***", response.getHeaders().get("X-Rewrite"));
         assertNull(response.getHeaders().get("X-Remove"));
@@ -314,6 +314,19 @@ class GatewayFiltersTest {
         GatewayFilters.setPath("/v/{id}").filterRequest(
             exchange("/alpha/x", Map.of("other", "alpha", "id", "x"), "/{id:[0-9]+}/x", "/{other}/{id}"), request);
         assertEquals("/v/x", request.getUri().getRawPath());
+    }
+
+    @Test
+    void dedupingKeepsAHeaderSentOnceAndTheCommasOfItsValues() throws Exception {
+        MutableHttpResponse<?> response = HttpResponse.ok()
+            .header("Cache-Control", "max-age=60, private")
+            .header("Expires", "Wed, 21 Oct 2026 07:28:00 GMT")
+            .header("Date", "Wed, 21 Oct 2026 07:00:00 GMT")
+            .header("Date", "Thu, 22 Oct 2026 07:00:00 GMT");
+        GatewayFilters.dedupeResponseHeader(List.of("Cache-Control", "Expires", "Date"), GatewayFilters.DedupeStrategy.RETAIN_FIRST).filterResponse(null, response);
+        assertEquals(List.of("max-age=60, private"), response.getHeaders().getAll("Cache-Control"));
+        assertEquals(List.of("Wed, 21 Oct 2026 07:28:00 GMT"), response.getHeaders().getAll("Expires"));
+        assertEquals(List.of("Wed, 21 Oct 2026 07:00:00 GMT"), response.getHeaders().getAll("Date"));
     }
 
     @Test

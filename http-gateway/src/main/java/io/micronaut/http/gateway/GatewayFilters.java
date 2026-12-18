@@ -271,7 +271,8 @@ public final class GatewayFilters {
 
     /**
      * Keep one value of each of the headers of the response, e.g. of
-     * {@code Access-Control-Allow-Origin} when the upstream and the gateway both set it.
+     * {@code Access-Control-Allow-Origin} when the upstream and the gateway both set it. A value
+     * is a line of the header, not split at its commas; a header with one line is kept.
      *
      * @param names    The names of the headers
      * @param strategy Which values to keep
@@ -1125,16 +1126,13 @@ public final class GatewayFilters {
         public void filterResponse(ProxyExchange exchange, MutableHttpResponse<?> response) {
             MutableHttpHeaders headers = response.getHeaders();
             for (String name : names) {
+                // the lines of the header, like Spring Cloud Gateway: a value is not split at its
+                // commas, which are not all list separators, e.g. those of a date or of a cookie
                 List<String> values = new ArrayList<>();
-                // Set-Cookie is not a list: its Expires attribute has a comma
-                boolean list = !name.equalsIgnoreCase(HttpHeaders.SET_COOKIE);
                 for (String value : headers.getAll(name)) {
-                    // a header can be sent once with a list of values
-                    for (String v : list ? value.split(",") : new String[]{value}) {
-                        String stripped = v.strip();
-                        if (!stripped.isEmpty()) {
-                            values.add(stripped);
-                        }
+                    String stripped = value.strip();
+                    if (!stripped.isEmpty()) {
+                        values.add(stripped);
                     }
                 }
                 if (values.size() < 2) {

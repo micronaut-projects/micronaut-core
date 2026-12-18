@@ -308,7 +308,7 @@ The supported names, their shortcut arguments in order, and what differs:
 |`SetResponseHeader` |filter |name, value |
 |`RemoveResponseHeader` |filter |name |
 |`RewriteResponseHeader` |filter |name, regexp, replacement |
-|`DedupeResponseHeader` |filter |name, strategy |`Set-Cookie` is never merged
+|`DedupeResponseHeader` |filter |name, strategy |a value is a line of the header, not split at its commas
 |`RewriteLocationResponseHeader` |filter |strip-version, location-header-name, host-value, protocols |no arguments keeps the version
 |`PreserveHostHeader` |filter | |
 |`SetRequestHostHeader` |filter |host |
