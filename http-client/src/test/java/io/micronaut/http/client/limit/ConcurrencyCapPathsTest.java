@@ -148,6 +148,18 @@ class ConcurrencyCapPathsTest {
     }
 
     @Test
+    void aTransportThatThrowsAfterAFilterRewriteGivesThePermitBack() throws Exception {
+        // the pool rejects a caller outside the client event loop synchronously
+        try (Fixture f = new Fixture(Map.of("micronaut.http.services.capped.pool.connection-locality", "enforced-always"))) {
+            for (String path : List.of("/cap-paths/rewrite", "/cap-paths/slow")) {
+                Throwable failure = f.failure(Mono.from(f.client.retrieve(HttpRequest.GET(path), String.class)).toFuture());
+                Assertions.assertTrue(String.valueOf(failure.getMessage()).contains("ENFORCED_ALWAYS"), path + ": " + failure);
+                f.awaitInFlight(0);
+            }
+        }
+    }
+
+    @Test
     void anExchangeWithTheBypassAttributeIsNotCounted() throws Exception {
         try (Fixture f = new Fixture()) {
             CompletableFuture<String> pending = f.gate.close();
