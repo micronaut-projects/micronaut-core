@@ -531,6 +531,12 @@ class ExportListChangesTest(unittest.TestCase):
                        "    global Mark\n    if flag:\n        Mark = None\n"):
             local = ast.parse(source)
             self.assertTrue(processor._rebound_by_functions(local, "Mark", processor._type_checking_guard(local)))
+        # a nonlocal of a nested function that has a flag of its own binds that one, and leaves the import a guard
+        local = ast.parse("from .markers import Mark\n\ndef setup():\n    from typing import TYPE_CHECKING as flag\n"
+                          "    def helper():\n        flag = False\n        def enable():\n            nonlocal flag\n"
+                          "            flag = True\n        enable()\n    helper()\n"
+                          "    global Mark\n    if flag:\n        Mark = None\n")
+        self.assertFalse(processor._rebound_by_functions(local, "Mark", processor._type_checking_guard(local)))
         # unless the function binds the flag again
         local = ast.parse("from .markers import Mark\n\ndef setup():\n    from typing import TYPE_CHECKING\n"
                           "    TYPE_CHECKING = True\n    global Mark\n    if TYPE_CHECKING:\n        Mark = None\n")

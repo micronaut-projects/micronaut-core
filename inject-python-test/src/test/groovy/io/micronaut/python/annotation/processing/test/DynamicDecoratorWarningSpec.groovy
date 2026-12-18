@@ -944,6 +944,29 @@ def setup():
 
 setup()
 '''
+        // and one a nested function shadows keeps its import's value for the nonlocal of a function inside that one
+        new File(packageDir, "shadowedflag.py").text = '''\
+from .markers import Mark
+
+def setup():
+    from typing import TYPE_CHECKING as flag
+
+    def helper():
+        flag = False
+
+        def enable():
+            nonlocal flag
+            flag = True
+
+        enable()
+
+    helper()
+    global Mark
+    if flag:
+        Mark = None
+
+setup()
+'''
         // while a flag a nested function sets through nonlocal is not known to be false
         new File(packageDir, "nonlocalflag.py").text = '''\
 from .markers import Mark
@@ -1184,6 +1207,7 @@ from .guardedsetup import Mark as guardedsetup
 from .guardedwrite import Mark as guardedwrite
 from .localguard import Mark as localguard
 from .nonlocalflag import Mark as nonlocalflag
+from .shadowedflag import Mark as shadowedflag
 from .afterbranch import Mark as afterbranch
 from .localstar import Mark as localstar
 
@@ -1241,6 +1265,7 @@ guardedsetup()(handler)  # guarded setup
 guardedwrite()(handler)  # guarded write
 localguard()(handler)  # local guard
 nonlocalflag()(handler)
+shadowedflag()(handler)  # shadowed flag
 afterbranch()(handler)
 localstar()(handler)  # local all
 
@@ -1291,12 +1316,13 @@ def looped():
             lineOf(routes, '# guarded setup'),
             lineOf(routes, '# guarded write'),
             lineOf(routes, '# local guard'),
+            lineOf(routes, '# shadowed flag'),
             lineOf(routes, '# local all'),
             lineOf(routes, '# later route'),
             lineOf(routes, '# before loop'),
             lineOf(routes, '# in loop'),
         ] as Set
-        found.size() == 26
+        found.size() == 27
 
         cleanup:
         sourceDir?.deleteDir()

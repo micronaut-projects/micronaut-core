@@ -4967,15 +4967,37 @@ def _guard_of_own_import(scope, guard):
                     flags.setdefault(alias.asname or alias.name, index)
     if not flags:
         return guard
-    rebound_inside = {name for node in ast.walk(scope) if isinstance(node, ast.Nonlocal) for name in node.names}
     for flag, index in list(flags.items()):
         others = [statement for position, statement in enumerate(scope.body) if position != index]
         bound = _module_scope_names(others)
-        if flag in bound or "*" in bound or flag in rebound_inside:
+        if flag in bound or "*" in bound or _nonlocal_reaches(scope, flag):
             del flags[flag]
     after = {flag: {id(node) for statement in scope.body[index + 1:] for node in ast.walk(statement)}
              for flag, index in flags.items()}
     return lambda test: guard(test) or (isinstance(test, ast.Name) and id(test) in after.get(test.id, ()))
+
+
+def _nonlocal_reaches(scope, name):
+    """
+    Whether a function inside ``scope`` declares ``name`` nonlocal and so binds the scope's own: where no function
+    between them binds the name itself, as ``nonlocal`` binds the name of the nearest function around it that has it.
+    """
+    def visit(node, shadowed):
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                declares = any(isinstance(own, ast.Nonlocal) and name in own.names for own in _scope_own_nodes(child.body))
+                if declares and not shadowed:
+                    return True
+                if visit(child, shadowed or name in _scope_locals(child)):
+                    return True
+            elif isinstance(child, ast.Lambda):
+                if visit(child, shadowed or name in _scope_locals(child)):
+                    return True
+            elif visit(child, shadowed):
+                return True
+        return False
+
+    return visit(scope, False)
 
 
 _BLOCKS = tuple(getattr(ast, name) for name in ("For", "AsyncFor", "While", "Try", "TryStar", "With", "AsyncWith", "Match")
