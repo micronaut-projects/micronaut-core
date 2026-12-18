@@ -20,11 +20,13 @@ import io.micronaut.core.annotation.AnnotationMetadata;
 import io.micronaut.http.ssl.ClientSslConfiguration;
 import io.micronaut.inject.InjectionPoint;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 
 import java.net.InetSocketAddress;
 import java.net.Proxy;
 import java.net.ProxySelector;
 import java.time.Duration;
+import java.util.List;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -52,6 +54,8 @@ class IsolatedHttpClientConfigurationTest {
         source.setMaxInitialLineLength(1003);
         source.setMaxChunkSize(1004);
         source.setDecompressionEnabled(false);
+        source.setDnsResolutionMode(HttpClientConfiguration.DnsResolutionMode.ROUND_ROBIN);
+        source.setAddressResolverGroupName("checked");
 
         var copy = new IsolatedHttpClientConfiguration(source);
 
@@ -68,6 +72,8 @@ class IsolatedHttpClientConfigurationTest {
         assertEquals(1003, copy.getMaxInitialLineLength(), "max initial line length");
         assertEquals(1004, copy.getMaxChunkSize(), "max chunk size");
         assertFalse(copy.isDecompressionEnabled(), "decompression");
+        assertEquals(HttpClientConfiguration.DnsResolutionMode.ROUND_ROBIN, copy.getDnsResolutionMode(), "DNS resolution mode");
+        assertEquals("checked", copy.getAddressResolverGroupName(), "address resolver group");
     }
 
     @Test
@@ -120,6 +126,7 @@ class IsolatedHttpClientConfigurationTest {
         var ssl = new ClientSslConfiguration();
         ssl.setInsecureTrustAllCertificates(true);
         ssl.setEndpointIdentification(false);
+        ssl.getKeyStore().setPath("classpath:client.p12");
         source.setSslConfiguration(ssl);
 
         var copy = new IsolatedHttpClientConfiguration(source);
@@ -134,6 +141,34 @@ class IsolatedHttpClientConfigurationTest {
         assertNotSame(ssl, copySsl, "SSL configuration");
         assertFalse(copySsl.isInsecureTrustAllCertificates(), "trust all certificates");
         assertTrue(copySsl.isEndpointIdentification(), "endpoint identification");
+        assertTrue(copySsl.getKeyStore().getPath().isEmpty(), "client key store");
+    }
+
+    @Test
+    void rejectsChangesToTheConnectionSettings() {
+        var copy = new IsolatedHttpClientConfiguration(new DefaultHttpClientConfiguration());
+        var proxy = new InetSocketAddress("localhost", 1);
+        List<Executable> changes = List.of(
+            () -> copy.setFollowRedirects(true),
+            () -> copy.setFollowAltSvc(true),
+            () -> copy.setFollowAltSvcOtherHosts(true),
+            () -> copy.setSslConfiguration(new ClientSslConfiguration()),
+            () -> copy.setProxySslConfiguration(new ClientSslConfiguration()),
+            () -> copy.setProxyType(Proxy.Type.HTTP),
+            () -> copy.setProxyAddress(proxy),
+            () -> copy.setProxyUsername("user"),
+            () -> copy.setProxyPassword("password"),
+            () -> copy.setProxySelector(ProxySelector.of(proxy)),
+            () -> copy.setDnsResolutionMode(HttpClientConfiguration.DnsResolutionMode.NOOP),
+            () -> copy.setAddressResolverGroupName("other")
+        );
+        for (int i = 0; i < changes.size(); i++) {
+            assertThrows(UnsupportedOperationException.class, changes.get(i), "change " + i);
+        }
+        assertFalse(copy.isFollowRedirects(), "follow redirects");
+        assertTrue(copy.getProxyAddress().isEmpty(), "proxy address");
+        copy.setLoggerName("other");
+        assertEquals(Optional.of("other"), copy.getLoggerName(), "other settings stay writable");
     }
 
     @Test

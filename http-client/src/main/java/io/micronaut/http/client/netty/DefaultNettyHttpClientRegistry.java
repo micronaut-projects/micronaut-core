@@ -259,6 +259,7 @@ class DefaultNettyHttpClientRegistry implements AutoCloseable,
     @Override
     public DefaultHttpClient createIsolatedClient(HttpClientConfiguration configuration) {
         var isolated = new IsolatedHttpClientConfiguration(configuration);
+        String addressResolverGroupName = isolated.getAddressResolverGroupName();
         // Share the transport infrastructure only. The regular builder installs application
         // filters, customizers, certificate providers, body handler and codec beans, and
         // connections retained across restarts.
@@ -268,6 +269,7 @@ class DefaultNettyHttpClientRegistry implements AutoCloseable,
             .handlerRegistry(NettyHttpClient.createDefaultMessageBodyHandlerRegistry(jsonMapper))
             .eventLoopGroup(resolveEventLoopGroup(isolated, beanContext))
             .socketChannelFactory(resolveSocketChannelFactory(NettyChannelType.CLIENT_SOCKET, isolated, beanContext))
+            .resolverGroup(addressResolverGroupName == null ? null : beanContext.getBean(AddressResolverGroup.class, Qualifiers.byName(addressResolverGroupName)))
             .blockingExecutor(blockingExecutor)
             .lifecycleListener(balancedClientTracker)
             .build();
@@ -835,7 +837,10 @@ class DefaultNettyHttpClientRegistry implements AutoCloseable,
         }
         synchronized (balancedClients) {
             for (NettyHttpClient client : balancedClients) {
-                client.connectionManager().refresh();
+                // an isolated client keeps the TLS settings it was created with
+                if (!(client.getConfiguration() instanceof IsolatedHttpClientConfiguration)) {
+                    client.connectionManager().refresh();
+                }
             }
         }
     }

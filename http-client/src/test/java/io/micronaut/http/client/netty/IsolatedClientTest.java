@@ -19,9 +19,15 @@ import io.micronaut.context.ApplicationContext;
 import io.micronaut.http.client.DefaultHttpClientConfiguration;
 import io.micronaut.http.client.HttpClientRegistry;
 import io.micronaut.http.client.exceptions.HttpClientResponseException;
+import io.micronaut.inject.qualifiers.Qualifiers;
 import io.micronaut.runtime.server.EmbeddedServer;
+import io.netty.resolver.AddressResolver;
+import io.netty.resolver.AddressResolverGroup;
+import io.netty.resolver.DefaultNameResolver;
+import io.netty.util.concurrent.EventExecutor;
 import org.junit.jupiter.api.Test;
 
+import java.net.InetSocketAddress;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -47,6 +53,46 @@ class IsolatedClientTest {
                 assertTrue(regular.isRunning(), "regular client still running");
             }
         }
+    }
+
+    @Test
+    void usesTheConfiguredAddressResolverGroup() {
+        try (EmbeddedServer server = ApplicationContext.run(EmbeddedServer.class)) {
+            var context = server.getApplicationContext();
+            var resolvers = new AtomicInteger();
+            context.registerSingleton(AddressResolverGroup.class, new AddressResolverGroup<InetSocketAddress>() {
+                @Override
+                protected AddressResolver<InetSocketAddress> newResolver(EventExecutor executor) {
+                    resolvers.incrementAndGet();
+                    return new DefaultNameResolver(executor).asAddressResolver();
+                }
+            }, Qualifiers.byName("isolated-test"));
+            var configuration = new DefaultHttpClientConfiguration();
+            configuration.setAddressResolverGroupName("isolated-test");
+            String url = "http://localhost:" + server.getPort() + "/missing-isolated";
+            try (var isolated = context.getBean(HttpClientRegistry.class).createIsolatedClient(configuration)) {
+                assertEquals(404, assertThrows(HttpClientResponseException.class, () -> isolated.toBlocking().exchange(url)).code());
+            }
+            assertTrue(resolvers.get() > 0, "resolvers created by the configured group");
+        }
+    }
+
+    @Test
+    void closingTheBlockingViewClosesTheClient() {
+        try (ApplicationContext context = ApplicationContext.run()) {
+            var isolated = context.getBean(HttpClientRegistry.class).createIsolatedClient(new DefaultHttpClientConfiguration());
+            isolated.toBlocking().close();
+            assertFalse(isolated.isRunning(), "running after closing the blocking view");
+        }
+    }
+
+    @Test
+    void closingTheRegistryClosesOpenIsolatedClients() {
+        var context = ApplicationContext.run();
+        var isolated = context.getBean(HttpClientRegistry.class).createIsolatedClient(new DefaultHttpClientConfiguration());
+        assertTrue(isolated.isRunning(), "running before the registry closes");
+        context.close();
+        assertFalse(isolated.isRunning(), "running after the registry closes");
     }
 
     @Test
