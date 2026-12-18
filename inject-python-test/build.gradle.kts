@@ -4,7 +4,7 @@ plugins {
 
 micronautBuild {
     binaryCompatibility {
-        enabledAfter("5.2.0")
+        enabledAfter("5.3.0")
     }
 }
 
