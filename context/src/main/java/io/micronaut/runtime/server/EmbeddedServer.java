@@ -53,6 +53,16 @@ public interface EmbeddedServer extends EmbeddedApplication<EmbeddedServer> {
      * point-in-time snapshot: call this method again rather than keeping the result, since it
      * changes when the server stops or restarts on a random port.</p>
      *
+     * <p>An address in the set says where this server listens, not that every connection to
+     * that address reaches this server. An {@link java.net.InetSocketAddress} does not say
+     * whether the listener is TCP or UDP: a QUIC listener reports the address of its UDP
+     * socket, so do not take an address as proof that the same TCP port belongs to this server.
+     * A wildcard address covers the loopback address of its own address family only, and on
+     * some operating systems another process bound to a more specific address, or sharing the
+     * port, receives the connections instead. A listener that serves a connection given by
+     * an accepted file descriptor makes the whole set empty, since the socket that accepted
+     * the connection is not known.</p>
+     *
      * <p>The default implementation returns an empty set. The Netty HTTP server implements this
      * method.</p>
      *
