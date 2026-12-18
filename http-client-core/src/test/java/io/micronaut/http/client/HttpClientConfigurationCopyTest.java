@@ -416,6 +416,143 @@ class HttpClientConfigurationCopyTest {
         assertEquals(Set.of(), notOverridden, "override these getters here and copy them in HttpClientConfigurationCopy");
     }
 
+    /**
+     * Fails when a pool, HTTP/2 or WebSocket compression setting is added without being overridden here and
+     * copied through its getter.
+     */
+    @Test
+    @SuppressWarnings("deprecation")
+    void copiesEveryNestedSettingThroughItsGetter() throws ReflectiveOperationException {
+        var pool = new HttpClientConfiguration.ConnectionPoolConfiguration() {
+            @Override
+            public boolean isEnabled() {
+                return !DEFAULT_ENABLED;
+            }
+
+            @Override
+            public int getMaxPendingAcquires() {
+                return 21;
+            }
+
+            @Override
+            public Optional<Duration> getAcquireTimeout() {
+                return Optional.of(Duration.ofSeconds(22));
+            }
+
+            @Override
+            public int getMaxPendingConnections() {
+                return 23;
+            }
+
+            @Override
+            public int getMaxConcurrentRequestsPerHttp2Connection() {
+                return 24;
+            }
+
+            @Override
+            public int getMaxConcurrentHttp1Connections() {
+                return 25;
+            }
+
+            @Override
+            public int getMaxConcurrentHttp2Connections() {
+                return 26;
+            }
+
+            @Override
+            public ConnectionLocality getConnectionLocality() {
+                return ConnectionLocality.ENFORCED_ALWAYS;
+            }
+
+            @Override
+            public PoolVersion getVersion() {
+                return PoolVersion.V4_0;
+            }
+        };
+        var http2 = new HttpClientConfiguration.Http2ClientConfiguration() {
+            @Override
+            public Duration getPingIntervalRead() {
+                return Duration.ofSeconds(31);
+            }
+
+            @Override
+            public Duration getPingIntervalWrite() {
+                return Duration.ofSeconds(32);
+            }
+
+            @Override
+            public Duration getPingIntervalIdle() {
+                return Duration.ofSeconds(33);
+            }
+
+            @Override
+            public int getMaxHeaderListSize() {
+                return 34;
+            }
+
+            @Override
+            public Integer getInitialWindowSize() {
+                return 35;
+            }
+
+            @Override
+            public Integer getInitialConnectionWindowSize() {
+                return 36;
+            }
+        };
+        var compression = new HttpClientConfiguration.WebSocketCompressionConfiguration() {
+            @Override
+            public boolean isEnabled() {
+                return !DEFAULT_ENABLED;
+            }
+        };
+        var original = new DefaultHttpClientConfiguration() {
+            @Override
+            public ConnectionPoolConfiguration getConnectionPoolConfiguration() {
+                return pool;
+            }
+
+            @Override
+            public Http2ClientConfiguration getHttp2Configuration() {
+                return http2;
+            }
+
+            @Override
+            public WebSocketCompressionConfiguration getWebSocketCompressionConfiguration() {
+                return compression;
+            }
+        };
+        var defaults = new DefaultHttpClientConfiguration();
+
+        var copy = original.copy();
+
+        assertNestedGettersCopied(HttpClientConfiguration.ConnectionPoolConfiguration.class, pool,
+            defaults.getConnectionPoolConfiguration(), copy.getConnectionPoolConfiguration());
+        assertNestedGettersCopied(HttpClientConfiguration.Http2ClientConfiguration.class, http2,
+            defaults.getHttp2Configuration(), copy.getHttp2Configuration());
+        assertNestedGettersCopied(HttpClientConfiguration.WebSocketCompressionConfiguration.class, compression,
+            defaults.getWebSocketCompressionConfiguration(), copy.getWebSocketCompressionConfiguration());
+    }
+
+    private static void assertNestedGettersCopied(Class<?> type, Object source, Object defaults, Object copy) throws ReflectiveOperationException {
+        Set<String> overridden = new TreeSet<>();
+        for (Method method : source.getClass().getDeclaredMethods()) {
+            overridden.add(method.getName());
+        }
+        for (Method getter : type.getDeclaredMethods()) {
+            int modifiers = getter.getModifiers();
+            if (!Modifier.isPublic(modifiers) || Modifier.isStatic(modifiers) || getter.getParameterCount() > 0
+                || getter.getReturnType() == void.class) {
+                continue;
+            }
+            String name = type.getSimpleName() + "." + getter.getName();
+            assertTrue(overridden.contains(getter.getName()), "override " + name + " here and copy it through its getter");
+            Object expected = getter.invoke(source);
+            assertNotEquals(getter.invoke(defaults), expected, name + " needs a non-default value");
+            assertEquals(expected, getter.invoke(copy), name);
+        }
+    }
+
     @Test
     void changingTheCopyLeavesTheDefaultsIntact() {
         var original = new DefaultHttpClientConfiguration();
