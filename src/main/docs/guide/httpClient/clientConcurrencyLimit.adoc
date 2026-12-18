@@ -13,10 +13,13 @@ micronaut:
 
 Clients of the same service share a limit.
 Set `micronaut.http.client.max-concurrent-requests` to provide a default for all services.
-Each service inherits the value and has its own permits.
+Each service with a `micronaut.http.services.<id>` entry inherits the value and has its own permits.
 A service can override the default or set its limit to `0` to disable it.
 The default also limits the clients that use the default configuration, such as an injected `HttpClient` or a client declared with `@Client("https://...")`.
 These clients share one set of permits, named `default`.
+A service without a `micronaut.http.services.<id>` entry, such as one found only through service discovery, uses the default configuration too, so it shares the `default` permits.
+Add an entry for the service to give it permits of its own.
+The Netty and JDK clients each have their own default configuration, so when both are present each has its own `default` permits.
 By default there is no limit.
 
 When creating a client programmatically, set the limit on its configuration first.
@@ -30,11 +33,12 @@ A copy of the configuration inherits the limit and starts with its own permits.
 An exchange over the limit fails immediately with a api:http.client.exceptions.ConcurrencyLimitExceededException[] before the request is sent.
 There is no wait queue.
 Connection pool settings such as `max-concurrent-http1-connections`, `max-concurrent-requests-per-http2-connection` and `max-pending-acquires` still apply.
+They limit connections and the requests waiting for one, but they do not bound the total number of requests in flight over many HTTP/2 streams.
 
 An exchange holds its permit across redirects until the response body has been consumed, the exchange fails or the caller cancels it.
 Both relative and absolute request URIs count towards the limit.
 A WebSocket connection takes a permit when its publisher is subscribed to and releases it when the handshake ends.
 
 Both the Netty and JDK clients apply the limit before acquiring a connection.
-Use `HttpClientConfiguration.getConcurrencyLimiter()` to read the number of exchanges in flight and the counts of granted and rejected permits through api:http.limit.LimiterState[].
+Use `HttpClientConfiguration.getConcurrencyLimiter()` on the configuration the client uses to read the number of exchanges in flight and the counts of granted and rejected permits through api:http.limit.LimiterState[].
 It returns `null` when the limit is disabled.
