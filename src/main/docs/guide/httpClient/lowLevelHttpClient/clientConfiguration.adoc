@@ -21,6 +21,8 @@ To customize one programmatic client while keeping the application defaults inta
 
 snippet::io.micronaut.docs.client.CopyClientConfigurationTest[tags="copy", indent=0, languages="java"]
 
+To connect without a proxy, as in the example, set the proxy type to `DIRECT` and clear both the proxy address and the proxy selector: a `DIRECT` proxy type with an address fails to connect.
+
 NOTE: `copy()` is experimental and may change in a future release.
 
 The copy has its own pool, HTTP/2, WebSocket compression and TLS settings. The TLS settings include the key and store passwords, so the copy can load the same key and trust stores. The copy shares external objects such as the SSL context, hostname verifier and proxy selector. It is not bound to configuration, so later configuration changes do not reach it.

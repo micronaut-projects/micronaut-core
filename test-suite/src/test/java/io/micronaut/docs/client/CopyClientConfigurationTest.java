@@ -49,6 +49,7 @@ class CopyClientConfigurationTest {
             configuration.setFollowRedirects(false);
             configuration.getConnectionPoolConfiguration().setEnabled(false);
             configuration.setProxyType(Proxy.Type.DIRECT);
+            configuration.setProxyAddress(null);
             configuration.setProxySelector(null);
             try (HttpClient client = HttpClient.create(url, configuration)) {
                 HttpResponse<String> response = client.toBlocking().exchange(HttpRequest.GET("/copy/redirect"), String.class);
