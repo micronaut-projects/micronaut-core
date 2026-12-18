@@ -122,6 +122,24 @@ class ListenerConfigurationSpec extends Specification {
         context.close()
     }
 
+    def 'bound addresses report a QUIC listener whose server-socket flag is disabled'() {
+        given:
+        def server = ApplicationContext.run(EmbeddedServer, [
+                'micronaut.server.ssl.enabled'                      : true,
+                'micronaut.server.ssl.build-self-signed'            : true,
+                'micronaut.server.netty.listeners.a.family'         : 'QUIC',
+                'micronaut.server.netty.listeners.a.host'           : '127.0.0.1',
+                'micronaut.server.netty.listeners.a.port'           : -1,
+                'micronaut.server.netty.listeners.a.server-socket'  : false,
+        ])
+
+        expect:
+        server.boundAddresses == [new InetSocketAddress(InetAddress.getByName('127.0.0.1'), server.port)] as Set
+
+        cleanup:
+        server?.close()
+    }
+
     def 'port before start'() {
         given:
         def ctx = ApplicationContext.run(
