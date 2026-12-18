@@ -41,7 +41,7 @@ class ExternalFetcher {
         try {
             return httpClient.toBlocking().retrieve(url)
         } catch (HttpClientException e) {
-            LOG.warn('Fetching {} failed: {}', url, e.message) // <2>
+            LOG.warn('Fetching a URL from {} failed with {}', URI.create(url).host, e.class.simpleName) // <2>
             throw new HttpStatusException(HttpStatus.BAD_GATEWAY, 'The URL could not be fetched')
         }
     }

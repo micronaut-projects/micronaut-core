@@ -15,6 +15,10 @@
  */
 package io.micronaut.docs.client.addresspolicy;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import io.micronaut.context.ApplicationContext;
 import io.micronaut.context.exceptions.BeanInstantiationException;
 import io.micronaut.context.exceptions.ConfigurationException;
@@ -26,6 +30,7 @@ import io.micronaut.http.client.LoadBalancer;
 import io.micronaut.http.client.exceptions.HttpClientException;
 import io.micronaut.http.exceptions.HttpStatusException;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
 
 import java.net.InetAddress;
 import java.net.MalformedURLException;
@@ -61,6 +66,25 @@ class AddressPolicySpec {
             HttpStatusException e = assertThrows(HttpStatusException.class, () -> fetcher.fetch(LOOPBACK));
             assertEquals(HttpStatus.BAD_GATEWAY, e.getStatus());
             assertEquals("The URL could not be fetched", e.getMessage());
+        }
+    }
+
+    @Test
+    void theWarningOfAFailedFetchNamesOnlyTheHostAndTheTypeOfTheFailure() {
+        var logger = (Logger) LoggerFactory.getLogger(ExternalFetcher.class);
+        var events = new ListAppender<ILoggingEvent>();
+        events.start();
+        logger.addAppender(events);
+        try (ApplicationContext context = ApplicationContext.run(Map.of("spec.name", "AddressPolicySpec"))) {
+            ExternalFetcher fetcher = context.getBean(ExternalFetcher.class);
+            assertThrows(HttpStatusException.class, () -> fetcher.fetch("http://user:secret@127.0.0.1:1/private?token=secret"));
+            List<String> warnings = events.list.stream()
+                .filter(event -> event.getLevel() == Level.WARN)
+                .map(ILoggingEvent::getFormattedMessage)
+                .toList();
+            assertEquals(List.of("Fetching a URL from 127.0.0.1 failed with UnprocessedRequestException"), warnings);
+        } finally {
+            logger.detachAppender(events);
         }
     }
 

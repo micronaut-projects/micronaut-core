@@ -25,6 +25,8 @@ import jakarta.inject.Singleton;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.net.URI;
+
 @Requires(property = "spec.name", value = "AddressPolicySpec")
 // tag::clazz[]
 @Singleton
@@ -41,7 +43,7 @@ public class ExternalFetcher {
         try {
             return httpClient.toBlocking().retrieve(url);
         } catch (HttpClientException e) {
-            LOG.warn("Fetching {} failed: {}", url, e.getMessage()); // <2>
+            LOG.warn("Fetching a URL from {} failed with {}", URI.create(url).getHost(), e.getClass().getSimpleName()); // <2>
             throw new HttpStatusException(HttpStatus.BAD_GATEWAY, "The URL could not be fetched");
         }
     }

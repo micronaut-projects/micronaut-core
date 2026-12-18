@@ -125,11 +125,11 @@ To find such a combination at startup instead, inject the restricted client into
 snippet::io.micronaut.docs.client.addresspolicy.ExternalFetcher[tags="clazz", indent=0, title="Injecting a restricted HTTP client"]
 
 <1> The `configuration` member selects the restricted configuration. It works the same way for a declarative client interface annotated with `@Client`.
-<2> Log the cause at a level that your production logging keeps, and return one generic error. The client logs refusals only at `DEBUG` level, so this line is what makes repeated refusals visible.
+<2> Log the failure at a level that your production logging keeps, and return one generic error. The URL and the exception message can contain sensitive data, so the example logs only the host and the type of the failure. The client logs refusals only at `DEBUG` level, so this line is what makes repeated refusals visible.
 
 IMPORTANT: Do not return the failure of a refused, unknown or unreachable destination to the party that supplied the URL.
 The failures differ, so the difference reveals which internal host names exist.
-Return one generic error for every failed fetch and log the cause, as the example above does.
+Return one generic error for every failed fetch and log the failure without the full URL, as the example above does.
 
 You can supply your own policy to enforce additional restrictions on hosts, ports and IP ranges.
 The public preset allows any port, so for user-supplied URLs also restrict the ports, as in the following example.

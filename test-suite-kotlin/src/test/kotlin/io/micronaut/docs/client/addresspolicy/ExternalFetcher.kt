@@ -23,6 +23,7 @@ import io.micronaut.http.client.exceptions.HttpClientException
 import io.micronaut.http.exceptions.HttpStatusException
 import jakarta.inject.Singleton
 import org.slf4j.LoggerFactory
+import java.net.URI
 
 @Requires(property = "spec.name", value = "AddressPolicySpec")
 // tag::clazz[]
@@ -34,7 +35,7 @@ class ExternalFetcher(
         try {
             httpClient.toBlocking().retrieve(url)
         } catch (e: HttpClientException) {
-            LOG.warn("Fetching {} failed: {}", url, e.message) // <2>
+            LOG.warn("Fetching a URL from {} failed with {}", URI.create(url).host, e.javaClass.simpleName) // <2>
             throw HttpStatusException(HttpStatus.BAD_GATEWAY, "The URL could not be fetched")
         }
 
