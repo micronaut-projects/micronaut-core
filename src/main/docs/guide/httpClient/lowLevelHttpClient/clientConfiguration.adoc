@@ -231,7 +231,7 @@ It ignores every other setting, including:
 * `allow-block-event-loop`
 
 With debug logging enabled for `io.micronaut.http.client.IsolatedHttpClientConfiguration`, creating a client logs the SSL or proxy settings it ignores.
-The connection settings of the client cannot be changed after it is created.
+The settings of the client cannot be changed after it is created.
 
 The client connects directly, skips redirects, verifies the server certificate and hostname with the JVM's default trust store, which follows `javax.net.ssl.trustStore`, and sends no client certificate.
 A 3xx response is returned to you as is: to follow it, validate the `Location` header and send a new request yourself.

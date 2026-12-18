@@ -42,7 +42,7 @@ public interface HttpClientRegistry<T extends HttpClient> {
      * as is. Headers the caller puts on a request are still sent. Bodies are written and read by
      * the built-in handlers for strings, bytes, buffers and {@code Writable}, and for JSON when
      * the application has a JSON mapper, not by application message body handler or codec beans.
-     * Its connection settings cannot be changed after creation.</p>
+     * Its settings cannot be changed after creation.</p>
      *
      * <p>The caller must validate destinations and close the client, or its blocking view, after
      * use. A destination validated before the request is resolved again when the client

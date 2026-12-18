@@ -20,18 +20,29 @@ import io.micronaut.core.annotation.AnnotationMetadata;
 import io.micronaut.http.ssl.ClientSslConfiguration;
 import io.micronaut.inject.InjectionPoint;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.function.Executable;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.net.InetSocketAddress;
 import java.net.Proxy;
 import java.net.ProxySelector;
 import java.time.Duration;
+import java.util.Arrays;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Optional;
+import java.util.function.Consumer;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -104,6 +115,11 @@ class IsolatedHttpClientConfigurationTest {
         sourcePool.setMaxPendingAcquires(7);
         sourcePool.setMaxConcurrentHttp1Connections(3);
         sourcePool.setAcquireTimeout(Duration.ofMillis(19));
+        sourcePool.setMaxPendingConnections(5);
+        sourcePool.setMaxConcurrentRequestsPerHttp2Connection(9);
+        sourcePool.setMaxConcurrentHttp2Connections(2);
+        sourcePool.setConnectionLocality(HttpClientConfiguration.ConnectionPoolConfiguration.ConnectionLocality.IGNORE);
+        sourcePool.setVersion(HttpClientConfiguration.ConnectionPoolConfiguration.PoolVersion.V4_0);
 
         var copy = new IsolatedHttpClientConfiguration(source);
         var pool = copy.getConnectionPoolConfiguration();
@@ -113,6 +129,11 @@ class IsolatedHttpClientConfigurationTest {
         assertEquals(7, pool.getMaxPendingAcquires(), "max pending acquires");
         assertEquals(3, pool.getMaxConcurrentHttp1Connections(), "max HTTP/1 connections");
         assertEquals(Optional.of(Duration.ofMillis(19)), pool.getAcquireTimeout(), "acquire timeout");
+        assertEquals(5, pool.getMaxPendingConnections(), "max pending connections");
+        assertEquals(9, pool.getMaxConcurrentRequestsPerHttp2Connection(), "max requests per HTTP/2 connection");
+        assertEquals(2, pool.getMaxConcurrentHttp2Connections(), "max HTTP/2 connections");
+        assertEquals(HttpClientConfiguration.ConnectionPoolConfiguration.ConnectionLocality.IGNORE, pool.getConnectionLocality(), "connection locality");
+        assertEquals(HttpClientConfiguration.ConnectionPoolConfiguration.PoolVersion.V4_0, pool.getVersion(), "pool version");
 
         sourcePool.setMaxPendingAcquires(70);
         assertEquals(7, pool.getMaxPendingAcquires(), "later source changes stay out of the copy");
@@ -144,70 +165,126 @@ class IsolatedHttpClientConfigurationTest {
         assertTrue(copySsl.getKeyStore().getPath().isEmpty(), "client key store");
     }
 
-    @Test
-    void rejectsChangesToTheConnectionSettings() {
+    static Stream<Arguments> setters() {
+        return Arrays.stream(HttpClientConfiguration.class.getMethods())
+            .filter(m -> m.getName().startsWith("set") && m.getParameterCount() == 1 && !Modifier.isStatic(m.getModifiers()))
+            .filter(m -> !m.getName().equals("setLoggerName"))
+            .sorted(Comparator.comparing(Method::getName))
+            .map(m -> Arguments.of(m.getName(), m));
+    }
+
+    /**
+     * Every setter, those added to {@link HttpClientConfiguration} later included, is frozen: a
+     * setter that the isolated configuration does not override fails here with something other
+     * than {@link UnsupportedOperationException}, or with nothing at all.
+     */
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("setters")
+    void rejectsChangesToEverySetting(String name, Method setter) {
         var copy = new IsolatedHttpClientConfiguration(new DefaultHttpClientConfiguration());
-        var proxy = new InetSocketAddress("localhost", 1);
-        List<Executable> changes = List.of(
-            () -> copy.setFollowRedirects(true),
-            () -> copy.setFollowAltSvc(true),
-            () -> copy.setFollowAltSvcOtherHosts(true),
-            () -> copy.setSslConfiguration(new ClientSslConfiguration()),
-            () -> copy.setProxySslConfiguration(new ClientSslConfiguration()),
-            () -> copy.setProxyType(Proxy.Type.HTTP),
-            () -> copy.setProxyAddress(proxy),
-            () -> copy.setProxyUsername("user"),
-            () -> copy.setProxyPassword("password"),
-            () -> copy.setProxySelector(ProxySelector.of(proxy)),
-            () -> copy.setDnsResolutionMode(HttpClientConfiguration.DnsResolutionMode.NOOP),
-            () -> copy.setAddressResolverGroupName("other")
-        );
-        for (int i = 0; i < changes.size(); i++) {
-            assertThrows(UnsupportedOperationException.class, changes.get(i), "change " + i);
-        }
-        assertFalse(copy.isFollowRedirects(), "follow redirects");
-        assertTrue(copy.getProxyAddress().isEmpty(), "proxy address");
-        copy.setLoggerName("other");
-        assertEquals(Optional.of("other"), copy.getLoggerName(), "other settings stay writable");
+        Class<?> type = setter.getParameterTypes()[0];
+        Object value = type == boolean.class ? Boolean.TRUE : type == int.class ? Integer.valueOf(1) : null;
+
+        var e = assertThrows(InvocationTargetException.class, () -> setter.invoke(copy, value), name);
+        assertInstanceOf(UnsupportedOperationException.class, e.getCause(), name);
     }
 
     @Test
-    void namesTheIgnoredSettingsThatDifferFromTheDefaults() {
-        assertEquals(List.of(), IsolatedHttpClientConfiguration.ignoredSettings(new DefaultHttpClientConfiguration()), "defaults");
+    void keepsTheSettingsAfterARejectedChange() {
+        var copy = new IsolatedHttpClientConfiguration(new DefaultHttpClientConfiguration());
+        var proxy = new InetSocketAddress("localhost", 1);
 
-        var trustAll = new DefaultHttpClientConfiguration();
-        var trustAllSsl = new ClientSslConfiguration();
-        trustAllSsl.setInsecureTrustAllCertificates(true);
-        trustAll.setSslConfiguration(trustAllSsl);
-        assertEquals(List.of("SSL"), IsolatedHttpClientConfiguration.ignoredSettings(trustAll), "trust all");
+        assertThrows(UnsupportedOperationException.class, () -> copy.setFollowRedirects(true), "follow redirects");
+        assertThrows(UnsupportedOperationException.class, () -> copy.setProxyAddress(proxy), "proxy address");
+        assertThrows(UnsupportedOperationException.class, () -> copy.setDnsResolutionMode(HttpClientConfiguration.DnsResolutionMode.NOOP), "DNS resolution mode");
+        assertThrows(UnsupportedOperationException.class, () -> copy.setAddressResolverGroupName("other"), "address resolver group");
+        assertThrows(UnsupportedOperationException.class, () -> copy.setMaxRedirects(50), "max redirects");
 
-        var noHostnameCheck = new DefaultHttpClientConfiguration();
-        var noHostnameCheckSsl = new ClientSslConfiguration();
-        noHostnameCheckSsl.setEndpointIdentification(false);
-        noHostnameCheck.setSslConfiguration(noHostnameCheckSsl);
-        assertEquals(List.of("SSL"), IsolatedHttpClientConfiguration.ignoredSettings(noHostnameCheck), "no hostname check");
+        assertFalse(copy.isFollowRedirects(), "follow redirects");
+        assertTrue(copy.getProxyAddress().isEmpty(), "proxy address");
+        assertEquals(HttpClientConfiguration.DnsResolutionMode.DEFAULT, copy.getDnsResolutionMode(), "DNS resolution mode");
+        assertNull(copy.getAddressResolverGroupName(), "address resolver group");
+        assertEquals(new DefaultHttpClientConfiguration().getMaxRedirects(), copy.getMaxRedirects(), "max redirects");
 
-        var keyStore = new DefaultHttpClientConfiguration();
-        keyStore.getSslConfiguration().getKeyStore().setPath("classpath:client.p12");
-        assertEquals(List.of("SSL"), IsolatedHttpClientConfiguration.ignoredSettings(keyStore), "key store");
+        copy.setLoggerName("other");
+        assertEquals(Optional.of("other"), copy.getLoggerName(), "the Netty client builder sets the logger name");
+    }
 
-        var trustStore = new DefaultHttpClientConfiguration();
-        trustStore.getSslConfiguration().getTrustStore().setPath("classpath:trust.p12");
-        assertEquals(List.of("SSL"), IsolatedHttpClientConfiguration.ignoredSettings(trustStore), "trust store");
+    @Test
+    void changingTheReturnedSslConfigurationHasNoEffect() {
+        var copy = new IsolatedHttpClientConfiguration(new DefaultHttpClientConfiguration());
+        var ssl = (ClientSslConfiguration) copy.getSslConfiguration();
+        ssl.setInsecureTrustAllCertificates(true);
+        ssl.setEndpointIdentification(false);
+        ssl.getKeyStore().setPath("classpath:client.p12");
+        ssl.getTrustStore().setPath("classpath:trust.p12");
 
-        var proxyType = new DefaultHttpClientConfiguration();
-        proxyType.setProxyType(Proxy.Type.HTTP);
-        assertEquals(List.of("proxy"), IsolatedHttpClientConfiguration.ignoredSettings(proxyType), "proxy type");
+        var current = (ClientSslConfiguration) copy.getSslConfiguration();
+        assertNotSame(ssl, current, "a new SSL configuration on every call");
+        assertTrue(current.isEnabled(), "enabled");
+        assertFalse(current.isInsecureTrustAllCertificates(), "trust all certificates");
+        assertTrue(current.isEndpointIdentification(), "endpoint identification");
+        assertTrue(current.getKeyStore().getPath().isEmpty(), "client key store");
+        assertTrue(current.getTrustStore().getPath().isEmpty(), "trust store");
+        assertTrue(copy.getProxySslConfiguration().isEmpty(), "no proxy SSL configuration");
+    }
 
-        var proxyAddress = new DefaultHttpClientConfiguration();
-        proxyAddress.setProxyAddress(new InetSocketAddress("localhost", 1));
-        assertEquals(List.of("proxy"), IsolatedHttpClientConfiguration.ignoredSettings(proxyAddress), "proxy address");
+    @Test
+    void returnsReadOnlyCollections() {
+        var copy = new IsolatedHttpClientConfiguration(new DefaultHttpClientConfiguration());
+        List<Consumer<IsolatedHttpClientConfiguration>> changes = List.of(
+            c -> c.getRedirectAlwaysFilteredHeaders().clear(),
+            c -> c.getRedirectAdditionalNonPreserveBodyFilteredHeaders().clear(),
+            c -> c.getRedirectCrossOriginFilteredHeaders().clear(),
+            c -> c.getAlpnModes().set(0, "h3"),
+            c -> c.getChannelOptions().put("SO_KEEPALIVE", true)
+        );
+        for (int i = 0; i < changes.size(); i++) {
+            Consumer<IsolatedHttpClientConfiguration> change = changes.get(i);
+            assertThrows(UnsupportedOperationException.class, () -> change.accept(copy), "collection " + i);
+        }
+        var defaults = new DefaultHttpClientConfiguration();
+        assertEquals(defaults.getRedirectAlwaysFilteredHeaders(), copy.getRedirectAlwaysFilteredHeaders(), "always filtered headers");
+        assertEquals(defaults.getRedirectAdditionalNonPreserveBodyFilteredHeaders(), copy.getRedirectAdditionalNonPreserveBodyFilteredHeaders(), "non-preserve-body filtered headers");
+        assertEquals(defaults.getRedirectCrossOriginFilteredHeaders(), copy.getRedirectCrossOriginFilteredHeaders(), "cross-origin filtered headers");
+        assertEquals(defaults.getAlpnModes(), copy.getAlpnModes(), "ALPN modes");
+        assertTrue(copy.getChannelOptions().isEmpty(), "channel options");
+    }
 
-        var proxySelector = new DefaultHttpClientConfiguration();
-        proxySelector.setProxySelector(ProxySelector.of(new InetSocketAddress("localhost", 1)));
-        trustAll.setProxySelector(ProxySelector.of(new InetSocketAddress("localhost", 1)));
-        assertEquals(List.of("proxy"), IsolatedHttpClientConfiguration.ignoredSettings(proxySelector), "proxy selector");
-        assertEquals(List.of("SSL", "proxy"), IsolatedHttpClientConfiguration.ignoredSettings(trustAll), "both");
+    static Stream<Arguments> ignoredSettings() {
+        return Stream.of(
+            Arguments.of("defaults", (Consumer<DefaultHttpClientConfiguration>) c -> { }, List.of()),
+            Arguments.of("trust all", (Consumer<DefaultHttpClientConfiguration>) c -> trustAll(c), List.of("SSL")),
+            Arguments.of("no hostname check", (Consumer<DefaultHttpClientConfiguration>) c -> {
+                var ssl = new ClientSslConfiguration();
+                ssl.setEndpointIdentification(false);
+                c.setSslConfiguration(ssl);
+            }, List.of("SSL")),
+            Arguments.of("key store", (Consumer<DefaultHttpClientConfiguration>) c -> c.getSslConfiguration().getKeyStore().setPath("classpath:client.p12"), List.of("SSL")),
+            Arguments.of("trust store", (Consumer<DefaultHttpClientConfiguration>) c -> c.getSslConfiguration().getTrustStore().setPath("classpath:trust.p12"), List.of("SSL")),
+            Arguments.of("proxy type", (Consumer<DefaultHttpClientConfiguration>) c -> c.setProxyType(Proxy.Type.HTTP), List.of("proxy")),
+            Arguments.of("proxy address", (Consumer<DefaultHttpClientConfiguration>) c -> c.setProxyAddress(new InetSocketAddress("localhost", 1)), List.of("proxy")),
+            Arguments.of("proxy selector", (Consumer<DefaultHttpClientConfiguration>) c -> c.setProxySelector(ProxySelector.of(new InetSocketAddress("localhost", 1))), List.of("proxy")),
+            Arguments.of("SSL and proxy", (Consumer<DefaultHttpClientConfiguration>) c -> {
+                trustAll(c);
+                c.setProxyType(Proxy.Type.SOCKS);
+            }, List.of("SSL", "proxy"))
+        );
+    }
+
+    private static void trustAll(DefaultHttpClientConfiguration configuration) {
+        var ssl = new ClientSslConfiguration();
+        ssl.setInsecureTrustAllCertificates(true);
+        configuration.setSslConfiguration(ssl);
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("ignoredSettings")
+    void namesTheIgnoredSettingsThatDifferFromTheDefaults(String name, Consumer<DefaultHttpClientConfiguration> change, List<String> expected) {
+        var source = new DefaultHttpClientConfiguration();
+        change.accept(source);
+
+        assertEquals(expected, IsolatedHttpClientConfiguration.ignoredSettings(source), name);
     }
 
     @Test

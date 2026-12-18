@@ -16,8 +16,11 @@
 package io.micronaut.http.client;
 
 import io.micronaut.core.annotation.Internal;
+import io.micronaut.http.HttpVersion;
 import io.micronaut.http.ssl.AbstractClientSslConfiguration;
+import io.micronaut.http.ssl.ClientSslConfiguration;
 import io.micronaut.http.ssl.SslConfiguration;
+import io.micronaut.logging.LogLevel;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -25,14 +28,22 @@ import org.slf4j.LoggerFactory;
 import java.net.Proxy;
 import java.net.ProxySelector;
 import java.net.SocketAddress;
+import java.nio.charset.Charset;
+import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ThreadFactory;
 
 /**
  * Settings for a client that sends requests outside the application's trust boundary.
- * Only copy transport limits so that new application settings are opt-in here. The settings
- * that decide where and how the client connects (redirects, Alt-Svc, proxy, SSL and address
- * resolution) cannot be changed once the copy is made.
+ * Only copy transport limits so that new application settings are opt-in here. Every setting
+ * but the logger name, which the Netty client builder sets, is fixed once the copy is made, and
+ * {@link #getSslConfiguration()} returns a new default SSL configuration on each call and the
+ * collection getters return read-only views, so that changing what a getter returns has no
+ * effect on the client.
  *
  * @since 5.3.3
  */
@@ -100,14 +111,52 @@ public final class IsolatedHttpClientConfiguration extends HttpClientConfigurati
 
     private void checkNotFrozen() {
         if (frozen) {
-            throw new UnsupportedOperationException("The connection settings of an isolated HTTP client cannot be changed");
+            throw new UnsupportedOperationException("The settings of an isolated HTTP client cannot be changed");
         }
     }
 
     @Override
-    public void setFollowRedirects(boolean followRedirects) {
+    @Deprecated
+    @SuppressWarnings("deprecation")
+    public void setHttpVersion(HttpVersion httpVersion) {
         checkNotFrozen();
-        super.setFollowRedirects(followRedirects);
+        super.setHttpVersion(httpVersion);
+    }
+
+    @Override
+    public void setLogLevel(@Nullable LogLevel logLevel) {
+        checkNotFrozen();
+        super.setLogLevel(logLevel);
+    }
+
+    @Override
+    public void setEventLoopGroup(String eventLoopGroup) {
+        checkNotFrozen();
+        super.setEventLoopGroup(eventLoopGroup);
+    }
+
+    @Override
+    public void setSslConfiguration(SslConfiguration sslConfiguration) {
+        checkNotFrozen();
+        super.setSslConfiguration(sslConfiguration);
+    }
+
+    @Override
+    public void setBufferErrorBodyForStreaming(boolean bufferErrorBodyForStreaming) {
+        checkNotFrozen();
+        super.setBufferErrorBodyForStreaming(bufferErrorBodyForStreaming);
+    }
+
+    @Override
+    public void setExceptionOnErrorStatus(boolean exceptionOnErrorStatus) {
+        checkNotFrozen();
+        super.setExceptionOnErrorStatus(exceptionOnErrorStatus);
+    }
+
+    @Override
+    public void setDecompressionEnabled(boolean decompressionEnabled) {
+        checkNotFrozen();
+        super.setDecompressionEnabled(decompressionEnabled);
     }
 
     @Override
@@ -123,15 +172,141 @@ public final class IsolatedHttpClientConfiguration extends HttpClientConfigurati
     }
 
     @Override
-    public void setSslConfiguration(SslConfiguration sslConfiguration) {
+    public void setFollowRedirects(boolean followRedirects) {
         checkNotFrozen();
-        super.setSslConfiguration(sslConfiguration);
+        super.setFollowRedirects(followRedirects);
     }
 
     @Override
-    public void setProxySslConfiguration(@Nullable SslConfiguration proxySslConfiguration) {
+    public void setRedirectAlwaysFilteredHeaders(Set<String> redirectAlwaysFilteredHeaders) {
         checkNotFrozen();
-        super.setProxySslConfiguration(proxySslConfiguration);
+        super.setRedirectAlwaysFilteredHeaders(redirectAlwaysFilteredHeaders);
+    }
+
+    @Override
+    public void setRedirectAdditionalNonPreserveBodyFilteredHeaders(Set<String> redirectAdditionalNonPreserveBodyFilteredHeaders) {
+        checkNotFrozen();
+        super.setRedirectAdditionalNonPreserveBodyFilteredHeaders(redirectAdditionalNonPreserveBodyFilteredHeaders);
+    }
+
+    @Override
+    public void setRedirectCrossOriginFilteredHeaders(Set<String> redirectCrossOriginFilteredHeaders) {
+        checkNotFrozen();
+        super.setRedirectCrossOriginFilteredHeaders(redirectCrossOriginFilteredHeaders);
+    }
+
+    @Override
+    public void setMaxRedirects(int maxRedirects) {
+        checkNotFrozen();
+        super.setMaxRedirects(maxRedirects);
+    }
+
+    @Override
+    public void setDefaultCharset(Charset defaultCharset) {
+        checkNotFrozen();
+        super.setDefaultCharset(defaultCharset);
+    }
+
+    @Override
+    public void setChannelOptions(Map<String, Object> channelOptions) {
+        checkNotFrozen();
+        super.setChannelOptions(channelOptions);
+    }
+
+    @Override
+    public void setRequestTimeout(@Nullable Duration requestTimeout) {
+        checkNotFrozen();
+        super.setRequestTimeout(requestTimeout);
+    }
+
+    @Override
+    public void setShutdownQuietPeriod(@Nullable Duration shutdownQuietPeriod) {
+        checkNotFrozen();
+        super.setShutdownQuietPeriod(shutdownQuietPeriod);
+    }
+
+    @Override
+    public void setShutdownTimeout(@Nullable Duration shutdownTimeout) {
+        checkNotFrozen();
+        super.setShutdownTimeout(shutdownTimeout);
+    }
+
+    @Override
+    public void setReadTimeout(@Nullable Duration readTimeout) {
+        checkNotFrozen();
+        super.setReadTimeout(readTimeout);
+    }
+
+    @Override
+    public void setExpectContinueTimeout(@Nullable Duration expectContinueTimeout) {
+        checkNotFrozen();
+        super.setExpectContinueTimeout(expectContinueTimeout);
+    }
+
+    @Override
+    public void setHandshakeTimeout(@Nullable Duration handshakeTimeout) {
+        checkNotFrozen();
+        super.setHandshakeTimeout(handshakeTimeout);
+    }
+
+    @Override
+    public void setReadIdleTimeout(@Nullable Duration readIdleTimeout) {
+        checkNotFrozen();
+        super.setReadIdleTimeout(readIdleTimeout);
+    }
+
+    @Override
+    public void setConnectionPoolIdleTimeout(@Nullable Duration connectionPoolIdleTimeout) {
+        checkNotFrozen();
+        super.setConnectionPoolIdleTimeout(connectionPoolIdleTimeout);
+    }
+
+    @Override
+    public void setConnectTimeout(@Nullable Duration connectTimeout) {
+        checkNotFrozen();
+        super.setConnectTimeout(connectTimeout);
+    }
+
+    @Override
+    public void setConnectTtl(@Nullable Duration connectTtl) {
+        checkNotFrozen();
+        super.setConnectTtl(connectTtl);
+    }
+
+    @Override
+    public void setNumOfThreads(@Nullable Integer numOfThreads) {
+        checkNotFrozen();
+        super.setNumOfThreads(numOfThreads);
+    }
+
+    @Override
+    public void setThreadFactory(Class<? extends ThreadFactory> threadFactory) {
+        checkNotFrozen();
+        super.setThreadFactory(threadFactory);
+    }
+
+    @Override
+    public void setMaxContentLength(int maxContentLength) {
+        checkNotFrozen();
+        super.setMaxContentLength(maxContentLength);
+    }
+
+    @Override
+    public void setMaxHeaderSize(int maxHeaderSize) {
+        checkNotFrozen();
+        super.setMaxHeaderSize(maxHeaderSize);
+    }
+
+    @Override
+    public void setMaxInitialLineLength(int maxInitialLineLength) {
+        checkNotFrozen();
+        super.setMaxInitialLineLength(maxInitialLineLength);
+    }
+
+    @Override
+    public void setMaxChunkSize(int maxChunkSize) {
+        checkNotFrozen();
+        super.setMaxChunkSize(maxChunkSize);
     }
 
     @Override
@@ -159,9 +334,39 @@ public final class IsolatedHttpClientConfiguration extends HttpClientConfigurati
     }
 
     @Override
+    public void setProxySslConfiguration(@Nullable SslConfiguration proxySslConfiguration) {
+        checkNotFrozen();
+        super.setProxySslConfiguration(proxySslConfiguration);
+    }
+
+    @Override
     public void setProxySelector(ProxySelector proxySelector) {
         checkNotFrozen();
         super.setProxySelector(proxySelector);
+    }
+
+    @Override
+    public void setPlaintextMode(HttpVersionSelection.PlaintextMode plaintextMode) {
+        checkNotFrozen();
+        super.setPlaintextMode(plaintextMode);
+    }
+
+    @Override
+    public void setAlpnModes(List<String> alpnModes) {
+        checkNotFrozen();
+        super.setAlpnModes(alpnModes);
+    }
+
+    @Override
+    public void setAllowBlockEventLoop(boolean allowBlockEventLoop) {
+        checkNotFrozen();
+        super.setAllowBlockEventLoop(allowBlockEventLoop);
+    }
+
+    @Override
+    public void setBlockingCallerStackTrace(boolean blockingCallerStackTrace) {
+        checkNotFrozen();
+        super.setBlockingCallerStackTrace(blockingCallerStackTrace);
     }
 
     @Override
@@ -174,6 +379,41 @@ public final class IsolatedHttpClientConfiguration extends HttpClientConfigurati
     public void setAddressResolverGroupName(@Nullable String addressResolverGroupName) {
         checkNotFrozen();
         super.setAddressResolverGroupName(addressResolverGroupName);
+    }
+
+    @Override
+    public void setPcapLoggingPathPattern(String pcapLoggingPathPattern) {
+        checkNotFrozen();
+        super.setPcapLoggingPathPattern(pcapLoggingPathPattern);
+    }
+
+    /**
+     * @return A new default client SSL configuration: the platform trust store, hostname
+     * verification and no client certificate
+     */
+    @Override
+    public SslConfiguration getSslConfiguration() {
+        return new ClientSslConfiguration();
+    }
+
+    @Override
+    public Set<String> getRedirectAlwaysFilteredHeaders() {
+        return Collections.unmodifiableSet(super.getRedirectAlwaysFilteredHeaders());
+    }
+
+    @Override
+    public Set<String> getRedirectAdditionalNonPreserveBodyFilteredHeaders() {
+        return Collections.unmodifiableSet(super.getRedirectAdditionalNonPreserveBodyFilteredHeaders());
+    }
+
+    @Override
+    public Set<String> getRedirectCrossOriginFilteredHeaders() {
+        return Collections.unmodifiableSet(super.getRedirectCrossOriginFilteredHeaders());
+    }
+
+    @Override
+    public List<String> getAlpnModes() {
+        return Collections.unmodifiableList(super.getAlpnModes());
     }
 
     @Override
