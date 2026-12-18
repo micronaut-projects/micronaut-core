@@ -591,6 +591,7 @@ public final class JacksonDatabindMapper implements JsonMapper {
 
     @Override
     public JsonMapper cloneWithReadOptions(JsonReadOptions options) {
+        Objects.requireNonNull(options, "options");
         if (specializedReader != null) {
             throw new UnsupportedOperationException("Apply read options before specializing the JSON mapper");
         }

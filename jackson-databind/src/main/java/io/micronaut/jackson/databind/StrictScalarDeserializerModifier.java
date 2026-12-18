@@ -86,7 +86,8 @@ final class StrictScalarDeserializerModifier extends ValueDeserializerModifier {
         @Override
         public Object deserializeWithType(JsonParser parser, DeserializationContext context, TypeDeserializer typeDeserializer) {
             // Let Jackson unwrap type information before checking the value inside the wrapper.
-            if (parser.currentToken().isScalarValue()) {
+            JsonToken token = parser.currentToken();
+            if (token != null && token.isScalarValue()) {
                 checkTokens(parser, context);
             }
             return super.deserializeWithType(parser, context, typeDeserializer);

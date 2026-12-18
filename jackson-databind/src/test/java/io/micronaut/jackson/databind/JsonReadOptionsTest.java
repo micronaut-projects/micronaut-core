@@ -6,6 +6,7 @@ import io.micronaut.json.JsonMapper;
 import io.micronaut.json.JsonReadOptions;
 import io.micronaut.json.JsonReadOptions.CoercionMode;
 import io.micronaut.json.JsonSyntaxException;
+import io.micronaut.json.tree.JsonNode;
 import org.junit.jupiter.api.Test;
 import tools.jackson.core.JsonParser;
 import tools.jackson.core.StreamReadConstraints;
@@ -20,8 +21,10 @@ import tools.jackson.databind.cfg.CoercionInputShape;
 import tools.jackson.databind.exc.MismatchedInputException;
 import tools.jackson.databind.module.SimpleModule;
 import tools.jackson.databind.type.LogicalType;
+import tools.jackson.dataformat.xml.XmlMapper;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 
@@ -33,6 +36,80 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class JsonReadOptionsTest {
+
+    @Test
+    void rejectsNullOptions() {
+        JsonMapper specialized = new JacksonDatabindMapper().createSpecific(Argument.STRING);
+        JsonMapper xml = new JacksonDatabindMapper(new XmlMapper());
+        for (JsonMapper mapper : List.of(new JacksonDatabindMapper(), specialized, xml)) {
+            NullPointerException e = assertThrows(NullPointerException.class, () -> mapper.cloneWithReadOptions(null));
+            assertEquals("options", e.getMessage());
+        }
+    }
+
+    @Test
+    void rejectsOptionsAfterSpecialization() {
+        JacksonDatabindMapper original = new JacksonDatabindMapper();
+        for (JsonMapper specialized : List.of(original.createSpecific(Argument.STRING), original.cloneWithViewClass(Object.class))) {
+            UnsupportedOperationException e = assertThrows(UnsupportedOperationException.class,
+                () -> specialized.cloneWithReadOptions(JsonReadOptions.strict(8)));
+            assertEquals("Apply read options before specializing the JSON mapper", e.getMessage());
+        }
+    }
+
+    @Test
+    void specializedMappersKeepReadOptions() throws IOException {
+        JsonMapper strict = new JacksonDatabindMapper().cloneWithReadOptions(JsonReadOptions.strict(8));
+        JsonMapper specialized = strict.createSpecific(Argument.STRING);
+        assertEquals("1", specialized.readValue("\"1\"", String.class));
+        assertThrows(MismatchedInputException.class, () -> specialized.readValue("1", String.class));
+        assertThrows(MismatchedInputException.class, () -> specialized.readValue("\"1\" \"2\"", String.class));
+        assertThrows(JsonSyntaxException.class, () -> specialized.readValue("/* comment */ \"1\"", String.class));
+    }
+
+    @Test
+    void rejectsMappersWithoutAStandardJsonFactory() {
+        JsonFactory customFactory = new JsonFactory() { };
+        JsonMapper custom = new JacksonDatabindMapper(tools.jackson.databind.json.JsonMapper.builder(customFactory).build());
+        JsonMapper xml = new JacksonDatabindMapper(new XmlMapper());
+        for (JsonMapper mapper : List.of(custom, xml)) {
+            UnsupportedOperationException e = assertThrows(UnsupportedOperationException.class,
+                () -> mapper.cloneWithReadOptions(JsonReadOptions.strict(8)));
+            assertEquals("Read options require a Jackson JSON mapper with a standard JSON factory", e.getMessage());
+        }
+    }
+
+    @Test
+    void readsATreeWithStrictOptions() throws IOException {
+        JsonMapper strict = new JacksonDatabindMapper().cloneWithReadOptions(JsonReadOptions.strict(2));
+        JsonNode document = strict.readValue("{\"a\":[1]}".getBytes(StandardCharsets.UTF_8), JsonNode.class);
+        assertTrue(document.isObject());
+        assertEquals(1, document.get("a").get(0).getIntValue());
+        assertThrows(MismatchedInputException.class, () -> strict.readValue("{} {}".getBytes(StandardCharsets.UTF_8), JsonNode.class));
+        assertThrows(JsonSyntaxException.class, () -> strict.readValue("{\"a\":[1,]}".getBytes(StandardCharsets.UTF_8), JsonNode.class));
+        assertThrows(StreamConstraintsException.class, () -> strict.readValue("{\"a\":[[1]]}".getBytes(StandardCharsets.UTF_8), JsonNode.class));
+    }
+
+    @Test
+    void typedReadWithoutACurrentTokenReportsAMismatch() {
+        SimpleModule module = new SimpleModule();
+        module.addDeserializer(DoubleHolder.class, new ValueDeserializer<>() {
+            @Override
+            public DoubleHolder deserialize(JsonParser parser, DeserializationContext context) {
+                ValueDeserializer<Object> doubles = context.findRootValueDeserializer(context.constructType(Double.class));
+                parser.clearCurrentToken();
+                return new DoubleHolder(doubles.deserializeWithType(parser, context, null));
+            }
+        });
+        JsonMapper original = new JacksonDatabindMapper(tools.jackson.databind.json.JsonMapper.builder().addModule(module).build());
+        JsonMapper strict = original.cloneWithReadOptions(JsonReadOptions.strict(8));
+        for (JsonMapper mapper : List.of(original, strict)) {
+            assertThrows(MismatchedInputException.class, () -> mapper.readValue("1.5", DoubleHolder.class));
+        }
+    }
+
+    record DoubleHolder(Object value) {
+    }
 
     @Test
     void preservesTighterFactoryLimit() throws IOException {
