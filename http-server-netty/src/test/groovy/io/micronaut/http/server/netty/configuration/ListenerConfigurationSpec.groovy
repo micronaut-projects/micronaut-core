@@ -1,11 +1,14 @@
 package io.micronaut.http.server.netty.configuration
 
 import io.micronaut.context.ApplicationContext
+import io.micronaut.context.event.ApplicationEventListener
 import org.jspecify.annotations.NonNull
 import io.micronaut.core.io.socket.SocketUtils
 import io.micronaut.http.client.HttpClient
 import io.micronaut.http.client.exceptions.HttpClientResponseException
 import io.micronaut.http.server.netty.NettyEmbeddedServer
+import io.micronaut.http.server.netty.NettyServerCustomizer
+import io.micronaut.runtime.server.event.ServerShutdownEvent
 import io.micronaut.runtime.server.EmbeddedServer
 import io.netty.bootstrap.Bootstrap
 import io.netty.channel.Channel
@@ -117,6 +120,68 @@ class ListenerConfigurationSpec extends Specification {
         then:
         server.boundAddresses.size() == 2
         server.boundAddresses*.port.toSet() == server.boundPorts
+
+        cleanup:
+        context.close()
+    }
+
+    def 'bound addresses are empty while a later listener is still binding'() {
+        given:
+        def context = ApplicationContext.run([
+                'micronaut.server.netty.listeners.a.host': '127.0.0.1',
+                'micronaut.server.netty.listeners.a.port': -1,
+                'micronaut.server.netty.listeners.b.host': '0.0.0.0',
+                'micronaut.server.netty.listeners.b.port': -1,
+        ])
+        def server = context.getBean(NettyEmbeddedServer)
+        List<Set<SocketAddress>> seenWhileBinding = new CopyOnWriteArrayList<>()
+        server.register(new NettyServerCustomizer() {
+            @Override
+            NettyServerCustomizer specializeForChannel(Channel channel, NettyServerCustomizer.ChannelRole role) {
+                if (role == NettyServerCustomizer.ChannelRole.LISTENER) {
+                    seenWhileBinding.add(server.boundAddresses)
+                }
+                return this
+            }
+        })
+
+        when:
+        server.start()
+
+        then: 'the first listener is bound when the second is set up, yet no partial set is reported'
+        seenWhileBinding == [Set.of(), Set.of()]
+        server.boundAddresses.size() == 2
+
+        cleanup:
+        context.close()
+    }
+
+    def 'bound addresses are empty once the listeners are closed during shutdown'() {
+        given:
+        def context = ApplicationContext.run([
+                'micronaut.server.netty.listeners.a.host': '127.0.0.1',
+                'micronaut.server.netty.listeners.a.port': -1,
+        ])
+        def server = context.getBean(NettyEmbeddedServer)
+        List<Set<SocketAddress>> seenAtShutdown = new CopyOnWriteArrayList<>()
+        context.registerSingleton(ApplicationEventListener, new ApplicationEventListener<Object>() {
+            @Override
+            boolean supports(Object event) {
+                return event instanceof ServerShutdownEvent
+            }
+
+            @Override
+            void onApplicationEvent(Object event) {
+                seenAtShutdown.add(server.boundAddresses)
+            }
+        })
+        server.start()
+
+        when:
+        server.stopServerOnly()
+
+        then: 'the shutdown event fires after the listening channels are closed'
+        seenAtShutdown == [Set.of()]
 
         cleanup:
         context.close()
