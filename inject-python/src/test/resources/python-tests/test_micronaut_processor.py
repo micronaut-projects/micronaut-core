@@ -528,6 +528,13 @@ class ExportListChangesTest(unittest.TestCase):
                        "    global Mark\n    if flag:\n        Mark = None\n",
                        "from .markers import Mark\n\ndef setup():\n    from typing import TYPE_CHECKING as flag\n"
                        "    def enable():\n        nonlocal flag\n        flag = True\n    enable()\n"
+                       "    global Mark\n    if flag:\n        Mark = None\n",
+                       "from .markers import Mark\n\ndef setup():\n    from typing import TYPE_CHECKING as flag\n"
+                       "    class Enable:\n        nonlocal flag\n        flag = True\n"
+                       "    global Mark\n    if flag:\n        Mark = None\n",
+                       "from .markers import Mark\n\ndef setup():\n    from typing import TYPE_CHECKING as flag\n"
+                       "    class Enable:\n        flag = False\n        def enable(self):\n            nonlocal flag\n"
+                       "            flag = True\n    Enable().enable()\n"
                        "    global Mark\n    if flag:\n        Mark = None\n"):
             local = ast.parse(source)
             self.assertTrue(processor._rebound_by_functions(local, "Mark", processor._type_checking_guard(local)))

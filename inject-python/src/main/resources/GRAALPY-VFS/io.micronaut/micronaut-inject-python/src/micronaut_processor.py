@@ -4979,16 +4979,18 @@ def _guard_of_own_import(scope, guard):
 
 def _nonlocal_reaches(scope, name):
     """
-    Whether a function inside ``scope`` declares ``name`` nonlocal and so binds the scope's own: where no function
-    between them binds the name itself, as ``nonlocal`` binds the name of the nearest function around it that has it.
+    Whether a function or a class body inside ``scope`` declares ``name`` nonlocal and so binds the scope's own: where
+    no function between them binds the name itself, as ``nonlocal`` binds the name of the nearest function around it
+    that has it. A class body's names are not seen from the functions in it, so they shadow nothing.
     """
     def visit(node, shadowed):
         for child in ast.iter_child_nodes(node):
-            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
                 declares = any(isinstance(own, ast.Nonlocal) and name in own.names for own in _scope_own_nodes(child.body))
                 if declares and not shadowed:
                     return True
-                if visit(child, shadowed or name in _scope_locals(child)):
+                local = not isinstance(child, ast.ClassDef) and name in _scope_locals(child)
+                if visit(child, shadowed or local):
                     return True
             elif isinstance(child, ast.Lambda):
                 if visit(child, shadowed or name in _scope_locals(child)):

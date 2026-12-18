@@ -985,6 +985,23 @@ def setup():
 
 setup()
 '''
+        // and so is one a class body sets through nonlocal
+        new File(packageDir, "classflag.py").text = '''\
+from .markers import Mark
+
+def setup():
+    from typing import TYPE_CHECKING as flag
+
+    class Enable:
+        nonlocal flag
+        flag = True
+
+    global Mark
+    if flag:
+        Mark = lambda: (lambda target: target)
+
+setup()
+'''
         // a class whose own __all__ a finally binds again after a handler deleted it has its own after it
         new File(packageDir, "finallybound.py").text = '''\
 from .markers import Mark
@@ -1208,6 +1225,7 @@ from .guardedwrite import Mark as guardedwrite
 from .localguard import Mark as localguard
 from .nonlocalflag import Mark as nonlocalflag
 from .shadowedflag import Mark as shadowedflag
+from .classflag import Mark as classflag
 from .afterbranch import Mark as afterbranch
 from .localstar import Mark as localstar
 
@@ -1266,6 +1284,7 @@ guardedwrite()(handler)  # guarded write
 localguard()(handler)  # local guard
 nonlocalflag()(handler)
 shadowedflag()(handler)  # shadowed flag
+classflag()(handler)
 afterbranch()(handler)
 localstar()(handler)  # local all
 
