@@ -80,12 +80,12 @@ public interface ProxyHttpClient {
      * a pooled connection can hold the connection open. This method releases those resources: a
      * body that is {@link AutoCloseable} is closed, and a response that
      * {@link io.micronaut.http.ByteBodyHttpResponse carries bytes} is closed. The Netty client
-     * also releases a full Netty buffer body in place and drains a streamed Netty body chunk by
-     * chunk, releasing each chunk.
+     * also releases a reference-counted body, such as a Netty buffer that a filter set as the
+     * body of the response.
      *
-     * <p>Call this method at most once per response, and only for a response that was not
-     * relayed. It never throws, since the response is dropped anyway: a failure to release is
-     * logged at debug level.</p>
+     * <p>Call this method at most once per response, only for a response that was not relayed,
+     * and not while its body is still in use elsewhere. It never throws, since the response is
+     * dropped anyway: a failure to release is logged at debug level.</p>
      *
      * @param response The response that will not be relayed
      * @since 5.3.3

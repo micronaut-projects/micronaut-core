@@ -16,13 +16,9 @@ import io.micronaut.http.annotation.Produces;
 import io.micronaut.http.client.HttpClient;
 import io.micronaut.http.client.ProxyHttpClient;
 import io.micronaut.http.netty.NettyMutableHttpResponse;
-import io.micronaut.http.netty.stream.DefaultStreamedHttpResponse;
 import io.micronaut.runtime.server.EmbeddedServer;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
-import io.netty.handler.codec.http.DefaultHttpContent;
-import io.netty.handler.codec.http.DefaultLastHttpContent;
-import io.netty.handler.codec.http.HttpContent;
 import io.netty.handler.codec.http.HttpResponseStatus;
 import io.netty.handler.codec.http.HttpVersion;
 import org.junit.jupiter.api.AfterAll;
@@ -36,7 +32,6 @@ import reactor.core.publisher.Mono;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
-import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
@@ -81,11 +76,6 @@ class ProxyDiscardTest {
         return new NettyMutableHttpResponse<>(HttpVersion.HTTP_1_1, HttpResponseStatus.OK, body, ConversionService.SHARED);
     }
 
-    private static NettyStreamedHttpResponse<?> streamedResponse(Flux<HttpContent> content) {
-        return new NettyStreamedHttpResponse<>(
-            new DefaultStreamedHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.OK, content), ConversionService.SHARED);
-    }
-
     @ParameterizedTest
     @ValueSource(strings = {"/proxy-discard/full", "/proxy-discard/stream"})
     void aDiscardedProxiedResponseReleasesItsBytesAndTheConnection(String path) {
@@ -99,8 +89,6 @@ class ProxyDiscardTest {
         Assertions.assertThrows(IllegalStateException.class, () -> ((ByteBodyHttpResponse<?>) response).byteBody().buffer());
         // the single pooled connection is free again
         Assertions.assertEquals("ok", httpClient.toBlocking().retrieve("/proxy-discard/ok"));
-        // discarding again is harmless
-        Assertions.assertDoesNotThrow(() -> proxyClient.discard(response));
     }
 
     @Test
@@ -113,6 +101,17 @@ class ProxyDiscardTest {
 
         Assertions.assertThrows(IllegalStateException.class, () -> ((ByteBodyHttpResponse<?>) response).byteBody().buffer());
         Assertions.assertEquals("ok", httpClient.toBlocking().retrieve("/proxy-discard/ok"));
+    }
+
+    @Test
+    void aProxiedResponseWhoseBytesWereReplacedByABufferReleasesTheBuffer() {
+        MutableHttpResponse<?> response = proxy("/proxy-discard/ok");
+        ByteBuf body = Unpooled.copiedBuffer("replaced", StandardCharsets.UTF_8);
+        response.body(body);
+
+        proxyClient.discard(response);
+
+        Assertions.assertEquals(0, body.refCnt());
     }
 
     @Test
@@ -136,49 +135,6 @@ class ProxyDiscardTest {
     }
 
     @Test
-    void aStreamedNettyResponseReleasesEveryChunk() {
-        List<ByteBuf> chunks = List.of(
-            Unpooled.copiedBuffer("one", StandardCharsets.UTF_8),
-            Unpooled.copiedBuffer("two", StandardCharsets.UTF_8),
-            Unpooled.copiedBuffer("three", StandardCharsets.UTF_8)
-        );
-        Flux<HttpContent> content = Flux.just(
-            new DefaultHttpContent(chunks.get(0)),
-            new DefaultHttpContent(chunks.get(1)),
-            new DefaultLastHttpContent(chunks.get(2))
-        );
-        NettyStreamedHttpResponse<?> response = streamedResponse(content);
-
-        proxyClient.discard(response);
-
-        for (ByteBuf chunk : chunks) {
-            Assertions.assertEquals(0, chunk.refCnt());
-        }
-    }
-
-    @Test
-    void aStreamedNettyResponseWhoseStreamFailsDoesNotThrow() {
-        ByteBuf first = Unpooled.copiedBuffer("one", StandardCharsets.UTF_8);
-        Flux<HttpContent> content = Flux.concat(Flux.just(new DefaultHttpContent(first)), Flux.error(new IllegalStateException("upstream failed")));
-        NettyStreamedHttpResponse<?> response = streamedResponse(content);
-
-        Assertions.assertDoesNotThrow(() -> proxyClient.discard(response));
-        Assertions.assertEquals(0, first.refCnt());
-    }
-
-    @Test
-    void aStreamedNettyResponseWithAnAlreadyReleasedChunkReleasesTheRest() {
-        ByteBuf released = Unpooled.copiedBuffer("gone", StandardCharsets.UTF_8);
-        released.release();
-        ByteBuf last = Unpooled.copiedBuffer("last", StandardCharsets.UTF_8);
-        Flux<HttpContent> content = Flux.just(new DefaultHttpContent(released), new DefaultLastHttpContent(last));
-        NettyStreamedHttpResponse<?> response = streamedResponse(content);
-
-        Assertions.assertDoesNotThrow(() -> proxyClient.discard(response));
-        Assertions.assertEquals(0, last.refCnt());
-    }
-
-    @Test
     void aReleasedOrForeignResponseDoesNotThrow() {
         ByteBuf released = Unpooled.copiedBuffer("gone", StandardCharsets.UTF_8);
         released.release();
@@ -199,8 +155,10 @@ class ProxyDiscardTest {
         }
 
         @Get("/full")
-        String full() {
-            return "x".repeat(CHUNK_SIZE);
+        @Produces(MediaType.APPLICATION_OCTET_STREAM)
+        byte[] full() {
+            // larger than the socket buffers, so that it is still in flight when it is discarded
+            return new byte[CHUNKS * CHUNK_SIZE];
         }
 
         @Get("/stream")

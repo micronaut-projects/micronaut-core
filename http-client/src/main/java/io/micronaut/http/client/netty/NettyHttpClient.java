@@ -31,7 +31,6 @@ import io.micronaut.core.type.Argument;
 import io.micronaut.core.util.ObjectUtils;
 import io.micronaut.core.util.StringUtils;
 import io.micronaut.core.util.functional.ThrowingFunction;
-import io.micronaut.http.ByteBodyHttpResponse;
 import io.micronaut.http.HttpResponse;
 import io.micronaut.http.HttpStatus;
 import io.micronaut.http.MediaType;
@@ -139,8 +138,6 @@ import io.netty.util.ReferenceCounted;
 import io.netty.util.concurrent.FastThreadLocalThread;
 import org.jspecify.annotations.Nullable;
 import org.reactivestreams.Publisher;
-import org.reactivestreams.Subscriber;
-import org.reactivestreams.Subscription;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import reactor.core.publisher.Flux;
@@ -847,25 +844,16 @@ final class NettyHttpClient extends AbstractHttpClient<NettyClientByteBodyRespon
     @Override
     public void discard(HttpResponse<?> response) {
         try {
-            HttpResponse<?> current = ProxyResponses.unwrap(response);
-            if (!(current instanceof ByteBodyHttpResponse<?>)) {
-                // a response built from netty objects, e.g. by a filter: its body is a buffer, or a stream of them
-                if (current instanceof NettyHttpResponseBuilder builder && builder.isStream()) {
-                    builder.toStreamHttpResponse().subscribe(new DiscardingContentSubscriber(log));
-                    return;
-                }
-                if (current.getBody().orElse(null) instanceof ReferenceCounted body) {
-                    body.release();
-                    return;
-                }
+            // a body set on the response, e.g. a buffer that replaced the proxied bytes
+            if (ProxyResponses.unwrap(response).getBody().orElse(null) instanceof ReferenceCounted body) {
+                body.release();
             }
         } catch (RuntimeException e) {
             if (log.isDebugEnabled()) {
-                log.debug("Failed to discard the proxied response {}", response, e);
+                log.debug("Failed to release the body of the proxied response {}", response, e);
             }
-            return;
         }
-        // a response carrying bytes, from this client or another one, or a closeable body
+        // the proxied bytes, and a closeable body
         ProxyHttpClient.super.discard(response);
     }
 
@@ -2020,44 +2008,4 @@ final class NettyHttpClient extends AbstractHttpClient<NettyClientByteBodyRespon
         }
     }
 
-    /**
-     * Drains the content of a streamed response that is {@link #discard discarded}, releasing
-     * each chunk.
-     */
-    private static final class DiscardingContentSubscriber implements Subscriber<HttpContent> {
-        private final Logger log;
-
-        private DiscardingContentSubscriber(Logger log) {
-            this.log = log;
-        }
-
-        @Override
-        public void onSubscribe(Subscription s) {
-            s.request(Long.MAX_VALUE);
-        }
-
-        @Override
-        public void onNext(HttpContent content) {
-            try {
-                content.release();
-            } catch (RuntimeException e) {
-                // a chunk that was already released: onNext must not throw (Reactive Streams 2.13)
-                if (log.isDebugEnabled()) {
-                    log.debug("Failed to release a chunk of a discarded response", e);
-                }
-            }
-        }
-
-        @Override
-        public void onError(Throwable t) {
-            if (log.isTraceEnabled()) {
-                log.trace("The stream of a discarded response failed", t);
-            }
-        }
-
-        @Override
-        public void onComplete() {
-            // nothing left to release
-        }
-    }
 }
