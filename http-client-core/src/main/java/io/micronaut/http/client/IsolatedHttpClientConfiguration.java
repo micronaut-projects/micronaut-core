@@ -148,9 +148,20 @@ public final class IsolatedHttpClientConfiguration extends HttpClientConfigurati
         return ignored;
     }
 
+    /**
+     * @return The failure of a change to the settings of an isolated client
+     */
+    static UnsupportedOperationException rejected() {
+        return new UnsupportedOperationException("The settings of an isolated HTTP client cannot be changed");
+    }
+
+    /**
+     * Rejects changes once the constructor has copied the settings. The setters the constructor
+     * does not call reject every change.
+     */
     private void checkNotFrozen() {
         if (frozen) {
-            throw new UnsupportedOperationException("The settings of an isolated HTTP client cannot be changed");
+            throw rejected();
         }
     }
 
@@ -158,14 +169,12 @@ public final class IsolatedHttpClientConfiguration extends HttpClientConfigurati
     @Deprecated
     @SuppressWarnings("deprecation")
     public void setHttpVersion(HttpVersion httpVersion) {
-        checkNotFrozen();
-        super.setHttpVersion(httpVersion);
+        throw rejected();
     }
 
     @Override
     public void setLogLevel(@Nullable LogLevel logLevel) {
-        checkNotFrozen();
-        super.setLogLevel(logLevel);
+        throw rejected();
     }
 
     @Override
@@ -176,20 +185,17 @@ public final class IsolatedHttpClientConfiguration extends HttpClientConfigurati
 
     @Override
     public void setSslConfiguration(SslConfiguration sslConfiguration) {
-        checkNotFrozen();
-        super.setSslConfiguration(sslConfiguration);
+        throw rejected();
     }
 
     @Override
     public void setBufferErrorBodyForStreaming(boolean bufferErrorBodyForStreaming) {
-        checkNotFrozen();
-        super.setBufferErrorBodyForStreaming(bufferErrorBodyForStreaming);
+        throw rejected();
     }
 
     @Override
     public void setExceptionOnErrorStatus(boolean exceptionOnErrorStatus) {
-        checkNotFrozen();
-        super.setExceptionOnErrorStatus(exceptionOnErrorStatus);
+        throw rejected();
     }
 
     @Override
@@ -200,14 +206,12 @@ public final class IsolatedHttpClientConfiguration extends HttpClientConfigurati
 
     @Override
     public void setFollowAltSvc(boolean followAltSvc) {
-        checkNotFrozen();
-        super.setFollowAltSvc(followAltSvc);
+        throw rejected();
     }
 
     @Override
     public void setFollowAltSvcOtherHosts(boolean followAltSvcOtherHosts) {
-        checkNotFrozen();
-        super.setFollowAltSvcOtherHosts(followAltSvcOtherHosts);
+        throw rejected();
     }
 
     @Override
@@ -218,38 +222,32 @@ public final class IsolatedHttpClientConfiguration extends HttpClientConfigurati
 
     @Override
     public void setRedirectAlwaysFilteredHeaders(Set<String> redirectAlwaysFilteredHeaders) {
-        checkNotFrozen();
-        super.setRedirectAlwaysFilteredHeaders(redirectAlwaysFilteredHeaders);
+        throw rejected();
     }
 
     @Override
     public void setRedirectAdditionalNonPreserveBodyFilteredHeaders(Set<String> redirectAdditionalNonPreserveBodyFilteredHeaders) {
-        checkNotFrozen();
-        super.setRedirectAdditionalNonPreserveBodyFilteredHeaders(redirectAdditionalNonPreserveBodyFilteredHeaders);
+        throw rejected();
     }
 
     @Override
     public void setRedirectCrossOriginFilteredHeaders(Set<String> redirectCrossOriginFilteredHeaders) {
-        checkNotFrozen();
-        super.setRedirectCrossOriginFilteredHeaders(redirectCrossOriginFilteredHeaders);
+        throw rejected();
     }
 
     @Override
     public void setMaxRedirects(int maxRedirects) {
-        checkNotFrozen();
-        super.setMaxRedirects(maxRedirects);
+        throw rejected();
     }
 
     @Override
     public void setDefaultCharset(Charset defaultCharset) {
-        checkNotFrozen();
-        super.setDefaultCharset(defaultCharset);
+        throw rejected();
     }
 
     @Override
     public void setChannelOptions(Map<String, Object> channelOptions) {
-        checkNotFrozen();
-        super.setChannelOptions(channelOptions);
+        throw rejected();
     }
 
     @Override
@@ -260,14 +258,12 @@ public final class IsolatedHttpClientConfiguration extends HttpClientConfigurati
 
     @Override
     public void setShutdownQuietPeriod(@Nullable Duration shutdownQuietPeriod) {
-        checkNotFrozen();
-        super.setShutdownQuietPeriod(shutdownQuietPeriod);
+        throw rejected();
     }
 
     @Override
     public void setShutdownTimeout(@Nullable Duration shutdownTimeout) {
-        checkNotFrozen();
-        super.setShutdownTimeout(shutdownTimeout);
+        throw rejected();
     }
 
     @Override
@@ -314,14 +310,12 @@ public final class IsolatedHttpClientConfiguration extends HttpClientConfigurati
 
     @Override
     public void setNumOfThreads(@Nullable Integer numOfThreads) {
-        checkNotFrozen();
-        super.setNumOfThreads(numOfThreads);
+        throw rejected();
     }
 
     @Override
     public void setThreadFactory(Class<? extends ThreadFactory> threadFactory) {
-        checkNotFrozen();
-        super.setThreadFactory(threadFactory);
+        throw rejected();
     }
 
     @Override
@@ -350,62 +344,52 @@ public final class IsolatedHttpClientConfiguration extends HttpClientConfigurati
 
     @Override
     public void setProxyType(Proxy.Type proxyType) {
-        checkNotFrozen();
-        super.setProxyType(proxyType);
+        throw rejected();
     }
 
     @Override
     public void setProxyAddress(SocketAddress proxyAddress) {
-        checkNotFrozen();
-        super.setProxyAddress(proxyAddress);
+        throw rejected();
     }
 
     @Override
     public void setProxyUsername(String proxyUsername) {
-        checkNotFrozen();
-        super.setProxyUsername(proxyUsername);
+        throw rejected();
     }
 
     @Override
     public void setProxyPassword(String proxyPassword) {
-        checkNotFrozen();
-        super.setProxyPassword(proxyPassword);
+        throw rejected();
     }
 
     @Override
     public void setProxySslConfiguration(@Nullable SslConfiguration proxySslConfiguration) {
-        checkNotFrozen();
-        super.setProxySslConfiguration(proxySslConfiguration);
+        throw rejected();
     }
 
     @Override
     public void setProxySelector(ProxySelector proxySelector) {
-        checkNotFrozen();
-        super.setProxySelector(proxySelector);
+        throw rejected();
     }
 
     @Override
     public void setPlaintextMode(HttpVersionSelection.PlaintextMode plaintextMode) {
-        checkNotFrozen();
-        super.setPlaintextMode(plaintextMode);
+        throw rejected();
     }
 
     @Override
     public void setAlpnModes(List<String> alpnModes) {
-        checkNotFrozen();
-        super.setAlpnModes(alpnModes);
+        throw rejected();
     }
 
     @Override
     public void setAllowBlockEventLoop(boolean allowBlockEventLoop) {
-        checkNotFrozen();
-        super.setAllowBlockEventLoop(allowBlockEventLoop);
+        throw rejected();
     }
 
     @Override
     public void setBlockingCallerStackTrace(boolean blockingCallerStackTrace) {
-        checkNotFrozen();
-        super.setBlockingCallerStackTrace(blockingCallerStackTrace);
+        throw rejected();
     }
 
     @Override
@@ -422,8 +406,7 @@ public final class IsolatedHttpClientConfiguration extends HttpClientConfigurati
 
     @Override
     public void setPcapLoggingPathPattern(String pcapLoggingPathPattern) {
-        checkNotFrozen();
-        super.setPcapLoggingPathPattern(pcapLoggingPathPattern);
+        throw rejected();
     }
 
     /**
@@ -476,56 +459,48 @@ public final class IsolatedHttpClientConfiguration extends HttpClientConfigurati
 
         private void checkNotFrozen() {
             if (frozen) {
-                throw new UnsupportedOperationException("The settings of an isolated HTTP client cannot be changed");
+                throw rejected();
             }
         }
 
         @Override
         public void setEnabled(boolean enabled) {
-            checkNotFrozen();
-            super.setEnabled(enabled);
+            throw rejected();
         }
 
         @Override
         public void setMaxPendingAcquires(int maxPendingAcquires) {
-            checkNotFrozen();
-            super.setMaxPendingAcquires(maxPendingAcquires);
+            throw rejected();
         }
 
         @Override
         public void setAcquireTimeout(@Nullable Duration acquireTimeout) {
-            checkNotFrozen();
-            super.setAcquireTimeout(acquireTimeout);
+            throw rejected();
         }
 
         @Override
         public void setMaxPendingConnections(int maxPendingConnections) {
-            checkNotFrozen();
-            super.setMaxPendingConnections(maxPendingConnections);
+            throw rejected();
         }
 
         @Override
         public void setMaxConcurrentRequestsPerHttp2Connection(int maxConcurrentRequestsPerHttp2Connection) {
-            checkNotFrozen();
-            super.setMaxConcurrentRequestsPerHttp2Connection(maxConcurrentRequestsPerHttp2Connection);
+            throw rejected();
         }
 
         @Override
         public void setMaxConcurrentHttp1Connections(int maxConcurrentHttp1Connections) {
-            checkNotFrozen();
-            super.setMaxConcurrentHttp1Connections(maxConcurrentHttp1Connections);
+            throw rejected();
         }
 
         @Override
         public void setMaxConcurrentHttp2Connections(int maxConcurrentHttp2Connections) {
-            checkNotFrozen();
-            super.setMaxConcurrentHttp2Connections(maxConcurrentHttp2Connections);
+            throw rejected();
         }
 
         @Override
         public void setConnectionLocality(ConnectionLocality connectionLocality) {
-            checkNotFrozen();
-            super.setConnectionLocality(connectionLocality);
+            throw rejected();
         }
 
         @Override
