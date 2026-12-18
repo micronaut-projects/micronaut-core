@@ -422,8 +422,9 @@ public final class TrailersRelayTest {
             return Mono.fromFuture(request.byteBody().buffer())
                 .map(body -> {
                     try (body) {
-                        HttpHeaders trailers = body.trailers().toCompletableFuture().getNow(null);
-                        return body.toString(StandardCharsets.UTF_8) + ", x-checksum=" + (trailers == null ? "unknown" : trailers.get("x-checksum"));
+                        // the buffered body is complete, so its trailers must be known already
+                        CompletableFuture<HttpHeaders> trailers = body.trailers().toCompletableFuture();
+                        return body.toString(StandardCharsets.UTF_8) + ", x-checksum=" + (trailers.isDone() ? trailers.join().get("x-checksum") : "unknown");
                     }
                 });
         }
