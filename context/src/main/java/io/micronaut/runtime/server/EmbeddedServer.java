@@ -49,7 +49,9 @@ public interface EmbeddedServer extends EmbeddedApplication<EmbeddedServer> {
      * <p>Multiple listeners can share an address, so the size of the set is not the number of
      * listeners. Other servers of the same application, such as ones built with a server
      * factory, are not included. The set is complete by the time a
-     * {@link io.micronaut.runtime.server.event.ServerStartupEvent} is published.</p>
+     * {@link io.micronaut.runtime.server.event.ServerStartupEvent} is published. The set is a
+     * point-in-time snapshot: call this method again rather than keeping the result, since it
+     * changes when the server stops or restarts on a random port.</p>
      *
      * <p>The default implementation returns an empty set. The Netty HTTP server implements this
      * method.</p>
