@@ -17,6 +17,7 @@ package io.micronaut.http.client.netty;
 
 import com.sun.net.httpserver.HttpServer;
 import io.micronaut.context.ApplicationContext;
+import io.micronaut.http.body.ContextlessMessageBodyHandlerRegistry;
 import io.micronaut.context.exceptions.ConfigurationException;
 import io.micronaut.http.client.DefaultHttpClientConfiguration;
 import io.micronaut.http.client.HttpClient;
@@ -169,6 +170,9 @@ class IsolatedClientTest {
             try (var first = (DefaultHttpClient) registry.createIsolatedClient(new DefaultHttpClientConfiguration());
                  var second = (DefaultHttpClient) registry.createIsolatedClient(new DefaultHttpClientConfiguration())) {
                 assertSame(first.getHandlerRegistry(), second.getHandlerRegistry(), "isolated clients");
+                // a shared registry that could be cast back to its mutable type would let one client
+                // add a handler that every other isolated client uses
+                assertFalse(first.getHandlerRegistry() instanceof ContextlessMessageBodyHandlerRegistry, "shared registry is read-only");
                 assertNotSame(((DefaultHttpClient) registry.getDefaultClient()).getHandlerRegistry(), first.getHandlerRegistry(), "regular client");
             }
         }

@@ -42,6 +42,7 @@ import io.micronaut.http.body.MessageBodyWriter;
 import io.micronaut.http.client.HttpClient;
 import io.micronaut.http.client.HttpClientConfiguration;
 import io.micronaut.http.client.IsolatedHttpClientConfiguration;
+import io.micronaut.http.client.internal.ReadOnlyMessageBodyHandlerRegistry;
 import io.micronaut.http.client.HttpClientRegistry;
 import io.micronaut.http.client.HttpVersionSelection;
 import io.micronaut.http.client.LoadBalancer;
@@ -102,7 +103,8 @@ public final class DefaultJdkHttpClientRegistry implements AutoCloseable, HttpCl
     private final @Nullable JsonMapper jsonMapper;
     /**
      * The built-in body handlers of the isolated clients. They hold no application beans, so the
-     * clients share them, and their caches.
+     * clients share them, and their caches. The registry is read-only, so that no client can add
+     * a handler the others would use.
      */
     private final Supplier<MessageBodyHandlerRegistry> isolatedHandlerRegistry;
     @Nullable
@@ -130,7 +132,8 @@ public final class DefaultJdkHttpClientRegistry implements AutoCloseable, HttpCl
         this.defaultHttpClientConfiguration = defaultHttpClientConfiguration;
         this.clientFilterResolver = httpClientFilterResolver;
         this.jsonMapper = jsonMapper;
-        this.isolatedHandlerRegistry = SupplierUtil.memoized(() -> JdkHttpClientFactory.createDefaultMessageBodyHandlerRegistry(jsonMapper));
+        this.isolatedHandlerRegistry = SupplierUtil.memoized(() -> new ReadOnlyMessageBodyHandlerRegistry(
+            JdkHttpClientFactory.createDefaultMessageBodyHandlerRegistry(jsonMapper)));
         this.mediaTypeCodecRegistry = mediaTypeCodecRegistry;
         this.messageBodyHandlerRegistry = messageBodyHandlerRegistry;
         this.requestBinderRegistryProvider = requestBinderRegistryProvider;

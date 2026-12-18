@@ -17,6 +17,7 @@ package io.micronaut.http.client.jdk;
 
 import com.sun.net.httpserver.HttpServer;
 import io.micronaut.context.ApplicationContext;
+import io.micronaut.http.body.ContextlessMessageBodyHandlerRegistry;
 import io.micronaut.http.client.DefaultHttpClientConfiguration;
 import io.micronaut.http.client.HttpClientConfiguration;
 import org.junit.jupiter.api.AfterEach;
@@ -121,6 +122,9 @@ class IsolatedJdkClientTest {
             try (var first = registry.createIsolatedClient(new DefaultHttpClientConfiguration());
                  var second = registry.createIsolatedClient(new DefaultHttpClientConfiguration())) {
                 assertSame(first.getMessageBodyHandlerRegistry(), second.getMessageBodyHandlerRegistry(), "isolated clients");
+                // a shared registry that could be cast back to its mutable type would let one client
+                // add a handler that every other isolated client uses
+                assertFalse(first.getMessageBodyHandlerRegistry() instanceof ContextlessMessageBodyHandlerRegistry, "shared registry is read-only");
                 assertNotSame(((DefaultJdkHttpClient) registry.getDefaultClient()).getMessageBodyHandlerRegistry(), first.getMessageBodyHandlerRegistry(), "regular client");
                 assertEquals("direct", second.toBlocking().retrieve(url));
             }

@@ -46,6 +46,7 @@ import io.micronaut.http.client.DefaultHttpClientConfiguration;
 import io.micronaut.http.client.HttpClient;
 import io.micronaut.http.client.HttpClientConfiguration;
 import io.micronaut.http.client.IsolatedHttpClientConfiguration;
+import io.micronaut.http.client.internal.ReadOnlyMessageBodyHandlerRegistry;
 import io.micronaut.http.client.HttpClientRegistry;
 import io.micronaut.http.client.HttpVersionSelection;
 import io.micronaut.http.client.LoadBalancer;
@@ -212,7 +213,8 @@ class DefaultNettyHttpClientRegistry implements AutoCloseable,
     private final Map<HttpClientConfiguration.DnsResolutionMode, OffloadedAddressResolverGroup> isolatedResolverGroups = new ConcurrentHashMap<>(2);
     /**
      * The built-in body handlers and request binders of the isolated clients. They hold no
-     * application beans, so the clients share them, and their caches.
+     * application beans, so the clients share them, and their caches. The handler registry is
+     * read-only, so that no client can add a handler the others would use.
      */
     private final Supplier<MessageBodyHandlerRegistry> isolatedHandlerRegistry;
     private final Supplier<RequestBinderRegistry> isolatedBinderRegistry =
@@ -269,7 +271,8 @@ class DefaultNettyHttpClientRegistry implements AutoCloseable,
         this.eventLoopGroupFactory = eventLoopGroupFactory;
         this.eventLoopGroupRegistry = eventLoopGroupRegistry;
         this.jsonMapper = jsonMapper;
-        this.isolatedHandlerRegistry = SupplierUtil.memoized(() -> NettyHttpClient.createDefaultMessageBodyHandlerRegistry(jsonMapper));
+        this.isolatedHandlerRegistry = SupplierUtil.memoized(() -> new ReadOnlyMessageBodyHandlerRegistry(
+            NettyHttpClient.createDefaultMessageBodyHandlerRegistry(jsonMapper)));
         this.blockingExecutor = blockingExecutor;
     }
 
