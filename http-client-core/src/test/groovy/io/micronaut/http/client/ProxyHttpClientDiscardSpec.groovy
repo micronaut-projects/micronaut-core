@@ -17,6 +17,9 @@ import org.slf4j.Logger
 import reactor.core.publisher.Mono
 import spock.lang.Specification
 
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CompletionStage
+
 /**
  * The runtime-neutral discard of a proxied response that is not relayed: the default
  * implementation closes the response that carries the bytes, or a closeable body, and never
@@ -28,6 +31,17 @@ class ProxyHttpClientDiscardSpec extends Specification {
         @Override
         Publisher<MutableHttpResponse<?>> proxy(HttpRequest<?> request) {
             return Mono.just(HttpResponse.ok('done'))
+        }
+    }
+
+    static class AsyncClient implements AsyncProxyHttpClient {
+        @Override
+        CompletionStage<MutableHttpResponse<?>> proxy(HttpRequest<?> request, ProxyRequestOptions options) {
+            return CompletableFuture.completedFuture(HttpResponse.ok('done'))
+        }
+
+        @Override
+        void close() {
         }
     }
 
@@ -349,9 +363,9 @@ class ProxyHttpClientDiscardSpec extends Specification {
     }
 
     void "the default async discard closes the response"() {
-        given:
+        given: 'an async client that inherits the default discard, unlike the adapter of toAsyncProxy()'
         CloseableByteBody body = Mock()
-        AsyncProxyHttpClient client = new ReactiveClient().toAsyncProxy()
+        AsyncProxyHttpClient client = new AsyncClient()
 
         when:
         client.discard(MutableByteBodyHttpResponse.of(HttpResponse.ok(), body))
