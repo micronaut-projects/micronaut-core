@@ -17,6 +17,22 @@ class InventoryController:
         return "available"
 
 
+# tag::limit[]
+class InventoryFetcher:
+    def __init__(self) -> None:
+        # keep one configuration: the clients created from it share its 64 permits
+        self.configuration = DefaultHttpClientConfiguration()
+        self.configuration.setMaxConcurrentRequests(64)
+        self.client = HttpClient.create(None, self.configuration)
+
+    def fetch(self, absolute_url: str) -> str:
+        return self.client.toBlocking().retrieve(absolute_url)
+
+    def close(self) -> None:
+        self.client.close()
+# end::limit[]
+
+
 @Property(name="spec.name", value="ClientConcurrencyLimitSpec")
 @MicronautTest
 class ClientConcurrencyLimitSpec:
@@ -24,17 +40,13 @@ class ClientConcurrencyLimitSpec:
 
     @Test
     def requestUsesConfiguredLimit(self) -> None:
-        # tag::limit[]
         inventory_url = str(self.server.getURL()) + "/inventory"
-        configuration = DefaultHttpClientConfiguration()
-        configuration.setMaxConcurrentRequests(64)
-        client = HttpClient.create(None, configuration)
+        fetcher = InventoryFetcher()
         try:
-            inventory = client.toBlocking().retrieve(inventory_url)
+            assert fetcher.fetch(inventory_url) == "available"
+            assert fetcher.fetch(inventory_url) == "available"
         finally:
-            client.close()
-        # end::limit[]
-        assert inventory == "available"
-        limiter = configuration.getConcurrencyLimiter()
+            fetcher.close()
+        limiter = fetcher.configuration.getConcurrencyLimiter()
         assert limiter.getMaxConcurrent() == 64
-        assert limiter.getAcquiredCount() == 1
+        assert limiter.getAcquiredCount() == 2

@@ -33,23 +33,39 @@ class ClientConcurrencyLimitSpec {
 
     @Test
     void requestUsesConfiguredLimit() {
-        try (EmbeddedServer server = ApplicationContext.run(EmbeddedServer.class, Map.of("spec.name", "ClientConcurrencyLimitSpec"))) {
-            // tag::limit[]
+        try (EmbeddedServer server = ApplicationContext.run(EmbeddedServer.class, Map.of("spec.name", "ClientConcurrencyLimitSpec"));
+             InventoryFetcher fetcher = new InventoryFetcher()) {
             String inventoryUrl = server.getURL() + "/inventory";
-            DefaultHttpClientConfiguration configuration = new DefaultHttpClientConfiguration();
-            configuration.setMaxConcurrentRequests(64);
-            String inventory;
-            try (HttpClient client = HttpClient.create(null, configuration)) {
-                inventory = client.toBlocking().retrieve(inventoryUrl);
-            }
-            // end::limit[]
-            assertEquals("available", inventory);
-            var limiter = configuration.getConcurrencyLimiter();
+            assertEquals("available", fetcher.fetch(inventoryUrl));
+            assertEquals("available", fetcher.fetch(inventoryUrl));
+            var limiter = fetcher.configuration.getConcurrencyLimiter();
             assertNotNull(limiter);
             assertEquals(64, limiter.getMaxConcurrent());
-            assertEquals(1, limiter.getAcquiredCount());
+            assertEquals(2, limiter.getAcquiredCount());
         }
     }
+
+    // tag::limit[]
+    static class InventoryFetcher implements AutoCloseable {
+        // keep one configuration: the clients created from it share its 64 permits
+        final DefaultHttpClientConfiguration configuration = new DefaultHttpClientConfiguration();
+        private final HttpClient client;
+
+        InventoryFetcher() {
+            configuration.setMaxConcurrentRequests(64);
+            client = HttpClient.create(null, configuration);
+        }
+
+        String fetch(String absoluteUrl) {
+            return client.toBlocking().retrieve(absoluteUrl);
+        }
+
+        @Override
+        public void close() {
+            client.close();
+        }
+    }
+    // end::limit[]
 
     @Requires(property = "spec.name", value = "ClientConcurrencyLimitSpec")
     @Controller("/inventory")

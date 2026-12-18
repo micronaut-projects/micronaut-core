@@ -13,21 +13,29 @@ import io.micronaut.runtime.server.EmbeddedServer
 class ClientConcurrencyLimitSpec : StringSpec({
     "request uses configured limit" {
         ApplicationContext.run(EmbeddedServer::class.java, mapOf("spec.name" to "ClientConcurrencyLimitSpec")).use { server ->
-            // tag::limit[]
-            val inventoryUrl = "${server.url}/inventory"
-            val configuration = DefaultHttpClientConfiguration()
-            configuration.maxConcurrentRequests = 64
-            val inventory = HttpClient.create(null, configuration).use { client ->
-                client.toBlocking().retrieve(inventoryUrl)
+            InventoryFetcher().use { fetcher ->
+                val inventoryUrl = "${server.url}/inventory"
+                fetcher.fetch(inventoryUrl) shouldBe "available"
+                fetcher.fetch(inventoryUrl) shouldBe "available"
+                val limiter = requireNotNull(fetcher.configuration.concurrencyLimiter)
+                limiter.maxConcurrent shouldBe 64
+                limiter.acquiredCount shouldBe 2L
             }
-            // end::limit[]
-            inventory shouldBe "available"
-            val limiter = requireNotNull(configuration.concurrencyLimiter)
-            limiter.maxConcurrent shouldBe 64
-            limiter.acquiredCount shouldBe 1L
         }
     }
 })
+
+// tag::limit[]
+class InventoryFetcher : AutoCloseable {
+    // keep one configuration: the clients created from it share its 64 permits
+    val configuration = DefaultHttpClientConfiguration().apply { maxConcurrentRequests = 64 }
+    private val client = HttpClient.create(null, configuration)
+
+    fun fetch(absoluteUrl: String): String = client.toBlocking().retrieve(absoluteUrl)
+
+    override fun close() = client.close()
+}
+// end::limit[]
 
 @Requires(property = "spec.name", value = "ClientConcurrencyLimitSpec")
 @Controller("/inventory")

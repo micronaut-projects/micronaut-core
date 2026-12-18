@@ -29,25 +29,41 @@ class ClientConcurrencyLimitSpec extends Specification {
     void 'request uses configured limit'() {
         given:
         def server = ApplicationContext.run(EmbeddedServer, ['spec.name': 'ClientConcurrencyLimitSpec'])
-
-        when:
-        // tag::limit[]
+        def fetcher = new InventoryFetcher()
         String inventoryUrl = "${server.URL}/inventory"
-        def configuration = new DefaultHttpClientConfiguration()
-        configuration.maxConcurrentRequests = 64
-        def inventory = HttpClient.create(null, configuration).withCloseable { client ->
-            client.toBlocking().retrieve(inventoryUrl)
-        }
-        // end::limit[]
 
-        then:
-        inventory == 'available'
-        configuration.concurrencyLimiter.maxConcurrent == 64
-        configuration.concurrencyLimiter.acquiredCount == 1
+        expect:
+        fetcher.fetch(inventoryUrl) == 'available'
+        fetcher.fetch(inventoryUrl) == 'available'
+        fetcher.configuration.concurrencyLimiter.maxConcurrent == 64
+        fetcher.configuration.concurrencyLimiter.acquiredCount == 2
 
         cleanup:
+        fetcher?.close()
         server?.close()
     }
+
+    // tag::limit[]
+    static class InventoryFetcher implements AutoCloseable {
+        // keep one configuration: the clients created from it share its 64 permits
+        final DefaultHttpClientConfiguration configuration = new DefaultHttpClientConfiguration()
+        private final HttpClient client
+
+        InventoryFetcher() {
+            configuration.maxConcurrentRequests = 64
+            client = HttpClient.create(null, configuration)
+        }
+
+        String fetch(String absoluteUrl) {
+            client.toBlocking().retrieve(absoluteUrl)
+        }
+
+        @Override
+        void close() {
+            client.close()
+        }
+    }
+    // end::limit[]
 
     @Requires(property = 'spec.name', value = 'ClientConcurrencyLimitSpec')
     @Controller('/inventory')
