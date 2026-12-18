@@ -15,6 +15,7 @@
  */
 package io.micronaut.docs.client.addresspolicy
 
+import com.sun.net.httpserver.HttpServer
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.StringSpec
 import io.kotest.matchers.shouldBe
@@ -28,9 +29,11 @@ import io.micronaut.http.client.LoadBalancer
 import io.micronaut.http.client.exceptions.HttpClientException
 import io.micronaut.http.exceptions.HttpStatusException
 import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.URI
 import java.net.URL
 import java.time.Duration
+import java.util.concurrent.atomic.AtomicInteger
 
 class AddressPolicySpec : StringSpec() {
 
@@ -43,14 +46,31 @@ class AddressPolicySpec : StringSpec() {
         }
 
         "an injected client keeps the default settings and refuses a loopback address" {
-            ApplicationContext.run(mapOf(
-                "spec.name" to "AddressPolicySpec",
-                "micronaut.http.client.read-timeout" to "42s"
-            )).use { context ->
-                context.getBean(ExternalHttpClientConfiguration::class.java).readTimeout.get() shouldBe Duration.ofSeconds(42)
-                val e = shouldThrow<HttpStatusException> { context.getBean(ExternalFetcher::class.java).fetch(LOOPBACK) }
-                e.status shouldBe HttpStatus.BAD_GATEWAY
-                e.message shouldBe "The URL could not be fetched"
+            // a local server that would answer: only the policy can make the fetch fail
+            val requests = AtomicInteger()
+            val server = HttpServer.create(InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0)
+            server.createContext("/") { exchange ->
+                requests.incrementAndGet()
+                val body = "ok".toByteArray()
+                exchange.sendResponseHeaders(200, body.size.toLong())
+                exchange.responseBody.write(body)
+                exchange.close()
+            }
+            server.start()
+            try {
+                ApplicationContext.run(mapOf(
+                    "spec.name" to "AddressPolicySpec",
+                    "micronaut.http.client.read-timeout" to "42s"
+                )).use { context ->
+                    context.getBean(ExternalHttpClientConfiguration::class.java).readTimeout.get() shouldBe Duration.ofSeconds(42)
+                    val url = "http://127.0.0.1:${server.address.port}/"
+                    val e = shouldThrow<HttpStatusException> { context.getBean(ExternalFetcher::class.java).fetch(url) }
+                    e.status shouldBe HttpStatus.BAD_GATEWAY
+                    e.message shouldBe "The URL could not be fetched"
+                    requests.get() shouldBe 0
+                }
+            } finally {
+                server.stop(0)
             }
         }
 

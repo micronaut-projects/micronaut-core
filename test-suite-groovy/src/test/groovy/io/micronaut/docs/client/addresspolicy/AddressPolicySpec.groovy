@@ -15,6 +15,8 @@
  */
 package io.micronaut.docs.client.addresspolicy
 
+import com.sun.net.httpserver.HttpExchange
+import com.sun.net.httpserver.HttpServer
 import io.micronaut.context.ApplicationContext
 import io.micronaut.http.HttpStatus
 import io.micronaut.http.client.DefaultHttpClientConfiguration
@@ -25,7 +27,9 @@ import io.micronaut.http.client.exceptions.HttpClientException
 import io.micronaut.http.exceptions.HttpStatusException
 import spock.lang.Specification
 
+import java.nio.charset.StandardCharsets
 import java.time.Duration
+import java.util.concurrent.atomic.AtomicInteger
 
 class AddressPolicySpec extends Specification {
     private static final String LOOPBACK = 'http://127.0.0.1:1/'
@@ -46,7 +50,17 @@ class AddressPolicySpec extends Specification {
     }
 
     void 'an injected client keeps the default settings and refuses a loopback address'() {
-        given:
+        given: 'a local server that would answer, so that only the policy can make the fetch fail'
+        AtomicInteger requests = new AtomicInteger()
+        HttpServer server = HttpServer.create(new InetSocketAddress(InetAddress.loopbackAddress, 0), 0)
+        server.createContext('/') { HttpExchange exchange ->
+            requests.incrementAndGet()
+            byte[] body = 'ok'.getBytes(StandardCharsets.UTF_8)
+            exchange.sendResponseHeaders(200, body.length)
+            exchange.responseBody.write(body)
+            exchange.close()
+        }
+        server.start()
         ApplicationContext context = ApplicationContext.run([
                 'spec.name'                         : 'AddressPolicySpec',
                 'micronaut.http.client.read-timeout': '42s',
@@ -56,15 +70,17 @@ class AddressPolicySpec extends Specification {
         context.getBean(ExternalHttpClientConfiguration).readTimeout.get() == Duration.ofSeconds(42)
 
         when:
-        context.getBean(ExternalFetcher).fetch(LOOPBACK)
+        context.getBean(ExternalFetcher).fetch("http://127.0.0.1:${server.address.port}/")
 
         then:
         HttpStatusException e = thrown()
         e.status == HttpStatus.BAD_GATEWAY
         e.message == 'The URL could not be fetched'
+        requests.get() == 0
 
         cleanup:
         context.close()
+        server.stop(0)
     }
 
     void 'a client with the non-blocking resolver refuses localhost'() {

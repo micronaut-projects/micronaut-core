@@ -19,6 +19,7 @@ import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
+import com.sun.net.httpserver.HttpServer;
 import io.micronaut.context.ApplicationContext;
 import io.micronaut.context.exceptions.BeanInstantiationException;
 import io.micronaut.context.exceptions.ConfigurationException;
@@ -32,13 +33,17 @@ import io.micronaut.http.exceptions.HttpStatusException;
 import org.junit.jupiter.api.Test;
 import org.slf4j.LoggerFactory;
 
+import java.io.IOException;
 import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.net.MalformedURLException;
 import java.net.URI;
 import java.net.URL;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -56,16 +61,31 @@ class AddressPolicySpec {
     }
 
     @Test
-    void anInjectedClientKeepsTheDefaultSettingsAndRefusesALoopbackAddress() {
+    void anInjectedClientKeepsTheDefaultSettingsAndRefusesALoopbackAddress() throws IOException {
+        // a local server that would answer: only the policy can make the fetch fail
+        var requests = new AtomicInteger();
+        HttpServer server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        server.createContext("/", exchange -> {
+            requests.incrementAndGet();
+            byte[] body = "ok".getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        server.start();
         try (ApplicationContext context = ApplicationContext.run(Map.of(
             "spec.name", "AddressPolicySpec",
             "micronaut.http.client.read-timeout", "42s"))) {
             ExternalHttpClientConfiguration configuration = context.getBean(ExternalHttpClientConfiguration.class);
             assertEquals(Duration.ofSeconds(42), configuration.getReadTimeout().orElseThrow());
             ExternalFetcher fetcher = context.getBean(ExternalFetcher.class);
-            HttpStatusException e = assertThrows(HttpStatusException.class, () -> fetcher.fetch(LOOPBACK));
+            String url = "http://127.0.0.1:" + server.getAddress().getPort() + "/";
+            HttpStatusException e = assertThrows(HttpStatusException.class, () -> fetcher.fetch(url));
             assertEquals(HttpStatus.BAD_GATEWAY, e.getStatus());
             assertEquals("The URL could not be fetched", e.getMessage());
+            assertEquals(0, requests.get());
+        } finally {
+            server.stop(0);
         }
     }
 
