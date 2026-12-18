@@ -16,6 +16,8 @@ dependencies {
 
     testImplementation(projects.micronautJacksonDatabind)
     testImplementation(libs.junit.jupiter.params)
+    // to check what an isolated client logs
+    testImplementation(libs.logback.classic)
     // an independent event stream parser, the oracle of the differential test of the decoder
     testImplementation(libs.okhttp.sse)
 }

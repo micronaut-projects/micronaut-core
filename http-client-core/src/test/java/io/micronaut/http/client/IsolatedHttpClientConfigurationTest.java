@@ -15,6 +15,10 @@
  */
 package io.micronaut.http.client;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import io.micronaut.context.BeanContext;
 import io.micronaut.core.annotation.AnnotationMetadata;
 import io.micronaut.http.ssl.ClientSslConfiguration;
@@ -23,6 +27,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.slf4j.LoggerFactory;
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
@@ -336,6 +341,34 @@ class IsolatedHttpClientConfigurationTest {
         String both = IsolatedHttpClientConfiguration.proxyWarning(configured, properties("java.net.useSystemProxies", "true"));
         assertNotNull(both, "both");
         assertTrue(both.contains("supplied configuration or the JVM proxy properties (java.net.useSystemProxies)"), both);
+    }
+
+    @Test
+    void logsTheIgnoredSslSettingsAtDebugLevel() {
+        var logger = (Logger) LoggerFactory.getLogger(IsolatedHttpClientConfiguration.class);
+        var appender = new ListAppender<ILoggingEvent>();
+        appender.start();
+        Level level = logger.getLevel();
+        logger.addAppender(appender);
+        try {
+            var source = new DefaultHttpClientConfiguration();
+            trustAll(source);
+
+            new IsolatedHttpClientConfiguration(source);
+            assertTrue(appender.list.isEmpty(), "nothing at the default level: " + appender.list);
+
+            logger.setLevel(Level.DEBUG);
+            new IsolatedHttpClientConfiguration(new DefaultHttpClientConfiguration());
+            assertTrue(appender.list.isEmpty(), "nothing when no SSL setting is ignored: " + appender.list);
+
+            new IsolatedHttpClientConfiguration(source);
+            assertEquals(List.of("The isolated HTTP client ignores the SSL settings of the supplied configuration"),
+                appender.list.stream().map(ILoggingEvent::getFormattedMessage).toList());
+            assertEquals(Level.DEBUG, appender.list.get(0).getLevel(), "level");
+        } finally {
+            logger.setLevel(level);
+            logger.detachAppender(appender);
+        }
     }
 
     private static Properties properties(String name, String value) {

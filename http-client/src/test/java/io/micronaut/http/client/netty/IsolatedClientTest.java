@@ -17,6 +17,8 @@ package io.micronaut.http.client.netty;
 
 import com.sun.net.httpserver.HttpServer;
 import io.micronaut.context.ApplicationContext;
+import io.micronaut.core.type.Argument;
+import io.micronaut.http.MediaType;
 import io.micronaut.http.body.ContextlessMessageBodyHandlerRegistry;
 import io.micronaut.context.exceptions.ConfigurationException;
 import io.micronaut.http.client.DefaultHttpClientConfiguration;
@@ -177,6 +179,18 @@ class IsolatedClientTest {
                 assertFalse(first.getHandlerRegistry() instanceof ContextlessMessageBodyHandlerRegistry, "shared registry is read-only");
                 assertNotSame(((DefaultHttpClient) registry.getDefaultClient()).getHandlerRegistry(), first.getHandlerRegistry(), "regular client");
             }
+        }
+    }
+
+    @Test
+    void theBuiltInBodyHandlersReadJsonOnlyWithAMapper() {
+        var withoutMapper = NettyHttpClient.createDefaultMessageBodyHandlerRegistry(null);
+        assertTrue(withoutMapper.findReader(Argument.STRING, MediaType.TEXT_PLAIN_TYPE).isPresent(), "text without a mapper");
+        assertTrue(withoutMapper.findReader(Argument.mapOf(String.class, Object.class), MediaType.APPLICATION_JSON_TYPE).isEmpty(), "no JSON without a mapper");
+
+        // a client built without a registry gets the built-in handlers, with the default mapper
+        try (var client = DefaultHttpClient.builder().build()) {
+            assertTrue(client.getHandlerRegistry().findReader(Argument.mapOf(String.class, Object.class), MediaType.APPLICATION_JSON_TYPE).isPresent(), "JSON with the default mapper");
         }
     }
 
