@@ -144,7 +144,10 @@ public final class TrailingByteBody extends InternalByteBody implements Closeabl
         try {
             buffered.close();
         } catch (RuntimeException closeFailure) {
-            failure.addSuppressed(closeFailure);
+            // the same instance cannot suppress itself
+            if (closeFailure != failure) {
+                failure.addSuppressed(closeFailure);
+            }
         }
         return failure;
     }

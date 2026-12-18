@@ -29,11 +29,15 @@ import io.micronaut.http.body.CloseableByteBody;
 import io.micronaut.http.body.InternalByteBody;
 import io.micronaut.http.simple.SimpleHttpHeaders;
 import io.micronaut.http.simple.SimpleHttpRequest;
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutionException;
@@ -227,7 +231,7 @@ class BufferedBodyTrailersTest {
         pending.complete(trailers());
 
         ExecutionException e = assertThrows(ExecutionException.class, () -> buffered.get(10, TimeUnit.SECONDS));
-        assertSame(FailingBody.FAILURE, e.getCause());
+        assertSame(custom.failure, e.getCause());
         assertTrue(custom.closed, "the custom buffered body is closed");
     }
 
@@ -237,32 +241,40 @@ class BufferedBodyTrailersTest {
         CloseableByteBody withTrailers = FACTORY.withTrailers(custom, CompletableFuture.completedFuture(trailers()));
 
         ExecutionException e = assertThrows(ExecutionException.class, () -> withTrailers.buffer().get(10, TimeUnit.SECONDS));
-        assertSame(FailingBody.FAILURE, e.getCause());
+        assertSame(custom.failure, e.getCause());
         assertTrue(custom.closed, "the custom buffered body is closed");
     }
 
-    @Test
-    void aCustomBufferedBodyWhoseCloseAlsoFailsStillFailsTheBuffer() {
+    @ParameterizedTest
+    @EnumSource(value = FailingBody.CloseMode.class, names = {"FAILS", "FAILS_WITH_SAME_EXCEPTION"})
+    void aCustomBufferedBodyWhoseCloseAlsoFailsStillFailsTheBuffer(FailingBody.CloseMode closeMode) {
         CompletableFuture<HttpHeaders> pending = new CompletableFuture<>();
-        FailingBody custom = new FailingBody(FACTORY.copyOf("body", StandardCharsets.UTF_8), true);
+        FailingBody custom = new FailingBody(FACTORY.copyOf("body", StandardCharsets.UTF_8), closeMode);
         CloseableByteBody withTrailers = FACTORY.withTrailers(custom, pending);
 
         CompletableFuture<? extends CloseableAvailableByteBody> buffered = withTrailers.buffer();
         pending.complete(trailers());
 
-        ExecutionException e = assertThrows(ExecutionException.class, () -> buffered.get(10, TimeUnit.SECONDS));
-        assertSame(FailingBody.FAILURE, e.getCause(), "the conversion failure is the cause");
-        assertTrue(Arrays.asList(e.getCause().getSuppressed()).contains(FailingBody.CLOSE_FAILURE), "the close failure is suppressed");
-        assertTrue(custom.closed, "the custom buffered body is closed");
+        assertFailsWithConversionFailure(custom, buffered);
     }
 
-    @Test
-    void aCustomBufferedBodyWhoseCloseAlsoFailsWithKnownTrailersStillFailsTheBuffer() {
-        FailingBody custom = new FailingBody(FACTORY.copyOf("body", StandardCharsets.UTF_8), true);
+    @ParameterizedTest
+    @EnumSource(value = FailingBody.CloseMode.class, names = {"FAILS", "FAILS_WITH_SAME_EXCEPTION"})
+    void aCustomBufferedBodyWhoseCloseAlsoFailsWithKnownTrailersStillFailsTheBuffer(FailingBody.CloseMode closeMode) {
+        FailingBody custom = new FailingBody(FACTORY.copyOf("body", StandardCharsets.UTF_8), closeMode);
         CloseableByteBody withTrailers = FACTORY.withTrailers(custom, CompletableFuture.completedFuture(trailers()));
 
-        ExecutionException e = assertThrows(ExecutionException.class, () -> withTrailers.buffer().get(10, TimeUnit.SECONDS));
-        assertSame(FailingBody.FAILURE, e.getCause(), "the conversion failure is the cause");
+        assertFailsWithConversionFailure(custom, withTrailers.buffer());
+    }
+
+    private static void assertFailsWithConversionFailure(FailingBody custom, CompletableFuture<? extends CloseableAvailableByteBody> buffered) {
+        ExecutionException e = assertThrows(ExecutionException.class, () -> buffered.get(10, TimeUnit.SECONDS));
+        assertSame(custom.failure, e.getCause(), "the conversion failure is the cause");
+        if (custom.closeFailure != custom.failure) {
+            assertEquals(List.of(custom.closeFailure), Arrays.asList(custom.failure.getSuppressed()), "the close failure is suppressed");
+        } else {
+            assertEquals(0, custom.failure.getSuppressed().length, "an exception cannot suppress itself");
+        }
         assertTrue(custom.closed, "the custom buffered body is closed");
     }
 
@@ -346,22 +358,25 @@ class BufferedBodyTrailersTest {
     }
 
     /**
-     * A custom buffered body that fails to hand over its bytes.
+     * A custom buffered body that fails to hand over its bytes, and optionally fails to close.
      */
     private static final class FailingBody implements CloseableAvailableByteBody {
-        static final IllegalStateException FAILURE = new IllegalStateException("cannot hand over the bytes");
-        static final IllegalStateException CLOSE_FAILURE = new IllegalStateException("cannot close");
+        final IllegalStateException failure = new IllegalStateException("cannot hand over the bytes");
+        final @Nullable RuntimeException closeFailure;
         private final CloseableAvailableByteBody delegate;
-        private final boolean closeFails;
         volatile boolean closed;
 
         FailingBody(CloseableAvailableByteBody delegate) {
-            this(delegate, false);
+            this(delegate, CloseMode.SUCCEEDS);
         }
 
-        FailingBody(CloseableAvailableByteBody delegate, boolean closeFails) {
+        FailingBody(CloseableAvailableByteBody delegate, CloseMode closeMode) {
             this.delegate = delegate;
-            this.closeFails = closeFails;
+            this.closeFailure = switch (closeMode) {
+                case SUCCEEDS -> null;
+                case FAILS -> new IllegalStateException("cannot close");
+                case FAILS_WITH_SAME_EXCEPTION -> failure;
+            };
         }
 
         @Override
@@ -376,12 +391,12 @@ class BufferedBodyTrailersTest {
 
         @Override
         public byte[] toByteArray() {
-            throw FAILURE;
+            throw failure;
         }
 
         @Override
         public ReadBuffer toReadBuffer() {
-            throw FAILURE;
+            throw failure;
         }
 
         @Override
@@ -398,9 +413,13 @@ class BufferedBodyTrailersTest {
         public void close() {
             closed = true;
             delegate.close();
-            if (closeFails) {
-                throw CLOSE_FAILURE;
+            if (closeFailure != null) {
+                throw closeFailure;
             }
+        }
+
+        enum CloseMode {
+            SUCCEEDS, FAILS, FAILS_WITH_SAME_EXCEPTION
         }
     }
 
