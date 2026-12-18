@@ -248,6 +248,31 @@ class JsonReadOptionsTest {
         }
     }
 
+    @Test
+    void nullTokensReachTheTextDeserializerUnchanged() {
+        SimpleModule module = new SimpleModule();
+        module.addDeserializer(TextHolder.class, new ValueDeserializer<>() {
+            @Override
+            public TextHolder deserialize(JsonParser parser, DeserializationContext context) {
+                // call the deserializer on a null token directly, as a container or update path could
+                ValueDeserializer<Object> text = context.findRootValueDeserializer(context.constructType(StringBuilder.class));
+                parser.nextToken();
+                TextHolder holder = new TextHolder(text.deserialize(parser, context));
+                parser.nextToken();
+                return holder;
+            }
+        });
+        JsonMapper original = new JacksonDatabindMapper(tools.jackson.databind.json.JsonMapper.builder().addModule(module).build());
+        JsonMapper strict = original.cloneWithReadOptions(JsonReadOptions.strict(8));
+        for (JsonMapper mapper : List.of(original, strict)) {
+            MismatchedInputException e = assertThrows(MismatchedInputException.class, () -> mapper.readValue("[null]", TextHolder.class));
+            assertTrue(e.getMessage().contains("java.lang.StringBuilder` from Null value"), e.getMessage());
+        }
+    }
+
+    record TextHolder(Object value) {
+    }
+
     static Stream<Arguments> typesReadFromText() {
         return Stream.of(
             Arguments.of(URI.class, "https://example.com", URI.create("https://example.com")),
