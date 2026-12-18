@@ -19,10 +19,12 @@ import org.junit.jupiter.params.provider.MethodSource;
 import tools.jackson.core.JsonParser;
 import tools.jackson.core.StreamReadConstraints;
 import tools.jackson.core.exc.StreamConstraintsException;
+import tools.jackson.core.exc.StreamReadException;
 import tools.jackson.core.json.JsonFactory;
 import tools.jackson.core.json.JsonReadFeature;
 import tools.jackson.databind.DeserializationContext;
 import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.ObjectReader;
 import tools.jackson.databind.ValueDeserializer;
 import tools.jackson.databind.cfg.CoercionAction;
 import tools.jackson.databind.cfg.CoercionInputShape;
@@ -85,6 +87,21 @@ class JsonReadOptionsTest {
         assertThrows(MismatchedInputException.class, () -> specialized.readValue("1", String.class));
         assertThrows(MismatchedInputException.class, () -> specialized.readValue("\"1\" \"2\"", String.class));
         assertThrows(JsonSyntaxException.class, () -> specialized.readValue("/* comment */ \"1\"", String.class));
+    }
+
+    @Test
+    void viewMappersKeepReadOptions() throws IOException {
+        JsonMapper strict = new JacksonDatabindMapper().cloneWithReadOptions(JsonReadOptions.strict(8));
+        JacksonDatabindMapper view = (JacksonDatabindMapper) strict.cloneWithViewClass(Object.class);
+        // readValue on a view mapper fails without a type, with or without read options, so
+        // check the reader it uses
+        ObjectReader reader = view.createReader(Argument.STRING).forType(String.class);
+        assertEquals("1", reader.readValue("\"1\""));
+        assertThrows(MismatchedInputException.class, () -> reader.readValue("1"));
+        assertThrows(MismatchedInputException.class, () -> reader.readValue("\"1\" \"2\""));
+        assertThrows(StreamReadException.class, () -> reader.readValue("/* comment */ \"1\""));
+        assertThrows(StreamConstraintsException.class, () -> reader.forType(Object.class).readValue("[[[[[[[[[1]]]]]]]]]"));
+        assertEquals("\"1\"", view.writeValueAsString("1"));
     }
 
     @Test
