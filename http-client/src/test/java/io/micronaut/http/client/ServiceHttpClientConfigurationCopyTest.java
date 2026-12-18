@@ -53,6 +53,22 @@ class ServiceHttpClientConfigurationCopyTest {
             var tls = assertInstanceOf(ClientSslConfiguration.class, copy.getSslConfiguration());
             assertEquals("foo.p12", tls.getKeyStore().getPath().orElseThrow());
             assertNotSame(service.getSslConfiguration(), tls);
+            assertEquals(service.getSslConfiguration().isEnabled(), tls.isEnabled());
+        }
+    }
+
+    @Test
+    void aServiceInheritsThePoolAndHttp2SettingsOfTheDefaultConfiguration() {
+        try (ApplicationContext context = ApplicationContext.run(Map.of(
+            "micronaut.http.client.pool.max-pending-acquires", 7,
+            "micronaut.http.client.pool.acquire-timeout", "3s",
+            "micronaut.http.client.http2.max-header-list-size", 4321,
+            "micronaut.http.services.foo.url", "http://localhost:1"))) {
+            var service = context.getBean(ServiceHttpClientConfiguration.class, Qualifiers.byName("foo"));
+
+            assertEquals(7, service.getConnectionPoolConfiguration().getMaxPendingAcquires());
+            assertEquals(Duration.ofSeconds(3), service.getConnectionPoolConfiguration().getAcquireTimeout().orElseThrow());
+            assertEquals(4321, service.getHttp2Configuration().getMaxHeaderListSize());
         }
     }
 }

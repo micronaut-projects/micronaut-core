@@ -22,6 +22,7 @@ import io.micronaut.logging.LogLevel;
 import org.junit.jupiter.api.Test;
 
 import javax.net.ssl.SSLContext;
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.net.InetSocketAddress;
@@ -42,6 +43,7 @@ import java.util.concurrent.ThreadFactory;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -392,6 +394,7 @@ class HttpClientConfigurationCopyTest {
             }
         };
         var copy = original.copy();
+        assertSame(proxySelector, copy.getProxySelector().orElseThrow());
 
         Set<String> overridden = new TreeSet<>();
         for (Method method : original.getClass().getDeclaredMethods()) {
@@ -584,12 +587,119 @@ class HttpClientConfigurationCopyTest {
         copy.getChannelOptions().clear();
         copy.getAlpnModes().clear();
 
+        assertNotSame(original.getConnectionPoolConfiguration(), copy.getConnectionPoolConfiguration());
+        assertNotSame(original.getHttp2Configuration(), copy.getHttp2Configuration());
+        assertNotSame(original.getWebSocketCompressionConfiguration(), copy.getWebSocketCompressionConfiguration());
         assertTrue(original.isFollowRedirects());
         assertTrue(original.getConnectionPoolConfiguration().isEnabled());
         assertEquals(1234, original.getHttp2Configuration().getMaxHeaderListSize());
         assertFalse(original.getWebSocketCompressionConfiguration().isEnabled());
         assertEquals(Map.of("TCP_NODELAY", true), original.getChannelOptions());
         assertEquals(List.of("h2", "http/1.1"), original.getAlpnModes());
+    }
+
+    @Test
+    void copiesAbsentNestedConfigurations() {
+        var original = new DefaultHttpClientConfiguration() {
+            @Override
+            public Http2ClientConfiguration getHttp2Configuration() {
+                return null;
+            }
+
+            @Override
+            public WebSocketCompressionConfiguration getWebSocketCompressionConfiguration() {
+                return null;
+            }
+        };
+
+        var copy = original.copy();
+
+        assertNull(copy.getHttp2Configuration());
+        assertNull(copy.getWebSocketCompressionConfiguration());
+    }
+
+    @Test
+    void nestedCopiesKeepTheirDefaultsForAbsentValues() {
+        var pool = new HttpClientConfiguration.ConnectionPoolConfiguration() {
+            @Override
+            public ConnectionLocality getConnectionLocality() {
+                return null;
+            }
+
+            @Override
+            public PoolVersion getVersion() {
+                return null;
+            }
+        };
+        var http2 = new HttpClientConfiguration.Http2ClientConfiguration();
+        http2.setInitialWindowSize(null);
+        http2.setInitialConnectionWindowSize(null);
+        var original = new DefaultHttpClientConfiguration() {
+            @Override
+            public ConnectionPoolConfiguration getConnectionPoolConfiguration() {
+                return pool;
+            }
+
+            @Override
+            public Http2ClientConfiguration getHttp2Configuration() {
+                return http2;
+            }
+        };
+
+        var copy = original.copy();
+
+        var defaults = new HttpClientConfiguration.ConnectionPoolConfiguration();
+        assertEquals(defaults.getConnectionLocality(), copy.getConnectionPoolConfiguration().getConnectionLocality());
+        assertEquals(defaults.getVersion(), copy.getConnectionPoolConfiguration().getVersion());
+        assertTrue(copy.getConnectionPoolConfiguration().getAcquireTimeout().isEmpty());
+        assertNull(copy.getHttp2Configuration().getInitialWindowSize());
+        assertNull(copy.getHttp2Configuration().getInitialConnectionWindowSize());
+    }
+
+    @Test
+    void copyingACopyKeepsItsChanges() {
+        var first = new DefaultHttpClientConfiguration().copy();
+        first.setFollowRedirects(false);
+        first.getConnectionPoolConfiguration().setEnabled(false);
+        first.getHttp2Configuration().setMaxHeaderListSize(1234);
+        first.getWebSocketCompressionConfiguration().setEnabled(false);
+        first.getSslConfiguration().getKeyStore().setPath("first.p12");
+
+        var second = first.copy();
+        second.getConnectionPoolConfiguration().setMaxPendingAcquires(3);
+
+        assertFalse(second.isFollowRedirects());
+        assertFalse(second.getConnectionPoolConfiguration().isEnabled());
+        assertEquals(1234, second.getHttp2Configuration().getMaxHeaderListSize());
+        assertFalse(second.getWebSocketCompressionConfiguration().isEnabled());
+        assertEquals("first.p12", second.getSslConfiguration().getKeyStore().getPath().orElseThrow());
+        assertNotSame(first.getConnectionPoolConfiguration(), second.getConnectionPoolConfiguration());
+        assertNotSame(first.getHttp2Configuration(), second.getHttp2Configuration());
+        assertNotSame(first.getSslConfiguration(), second.getSslConfiguration());
+        assertEquals(Integer.MAX_VALUE, first.getConnectionPoolConfiguration().getMaxPendingAcquires());
+    }
+
+    /**
+     * The getter guard only sees getters: a new field without a getter would escape it.
+     */
+    @Test
+    void everySettingHasAGetter() {
+        Set<String> getters = new TreeSet<>();
+        for (Method method : HttpClientConfiguration.class.getDeclaredMethods()) {
+            getters.add(method.getName());
+        }
+        Set<String> withoutGetter = new TreeSet<>();
+        for (Field field : HttpClientConfiguration.class.getDeclaredFields()) {
+            if (Modifier.isStatic(field.getModifiers()) || field.isSynthetic()) {
+                continue;
+            }
+            String suffix = Character.toUpperCase(field.getName().charAt(0)) + field.getName().substring(1);
+            if (!getters.contains("get" + suffix) && !getters.contains("is" + suffix)) {
+                withoutGetter.add(field.getName());
+            }
+        }
+        assertEquals(Set.of(), withoutGetter, "Fields of HttpClientConfiguration without a getter: " + withoutGetter
+            + ". Add a getter, so that copiesEveryCommonSettingThroughItsGetter checks that HttpClientConfigurationCopy copies it.");
     }
 
     @Test

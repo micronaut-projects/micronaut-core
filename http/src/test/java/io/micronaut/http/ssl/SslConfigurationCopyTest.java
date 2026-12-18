@@ -85,6 +85,50 @@ class SslConfigurationCopyTest {
         assertTrue(copy.getProtocols().isEmpty());
     }
 
+    @Test
+    void keepsExplicitProtocolsUnderTheStrictPolicy() {
+        var source = new ClientSslConfiguration();
+        source.setPqcPolicy(PqcPolicy.STRICT);
+        source.setProtocols(new String[]{"TLSv1.2", "TLSv1.3"});
+
+        SslConfiguration copy = SslConfiguration.copyOf(source);
+        copy.setPqcPolicy(PqcPolicy.NONE);
+
+        assertArrayEquals(new String[]{"TLSv1.2", "TLSv1.3"}, copy.getProtocols().orElseThrow());
+    }
+
+    @Test
+    void readsKeyAndStoresThroughTheirGetters() {
+        var key = new SslConfiguration.KeyConfiguration();
+        key.setAlias("overridden-alias");
+        var keyStore = new SslConfiguration.KeyStoreConfiguration();
+        keyStore.setPath("overridden-keystore.p12");
+        var trustStore = new SslConfiguration.TrustStoreConfiguration();
+        trustStore.setPath("overridden-truststore.p12");
+        var source = new ClientSslConfiguration() {
+            @Override
+            public KeyConfiguration getKey() {
+                return key;
+            }
+
+            @Override
+            public KeyStoreConfiguration getKeyStore() {
+                return keyStore;
+            }
+
+            @Override
+            public TrustStoreConfiguration getTrustStore() {
+                return trustStore;
+            }
+        };
+
+        SslConfiguration copy = SslConfiguration.copyOf(source);
+
+        assertEquals("overridden-alias", copy.getKey().getAlias().orElseThrow());
+        assertEquals("overridden-keystore.p12", copy.getKeyStore().getPath().orElseThrow());
+        assertEquals("overridden-truststore.p12", copy.getTrustStore().getPath().orElseThrow());
+    }
+
     /**
      * Fails when a TLS setting is added without being configured here and copied by
      * {@link SslConfiguration#copyOf(SslConfiguration)}.
