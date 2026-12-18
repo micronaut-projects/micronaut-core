@@ -29,10 +29,10 @@ class ClientConcurrencyLimitSpec extends Specification {
     void 'request uses configured limit'() {
         given:
         def server = ApplicationContext.run(EmbeddedServer, ['spec.name': 'ClientConcurrencyLimitSpec'])
-        String inventoryUrl = "${server.URL}/inventory"
 
         when:
         // tag::limit[]
+        String inventoryUrl = "${server.URL}/inventory"
         def configuration = new DefaultHttpClientConfiguration()
         configuration.maxConcurrentRequests = 64
         def inventory = HttpClient.create(null, configuration).withCloseable { client ->

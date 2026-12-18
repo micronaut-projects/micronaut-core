@@ -34,8 +34,8 @@ class ClientConcurrencyLimitSpec {
     @Test
     void requestUsesConfiguredLimit() {
         try (EmbeddedServer server = ApplicationContext.run(EmbeddedServer.class, Map.of("spec.name", "ClientConcurrencyLimitSpec"))) {
-            String inventoryUrl = server.getURL() + "/inventory";
             // tag::limit[]
+            String inventoryUrl = server.getURL() + "/inventory";
             DefaultHttpClientConfiguration configuration = new DefaultHttpClientConfiguration();
             configuration.setMaxConcurrentRequests(64);
             String inventory;

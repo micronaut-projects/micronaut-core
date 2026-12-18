@@ -13,8 +13,8 @@ import io.micronaut.runtime.server.EmbeddedServer
 class ClientConcurrencyLimitSpec : StringSpec({
     "request uses configured limit" {
         ApplicationContext.run(EmbeddedServer::class.java, mapOf("spec.name" to "ClientConcurrencyLimitSpec")).use { server ->
-            val inventoryUrl = "${server.url}/inventory"
             // tag::limit[]
+            val inventoryUrl = "${server.url}/inventory"
             val configuration = DefaultHttpClientConfiguration()
             configuration.maxConcurrentRequests = 64
             val inventory = HttpClient.create(null, configuration).use { client ->

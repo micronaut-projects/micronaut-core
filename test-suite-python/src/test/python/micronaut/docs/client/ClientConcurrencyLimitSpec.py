@@ -24,8 +24,8 @@ class ClientConcurrencyLimitSpec:
 
     @Test
     def requestUsesConfiguredLimit(self) -> None:
-        inventory_url = str(self.server.getURL()) + "/inventory"
         # tag::limit[]
+        inventory_url = str(self.server.getURL()) + "/inventory"
         configuration = DefaultHttpClientConfiguration()
         configuration.setMaxConcurrentRequests(64)
         client = HttpClient.create(None, configuration)
