@@ -182,36 +182,10 @@ NOTE: This API is experimental and may change in a future minor release.
 Use `HttpClientRegistry.createIsolatedClient` to send requests to untrusted, absolute URLs, such as URLs a user supplied, without running application client filters or request customizers.
 For example, to fetch documents without propagating the current user's credentials, inject `HttpClientRegistry<?>` (see api:http.client.HttpClientRegistry[]) and create one client with a response size limit that you reuse and close with your bean.
 
-[source,java]
-----
-@Singleton
-public class DocumentFetcher {
-    private final HttpClient client;
+snippet::io.micronaut.docs.client.isolated.DocumentFetcher[tags="imports,class", indent=0, title="Fetching documents from untrusted URLs"]
 
-    public DocumentFetcher(HttpClientRegistry<?> registry) {
-        var configuration = new DefaultHttpClientConfiguration();
-        configuration.setMaxContentLength(64 * 1024);
-        configuration.setRequestTimeout(Duration.ofSeconds(10)); // <1>
-        client = registry.createIsolatedClient(configuration);
-    }
-
-    public byte[] fetch(URI documentUrl) {
-        validate(documentUrl); // <2>
-        HttpResponse<byte[]> response = client.toBlocking().exchange(HttpRequest.GET(documentUrl), byte[].class);
-        if (response.code() != 200) { // <3>
-            throw new IllegalStateException("Unexpected status " + response.code()); // no URL: it may carry credentials
-        }
-        return response.body();
-    }
-
-    @PreDestroy
-    public void close() { // <4>
-        client.close();
-    }
-}
-----
 <1> The longest a request may take, the body included, so that a server that sends its response slowly cannot hold a thread. It applies to requests whose response the client reads whole, like this `exchange`, not to the streaming APIs.
-<2> Your own check of the scheme, host and port, see the note and warning below.
+<2> Your own check of the destination. This one accepts only absolute `https` URLs with a host on the default port; override `validate` to allow other destinations. It does not check which addresses the host resolves to, see the note and warning below.
 <3> The client does not follow redirects and `retrieve` treats a 3xx response as a success, so check the status.
 <4> Micronaut calls the `@PreDestroy` method when it destroys the bean.
 
