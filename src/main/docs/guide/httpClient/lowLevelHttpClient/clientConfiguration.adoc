@@ -177,30 +177,70 @@ micronaut:
 
 === Isolated HTTP clients
 
-Use `HttpClientRegistry.createIsolatedClient` to send requests to external destinations without running application client filters or request customizers.
-For example, to fetch a document without propagating the current user's credentials, inject api:http.client.HttpClientRegistry[] and create a client with a response size limit.
+NOTE: This API is experimental and may change in a future minor release.
+
+Use `HttpClientRegistry.createIsolatedClient` to send requests to untrusted, absolute URLs, such as URLs a user supplied, without running application client filters or request customizers.
+For example, to fetch documents without propagating the current user's credentials, inject `HttpClientRegistry<?>` (see api:http.client.HttpClientRegistry[]) and create one client with a response size limit that you reuse and close with your bean.
 
 [source,java]
 ----
-var configuration = new DefaultHttpClientConfiguration();
-configuration.setMaxContentLength(64 * 1024);
-try (HttpClient client = registry.createIsolatedClient(configuration)) {
-    return client.toBlocking().retrieve(documentUrl, byte[].class);
+@Singleton
+public class DocumentFetcher {
+    private final HttpClient client;
+
+    public DocumentFetcher(HttpClientRegistry<?> registry) {
+        var configuration = new DefaultHttpClientConfiguration();
+        configuration.setMaxContentLength(64 * 1024);
+        client = registry.createIsolatedClient(configuration);
+    }
+
+    public byte[] fetch(URI documentUrl) {
+        validate(documentUrl); // <1>
+        HttpResponse<byte[]> response = client.toBlocking().exchange(HttpRequest.GET(documentUrl), byte[].class);
+        if (response.code() != 200) { // <2>
+            throw new IllegalStateException("Unexpected status " + response.code() + " for " + documentUrl);
+        }
+        return response.body();
+    }
+
+    @PreDestroy
+    public void close() { // <3>
+        client.close();
+    }
 }
 ----
+<1> Your own check of the scheme, host and port, see the note and warning below.
+<2> The client does not follow redirects and `retrieve` treats a 3xx response as a success, so check the status.
+<3> Micronaut calls the `@PreDestroy` method when it destroys the bean.
 
-Use absolute URLs and close the client, or its blocking view, when finished.
-You can reuse it across requests.
-Each client owns its connections and the Netty implementation shares the application's event loops.
-The Netty registry keeps a reference to each isolated client until it is closed and closes the open ones when the registry closes. The JDK registry does not track isolated clients, so close them yourself.
+Always close isolated clients yourself, or their blocking view. Only the Netty registry closes forgotten ones when the application stops: it keeps a reference to each isolated client until the client is closed. The JDK registry does not track them.
+Each client owns its connections and the Netty implementation uses the application's default event loops unless you set `event-loop-group`.
 
-Only timeout, response size, decompression and pool settings are copied, plus the `dns-resolution-mode` and `address-resolver-group-name` settings, which only the Netty client uses.
+The client copies these settings from the configuration you pass:
+
+* timeouts, response size limits, decompression and connection pool settings
+* the logger name
+* `event-loop-group`, `dns-resolution-mode` and `address-resolver-group-name`, which only the Netty client uses
+
+It ignores every other setting, including:
+
+* SSL: trust store, key store, trust-all and hostname verification settings. Use `-Djavax.net.ssl.trustStore` to change the trust store.
+* proxy settings
+* redirects and Alt-Svc
+* HTTP version, ALPN and plaintext mode settings
+* `allow-block-event-loop`
+
+With debug logging enabled for `io.micronaut.http.client.IsolatedHttpClientConfiguration`, creating a client logs the SSL or proxy settings it ignores.
 The connection settings of the client cannot be changed after it is created.
+
 The client connects directly, skips redirects, verifies the server certificate and hostname with the JVM's default trust store, which follows `javax.net.ssl.trustStore`, and sends no client certificate.
+A 3xx response is returned to you as is: to follow it, validate the `Location` header and send a new request yourself.
 The JDK client skips the hostname check when the `jdk.internal.httpclient.disableHostnameVerification` system property is set.
 Bodies use the built-in handlers for strings, byte arrays, buffers and `Writable`, and JSON when the application has a JSON mapper. Application `MessageBodyReader`, `MessageBodyWriter` and codec beans are not used.
 Because application filters and customizers do not run, tracing, metrics and logging integrations built on them do not see the requests of an isolated client.
 
+NOTE: An isolated client cannot use an HTTP proxy. In networks where outbound traffic must go through a proxy, its requests fail to connect.
+
 NOTE: Validate the destination before sending a request. Isolation does not restrict which hosts the client can reach. The client sends headers and credentials you explicitly put on the request.
 
-WARNING: The client resolves the host name again when it connects, so a name that resolved to a public address during validation can resolve to an internal one by then (DNS rebinding). Rewriting the URL to the validated IP address breaks the hostname check. With the Netty client, set `address-resolver-group-name` to an `AddressResolverGroup` bean that checks the resolved addresses before the client connects. By default the Netty client resolves names with blocking lookups on its event loop, which the server shares, so a slow name server for a host you were given delays other connections on that thread; a resolver group that does not block, such as one from `netty-resolver-dns`, avoids that. The JDK client has no per-client resolver: only a JVM-wide `java.net.spi.InetAddressResolverProvider` can check its addresses.
+WARNING: The client resolves the host name again when it connects, so a name that resolved to a public address during validation can resolve to an internal one by then (DNS rebinding). Rewriting the URL to the validated IP address breaks the hostname check. With the Netty client, set `address-resolver-group-name` to an `AddressResolverGroup` bean that checks the resolved addresses before the client connects. By default the Netty client resolves names with blocking lookups on its event loop, which the server shares, so a slow name server for a host you were given delays other connections on that thread; a resolver group that does not block, such as one from `netty-resolver-dns`, or a separate `event-loop-group` for the client avoids that. The JDK client has no per-client resolver: only a JVM-wide `java.net.spi.InetAddressResolverProvider` can check its addresses.
