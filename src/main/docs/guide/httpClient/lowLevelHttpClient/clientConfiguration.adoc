@@ -210,7 +210,7 @@ public class DocumentFetcher {
     }
 }
 ----
-<1> The longest a request may take, the body included, so that a server that sends its response slowly cannot hold a thread.
+<1> The longest a request may take, the body included, so that a server that sends its response slowly cannot hold a thread. It applies to requests whose response the client reads whole, like this `exchange`, not to the streaming APIs.
 <2> Your own check of the scheme, host and port, see the note and warning below.
 <3> The client does not follow redirects and `retrieve` treats a 3xx response as a success, so check the status.
 <4> Micronaut calls the `@PreDestroy` method when it destroys the bean.
@@ -221,7 +221,7 @@ Each client owns its connections and the Netty implementation uses the applicati
 
 The client copies these settings from the configuration you pass:
 
-* timeouts, response size limits, decompression and connection pool settings. Both clients end a request after `request-timeout`, or, when it is not set, after the read timeout plus one second, even while the body still arrives. Without a `connection-pool-idle-timeout`, the Netty client closes idle connections after 30 seconds, so that the hosts you fetch from cannot keep connections open. The JDK client ignores this setting and closes them after 30 seconds by default (`jdk.httpclient.keepalive.timeout`).
+* timeouts, response size limits, decompression and connection pool settings. Both clients end a request whose response they read whole, such as `exchange` and `retrieve`, after `request-timeout`, or, when it is not set, after the read timeout plus one second, even while the body still arrives. This deadline does not apply to the streaming APIs, such as `dataStream`, `exchangeStream` and `jsonStream` of a `StreamingHttpClient`: they can keep delivering the body past it, and only the read timeout, which ends a request when no data arrives for that long, bounds them. To bound a streamed response, cancel the subscription yourself once your deadline passes. Without a `connection-pool-idle-timeout`, the Netty client closes idle connections after 30 seconds, so that the hosts you fetch from cannot keep connections open. The JDK client ignores this setting and closes them after 30 seconds by default (`jdk.httpclient.keepalive.timeout`).
 * the logger name. With TRACE logging on that logger, the client logs the content it receives from untrusted hosts.
 * `event-loop-group`, `dns-resolution-mode` and `address-resolver-group-name`, which only the Netty client uses. Without an `address-resolver-group-name`, the Netty client looks host names up with the JDK resolver on up to 8 threads that the isolated clients share, not on the event loops, which the server may share, so a slow name server cannot stall them. A lookup that finds the 8 threads busy fails at once, and a warning is logged at most once a minute. All isolated clients of the application share these threads, so a caller that makes one feature look up names whose name server never answers can make the isolated fetches of every other feature fail until those lookups time out. The lookups use the JVM DNS cache, see the `networkaddress.cache.ttl` and `networkaddress.cache.negative.ttl` security properties. For hosts chosen by untrusted input, prefer an asynchronous DNS resolver with a query timeout, such as a `DnsAddressResolverGroup` bean from `netty-resolver-dns` (add the dependency, Micronaut does not), named by `address-resolver-group-name`: that bean is also where you can check the resolved addresses.
 
