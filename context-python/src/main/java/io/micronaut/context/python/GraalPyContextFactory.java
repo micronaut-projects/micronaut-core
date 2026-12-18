@@ -20,11 +20,15 @@ import io.micronaut.context.ApplicationContext;
 import io.micronaut.context.annotation.Factory;
 import io.micronaut.context.event.BeanDestroyedEvent;
 import io.micronaut.context.event.BeanDestroyedEventListener;
+import io.micronaut.context.exceptions.ConfigurationException;
 import io.micronaut.core.annotation.Order;
 import io.micronaut.core.io.service.SoftServiceLoader;
 import io.micronaut.core.order.Ordered;
 import io.micronaut.runtime.exceptions.ApplicationStartupException;
 import io.micronaut.runtime.graceful.GracefulShutdownCapable;
+import io.micronaut.scheduling.TaskExecutors;
+import io.micronaut.scheduling.executor.ExecutorConfiguration;
+import io.micronaut.scheduling.executor.ExecutorType;
 import jakarta.inject.Named;
 import jakarta.inject.Singleton;
 import org.graalvm.polyglot.Context;
@@ -35,6 +39,7 @@ import org.graalvm.polyglot.PolyglotAccess;
 import org.graalvm.polyglot.PolyglotException;
 import org.graalvm.polyglot.Source;
 import org.graalvm.polyglot.Value;
+import org.graalvm.polyglot.io.IOAccess;
 import org.graalvm.python.embedding.GraalPyResources;
 import org.graalvm.python.embedding.VirtualFileSystem;
 import org.jspecify.annotations.Nullable;
@@ -51,6 +56,11 @@ import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
@@ -75,17 +85,22 @@ public class GraalPyContextFactory implements BeanDestroyedEventListener<org.gra
     /** Enables the per-context Python builtin used by context-reuse tests. */
     public static final String CONTEXT_ID_PROPERTY = "micronaut.python.context-id.enabled";
     private static final Logger LOG = LoggerFactory.getLogger(GraalPyContextFactory.class);
+    /** The property that makes the {@code io} executor use virtual threads, which Python code cannot run on. */
+    private static final String IO_VIRTUAL_PROPERTY = ExecutorConfiguration.PREFIX_IO + ".virtual";
+    /** How long the startup check waits for a task on the {@code io} executor. */
+    private static final long IO_EXECUTOR_PROBE_SECONDS = 10;
     private static final Source LOAD_VFS_MODULE_SOURCE = Source.newBuilder(PYTHON, """
         import importlib.util as __micronaut_importlib_util
         import sys as __micronaut_sys
         import types as __micronaut_types
 
-        def __micronaut_load_vfs_module(module_path):
+        def __micronaut_load_vfs_module(module_path, loader_type=None):
             module = __micronaut_sys.modules.get('__main__')
             if module is None:
                 module = __micronaut_types.ModuleType('__main__')
                 __micronaut_sys.modules['__main__'] = module
-            spec = __micronaut_importlib_util.spec_from_file_location('__main__', module_path)
+            loader = None if loader_type is None else loader_type('__main__', module_path)
+            spec = __micronaut_importlib_util.spec_from_file_location('__main__', module_path, loader=loader)
             module.__file__ = spec.origin
             spec.loader.exec_module(module)
         """, "micronaut-load-vfs-module.py").cached(true).buildLiteral();
@@ -129,7 +144,6 @@ public class GraalPyContextFactory implements BeanDestroyedEventListener<org.gra
             import keyword
             import java
             from polyglot import register_interop_type
-            host_members = java.type('io.micronaut.context.python.PythonHostMembers')
 
             class MicronautJavaObject:
                 __slots__ = ()
@@ -141,15 +155,12 @@ public class GraalPyContextFactory implements BeanDestroyedEventListener<org.gra
                         except AttributeError:
                             pass  # report the spelling the caller used, not the stripped one
                     if not name.startswith('__'):
-                        member = host_members.inheritedMember(self, name)
-                        if member is not None:
-                            return member
-                        alias = instance_members.methodAlias(self, name)
-                        if alias is not None:
-                            return getattr(self, alias)
-                        getter = instance_members.propertyGetter(self, name)
-                        if getter is not None:
-                            return getattr(self, getter)()
+                        resolved = instance_members.lookupFallback(self, name)
+                        if resolved is not None:
+                            if isinstance(resolved, str):
+                                target = resolved[2:]
+                                return getattr(self, target)() if resolved[0] == 'P' else getattr(self, target)
+                            return resolved
                     raise AttributeError(f"foreign object has no attribute '{name}'")
 
             register_interop_type(java.type('java.lang.Object'), MicronautJavaObject)
@@ -433,6 +444,85 @@ public class GraalPyContextFactory implements BeanDestroyedEventListener<org.gra
     }
 
     /**
+     * Fail when the 'io' executor runs its tasks on virtual threads (see {@link PythonIoExecutorCheck}).
+     * The executor is asked which threads its tasks run on, since its configuration does not say: a
+     * {@code work-stealing} pool runs on platform threads whatever {@code virtual} says, and the workers of one that
+     * names a {@code thread-factory-class} are the threads of that class, or virtual ones if it cannot be created.
+     * When that cannot be found out, because the task did not run in time, was rejected, failed or ran on the thread
+     * that submitted it, the configuration decides: {@code virtual} set on a pool other than {@code work-stealing}
+     * fails, since its workers are virtual threads unless a thread factory class says otherwise; any other
+     * configuration starts, with a warning.
+     *
+     * @param io            The 'io' executor
+     * @param configuration Its configuration, or {@code null} when it has none
+     */
+    static void checkIoExecutorUsesPlatformThreads(ExecutorService io, @Nullable ExecutorConfiguration configuration) {
+        Boolean virtual = runsOnVirtualThreads(io);
+        if (virtual == null) {
+            if (configuration != null && configuration.isVirtual() && configuration.getType() != ExecutorType.WORK_STEALING) {
+                throw new ConfigurationException("Python code cannot run on virtual threads, and the '" + TaskExecutors.IO
+                    + "' executor, which runs Python routes and calls, is configured with " + IO_VIRTUAL_PROPERTY
+                    + "=true, and the type of its worker threads could not be verified. " + virtualIoRemedy(configuration) + ".");
+            }
+            LOG.warn("Could not verify the type of the worker threads of the '{}' executor, which runs Python routes and calls:"
+                + " Python code cannot run on virtual threads.", TaskExecutors.IO);
+        } else if (virtual) {
+            throw new ConfigurationException("Python code cannot run on virtual threads, but the '" + TaskExecutors.IO
+                + "' executor, which runs Python routes and calls, runs its tasks on them. " + virtualIoRemedy(configuration) + ".");
+        }
+    }
+
+    /**
+     * What to change so that the 'io' executor runs its tasks on platform threads.
+     *
+     * @param configuration The configuration of the 'io' executor, or {@code null} when it has none
+     * @return The remedy, as a sentence without its full stop
+     */
+    private static String virtualIoRemedy(@Nullable ExecutorConfiguration configuration) {
+        String threadFactoryClass = configuration == null ? null
+            : configuration.getThreadFactoryClass().map(Class::getName).orElse(null);
+        if (configuration != null && configuration.isVirtual()) {
+            String remedy = "Set " + IO_VIRTUAL_PROPERTY + " to false (environment variable MICRONAUT_EXECUTORS_IO_VIRTUAL=false) or remove it";
+            // the executor falls back to virtual threads when it cannot create the class
+            return threadFactoryClass == null ? remedy
+                : remedy + ", and check that its thread-factory-class " + threadFactoryClass + " can be created and creates platform threads";
+        }
+        if (threadFactoryClass != null) {
+            return "Its thread-factory-class " + threadFactoryClass + " creates virtual threads: name one that creates platform threads";
+        }
+        return "Provide an '" + TaskExecutors.IO + "' executor that runs its tasks on platform threads";
+    }
+
+    /**
+     * Whether an executor runs its tasks on virtual threads, from a task run on it. A task the executor runs on
+     * the thread that submits it, as a saturated pool whose rejection policy is {@code CallerRunsPolicy} does, says
+     * nothing about the threads of the executor.
+     *
+     * @param executor The executor
+     * @return Whether the task ran on a virtual thread, or {@code null} when that could not be found out
+     */
+    private static @Nullable Boolean runsOnVirtualThreads(ExecutorService executor) {
+        Thread caller = Thread.currentThread();
+        try {
+            Thread worker = executor.submit(Thread::currentThread).get(IO_EXECUTOR_PROBE_SECONDS, TimeUnit.SECONDS);
+            if (worker == caller) {
+                LOG.debug("A task run on the '{}' executor to check its threads ran on the thread that submitted it", TaskExecutors.IO);
+                return null;
+            }
+            return worker.isVirtual();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return null;
+        } catch (TimeoutException e) {
+            LOG.debug("A task run on the '{}' executor to check its threads did not complete within {} seconds", TaskExecutors.IO, IO_EXECUTOR_PROBE_SECONDS);
+            return null;
+        } catch (ExecutionException | RejectedExecutionException e) {
+            LOG.debug("Could not determine whether the '{}' executor runs on virtual threads", TaskExecutors.IO, e);
+            return null;
+        }
+    }
+
+    /**
      * Create a reusable GraalPy context and evaluate the requested application bootstrap script.
      *
      * @param classLoader The application class loader
@@ -583,6 +673,10 @@ public class GraalPyContextFactory implements BeanDestroyedEventListener<org.gra
         try {
             Context.Builder builder = contextConfiguration.getBuilder()
                 .apply(GraalPyResources.forVirtualFileSystem(fileSystem))
+                // the virtual file system sets IOAccess without host sockets, which GraalPy's emulated POSIX
+                // backend then reports as excluded: socket, select and getaddrinfo fail, and with them
+                // Python HTTP clients and database drivers
+                .extendIO(IOAccess.NONE, io -> io.allowHostSocketAccess(contextConfiguration.isAllowHostSocketAccess()))
                 .logHandler(new GraalPySlf4jLogHandler())
                 .allowExperimentalOptions(true)
                 .allowCreateProcess(true)
@@ -645,10 +739,12 @@ public class GraalPyContextFactory implements BeanDestroyedEventListener<org.gra
             now = System.currentTimeMillis();
             PythonContextRuntime.installJavaImportFinder(context);
             LOG.debug("GraalPy Java import finder installed in {}ms", System.currentTimeMillis() - now);
+            // Before the application modules import: name them after their source files on disk
+            Value sourceRootLoader = installSourceRoots(context, fileSystem, contextConfiguration.getSourceRoots());
             // Try to load the generated pyronaut_application.py from META-INF
             now = System.currentTimeMillis();
-            evaluateMain(classLoader, INTERNAL_MAIN, context, fileSystem);
-            evaluateMain(classLoader, applicationMain, context, fileSystem);
+            evaluateMain(classLoader, INTERNAL_MAIN, context, fileSystem, sourceRootLoader);
+            evaluateMain(classLoader, applicationMain, context, fileSystem, sourceRootLoader);
             LOG.debug("GraalPy main.py evaluated in {}ms", System.currentTimeMillis() - now);
             // the dataclass wrappers the manifests record are registered by the first Java import, which
             // sources declaring only dataclasses may not make
@@ -683,6 +779,24 @@ public class GraalPyContextFactory implements BeanDestroyedEventListener<org.gra
     }
 
     static void evaluateMain(ClassLoader classLoader, String mainPy, Context context, VirtualFileSystem vfs) throws IOException {
+        evaluateMain(classLoader, mainPy, context, vfs, null);
+    }
+
+    /**
+     * Executes a module of the virtual file system as {@code __main__}.
+     *
+     * @param classLoader The class loader of the virtual file system
+     * @param mainPy The module file, relative to the source directory of the virtual file system
+     * @param context The context
+     * @param vfs The virtual file system
+     * @param loaderType The loader class for the module, null for the source file loader
+     * @throws IOException If the module cannot be read
+     */
+    static void evaluateMain(ClassLoader classLoader,
+                             String mainPy,
+                             Context context,
+                             VirtualFileSystem vfs,
+                             @Nullable Value loaderType) throws IOException {
         String mainPyPath = APPLICATION_SRC_PATH + mainPy;
         try (InputStream inputStream = classLoader
             .getResourceAsStream(mainPyPath)) {
@@ -691,9 +805,33 @@ public class GraalPyContextFactory implements BeanDestroyedEventListener<org.gra
                 LOG.debug("Evaluating main.py {}", mainPyPath);
                 String modulePath = Path.of(vfs.getMountPoint(), "src", mainPy).toString();
                 Value loader = PythonContextRuntime.helper(context, "__micronaut_load_vfs_module", LOAD_VFS_MODULE_SOURCE);
-                loader.executeVoid(modulePath);
+                loader.executeVoid(modulePath, loaderType);
             }
         }
+    }
+
+    /**
+     * Has the application modules of the virtual file system named after their source files in the given
+     * directories (see {@link GraalPyContextConfiguration#getSourceRoots()}).
+     *
+     * @param context The context
+     * @param vfs The virtual file system the modules import from
+     * @param sourceRoots The directories holding the sources on disk
+     * @return The loader class of the application modules, null when there are no source directories
+     */
+    static @Nullable Value installSourceRoots(Context context, VirtualFileSystem vfs, List<String> sourceRoots) {
+        if (sourceRoots.isEmpty()) {
+            return null;
+        }
+        long now = System.currentTimeMillis();
+        Object[] arguments = new Object[sourceRoots.size() + 1];
+        arguments[0] = Path.of(vfs.getMountPoint(), "src").toString();
+        for (int i = 0; i < sourceRoots.size(); i++) {
+            arguments[i + 1] = sourceRoots.get(i);
+        }
+        Value loaderType = PythonContextRuntime.helper(context, "_micronaut_install_source_roots").execute(arguments);
+        LOG.debug("GraalPy source roots {} installed in {}ms", sourceRoots, System.currentTimeMillis() - now);
+        return loaderType;
     }
 
     /**
@@ -732,6 +870,7 @@ public class GraalPyContextFactory implements BeanDestroyedEventListener<org.gra
             var ctx = event.getBean();
             if (ctx != null) {
                 PythonContextRegistry.forgetScopedProxies(ctx);
+                PythonContextRuntime.forgetPooledClassInstances(ctx);
             }
             return;
         }

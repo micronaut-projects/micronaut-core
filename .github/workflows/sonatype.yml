@@ -33,7 +33,12 @@ concurrency:
   cancel-in-progress: true
 jobs:
   audit:
-    if: github.repository != 'micronaut-projects/micronaut-project-template' && github.event.pull_request.draft == false
+    # Like Java CI: not on drafts, and in a stack only on the lowest unmerged and the top pull request.
+    if: >-
+      github.repository != 'micronaut-projects/micronaut-project-template' && github.event.pull_request.draft == false &&
+      (github.event.pull_request.stack == null ||
+        github.event.pull_request.stack.base.ref == github.event.pull_request.base.ref ||
+        github.event.pull_request.stack.position == github.event.pull_request.stack.size)
     runs-on: ubuntu-latest
     strategy:
       matrix:

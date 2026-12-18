@@ -16,6 +16,7 @@
 package io.micronaut.core.io.service;
 
 import io.micronaut.core.annotation.Internal;
+import io.micronaut.core.io.IOUtils;
 import io.micronaut.core.optim.StaticOptimizations;
 import io.micronaut.core.util.NativeImageUtils;
 import org.jspecify.annotations.Nullable;
@@ -363,7 +364,7 @@ final class ServiceScanner<S> {
         }
 
         private void scanStandardServiceConfigs() throws IOException {
-            Enumeration<URL> serviceConfigs = classLoader.getResources(SoftServiceLoader.META_INF_SERVICES + '/' + serviceName);
+            Enumeration<URL> serviceConfigs = IOUtils.getClassLoaderResources(classLoader, SoftServiceLoader.META_INF_SERVICES + '/' + serviceName);
             while (serviceConfigs.hasMoreElements()) {
                 URL url = serviceConfigs.nextElement();
                 UrlServicesLoader<S> task = new UrlServicesLoader<>(url, lineCondition, transformer, fork);

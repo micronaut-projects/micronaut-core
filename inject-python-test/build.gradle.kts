@@ -4,7 +4,7 @@ plugins {
 
 micronautBuild {
     binaryCompatibility {
-        enabledAfter("5.2.0")
+        enabledAfter("5.3.0")
     }
 }
 
@@ -53,7 +53,7 @@ dependencies {
     testImplementation("io.micronaut.serde:micronaut-serde-api") {
         exclude(group = "io.micronaut")
     }
-    testImplementation("jakarta.data:jakarta.data-api:1.1.0-M3")
+    testImplementation("jakarta.data:jakarta.data-api:1.1.0-M4")
     // A non-Micronaut io.* package: Python's stdlib io module must not shadow it
     testImplementation(libs.swagger.annotations)
     testImplementation(projects.micronautHttpServerNetty)

@@ -13,6 +13,9 @@ jobs:
       # Handle of the file listing the artifact hashes, for the provenance generator. A file, because the list for a
       # large module no longer fits in a job output or an environment variable.
       subjects: ${{ steps.subjects.outputs.handle }}
+      # The "[skip ci] Release" commit that pre-release creates and moves the release tag to. Later jobs check it out by
+      # SHA: actions/checkout v7 refuses the default checkout of a tag that no longer points at github.sha.
+      commit: ${{ steps.release_commit.outputs.sha }}
     runs-on: ubuntu-latest
     steps:
       - name: Remove system JDKs
@@ -56,6 +59,9 @@ jobs:
           MICRONAUT_BUILD_EMAIL: ${{ secrets.MICRONAUT_BUILD_EMAIL }}
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Record the release commit
+        id: release_commit
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       # The docs are built before publishing, so that a docs failure stops the release instead of following it.
       - name: Generate docs
         run: ./gradlew docs
@@ -156,6 +162,9 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          # The release commit. The default, the tag at github.sha, fails since pre-release moved the tag.
+          ref: ${{ needs.release.outputs.commit || github.ref }}
       - name: Download docs
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
@@ -190,6 +199,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          # The release commit, detached. The default, the tag at github.sha, fails since pre-release moved the tag.
+          # Not the target branch: post-release fetches and then checks it out, which creates the local branch from the
+          # tip it just fetched, so a commit landing on the branch meanwhile cannot make its snapshot push non-fast-forward.
+          ref: ${{ needs.release.outputs.commit || github.ref }}
           token: ${{ secrets.GH_TOKEN }}
       - name: Run post-release
         uses: micronaut-projects/github-actions/post-release@900cb794221efe2b99525efe0055bcac8dcc3d58 # master

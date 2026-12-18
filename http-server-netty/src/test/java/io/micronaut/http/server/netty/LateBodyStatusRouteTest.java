@@ -25,6 +25,8 @@ import io.micronaut.http.annotation.Controller;
 import io.micronaut.http.annotation.Error;
 import io.micronaut.http.annotation.Put;
 import io.micronaut.runtime.server.EmbeddedServer;
+import io.micronaut.scheduling.TaskExecutors;
+import io.micronaut.scheduling.annotation.ExecuteOn;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -40,6 +42,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -105,6 +108,37 @@ class LateBodyStatusRouteTest {
         }
     }
 
+    @Test
+    void lateBodyOfRouteOnAnotherExecutor() throws IOException {
+        try (Socket socket = new Socket("127.0.0.1", server.getPort())) {
+            socket.setSoTimeout(5_000);
+            OutputStream out = socket.getOutputStream();
+            InputStream in = socket.getInputStream();
+            socket.setTcpNoDelay(true);
+            String head = "PUT /late-body/executor HTTP/1.1\r\nHost: localhost\r\n"
+                + "Content-Type: text/plain\r\nContent-Length: 5\r\nExpect: 100-continue\r\n\r\n";
+            out.write(head.getBytes(StandardCharsets.US_ASCII));
+            out.flush();
+            // the head is routed before the body is sent: the body is pending when routing starts
+            String interim = readHead(in);
+            assertTrue(interim.startsWith("HTTP/1.1 100"), interim);
+            out.write("hello".getBytes(StandardCharsets.US_ASCII));
+            out.flush();
+            String response;
+            String body;
+            try {
+                response = readHead(in);
+                body = readBody(in, response);
+            } catch (SocketTimeoutException e) {
+                response = "no response within 5s";
+                body = null;
+            }
+            assertTrue(response.startsWith("HTTP/1.1 404"), response);
+            // only the @Error route answers with this body, not the route itself
+            assertEquals("handled", body, response);
+        }
+    }
+
     private static String head(String body) {
         return "PUT /late-body/people/Nobody HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: " + body.length() + "\r\n";
     }
@@ -123,6 +157,20 @@ class LateBodyStatusRouteTest {
         return bytes.toString(StandardCharsets.ISO_8859_1);
     }
 
+    private static String readBody(InputStream in, String head) throws IOException {
+        int length = -1;
+        for (String line : head.split("\r\n")) {
+            int colon = line.indexOf(':');
+            if (colon > 0 && line.substring(0, colon).trim().equalsIgnoreCase("Content-Length")) {
+                length = Integer.parseInt(line.substring(colon + 1).trim());
+            }
+        }
+        if (length < 0) {
+            return null;
+        }
+        return new String(in.readNBytes(length), StandardCharsets.UTF_8);
+    }
+
     @Controller("/late-body")
     @Requires(property = "spec.name", value = SPEC_NAME)
     static class People {
@@ -134,6 +182,12 @@ class LateBodyStatusRouteTest {
         @Error(status = HttpStatus.NOT_FOUND)
         HttpResponse<String> notFound() {
             return HttpResponse.<String>status(HttpStatus.NOT_FOUND).body("handled");
+        }
+
+        @ExecuteOn(TaskExecutors.BLOCKING)
+        @Put(value = "/executor", consumes = MediaType.TEXT_PLAIN)
+        HttpResponse<String> executor(@Body String body) {
+            return HttpResponse.notFound();
         }
     }
 }

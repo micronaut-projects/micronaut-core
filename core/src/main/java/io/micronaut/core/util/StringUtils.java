@@ -62,6 +62,11 @@ public final class StringUtils {
     public static final char SPACE = 0x20;
 
     /**
+     * Appended by {@link #sanitizeForLog(String, int)} to text it truncates.
+     */
+    private static final String LOG_ELLIPSIS = "...";
+
+    /**
      * Return whether the given string is empty.
      *
      * @param str The string
@@ -302,6 +307,122 @@ public final class StringUtils {
             return str;
         }
         return str.length() > 1 ? trimTrailingCharacter(str, '/') : str;
+    }
+
+    /**
+     * Makes untrusted text safer to include in a log message or an exception message: the text cannot break the log
+     * line or start a new entry, it cannot use bidirectional formatting characters to reorder the entry, and its
+     * length is capped. An exception message that is later written to an HTTP response still needs the encoding of
+     * that response.
+     *
+     * <p>Use it for text that the application does not control, such as a header, a request parameter, a file name or
+     * an error message returned by a remote service, before you log it or put it in an exception message. It does two
+     * things:</p>
+     * <ul>
+     *     <li>It replaces every ISO control character (see {@link Character#isISOControl(char)}), such as a line feed,
+     *     a carriage return, a tab or a {@code NUL}, the Unicode line and paragraph separators ({@code U+2028},
+     *     {@code U+2029}) and the bidirectional formatting characters ({@code U+061C}, {@code U+200E},
+     *     {@code U+200F}, {@code U+202A} to {@code U+202E}, {@code U+2066} to {@code U+2069}) with a space. Without
+     *     this, text that contains a line break can start what looks like a new log entry, and bidirectional
+     *     formatting characters can make the displayed entry read differently from what it contains, which an
+     *     attacker can use to forge log entries
+     *     (<a href="https://cwe.mitre.org/data/definitions/117.html">CWE-117</a>). The replacement is lossy: the log
+     *     does not show which character was replaced, so {@code "a\nb"} and {@code "a b"} log the same.</li>
+     *     <li>If the text is longer than {@code maxChars}, it keeps the first {@code maxChars} characters and appends
+     *     {@code ...}, so that a large payload cannot flood the logs. When the cut would split a surrogate pair, it
+     *     keeps one character less, so the result never ends with half of that pair. Unpaired surrogates elsewhere
+     *     in the text are kept unchanged.</li>
+     * </ul>
+     *
+     * <p>Lengths count UTF-16 {@code char} values, like {@link String#length()}. A truncated result is therefore at
+     * most {@code maxChars + 3} characters long. The appended {@code ...} cannot be told apart from text that already
+     * ends with {@code ...}. When the text needs no change, the method returns the same instance.</p>
+     *
+     * <p>Pick the shortest {@code maxChars} that still lets an operator recognise the value, for example 100 to 200
+     * for a header or a file name, and up to 1000 for an error message from a remote service. A very large value,
+     * such as {@link Integer#MAX_VALUE}, turns off the protection against flooding the log.</p>
+     *
+     * <pre>{@code
+     * StringUtils.sanitizeForLog("Invalid name\nINFO Login succeeded", 100); // "Invalid name INFO Login succeeded"
+     * StringUtils.sanitizeForLog("abcdef", 3);                               // "abc..."
+     * StringUtils.sanitizeForLog(null, 3);                                   // null
+     * }</pre>
+     *
+     * <p>Pass the result as a parameter of the log call, not as its message pattern, for example
+     * {@code LOG.warn("Invalid name {}", StringUtils.sanitizeForLog(name, 100))}: the method does not remove
+     * placeholders such as {@code {}}. The method runs even when the log level is disabled, so guard debug and
+     * trace calls on hot paths, for example
+     * {@code if (LOG.isDebugEnabled()) { LOG.debug("Invalid name {}", StringUtils.sanitizeForLog(name, 100)); }}.</p>
+     *
+     * <p>The method keeps the text on one line; it does not stop the text from imitating fields of that line. Spaces,
+     * quotes and {@code =} are kept, so in a {@code key=value} or delimited layout put the untrusted value last, or
+     * log it as a structured argument that the encoder escapes. Runs of spaces are kept too, so in a viewer that wraps
+     * long lines, text after them can appear to start a line of its own; keep {@code maxChars} below a typical line
+     * width for a value that precedes other fields.</p>
+     *
+     * <p>Other invisible format characters, such as zero-width spaces and joiners and the tag characters
+     * {@code U+E0000} to {@code U+E007F}, are kept, and right-to-left letters can still reorder the digits and
+     * punctuation next to them, so do not rely on how a value looks in a log viewer. The set of replaced characters
+     * may grow in later releases, so do not depend on the exact output.</p>
+     *
+     * <p>This method does not escape text for HTML, JSON, SQL or any other output format. Use an encoder meant for
+     * that format instead, such as {@code io.micronaut.http.util.HtmlSanitizer} in {@code micronaut-http} for
+     * HTML.</p>
+     *
+     * @param str      The text to sanitize, can be {@code null}
+     * @param maxChars The maximum number of characters to keep from {@code str}, not counting the appended
+     *                 {@code ...}. Zero keeps no characters.
+     * @return The text with the characters listed above replaced by spaces, cut after at most {@code maxChars}
+     * characters and followed by {@code ...} when cut; {@code null} when {@code str} is {@code null}, and never
+     * {@code null} otherwise
+     * @throws IllegalArgumentException if {@code maxChars} is negative
+     * @since 5.3.3
+     */
+    @Contract("null, _ -> null; !null, _ -> !null")
+    @Nullable
+    public static String sanitizeForLog(@Nullable String str, int maxChars) {
+        if (maxChars < 0) {
+            throw new IllegalArgumentException("maxChars must not be negative: " + maxChars);
+        }
+        if (str == null) {
+            return null;
+        }
+        int end = str.length();
+        boolean truncated = end > maxChars;
+        if (truncated) {
+            end = maxChars;
+            if (end > 0 && Character.isSurrogatePair(str.charAt(end - 1), str.charAt(end))) {
+                end--;
+            }
+        }
+        StringBuilder sb = null;
+        for (int i = 0; i < end; i++) {
+            if (isUnsafeForLog(str.charAt(i))) {
+                if (sb == null) {
+                    sb = new StringBuilder(truncated ? end + LOG_ELLIPSIS.length() : end).append(str, 0, i);
+                }
+                sb.append(SPACE);
+            } else if (sb != null) {
+                sb.append(str.charAt(i));
+            }
+        }
+        if (sb == null) {
+            return truncated ? str.substring(0, end) + LOG_ELLIPSIS : str;
+        }
+        if (truncated) {
+            sb.append(LOG_ELLIPSIS);
+        }
+        return sb.toString();
+    }
+
+    private static boolean isUnsafeForLog(char c) {
+        return Character.isISOControl(c)
+            || c == '\u2028' // LINE SEPARATOR
+            || c == '\u2029' // PARAGRAPH SEPARATOR
+            || c == '\u061C' // ARABIC LETTER MARK
+            || c == '\u200E' || c == '\u200F' // LEFT-TO-RIGHT and RIGHT-TO-LEFT MARK
+            || (c >= '\u202A' && c <= '\u202E') // bidirectional embeddings and overrides
+            || (c >= '\u2066' && c <= '\u2069'); // bidirectional isolates
     }
 
     /**

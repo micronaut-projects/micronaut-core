@@ -16,6 +16,7 @@
 package io.micronaut.python.processing.staticcompile;
 
 import io.micronaut.core.annotation.Experimental;
+import io.micronaut.core.annotation.Internal;
 import io.micronaut.sourcegen.model.ClassTypeDef;
 import io.micronaut.sourcegen.model.ExpressionDef;
 import io.micronaut.sourcegen.model.StatementDef;
@@ -219,6 +220,19 @@ public final class StaticBodyGenerator {
             PYTHON_STATIC.invokeStatic("entered", List.of(TypeDef.STRING), TypeDef.VOID, ExpressionDef.constant(body.key())),
             statements
         );
+    }
+
+    /**
+     * The names a compiled body uses: its parameters and the names its statements declare or read.
+     *
+     * @param body The body
+     * @return The names
+     */
+    @Internal
+    public static Set<String> namesOf(Ir.CompiledBody body) {
+        Set<String> names = new HashSet<>(body.parameterNames());
+        collectNames(body.body(), names);
+        return names;
     }
 
     /**

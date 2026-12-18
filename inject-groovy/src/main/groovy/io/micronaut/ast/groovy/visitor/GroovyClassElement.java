@@ -659,7 +659,7 @@ public class GroovyClassElement extends AbstractGroovyElement implements Arrayab
                     value.propertyName,
                     value.type.equals(PrimitiveElement.BOOLEAN)
                 );
-                value.getter = MethodElement.of(
+                value.getter = new GroovyPropertyAccessorElement(MethodElement.of(
                     this,
                     value.field.getDeclaringType(),
                     methodAnnotationMetadataProvider,
@@ -670,14 +670,14 @@ public class GroovyClassElement extends AbstractGroovyElement implements Arrayab
                     getterName,
                     value.field.isStatic(),
                     value.field.isFinal()
-                );
+                ), value.field);
                 value.readAccessKind = BeanProperties.AccessKind.METHOD;
             } else if (nativePropertiesOnly) {
                 value.getter = null;
                 value.readAccessKind = null;
             }
             if (value.field != null && !value.field.isFinal() && !isRecord() && value.writeAccessKind != BeanProperties.AccessKind.METHOD) {
-                value.setter = MethodElement.of(
+                value.setter = new GroovyPropertyAccessorElement(MethodElement.of(
                     this,
                     value.field.getDeclaringType(),
                     methodAnnotationMetadataProvider,
@@ -689,7 +689,7 @@ public class GroovyClassElement extends AbstractGroovyElement implements Arrayab
                     value.field.isStatic(),
                     value.field.isFinal(),
                     ParameterElement.of(value.field.getGenericType(), value.propertyName, methodAnnotationMetadataProvider, visitorContext.getAnnotationMetadataBuilder())
-                );
+                ), value.field);
                 value.writeAccessKind = BeanProperties.AccessKind.METHOD;
             } else if (nativePropertiesOnly) {
                 value.setter = null;
