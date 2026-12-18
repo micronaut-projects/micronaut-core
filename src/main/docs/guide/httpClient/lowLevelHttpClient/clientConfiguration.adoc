@@ -140,6 +140,9 @@ snippet::io.micronaut.docs.client.addresspolicy.AddressPolicySpec[tags="combined
 <1> Any exception refuses the connection and fails the request with it.
 <2> Apply the public preset to the remaining destinations.
 
+The policy receives the port but not the URI scheme, so the example restricts the port, not the protocol: a plain HTTP URL can name port 443.
+To require HTTPS, check the scheme of the URL before you send the request, and disable redirects or check the scheme of each redirect target as well.
+
 The client calls the policy on an event loop thread, so it must not block.
 It passes the host as it appears in the URI, so an IPv6 literal keeps its brackets.
 The Netty client logs each refusal at `DEBUG` level in the `io.micronaut.http.client.netty` package, with the addresses of the lookup. The exception does not name them.

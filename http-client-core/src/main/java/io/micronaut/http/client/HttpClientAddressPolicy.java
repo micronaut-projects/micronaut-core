@@ -32,15 +32,20 @@ import java.util.List;
  * The policy cannot be set through configuration properties: a value for
  * {@code micronaut.http.client.address-policy} is ignored.</p>
  *
- * <p>To add restrictions to the public preset, delegate to it:</p>
+ * <p>To add restrictions to the public preset, delegate to it. The following policy only allows
+ * port 443:</p>
  * <pre>{@code
  * HttpClientAddressPolicy policy = (host, port, addresses) -> {
  *     if (port != 443) {
- *         throw new HttpClientException("Only HTTPS is allowed");
+ *         throw new HttpClientException("Only port 443 is allowed");
  *     }
  *     HttpClientAddressPolicy.publicAddresses().validate(host, port, addresses);
  * };
  * }</pre>
+ *
+ * <p>The policy receives the port but not the URI scheme, so a port restriction does not require
+ * TLS: a plain HTTP URL can name port 443. To require HTTPS, check the scheme of the URL, and of
+ * any redirect target, before the request.</p>
  *
  * @since 5.3.3
  */

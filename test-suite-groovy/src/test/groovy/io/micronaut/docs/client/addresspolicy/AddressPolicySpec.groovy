@@ -90,9 +90,9 @@ class AddressPolicySpec extends Specification {
     void 'a policy can add restrictions to the public preset'() {
         given:
         // tag::combined[]
-        HttpClientAddressPolicy httpsOnly = { String host, int port, List<InetAddress> addresses ->
+        HttpClientAddressPolicy port443Only = { String host, int port, List<InetAddress> addresses ->
             if (port != 443) {
-                throw new HttpClientException('Only HTTPS is allowed') // <1>
+                throw new HttpClientException('Only port 443 is allowed') // <1>
             }
             HttpClientAddressPolicy.publicAddresses().validate(host, port, addresses) // <2>
         } as HttpClientAddressPolicy
@@ -100,19 +100,19 @@ class AddressPolicySpec extends Specification {
         List<InetAddress> publicAddress = [InetAddress.ofLiteral('8.8.8.8')]
 
         when:
-        httpsOnly.validate('example.com', 443, publicAddress)
+        port443Only.validate('example.com', 443, publicAddress)
 
         then:
         noExceptionThrown()
 
         when:
-        httpsOnly.validate('example.com', 80, publicAddress)
+        port443Only.validate('example.com', 80, publicAddress)
 
         then:
         thrown(HttpClientException)
 
         when:
-        httpsOnly.validate('example.com', 443, [InetAddress.ofLiteral('10.0.0.1')])
+        port443Only.validate('example.com', 443, [InetAddress.ofLiteral('10.0.0.1')])
 
         then:
         thrown(HttpClientException)

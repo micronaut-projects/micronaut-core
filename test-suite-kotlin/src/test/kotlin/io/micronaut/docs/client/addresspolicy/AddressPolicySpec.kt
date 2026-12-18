@@ -68,17 +68,17 @@ class AddressPolicySpec : StringSpec() {
 
         "a policy can add restrictions to the public preset" {
             // tag::combined[]
-            val httpsOnly = HttpClientAddressPolicy { host, port, addresses ->
+            val port443Only = HttpClientAddressPolicy { host, port, addresses ->
                 if (port != 443) {
-                    throw HttpClientException("Only HTTPS is allowed") // <1>
+                    throw HttpClientException("Only port 443 is allowed") // <1>
                 }
                 HttpClientAddressPolicy.publicAddresses().validate(host, port, addresses) // <2>
             }
             // end::combined[]
             val publicAddress = listOf(InetAddress.ofLiteral("8.8.8.8"))
-            httpsOnly.validate("example.com", 443, publicAddress)
-            shouldThrow<HttpClientException> { httpsOnly.validate("example.com", 80, publicAddress) }
-            shouldThrow<HttpClientException> { httpsOnly.validate("example.com", 443, listOf(InetAddress.ofLiteral("10.0.0.1"))) }
+            port443Only.validate("example.com", 443, publicAddress)
+            shouldThrow<HttpClientException> { port443Only.validate("example.com", 80, publicAddress) }
+            shouldThrow<HttpClientException> { port443Only.validate("example.com", 443, listOf(InetAddress.ofLiteral("10.0.0.1"))) }
         }
     }
 
