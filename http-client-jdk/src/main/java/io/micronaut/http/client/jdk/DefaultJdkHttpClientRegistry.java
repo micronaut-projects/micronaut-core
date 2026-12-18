@@ -383,10 +383,10 @@ public final class DefaultJdkHttpClientRegistry implements AutoCloseable, HttpCl
                 annotationMetadata
             );
             if (clientId != null) {
-                // the cap of a service is shared by all its clients, whatever their configuration
+                // the limit of a service applies to all its clients, whatever their configuration:
+                // a service that disables it (null) also disables that of an explicit configuration
                 beanContext.findBean(ServiceHttpClientConfiguration.class, Qualifiers.byName(clientId))
-                    .map(ServiceHttpClientConfiguration::getConcurrencyLimiter)
-                    .ifPresent(client::useConcurrencyLimiter);
+                    .ifPresent(service -> client.useConcurrencyLimiter(service.getConcurrencyLimiter()));
             }
 
             final JsonFeatures jsonFeatures = clientKey.jsonFeatures;

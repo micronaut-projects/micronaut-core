@@ -221,6 +221,31 @@ class ConcurrencyLimitTest {
     }
 
     @Test
+    void aServiceThatDisablesTheLimitDisablesThatOfTheConfigurationOfItsClient() throws Exception {
+        try (ServerUnderTest server = server();
+             ApplicationContext clients = ApplicationContext.run(Map.of(
+                 "spec.name", CUSTOM_SPEC_NAME,
+                 CustomClientConfiguration.URL_PROPERTY, server.getURL().orElseThrow().toString(),
+                 CustomClientConfiguration.PREFIX + ".max-concurrent-requests", 1,
+                 CustomClientConfiguration.PREFIX + ".read-timeout", "60s",
+                 "micronaut.http.services." + CustomServiceClient.ID + ".url", server.getURL().orElseThrow().toString(),
+                 "micronaut.http.services." + CustomServiceClient.ID + ".max-concurrent-requests", 0))) {
+            // the client names a configuration limited to 1, but its service disables the limit
+            CustomServiceClient client = clients.getBean(CustomServiceClient.class);
+            Gate gate = server.getApplicationContext().getBean(Gate.class);
+            CompletableFuture<String> pending = gate.close();
+
+            CompletableFuture<String> first = client.slow();
+            gate.arrived().get(30, TimeUnit.SECONDS);
+            CompletableFuture<String> second = client.slow();
+            pending.complete("done");
+            Assertions.assertEquals("done", first.get(30, TimeUnit.SECONDS));
+            Assertions.assertEquals("done", second.get(30, TimeUnit.SECONDS));
+            gate.open();
+        }
+    }
+
+    @Test
     void aServiceFoundOnlyThroughDiscoverySharesTheDefaultPermits() throws Exception {
         try (ServerUnderTest server = server();
              ApplicationContext clients = ApplicationContext.run(Map.of(
@@ -589,6 +614,15 @@ class ConcurrencyLimitTest {
     interface CustomFastClient {
         @Get(value = "/concurrency-limit/fast", consumes = MediaType.TEXT_PLAIN)
         CompletableFuture<String> fast();
+    }
+
+    @Client(id = CustomServiceClient.ID, configuration = CustomClientConfiguration.class)
+    @Requires(property = "spec.name", value = CUSTOM_SPEC_NAME)
+    interface CustomServiceClient {
+        String ID = "custom-service";
+
+        @Get(value = "/concurrency-limit/slow", consumes = MediaType.TEXT_PLAIN)
+        CompletableFuture<String> slow();
     }
 
     /**
