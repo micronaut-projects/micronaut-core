@@ -66,6 +66,7 @@ import java.util.List;
 import java.util.concurrent.atomic.AtomicLong;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -133,6 +134,7 @@ class IsolatedClientTlsTest {
 
         try (ApplicationContext context = ApplicationContext.run()) {
             var netty = context.getBean(HttpClientRegistry.class);
+            assertFalse(netty instanceof DefaultJdkHttpClientRegistry, "the Netty registry");
             assertTrue(rejectedCertificate(netty, url), "the hostname is checked");
             assertEquals(RESPONSE, fetch(netty, start(matchingName, false)), "a matching hostname is accepted");
         }
@@ -146,6 +148,7 @@ class IsolatedClientTlsTest {
         try (ApplicationContext context = ApplicationContext.run()) {
             var jdk = context.getBean(DefaultJdkHttpClientRegistry.class);
             var netty = context.getBean(HttpClientRegistry.class);
+            assertFalse(netty instanceof DefaultJdkHttpClientRegistry, "the Netty registry");
             assertThrows(HttpClientException.class, () -> fetch(jdk, url), "JDK client");
             assertThrows(HttpClientException.class, () -> fetch(netty, url), "Netty client");
         }

@@ -34,6 +34,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Properties;
 import java.util.Set;
 import java.util.concurrent.ThreadFactory;
 
@@ -57,6 +58,7 @@ public final class IsolatedHttpClientConfiguration extends HttpClientConfigurati
      */
     static final Duration DEFAULT_POOL_IDLE_TIMEOUT = Duration.ofSeconds(30);
     private static final Logger LOG = LoggerFactory.getLogger(IsolatedHttpClientConfiguration.class);
+    private static final List<String> JVM_PROXY_PROPERTIES = List.of("http.proxyHost", "https.proxyHost", "socksProxyHost", "java.net.useSystemProxies");
     private final ConnectionPoolConfiguration pool;
     private final boolean frozen;
 
@@ -87,12 +89,42 @@ public final class IsolatedHttpClientConfiguration extends HttpClientConfigurati
         // diagnostics only: the logger the client logs its requests with
         setLoggerName(source.getLoggerName().orElse(null));
         frozen = true;
-        if (LOG.isDebugEnabled()) {
-            List<String> ignored = ignoredSettings(source);
-            if (!ignored.isEmpty()) {
-                LOG.debug("The isolated HTTP client ignores the {} settings of the supplied configuration", String.join(" and ", ignored));
-            }
+        // a proxy the application relies on to filter its requests is not used: say so where it is seen
+        String proxyWarning = proxyWarning(source, System.getProperties());
+        if (proxyWarning != null) {
+            LOG.warn(proxyWarning);
         }
+        // ignoring the SSL settings fails closed: the client trusts less, not more
+        if (LOG.isDebugEnabled() && ignoredSettings(source).contains("SSL")) {
+            LOG.debug("The isolated HTTP client ignores the SSL settings of the supplied configuration");
+        }
+    }
+
+    /**
+     * Describes the proxies an isolated client does not use.
+     *
+     * @param source           The configuration an isolated client is created from
+     * @param systemProperties The system properties of the JVM
+     * @return A warning that names the proxy settings the client ignores, or {@code null} if none is set
+     */
+    static @Nullable String proxyWarning(HttpClientConfiguration source, Properties systemProperties) {
+        var proxies = new ArrayList<String>(2);
+        if (ignoredSettings(source).contains("proxy")) {
+            proxies.add("the proxy settings of the supplied configuration");
+        }
+        List<String> jvmProperties = JVM_PROXY_PROPERTIES.stream()
+            .filter(name -> name.equals("java.net.useSystemProxies")
+                ? Boolean.parseBoolean(systemProperties.getProperty(name))
+                : systemProperties.getProperty(name) != null)
+            .toList();
+        if (!jvmProperties.isEmpty()) {
+            proxies.add("the JVM proxy properties (" + String.join(", ", jvmProperties) + ")");
+        }
+        if (proxies.isEmpty()) {
+            return null;
+        }
+        return "The isolated HTTP client connects directly, without " + String.join(" or ", proxies)
+            + ": a proxy that filters outbound requests does not see its requests";
     }
 
     /**

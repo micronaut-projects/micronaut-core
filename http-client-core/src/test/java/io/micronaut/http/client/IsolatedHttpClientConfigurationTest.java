@@ -35,12 +35,14 @@ import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Optional;
+import java.util.Properties;
 import java.util.function.Consumer;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -313,6 +315,33 @@ class IsolatedHttpClientConfigurationTest {
         change.accept(source);
 
         assertEquals(expected, IsolatedHttpClientConfiguration.ignoredSettings(source), name);
+    }
+
+    @Test
+    void warnsAboutTheProxiesItDoesNotUse() {
+        var noProxy = new DefaultHttpClientConfiguration();
+        assertNull(IsolatedHttpClientConfiguration.proxyWarning(noProxy, new Properties()), "no proxy");
+        assertNull(IsolatedHttpClientConfiguration.proxyWarning(noProxy, properties("java.net.useSystemProxies", "false")), "system proxies off");
+
+        var configured = new DefaultHttpClientConfiguration();
+        configured.setProxyType(Proxy.Type.HTTP);
+        String fromConfiguration = IsolatedHttpClientConfiguration.proxyWarning(configured, new Properties());
+        assertEquals("The isolated HTTP client connects directly, without the proxy settings of the supplied configuration"
+            + ": a proxy that filters outbound requests does not see its requests", fromConfiguration);
+
+        String fromJvm = IsolatedHttpClientConfiguration.proxyWarning(noProxy, properties("https.proxyHost", "proxy.example"));
+        assertNotNull(fromJvm, "JVM proxy");
+        assertTrue(fromJvm.contains("without the JVM proxy properties (https.proxyHost)"), fromJvm);
+
+        String both = IsolatedHttpClientConfiguration.proxyWarning(configured, properties("java.net.useSystemProxies", "true"));
+        assertNotNull(both, "both");
+        assertTrue(both.contains("supplied configuration or the JVM proxy properties (java.net.useSystemProxies)"), both);
+    }
+
+    private static Properties properties(String name, String value) {
+        var properties = new Properties();
+        properties.setProperty(name, value);
+        return properties;
     }
 
     @Test

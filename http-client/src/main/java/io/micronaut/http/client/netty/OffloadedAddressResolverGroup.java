@@ -22,6 +22,8 @@ import io.netty.resolver.InetNameResolver;
 import io.netty.resolver.RoundRobinInetAddressResolver;
 import io.netty.util.concurrent.EventExecutor;
 import io.netty.util.concurrent.Promise;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
@@ -33,6 +35,7 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.SynchronousQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Resolves host names with the JDK resolver on a few threads of its own instead of on the event
@@ -49,10 +52,17 @@ final class OffloadedAddressResolverGroup extends AddressResolverGroup<InetSocke
      * The maximum number of lookups that run at once.
      */
     static final int MAX_LOOKUPS = 8;
+    /**
+     * The least time between two warnings about rejected lookups.
+     */
+    private static final long WARNING_INTERVAL_NANOS = TimeUnit.MINUTES.toNanos(1);
+    private static final Logger LOG = LoggerFactory.getLogger(OffloadedAddressResolverGroup.class);
 
     private final ThreadPoolExecutor executor;
     private final boolean roundRobin;
     private final Lookup lookup;
+    private final AtomicLong rejected = new AtomicLong();
+    private final AtomicLong nextWarning = new AtomicLong(System.nanoTime());
 
     /**
      * @param roundRobin Whether a connection uses a random address of a host rather than the first
@@ -89,6 +99,22 @@ final class OffloadedAddressResolverGroup extends AddressResolverGroup<InetSocke
     }
 
     /**
+     * Warns, at most once a minute, that lookups were rejected: the isolated clients of the
+     * registry share the lookup threads, so slow name servers chosen for one feature make the
+     * fetches of another fail.
+     */
+    private void warnRejected() {
+        long count = rejected.incrementAndGet();
+        long now = System.nanoTime();
+        long next = nextWarning.get();
+        if (now - next >= 0 && nextWarning.compareAndSet(next, now + WARNING_INTERVAL_NANOS) && LOG.isWarnEnabled()) {
+            LOG.warn("{} host name lookups of isolated HTTP clients have failed so far because all {} lookup threads were busy, "
+                + "for instance with name servers that do not answer. Set address-resolver-group-name to a resolver "
+                + "with a query timeout for hosts that untrusted input chooses", count, executor.getMaximumPoolSize());
+        }
+    }
+
+    /**
      * Completes the lookups of an event loop from the threads of the group.
      */
     private final class OffloadedNameResolver extends InetNameResolver {
@@ -120,6 +146,7 @@ final class OffloadedAddressResolverGroup extends AddressResolverGroup<InetSocke
                     + " lookups of isolated HTTP clients that may run at once are all running");
                 failure.initCause(e);
                 promise.tryFailure(failure);
+                warnRejected();
             }
         }
     }

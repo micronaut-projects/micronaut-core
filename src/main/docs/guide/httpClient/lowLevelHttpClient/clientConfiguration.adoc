@@ -199,7 +199,7 @@ public class DocumentFetcher {
         validate(documentUrl); // <2>
         HttpResponse<byte[]> response = client.toBlocking().exchange(HttpRequest.GET(documentUrl), byte[].class);
         if (response.code() != 200) { // <3>
-            throw new IllegalStateException("Unexpected status " + response.code() + " for " + documentUrl);
+            throw new IllegalStateException("Unexpected status " + response.code()); // no URL: it may carry credentials
         }
         return response.body();
     }
@@ -222,8 +222,8 @@ Each client owns its connections and the Netty implementation uses the applicati
 The client copies these settings from the configuration you pass:
 
 * timeouts, response size limits, decompression and connection pool settings. Both clients end a request after `request-timeout`, or, when it is not set, after the read timeout plus one second, even while the body still arrives. Without a `connection-pool-idle-timeout`, the Netty client closes idle connections after 30 seconds, so that the hosts you fetch from cannot keep connections open. The JDK client ignores this setting and closes them after 30 seconds by default (`jdk.httpclient.keepalive.timeout`).
-* the logger name
-* `event-loop-group`, `dns-resolution-mode` and `address-resolver-group-name`, which only the Netty client uses. Without an `address-resolver-group-name`, the Netty client looks host names up with the JDK resolver on up to 8 threads that the isolated clients share, not on the event loops, which the server may share, so a slow name server cannot stall them. A lookup that finds the 8 threads busy fails at once, so a caller that makes the client look up names whose name server never answers can make the other isolated fetches of the application fail until those lookups time out. For hosts chosen by untrusted input, prefer an asynchronous DNS resolver with a query timeout, such as a `DnsAddressResolverGroup` bean from `netty-resolver-dns`, named by `address-resolver-group-name`: that bean is also where you can check the resolved addresses.
+* the logger name. With TRACE logging on that logger, the client logs the content it receives from untrusted hosts.
+* `event-loop-group`, `dns-resolution-mode` and `address-resolver-group-name`, which only the Netty client uses. Without an `address-resolver-group-name`, the Netty client looks host names up with the JDK resolver on up to 8 threads that the isolated clients share, not on the event loops, which the server may share, so a slow name server cannot stall them. A lookup that finds the 8 threads busy fails at once, and a warning is logged at most once a minute. All isolated clients of the application share these threads, so a caller that makes one feature look up names whose name server never answers can make the isolated fetches of every other feature fail until those lookups time out. The lookups use the JVM DNS cache, see the `networkaddress.cache.ttl` and `networkaddress.cache.negative.ttl` security properties. For hosts chosen by untrusted input, prefer an asynchronous DNS resolver with a query timeout, such as a `DnsAddressResolverGroup` bean from `netty-resolver-dns` (add the dependency, Micronaut does not), named by `address-resolver-group-name`: that bean is also where you can check the resolved addresses.
 
 It ignores every other setting, including:
 
@@ -234,7 +234,7 @@ It ignores every other setting, including:
 * `allow-block-event-loop`
 * the `v4_0` pool `version`: the client always uses the current pool, which drops the state of the origins it no longer connects to
 
-With debug logging enabled for `io.micronaut.http.client.IsolatedHttpClientConfiguration`, creating a client logs the SSL or proxy settings it ignores.
+Creating a client logs a warning when the configuration you pass or the JVM (`http.proxyHost`, `https.proxyHost`, `socksProxyHost`, `java.net.useSystemProxies`) sets a proxy, since the client connects directly. With debug logging enabled for `io.micronaut.http.client.IsolatedHttpClientConfiguration`, it also logs that it ignores SSL settings.
 The settings of the client cannot be changed after it is created.
 
 The client connects directly, skips redirects, verifies the server certificate and hostname with the JVM's default trust store, which follows `javax.net.ssl.trustStore`, and sends no client certificate.
@@ -244,8 +244,8 @@ Bodies use the built-in handlers for strings, byte arrays, buffers and `Writable
 Because application filters and customizers do not run, tracing, metrics and logging integrations built on them do not see the requests of an isolated client.
 The Netty registry includes its open isolated clients in a <<gracefulShutdown, graceful shutdown>>, which waits for their requests too, so a remote server that keeps a streamed response open delays the shutdown until its timeout.
 
-NOTE: An isolated client cannot use an HTTP proxy. In networks where outbound traffic must go through a proxy, its requests fail to connect.
+NOTE: An isolated client cannot use an HTTP proxy. In networks where outbound traffic must go through a proxy, its requests fail to connect. Elsewhere its requests bypass the proxy, so restrict the destinations with your own validation and network egress rules, for example by blocking link-local metadata addresses such as `169.254.169.254`.
 
-NOTE: Validate the destination before sending a request. Isolation does not restrict which hosts the client can reach. The client sends headers and credentials you explicitly put on the request.
+NOTE: Validate the destination before sending a request. Isolation does not restrict which hosts the client can reach, and it accepts plain `http` URLs: check the scheme too. The client sends headers and credentials you explicitly put on the request.
 
 WARNING: The client resolves the host name again when it connects, so a name that resolved to a public address during validation can resolve to an internal one by then (DNS rebinding). Rewriting the URL to the validated IP address breaks the hostname check. With the Netty client, set `address-resolver-group-name` to an `AddressResolverGroup` bean that checks the resolved addresses before the client connects. The JDK client has no per-client resolver: only a JVM-wide `java.net.spi.InetAddressResolverProvider` can check its addresses.

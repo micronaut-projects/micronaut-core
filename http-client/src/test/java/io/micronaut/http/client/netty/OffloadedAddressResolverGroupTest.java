@@ -15,11 +15,16 @@
  */
 package io.micronaut.http.client.netty;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import io.netty.channel.DefaultEventLoop;
 import io.netty.channel.EventLoop;
 import io.netty.util.concurrent.Future;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
 
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
@@ -86,6 +91,34 @@ class OffloadedAddressResolverGroupTest {
             assertTrue(failure.getMessage().contains("other.example"), failure.getMessage());
             assertTrue(failure.getMessage().contains("the 1 lookups"), failure.getMessage());
             assertFalse(first.isDone(), "the first lookup still runs");
+        }
+    }
+
+    @Test
+    void warnsOnceAMinuteAboutRejectedLookups() throws Exception {
+        var warnings = new ListAppender<ILoggingEvent>();
+        warnings.start();
+        var logger = (Logger) LoggerFactory.getLogger(OffloadedAddressResolverGroup.class);
+        logger.addAppender(warnings);
+        var started = new CountDownLatch(1);
+        try (var group = new OffloadedAddressResolverGroup(false, 1, host -> {
+            started.countDown();
+            await(release);
+            return new InetAddress[] {FIRST};
+        })) {
+            resolve(group, "slow.example");
+            assertTrue(started.await(5, TimeUnit.SECONDS), "first lookup started");
+            assertTrue(resolve(group, "second.example").await(5, TimeUnit.SECONDS), "second lookup rejected");
+            assertTrue(resolve(group, "third.example").await(5, TimeUnit.SECONDS), "third lookup rejected");
+
+            assertEquals(1, warnings.list.size(), "one warning for both rejections");
+            ILoggingEvent warning = warnings.list.get(0);
+            assertEquals(Level.WARN, warning.getLevel());
+            assertTrue(warning.getFormattedMessage().startsWith("1 host name lookups of isolated HTTP clients have failed so far because all 1 lookup threads were busy"),
+                warning.getFormattedMessage());
+            assertFalse(warning.getFormattedMessage().contains("second.example"), "no host name from untrusted input in the log");
+        } finally {
+            logger.detachAppender(warnings);
         }
     }
 

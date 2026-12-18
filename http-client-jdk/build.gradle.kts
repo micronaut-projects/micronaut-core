@@ -54,6 +54,8 @@ testing {
                 testTask.configure {
                     // read once, when the JDK client classes load
                     systemProperty("jdk.internal.httpclient.disableHostnameVerification", "true")
+                    // the test sets the javax.net.ssl stores before the JVM makes its first TLS context
+                    forkEvery = 1
                 }
             }
         }
