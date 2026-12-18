@@ -19,7 +19,7 @@ NOTE: The api:http.client.ProxyHttpClient[] API is a low-level API that can be u
 
 A proxied response holds the body of the upstream response until it is written to the client. A filter that calls `proxy` and then decides not to relay the response, for example because it only accepts a `2xx` response and answers anything else itself, must discard it: a response that is dropped unread leaks what it holds and, on a pooled connection, can keep the connection to the upstream busy.
 
-The `discard` method of api:http.client.ProxyHttpClient[] releases those resources on every runtime. It closes the response bytes, releases a full body in place, drains a streamed body chunk by chunk, and never throws, since the response is being dropped anyway. A response that was already relayed or discarded is left alone.
+The experimental `discard` method of api:http.client.ProxyHttpClient[] releases those resources. On every runtime it closes a body that is `AutoCloseable` and closes the response bytes of the api:http.ByteBodyHttpResponse[] that the proxy clients return. The Netty client also releases a full Netty buffer body in place and drains a streamed Netty body chunk by chunk. It never throws, since the response is being dropped anyway. Call it at most once per response, and only for a response that was not relayed.
 
 [source,java]
 ----
@@ -35,6 +35,8 @@ return Flux.from(proxyHttpClient.proxy(upstreamRequest))
 <1> The upstream response is relayed as it is.
 <2> Any other upstream response is discarded, which releases its body and the connection it was read from.
 <3> The filter answers the client itself.
+
+The response is only released when it reaches the code that calls `discard`. If an operator between `proxy` and that code drops the response, for example `filter`, the dropped response must be discarded too, for instance with Reactor's `doOnDiscard`.
 
 The same method is available on api:http.client.AsyncProxyHttpClient[] for responses obtained through its `CompletionStage` API.
 

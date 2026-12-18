@@ -115,6 +115,23 @@ class ProxyHttpClientDiscardSpec extends Specification {
         description << ['bytes', 'body']
     }
 
+    void "a closeable body is closed before the response bytes, and a failure does not skip the bytes"() {
+        given:
+        AutoCloseable closeable = Mock()
+        CloseableByteBody body = Mock()
+        ByteBodyHttpResponse<?> response = ByteBodyHttpResponseWrapper.wrap(HttpResponse.ok(closeable), body)
+
+        when:
+        new ReactiveClient().discard(response)
+
+        then:
+        1 * closeable.close() >> { throw new IOException('closed') }
+
+        then:
+        1 * body.close()
+        noExceptionThrown()
+    }
+
     void "the async view of a reactive client discards through the client"() {
         given:
         DiscardingClient client = new DiscardingClient()

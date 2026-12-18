@@ -20,6 +20,7 @@ import org.jspecify.annotations.Nullable;
 import io.micronaut.http.HttpRequest;
 import io.micronaut.http.HttpResponse;
 import io.micronaut.http.MutableHttpResponse;
+import io.micronaut.http.client.internal.ProxyResponses;
 import org.reactivestreams.Publisher;
 
 import java.net.URL;
@@ -77,16 +78,17 @@ public interface ProxyHttpClient {
      * a filter answers the request itself. A proxied response holds the body of the upstream
      * response until it is written to the client: dropping it unread leaks what it holds, and on
      * a pooled connection can hold the connection open. This method releases those resources: a
-     * response that {@link io.micronaut.http.ByteBodyHttpResponse carries bytes} is closed, a
-     * full body is released in place, a streamed body is drained chunk by chunk, and a body that
-     * is {@link AutoCloseable} is closed. It never throws, since the response is dropped anyway,
-     * and a response that was already relayed or discarded is left alone.
+     * body that is {@link AutoCloseable} is closed, and a response that
+     * {@link io.micronaut.http.ByteBodyHttpResponse carries bytes} is closed. The Netty client
+     * also releases a full Netty buffer body in place and drains a streamed Netty body chunk by
+     * chunk, releasing each chunk.
      *
-     * <p>The default implementation handles the responses every runtime produces; the Netty
-     * client also releases Netty buffers and streams.</p>
+     * <p>Call this method at most once per response, and only for a response that was not
+     * relayed. It never throws, since the response is dropped anyway: a failure to release is
+     * logged at debug level.</p>
      *
      * @param response The response that will not be relayed
-     * @since 5.3.0
+     * @since 5.3.3
      */
     @Experimental
     default void discard(HttpResponse<?> response) {

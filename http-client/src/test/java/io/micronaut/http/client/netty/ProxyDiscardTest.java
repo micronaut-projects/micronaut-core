@@ -160,6 +160,19 @@ class ProxyDiscardTest {
     }
 
     @Test
+    void aStreamedNettyResponseWithAnAlreadyReleasedChunkReleasesTheRest() {
+        ByteBuf released = Unpooled.copiedBuffer("gone", StandardCharsets.UTF_8);
+        released.release();
+        ByteBuf last = Unpooled.copiedBuffer("last", StandardCharsets.UTF_8);
+        Flux<HttpContent> content = Flux.just(new DefaultHttpContent(released), new DefaultLastHttpContent(last));
+        NettyStreamedHttpResponse<?> response = new NettyStreamedHttpResponse<>(
+            new DefaultStreamedHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.OK, content), ConversionService.SHARED);
+
+        Assertions.assertDoesNotThrow(() -> proxyClient.discard(response));
+        Assertions.assertEquals(0, last.refCnt());
+    }
+
+    @Test
     void aReleasedOrForeignResponseDoesNotThrow() {
         ByteBuf released = Unpooled.copiedBuffer("gone", StandardCharsets.UTF_8);
         released.release();

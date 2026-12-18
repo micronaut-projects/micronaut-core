@@ -33,7 +33,6 @@ import io.micronaut.core.util.StringUtils;
 import io.micronaut.core.util.functional.ThrowingFunction;
 import io.micronaut.http.ByteBodyHttpResponse;
 import io.micronaut.http.HttpResponse;
-import io.micronaut.http.HttpResponseWrapper;
 import io.micronaut.http.HttpStatus;
 import io.micronaut.http.MediaType;
 import io.micronaut.http.MutableHttpHeaders;
@@ -65,6 +64,7 @@ import io.micronaut.http.client.AsyncProxyHttpClient;
 import io.micronaut.http.client.AsyncRawHttpClient;
 import io.micronaut.http.client.RawHttpClient;
 import io.micronaut.http.client.RawHttpClientSupport;
+import io.micronaut.http.client.internal.ProxyResponses;
 import io.micronaut.http.client.internal.RawHttpRequestWrapper;
 import io.micronaut.http.client.RawRequestOptions;
 import io.micronaut.http.client.internal.RawResponseFuture;
@@ -847,14 +847,11 @@ final class NettyHttpClient extends AbstractHttpClient<NettyClientByteBodyRespon
     @Override
     public void discard(HttpResponse<?> response) {
         try {
-            HttpResponse<?> current = response;
-            while (!(current instanceof ByteBodyHttpResponse<?>) && current instanceof HttpResponseWrapper<?> wrapper) {
-                current = wrapper.getDelegate();
-            }
+            HttpResponse<?> current = ProxyResponses.unwrap(response);
             if (!(current instanceof ByteBodyHttpResponse<?>)) {
                 // a response built from netty objects, e.g. by a filter: its body is a buffer, or a stream of them
                 if (current instanceof NettyHttpResponseBuilder builder && builder.isStream()) {
-                    builder.toStreamHttpResponse().subscribe(new DiscardingContentSubscriber());
+                    builder.toStreamHttpResponse().subscribe(new DiscardingContentSubscriber(log));
                     return;
                 }
                 if (current.getBody().orElse(null) instanceof ReferenceCounted body) {
@@ -2028,6 +2025,12 @@ final class NettyHttpClient extends AbstractHttpClient<NettyClientByteBodyRespon
      * each chunk.
      */
     private static final class DiscardingContentSubscriber implements Subscriber<HttpContent> {
+        private final Logger log;
+
+        private DiscardingContentSubscriber(Logger log) {
+            this.log = log;
+        }
+
         @Override
         public void onSubscribe(Subscription s) {
             s.request(Long.MAX_VALUE);
@@ -2035,13 +2038,20 @@ final class NettyHttpClient extends AbstractHttpClient<NettyClientByteBodyRespon
 
         @Override
         public void onNext(HttpContent content) {
-            content.release();
+            try {
+                content.release();
+            } catch (RuntimeException e) {
+                // a chunk that was already released: onNext must not throw (Reactive Streams 2.13)
+                if (log.isDebugEnabled()) {
+                    log.debug("Failed to release a chunk of a discarded response", e);
+                }
+            }
         }
 
         @Override
         public void onError(Throwable t) {
-            if (DEFAULT_LOG.isTraceEnabled()) {
-                DEFAULT_LOG.trace("The stream of a discarded response failed", t);
+            if (log.isTraceEnabled()) {
+                log.trace("The stream of a discarded response failed", t);
             }
         }
 

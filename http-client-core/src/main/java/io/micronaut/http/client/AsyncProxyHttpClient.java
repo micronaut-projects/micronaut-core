@@ -19,6 +19,7 @@ import io.micronaut.core.annotation.Experimental;
 import io.micronaut.http.HttpRequest;
 import io.micronaut.http.HttpResponse;
 import io.micronaut.http.MutableHttpResponse;
+import io.micronaut.http.client.internal.ProxyResponses;
 import org.jspecify.annotations.Nullable;
 
 import java.io.Closeable;
@@ -63,10 +64,13 @@ public interface AsyncProxyHttpClient extends Closeable {
 
     /**
      * Discard a response returned by {@link #proxy} that will not be relayed, see
-     * {@link ProxyHttpClient#discard(HttpResponse)}. Never throws.
+     * {@link ProxyHttpClient#discard(HttpResponse)}. Call it at most once per response, and only
+     * for a response that was not relayed. Never throws.
      *
      * @param response The response that will not be relayed
+     * @since 5.3.3
      */
+    @Experimental
     default void discard(HttpResponse<?> response) {
         ProxyResponses.discard(response);
     }
