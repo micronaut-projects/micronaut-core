@@ -395,8 +395,10 @@ public abstract class HttpClientConfiguration {
      * <p>
      * The copy has its own connection pool, HTTP/2, WebSocket compression and TLS settings. It
      * shares external objects: the SSL context, hostname verifier, proxy selector, thread factory
-     * and event loop group. Proxy credentials are copied only when set explicitly; credentials from
-     * system properties are read by the copy itself, for its own proxy type.
+     * and event loop group. The channel options map is copied, but its values are shared, so
+     * mutating an option value changes both configurations. Proxy credentials are copied only when
+     * set explicitly; credentials from system properties are read by the copy itself, for its own
+     * proxy type.
      * <p>
      * The copy is a plain {@code HttpClientConfiguration}: service settings, such as URLs, the
      * context path and health checks, and implementation-specific settings, such as
