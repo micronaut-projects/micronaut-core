@@ -480,6 +480,7 @@ class DnsSpec extends Specification {
         def server = ApplicationContext.run(EmbeddedServer, ['spec.name': 'DnsSpec', 'micronaut.server.port': -1])
         def config = new DefaultHttpClientConfiguration()
         config.addressResolverGroupName = 'test-resolver'
+        config.connectTimeout = Duration.ofSeconds(7)
         config.addressPolicy = { host, port, addresses -> } as HttpClientAddressPolicy
         def client = server.applicationContext.createBean(HttpClient, LoadBalancer.empty(), config)
         def original = client.connectionManager()
@@ -495,9 +496,49 @@ class DnsSpec extends Specification {
         noExceptionThrown()
         original.lookupExecutor().isShutdown()
         !copy.lookupExecutor().isShutdown()
+        // the copy keeps how long its lookups may wait for a worker
+        ConnectionManager.getDeclaredField("resolverGroup").with { accessible = true; it.get(copy) }.maxQueueWait() == Duration.ofSeconds(7)
 
         cleanup:
         copy?.shutdown()
+        client?.close()
+        server.close()
+    }
+
+    def "lookups whose requests gave up waiting for a worker are dropped"() {
+        given:
+        def server = ApplicationContext.run(EmbeddedServer, ['spec.name': 'DnsSpec', 'micronaut.server.port': -1])
+        def resolver = server.applicationContext.getBean(TestResolverGroup)
+        resolver.started = new CountDownLatch(8)
+        resolver.release = new CountDownLatch(1)
+        def config = new DefaultHttpClientConfiguration()
+        config.addressResolverGroupName = 'test-resolver'
+        config.connectionPoolConfiguration.acquireTimeout = Duration.ofMillis(200)
+        config.addressPolicy = { host, port, addresses -> } as HttpClientAddressPolicy
+        def client = server.applicationContext.createBean(HttpClient, LoadBalancer.empty(), config)
+        def fetch = { int n ->
+            Mono.from(client.retrieve(HttpRequest.GET("http://host${n}.example.com:${server.port}/dns-spec/foo".toString()), String)).toFuture()
+        }
+        (1..8).each(fetch)
+        resolver.started.await(10, TimeUnit.SECONDS)
+        def queued = (9..12).collect(fetch)
+
+        when: 'the queued requests time out before a worker is free'
+        queued.each {
+            try {
+                it.get(10, TimeUnit.SECONDS)
+            } catch (ExecutionException ignored) {
+            }
+        }
+        resolver.release.countDown()
+
+        then: 'their lookups never run, and a new request finds a free worker'
+        fetch(13).get(10, TimeUnit.SECONDS) == 'foo'
+        client.connectionManager().lookupExecutor().queuedLookups() == 0
+        resolver.lookups.get() == 9
+
+        cleanup:
+        resolver.release.countDown()
         client?.close()
         server.close()
     }

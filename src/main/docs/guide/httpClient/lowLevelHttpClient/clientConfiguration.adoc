@@ -140,8 +140,9 @@ It also rejects the NAT64 prefixes, so on an IPv6-only network that uses DNS64 i
 Validate URLs separately and restrict outbound network access as appropriate.
 
 Address lookups run on up to 8 worker threads per client, and up to 64 more lookups wait for a free worker.
-A new connection fails at once when that queue is full.
-Because the time spent waiting is not part of the connect timeout, set `pool.acquire-timeout` to bound it.
+A new connection fails at once when that queue is full, and the client logs a warning the first time this happens.
+A lookup that waits longer than `pool.acquire-timeout`, or the connect timeout when no acquire timeout is set (30 seconds by default), fails without running, so lookups for requests that already gave up do not hold the workers.
+Each client with a policy has its own workers: share one restricted client rather than creating one per tenant or per request.
 The default resolver blocks for the full system DNS timeout when a name server does not answer, so a few such host names can occupy every worker.
 For clients that fetch user-supplied URLs, consider an asynchronous Netty `DnsAddressResolverGroup` bean with a query timeout, selected with `address-resolver-group-name`.
 

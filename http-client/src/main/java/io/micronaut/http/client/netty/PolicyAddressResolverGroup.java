@@ -22,15 +22,18 @@ import io.netty.resolver.AddressResolver;
 import io.netty.resolver.AddressResolverGroup;
 import io.netty.util.concurrent.EventExecutor;
 import io.netty.util.concurrent.Promise;
+import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.SocketAddress;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
 
 /**
@@ -43,11 +46,22 @@ final class PolicyAddressResolverGroup extends AddressResolverGroup<InetSocketAd
     private final AddressResolverGroup<?> delegate;
     private final HttpClientAddressPolicy policy;
     private final Supplier<ConnectionManager.ResolutionExecutor> lookupExecutor;
+    private final @Nullable Duration maxQueueWait;
+    private final AtomicBoolean warnedFull = new AtomicBoolean();
 
-    PolicyAddressResolverGroup(AddressResolverGroup<?> delegate, HttpClientAddressPolicy policy, Supplier<ConnectionManager.ResolutionExecutor> lookupExecutor) {
+    /**
+     * @param delegate The resolver group that looks the addresses up
+     * @param policy The policy that checks the addresses
+     * @param lookupExecutor The workers that run the lookups
+     * @param maxQueueWait How long a lookup may wait for a worker before it fails without running,
+     * or {@code null} to wait without limit
+     */
+    PolicyAddressResolverGroup(AddressResolverGroup<?> delegate, HttpClientAddressPolicy policy,
+                               Supplier<ConnectionManager.ResolutionExecutor> lookupExecutor, @Nullable Duration maxQueueWait) {
         this.delegate = delegate;
         this.policy = policy;
         this.lookupExecutor = lookupExecutor;
+        this.maxQueueWait = maxQueueWait;
     }
 
     AddressResolverGroup<?> delegate() {
@@ -56,6 +70,10 @@ final class PolicyAddressResolverGroup extends AddressResolverGroup<InetSocketAd
 
     HttpClientAddressPolicy policy() {
         return policy;
+    }
+
+    @Nullable Duration maxQueueWait() {
+        return maxQueueWait;
     }
 
     @Override
@@ -87,7 +105,7 @@ final class PolicyAddressResolverGroup extends AddressResolverGroup<InetSocketAd
                 // Any throwable must fail the promise: nothing else bounds the wait for a connection
                 // that has not started to connect, and a policy written in Groovy or Kotlin can
                 // throw a checked exception.
-                var pending = new PendingLookup(promise, () -> {
+                var pending = new PendingLookup(promise, address.getHostString(), maxQueueWait, System.nanoTime(), () -> {
                     try {
                         var lookup = resolver.resolveAll(address);
                         lookup.addListener(future -> {
@@ -109,11 +127,18 @@ final class PolicyAddressResolverGroup extends AddressResolverGroup<InetSocketAd
                 try {
                     workers.execute(pending);
                 } catch (RejectedExecutionException e) {
-                    promise.tryFailure(workers.isShutdown()
-                        ? new HttpClientException("The HTTP client is closed", e)
-                        : new HttpClientException("The address lookup for " + address.getHostString() + " was refused: all "
-                            + ConnectionManager.MAX_RESOLUTION_THREADS + " lookup workers are busy and " + ConnectionManager.MAX_PENDING_RESOLUTIONS
-                            + " lookups are waiting. A resolver that does not block, selected with address-resolver-group-name, avoids this limit", e));
+                    if (workers.isShutdown()) {
+                        promise.tryFailure(new HttpClientException("The HTTP client is closed", e));
+                        return;
+                    }
+                    String message = "The address lookup for " + address.getHostString() + " was refused: all "
+                        + ConnectionManager.MAX_RESOLUTION_THREADS + " lookup workers are busy and " + ConnectionManager.MAX_PENDING_RESOLUTIONS
+                        + " lookups are waiting. A resolver that does not block, selected with address-resolver-group-name, avoids this limit";
+                    // the first time only: a saturated client would otherwise flood the log
+                    if (warnedFull.compareAndSet(false, true)) {
+                        LOG.warn(message);
+                    }
+                    promise.tryFailure(new HttpClientException(message, e));
                 }
             }
         };
@@ -144,14 +169,27 @@ final class PolicyAddressResolverGroup extends AddressResolverGroup<InetSocketAd
 
     /**
      * A lookup that fails its promise if the client closes before a worker runs it, so that
-     * the connection does not wait forever.
+     * the connection does not wait forever. A lookup that waited longer than its limit for a
+     * worker fails without running: the request that wanted the connection has likely given up,
+     * and a blocking lookup for it would delay the lookups queued behind it.
      *
      * @param promise The promise of the connection that waits for the lookup
+     * @param host The host to look up
+     * @param maxWait How long the lookup may wait for a worker, or {@code null} for no limit
+     * @param queuedAt When the lookup was queued, in {@link System#nanoTime()} units
      * @param task The lookup
      */
-    record PendingLookup(Promise<?> promise, Runnable task) implements Runnable {
+    record PendingLookup(Promise<?> promise, String host, @Nullable Duration maxWait, long queuedAt, Runnable task) implements Runnable {
         @Override
         public void run() {
+            if (promise.isDone()) {
+                return;
+            }
+            if (maxWait != null && System.nanoTime() - queuedAt > maxWait.toNanos()) {
+                promise.tryFailure(new HttpClientException("The address lookup for " + host + " waited more than " + maxWait
+                    + " for a lookup worker and was dropped"));
+                return;
+            }
             task.run();
         }
 

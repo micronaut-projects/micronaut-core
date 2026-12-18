@@ -204,6 +204,11 @@ public class ConnectionManager {
      * at once, so that a burst of slow lookups cannot queue connections without limit.
      */
     static final int MAX_PENDING_RESOLUTIONS = 64;
+    /**
+     * How long an address policy lookup waits for a worker when neither the acquire timeout of the
+     * pool nor the connect timeout is set: the connect timeout of Netty.
+     */
+    static final Duration DEFAULT_LOOKUP_QUEUE_WAIT = Duration.ofSeconds(30);
     private static final String HANDLER_CONNECTION_CLEANER = "connection-cleaner";
     private static final String HANDLER_UNSOLICITED_BYTES = "unsolicited-bytes";
     private static final String HANDLER_UNSOLICITED_MESSAGES = "unsolicited-messages";
@@ -352,7 +357,7 @@ public class ConnectionManager {
         this.addressPolicy = from.addressPolicy;
         // the policy group of the copy runs its lookups on the executor of the copy
         this.resolverGroup = from.resolverGroup instanceof PolicyAddressResolverGroup guarded
-            ? new PolicyAddressResolverGroup(guarded.delegate(), guarded.policy(), this::lookupExecutor)
+            ? new PolicyAddressResolverGroup(guarded.delegate(), guarded.policy(), this::lookupExecutor, guarded.maxQueueWait())
             : from.resolverGroup;
         this.resolutionExecutor.set(newResolutionExecutor());
         this.resolverGroupMode = from.resolverGroupMode;
@@ -433,7 +438,7 @@ public class ConnectionManager {
         AddressResolverGroup<?> resolver = builder.resolverGroup == null ? getResolver(configuration.getDnsResolutionMode()) : builder.resolverGroup;
         this.addressPolicy = policy != null;
         this.resolverGroup = policy == null ? resolver : new PolicyAddressResolverGroup(
-            resolver, policy, this::lookupExecutor);
+            resolver, policy, this::lookupExecutor, maxLookupQueueWait(configuration));
         resolutionExecutor.set(newResolutionExecutor());
         this.resolverGroupMode = builder.resolverGroup == null ? configuration.getDnsResolutionMode() : null;
         // A retained connection could have been opened without this policy.
@@ -670,6 +675,24 @@ public class ConnectionManager {
         if (!customResolver && configuration.getDnsResolutionMode() == HttpClientConfiguration.DnsResolutionMode.NOOP) {
             throw new ConfigurationException("An HTTP client address policy requires DNS resolution: use a dns-resolution-mode other than NOOP or an address-resolver-group-name");
         }
+    }
+
+    /**
+     * How long an address policy lookup may wait for a worker: the acquire timeout of the pool, after
+     * which the request gives up, else the connect timeout. A connect timeout of zero or less
+     * disables the timeout, so the lookup waits without limit.
+     */
+    static @Nullable Duration maxLookupQueueWait(HttpClientConfiguration configuration) {
+        Optional<Duration> acquireTimeout = configuration.getConnectionPoolConfiguration().getAcquireTimeout()
+            .filter(timeout -> !timeout.isNegative() && !timeout.isZero());
+        if (acquireTimeout.isPresent()) {
+            return acquireTimeout.get();
+        }
+        Optional<Duration> connectTimeout = configuration.getConnectTimeout();
+        if (connectTimeout.isEmpty()) {
+            return DEFAULT_LOOKUP_QUEUE_WAIT;
+        }
+        return connectTimeout.get().isNegative() || connectTimeout.get().isZero() ? null : connectTimeout.get();
     }
 
     private boolean hasAddressPolicy() {

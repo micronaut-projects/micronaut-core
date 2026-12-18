@@ -27,6 +27,7 @@ import io.netty.resolver.AddressResolverGroup;
 import io.netty.util.concurrent.DefaultEventExecutor;
 import io.netty.util.concurrent.EventExecutor;
 import io.netty.util.concurrent.Future;
+import io.netty.util.concurrent.ImmediateEventExecutor;
 import io.netty.util.concurrent.Promise;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -39,15 +40,19 @@ import java.io.IOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.SocketAddress;
+import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -68,7 +73,7 @@ class PolicyAddressResolverGroupTest {
     void closingTheClientFailsAQueuedLookup() throws InterruptedException {
         occupyAllWorkers();
         EventExecutor eventExecutor = new DefaultEventExecutor();
-        var group = new PolicyAddressResolverGroup(new FixedAnswerResolverGroup(target -> List.of(loopback(target.getPort()))), (host, port, addresses) -> { }, () -> executor);
+        var group = new PolicyAddressResolverGroup(new FixedAnswerResolverGroup(target -> List.of(loopback(target.getPort()))), (host, port, addresses) -> { }, () -> executor, null);
         try {
             Future<List<InetSocketAddress>> lookup = group.getResolver(eventExecutor)
                 .resolveAll(InetSocketAddress.createUnresolved("example.com", 80));
@@ -232,11 +237,112 @@ class PolicyAddressResolverGroupTest {
         throw (E) failure;
     }
 
+    @Test
+    void aLookupThatWaitedTooLongForAWorkerFailsWithoutRunning() throws InterruptedException {
+        occupyAllWorkers();
+        var lookups = new AtomicInteger();
+        EventExecutor eventExecutor = new DefaultEventExecutor();
+        var group = new PolicyAddressResolverGroup(new FixedAnswerResolverGroup(target -> {
+            lookups.incrementAndGet();
+            return List.of(loopback(target.getPort()));
+        }), (host, port, addresses) -> { }, () -> executor, Duration.ofMillis(1));
+        try {
+            Future<List<InetSocketAddress>> lookup = group.getResolver(eventExecutor)
+                .resolveAll(InetSocketAddress.createUnresolved("example.com", 80));
+            Thread.sleep(20);
+
+            release.countDown();
+
+            assertTrue(lookup.await(10, TimeUnit.SECONDS));
+            var failure = assertInstanceOf(HttpClientException.class, lookup.cause());
+            assertEquals("The address lookup for example.com waited more than PT0.001S for a lookup worker and was dropped", failure.getMessage());
+            assertEquals(0, lookups.get());
+        } finally {
+            group.close();
+            eventExecutor.shutdownGracefully(0, 0, TimeUnit.SECONDS);
+        }
+    }
+
+    @Test
+    void aPendingLookupWithinItsWaitRuns() {
+        var ran = new AtomicBoolean();
+        Promise<Object> promise = ImmediateEventExecutor.INSTANCE.newPromise();
+
+        new PolicyAddressResolverGroup.PendingLookup(promise, "example.com", Duration.ofSeconds(10), System.nanoTime(), () -> ran.set(true)).run();
+
+        assertTrue(ran.get());
+        assertFalse(promise.isDone());
+    }
+
+    @Test
+    void aPendingLookupWithoutLimitRunsHoweverLongItWaited() {
+        var ran = new AtomicBoolean();
+        Promise<Object> promise = ImmediateEventExecutor.INSTANCE.newPromise();
+
+        new PolicyAddressResolverGroup.PendingLookup(promise, "example.com", null, System.nanoTime() - TimeUnit.HOURS.toNanos(1), () -> ran.set(true)).run();
+
+        assertTrue(ran.get());
+    }
+
+    @Test
+    void aPendingLookupPastItsWaitFailsWithoutRunning() {
+        var ran = new AtomicBoolean();
+        Promise<Object> promise = ImmediateEventExecutor.INSTANCE.newPromise();
+
+        new PolicyAddressResolverGroup.PendingLookup(promise, "example.com", Duration.ofSeconds(1), System.nanoTime() - TimeUnit.SECONDS.toNanos(2), () -> ran.set(true)).run();
+
+        assertFalse(ran.get());
+        var failure = assertInstanceOf(HttpClientException.class, promise.cause());
+        assertEquals("The address lookup for example.com waited more than PT1S for a lookup worker and was dropped", failure.getMessage());
+    }
+
+    @Test
+    void aPendingLookupWhoseConnectionIsDoneIsNotRun() {
+        var ran = new AtomicBoolean();
+        Promise<Object> promise = ImmediateEventExecutor.INSTANCE.newPromise();
+        promise.cancel(false);
+
+        new PolicyAddressResolverGroup.PendingLookup(promise, "example.com", null, System.nanoTime(), () -> ran.set(true)).run();
+
+        assertFalse(ran.get());
+    }
+
+    @Test
+    void aFullQueueIsLoggedOnce() throws InterruptedException {
+        occupyAllWorkers();
+        for (int i = 0; i < 64; i++) {
+            executor.execute(() -> { });
+        }
+        var logger = (Logger) LoggerFactory.getLogger(PolicyAddressResolverGroup.class);
+        var events = new ListAppender<ILoggingEvent>();
+        events.start();
+        logger.addAppender(events);
+        EventExecutor eventExecutor = new DefaultEventExecutor();
+        var group = new PolicyAddressResolverGroup(new FixedAnswerResolverGroup(target -> List.of(loopback(target.getPort()))),
+            (host, port, addresses) -> { }, () -> executor, null);
+        try {
+            for (int i = 0; i < 2; i++) {
+                Future<List<InetSocketAddress>> lookup = group.getResolver(eventExecutor)
+                    .resolveAll(InetSocketAddress.createUnresolved("full.example.com", 80));
+                assertTrue(lookup.await(10, TimeUnit.SECONDS));
+                assertInstanceOf(RejectedExecutionException.class, lookup.cause().getCause());
+            }
+
+            // other tests running at the same time may log through the same logger: keep this host only
+            assertEquals(1, List.copyOf(events.list).stream().filter(event -> event.getLevel() == Level.WARN
+                && event.getFormattedMessage().startsWith("The address lookup for full.example.com was refused")).count());
+        } finally {
+            logger.detachAppender(events);
+            group.close();
+            eventExecutor.shutdownGracefully(0, 0, TimeUnit.SECONDS);
+        }
+    }
+
     private <T> Future<T> withResolver(Function<InetSocketAddress, List<? extends SocketAddress>> answers,
                                        HttpClientAddressPolicy policy,
                                        Function<AddressResolver<InetSocketAddress>, Future<T>> lookup) throws InterruptedException {
         EventExecutor eventExecutor = new DefaultEventExecutor();
-        var group = new PolicyAddressResolverGroup(new FixedAnswerResolverGroup(answers), policy, () -> executor);
+        var group = new PolicyAddressResolverGroup(new FixedAnswerResolverGroup(answers), policy, () -> executor, null);
         try {
             Future<T> result = lookup.apply(group.getResolver(eventExecutor));
             assertTrue(result.await(10, TimeUnit.SECONDS));
