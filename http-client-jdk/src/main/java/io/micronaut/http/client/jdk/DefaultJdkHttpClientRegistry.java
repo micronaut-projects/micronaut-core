@@ -470,7 +470,9 @@ public final class DefaultJdkHttpClientRegistry implements AutoCloseable, HttpCl
 
     @Override
     public DefaultJdkHttpClient createIsolatedClient(HttpClientConfiguration configuration) {
-        // Use the built-in body handlers, not the application's handler and codec beans.
+        // Use the built-in body handlers, not the application's handler and codec beans. The SSL
+        // builder this constructor creates is never used: AbstractJdkHttpClient#configureIsolated
+        // sets the SSL context. The registry does not track the client: the caller closes it.
         return new DefaultJdkHttpClient(null, new IsolatedHttpClientConfiguration(configuration),
             MediaTypeCodecRegistry.of(), JdkHttpClientFactory.createDefaultMessageBodyHandlerRegistry(jsonMapper),
             ConversionService.SHARED);

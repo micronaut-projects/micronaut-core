@@ -141,8 +141,8 @@ public class JdkBlockingHttpClient extends AbstractJdkHttpClient implements Bloc
 
     @Override
     public boolean isRunning() {
-        // We cannot stop or close this client so is always running
-        return true;
+        // only an isolated client, which owns its JDK client, can be stopped
+        return !isIsolated() || !client.isTerminated();
     }
 
     @Override
@@ -153,12 +153,15 @@ public class JdkBlockingHttpClient extends AbstractJdkHttpClient implements Bloc
 
     @Override
     public BlockingHttpClient stop() {
-        // Nothing to do here, we do not need to stop clients
+        // as the Netty blocking client, closing the blocking view of an isolated client closes it
+        if (isIsolated()) {
+            client.shutdownNow();
+        }
         return this;
     }
 
     @Override
     public void close() {
-        // Nothing to do here, we do not need to close clients
+        stop();
     }
 }

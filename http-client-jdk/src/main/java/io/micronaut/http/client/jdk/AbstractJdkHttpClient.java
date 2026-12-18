@@ -305,6 +305,10 @@ abstract class AbstractJdkHttpClient {
     }
 
     /**
+     * The configuration type is the single switch for isolation in the JDK client: the transport
+     * and its clients check it for the TLS, proxy and lifecycle behaviour. The Netty registry
+     * isolates through the builder it uses instead.
+     *
      * @return Whether this transport belongs to a client from
      * {@code HttpClientRegistry#createIsolatedClient}, which owns and
      * closes its JDK client and ignores the proxy and SSL settings
