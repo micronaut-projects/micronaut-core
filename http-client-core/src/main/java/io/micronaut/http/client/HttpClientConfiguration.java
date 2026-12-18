@@ -229,6 +229,9 @@ public abstract class HttpClientConfiguration {
 
     private boolean concurrencyLimitUsed;
 
+    /** Guards the limit and its limiter; a private monitor, not that of this public bean. */
+    private final Object concurrencyLimitLock = new Object();
+
     private int maxContentLength = DEFAULT_MAX_CONTENT_LENGTH;
 
     private int maxHeaderSize = DEFAULT_MAX_HEADER_SIZE;
@@ -995,8 +998,12 @@ public abstract class HttpClientConfiguration {
 
     /**
      * The maximum number of exchanges in flight across all clients using this configuration,
-     * including requests to different hosts. An exchange over the limit fails immediately
-     * with a {@link ConcurrencyLimitExceededException}.
+     * including requests to different hosts and over many connections and HTTP/2 streams. An
+     * exchange is counted from the selection of an instance until its response body is done,
+     * also through the redirects it follows, and requests with an absolute URI count too. An
+     * exchange over the limit fails immediately with a {@link ConcurrencyLimitExceededException}.
+     * Each {@link ServiceHttpClientConfiguration service} inherits the limit of the default
+     * configuration with permits of its own, and can override it; {@code 0} disables it.
      *
      * @return The maximum number of exchanges in flight, or {@code 0} (the default) for no limit
      * @since 5.3.0
@@ -1016,15 +1023,18 @@ public abstract class HttpClientConfiguration {
      * @since 5.3.0
      */
     @Experimental
-    public synchronized void setMaxConcurrentRequests(int maxConcurrentRequests) {
+    public void setMaxConcurrentRequests(int maxConcurrentRequests) {
         if (maxConcurrentRequests < 0) {
             throw new IllegalArgumentException("max-concurrent-requests must not be negative: " + maxConcurrentRequests);
         }
-        if (concurrencyLimitUsed && maxConcurrentRequests != this.maxConcurrentRequests) {
-            // clients hold the limiter: a different limit would not apply to all of them
-            throw new IllegalStateException("max-concurrent-requests cannot change once the clients of the configuration use it");
+        synchronized (concurrencyLimitLock) {
+            if (concurrencyLimitUsed && maxConcurrentRequests != this.maxConcurrentRequests) {
+                // clients hold the limiter: a different limit would not apply to all of them
+                throw new IllegalStateException("max-concurrent-requests must be set before the first client is created with this configuration; "
+                    + "use a copy of the configuration for a different limit");
+            }
+            this.maxConcurrentRequests = maxConcurrentRequests;
         }
-        this.maxConcurrentRequests = maxConcurrentRequests;
     }
 
     /**
@@ -1032,16 +1042,22 @@ public abstract class HttpClientConfiguration {
      * inherits the limit and maintains its own permits and counters. The limit cannot change
      * once the limiter was looked up.
      *
+     * <p>The limiter of a service configuration is named after the service id. Every other
+     * configuration names its limiter {@code default}, so limiters of different non-service
+     * configurations cannot be told apart by name.</p>
+     *
      * @return The limiter, or {@code null} if there is no limit
      * @since 5.3.0
      */
     @Experimental
-    public synchronized @Nullable ClientConcurrencyLimiter getConcurrencyLimiter() {
-        concurrencyLimitUsed = true;
-        if (concurrencyLimiter == null && maxConcurrentRequests > 0) {
-            concurrencyLimiter = new ClientConcurrencyLimiter(concurrencyLimiterName(), maxConcurrentRequests);
+    public @Nullable ClientConcurrencyLimiter getConcurrencyLimiter() {
+        synchronized (concurrencyLimitLock) {
+            concurrencyLimitUsed = true;
+            if (concurrencyLimiter == null && maxConcurrentRequests > 0) {
+                concurrencyLimiter = new ClientConcurrencyLimiter(concurrencyLimiterName(), maxConcurrentRequests);
+            }
+            return concurrencyLimiter;
         }
-        return concurrencyLimiter;
     }
 
     /**
