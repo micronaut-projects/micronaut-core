@@ -42,6 +42,21 @@ testing {
                 implementation(projects.micronautJacksonDatabind)
             }
         }
+        // its own JVM: the JVM-wide TLS settings it sets would change what the other tests see
+        register<JvmTestSuite>("testIsolatedTls") {
+            useJUnitJupiter(libs.versions.junit5)
+            dependencies {
+                implementation(project())
+                implementation(projects.micronautHttpClient)
+                implementation(libs.bcpkix)
+            }
+            targets.all {
+                testTask.configure {
+                    // read once, when the JDK client classes load
+                    systemProperty("jdk.internal.httpclient.disableHostnameVerification", "true")
+                }
+            }
+        }
         register<JvmTestSuite>("testWithoutNetty") {
             useJUnitJupiter(libs.versions.junit5)
             dependencies {
@@ -54,5 +69,10 @@ testing {
 }
 
 tasks.named("test") {
-    dependsOn(testing.suites.named("testWithoutJson"), testing.suites.named("testWithoutNetty"), testing.suites.named("testWithNetty"))
+    dependsOn(
+        testing.suites.named("testWithoutJson"),
+        testing.suites.named("testWithoutNetty"),
+        testing.suites.named("testWithNetty"),
+        testing.suites.named("testIsolatedTls")
+    )
 }
