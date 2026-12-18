@@ -209,6 +209,57 @@ public final class TrailersRelayTest {
         assertRead("/trailers-relay/buffered");
     }
 
+    /**
+     * A route that responds with the body that {@link ByteBody#buffer()} completes with sends
+     * its trailers: the response is chunked even though its length is known.
+     */
+    @Test
+    void routeSendsTheTrailersOfABufferedBody() throws Exception {
+        try (ServerUnderTest server = server();
+             Socket socket = connect(server)) {
+            OutputStream out = socket.getOutputStream();
+            InputStream in = socket.getInputStream();
+            out.write(("POST /trailers-relay/buffered-echo HTTP/1.1\r\nHost: localhost\r\nContent-Type: text/plain\r\nTransfer-Encoding: chunked\r\n\r\n" + REQUEST_BODY).getBytes(StandardCharsets.US_ASCII));
+            out.flush();
+
+            String head = readHead(in);
+            Assertions.assertTrue(head.startsWith("HTTP/1.1 200 "), head);
+            Assertions.assertTrue(head.toLowerCase(Locale.ROOT).contains("transfer-encoding: chunked\r\n"), "A body with trailers must be chunked: " + head);
+            Assertions.assertFalse(head.toLowerCase(Locale.ROOT).contains("content-length:"), "A body with trailers must be chunked: " + head);
+            Assertions.assertEquals("5\r\nhello\r\n0\r\nx-checksum: abc\r\n\r\n", readChunkedBody(in));
+        }
+    }
+
+    /**
+     * A relay that buffers the request before it forwards it, and the response before it sends
+     * it back, passes the trailers of both on: the client sends the trailers of a buffered
+     * request body, and the server those of a buffered response body.
+     */
+    @Test
+    void trailersAreRelayedWithBufferedBodies() throws Exception {
+        try (GrpcLikeUpstream upstream = new GrpcLikeUpstream();
+             ServerUnderTest server = server();
+             Socket socket = connect(server)) {
+            server.getApplicationContext().getBean(RelayState.class).uri = upstream.uri();
+            OutputStream out = socket.getOutputStream();
+            InputStream in = socket.getInputStream();
+            out.write(("POST /trailers-relay/buffered-relay HTTP/1.1\r\nHost: localhost\r\nTE: trailers\r\nContent-Type: application/grpc\r\nTransfer-Encoding: chunked\r\n\r\n" + REQUEST_BODY).getBytes(StandardCharsets.US_ASCII));
+            out.flush();
+
+            Assertions.assertTrue(upstream.requestReceived.await(TIMEOUT_SECONDS, TimeUnit.SECONDS), "The upstream did not get the request: " + upstream.request);
+            String relayed = upstream.request.toLowerCase(Locale.ROOT);
+            Assertions.assertTrue(relayed.contains("transfer-encoding: chunked\r\n"), "The relayed request is not chunked: " + relayed);
+            Assertions.assertFalse(relayed.contains("content-length:"), "A body with trailers must be chunked: " + relayed);
+            Assertions.assertTrue(relayed.endsWith("\r\n0\r\nx-checksum: abc\r\n\r\n"), "The request trailers were not relayed: " + relayed);
+
+            String head = readHead(in);
+            Assertions.assertTrue(head.startsWith("HTTP/1.1 200 "), head);
+            Assertions.assertTrue(head.toLowerCase(Locale.ROOT).contains("transfer-encoding: chunked\r\n"), "The relayed response is not chunked: " + head);
+            Assertions.assertFalse(head.toLowerCase(Locale.ROOT).contains("content-length:"), "A body with trailers must be chunked: " + head);
+            Assertions.assertEquals("5\r\nhello\r\n0\r\ngrpc-status: 0\r\ngrpc-message: fine\r\n\r\n", readChunkedBody(in));
+        }
+    }
+
     private static void assertRead(String path) throws IOException {
         try (ServerUnderTest server = server();
              Socket socket = connect(server)) {
@@ -385,6 +436,32 @@ public final class TrailersRelayTest {
                     return bytes.toString(StandardCharsets.UTF_8);
                 }
             });
+        }
+
+        /**
+         * Respond with the buffered request body, and so with its trailers.
+         */
+        @Post("/buffered-echo")
+        @Consumes(MediaType.ALL)
+        @Produces(MediaType.ALL)
+        Mono<HttpResponse<?>> bufferedEcho(ServerHttpRequest<?> request) {
+            return Mono.fromFuture(request.byteBody().buffer())
+                .map(body -> ByteBodyHttpResponseWrapper.wrap(HttpResponse.ok().contentType(MediaType.TEXT_PLAIN_TYPE), body));
+        }
+
+        /**
+         * Buffer the request before it is relayed, and the response before it is sent back.
+         */
+        @Post("/buffered-relay")
+        @Consumes(MediaType.ALL)
+        @Produces(MediaType.ALL)
+        Mono<HttpResponse<?>> bufferedRelay(ServerHttpRequest<?> request) {
+            MutableHttpRequest<Object> outbound = HttpRequest.create(request.getMethod(), relay.uri.resolve("/grpc").toString());
+            request.getHeaders().forEach((name, values) -> values.forEach(value -> outbound.header(name, value)));
+            return Mono.fromFuture(request.byteBody().buffer())
+                .flatMap(body -> Mono.from(client.exchange(outbound, body, null, RawRequestOptions.proxy())))
+                .flatMap(response -> Mono.fromFuture(((ByteBodyHttpResponse<?>) response).byteBody().buffer())
+                    .map(body -> ByteBodyHttpResponseWrapper.wrap(response, body)));
         }
 
         @Get("/local")

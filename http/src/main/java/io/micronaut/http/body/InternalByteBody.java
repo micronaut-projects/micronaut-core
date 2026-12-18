@@ -70,7 +70,17 @@ public abstract non-sealed class InternalByteBody implements ByteBody {
 
     @Override
     public final CompletableFuture<? extends CloseableAvailableByteBody> buffer() {
-        return bufferFlow().toCompletableFuture();
+        CompletableFuture<CloseableAvailableByteBody> future = new CompletableFuture<>();
+        bufferFlow().onComplete((body, failure) -> {
+            if (failure != null) {
+                future.completeExceptionally(failure);
+            } else if (!future.complete(body)) {
+                // the caller cancelled the future before the body was buffered: nobody can take
+                // the body, so it is released here
+                body.close();
+            }
+        });
+        return future;
     }
 
     @Override

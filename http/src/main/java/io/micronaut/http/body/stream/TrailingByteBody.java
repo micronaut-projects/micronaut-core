@@ -103,11 +103,14 @@ public final class TrailingByteBody extends InternalByteBody implements Closeabl
         }
         DelayedExecutionFlow<CloseableAvailableByteBody> result = DelayedExecutionFlow.create();
         future.whenComplete((headers, failure) -> {
-            if (failure == null) {
-                result.complete(AvailableByteArrayBody.withTrailers(buffered, trailers));
-            } else {
+            if (failure != null) {
                 buffered.close();
                 result.completeExceptionally(failure instanceof CompletionException ce && ce.getCause() != null ? ce.getCause() : failure);
+            } else if (result.isCancelled()) {
+                // the result is no longer wanted: nobody takes the bytes
+                buffered.close();
+            } else {
+                result.complete(AvailableByteArrayBody.withTrailers(buffered, trailers));
             }
         });
         return result;

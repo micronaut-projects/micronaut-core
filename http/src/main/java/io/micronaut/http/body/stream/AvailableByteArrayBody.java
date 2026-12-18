@@ -76,7 +76,9 @@ public final class AvailableByteArrayBody extends InternalByteBody implements Cl
     /**
      * Keep the trailers of a body across {@link io.micronaut.http.body.ByteBody#buffer()}: the
      * returned body has the bytes of the given buffered body, which it claims, and the given
-     * trailers. A body that is not an {@link AvailableByteArrayBody} is returned as is.
+     * trailers. The bytes of any implementation are claimed, so that a buffered body that cannot
+     * carry the trailers itself, e.g. a custom {@link CloseableAvailableByteBody}, does not lose
+     * them.
      *
      * @param buffered The buffered body
      * @param trailers The trailers of the body that was buffered
@@ -85,15 +87,10 @@ public final class AvailableByteArrayBody extends InternalByteBody implements Cl
      */
     @Internal
     public static CloseableAvailableByteBody withTrailers(CloseableAvailableByteBody buffered, CompletionStage<HttpHeaders> trailers) {
-        if (trailers == NoTrailers.STAGE || !(buffered instanceof AvailableByteArrayBody body)) {
+        if (trailers == NoTrailers.STAGE) {
             return buffered;
         }
-        ReadBuffer rb = body.readBuffer;
-        if (rb == null) {
-            body.failClaim();
-        }
-        body.readBuffer = null;
-        return new AvailableByteArrayBody(rb, trailers);
+        return new AvailableByteArrayBody(buffered.toReadBuffer(), trailers);
     }
 
     @Override

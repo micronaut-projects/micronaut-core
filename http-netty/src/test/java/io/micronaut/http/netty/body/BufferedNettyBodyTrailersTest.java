@@ -15,6 +15,7 @@
  */
 package io.micronaut.http.netty.body;
 
+import io.micronaut.core.convert.ConversionService;
 import io.micronaut.http.HttpHeaders;
 import io.micronaut.http.body.ByteBody;
 import io.micronaut.http.body.ByteBodyFactory;
@@ -22,6 +23,7 @@ import io.micronaut.http.body.CloseableAvailableByteBody;
 import io.micronaut.http.body.CloseableByteBody;
 import io.micronaut.http.body.stream.BodySizeLimits;
 import io.micronaut.http.body.stream.BufferConsumer;
+import io.micronaut.http.netty.NettyHttpHeaders;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.PooledByteBufAllocator;
 import io.netty.channel.embedded.EmbeddedChannel;
@@ -84,6 +86,28 @@ class BufferedNettyBodyTrailersTest {
             }
             body.close();
             assertEquals(0, buf.refCnt(), "the bytes are released");
+        } finally {
+            channel.finishAndReleaseAll();
+        }
+    }
+
+    @Test
+    void cancellingTheBufferOfABodyWithPendingTrailersReleasesItsBytes() {
+        EmbeddedChannel channel = new EmbeddedChannel();
+        try {
+            NettyByteBodyFactory factory = new NettyByteBodyFactory(channel);
+            ByteBuf buf = PooledByteBufAllocator.DEFAULT.directBuffer().writeBytes("body".getBytes(StandardCharsets.UTF_8));
+            CompletableFuture<HttpHeaders> pending = new CompletableFuture<>();
+            CloseableByteBody withTrailers = factory.withTrailers(factory.adapt(buf), pending);
+
+            CompletableFuture<? extends CloseableAvailableByteBody> buffered = withTrailers.buffer();
+            assertTrue(buffered.cancel(false));
+            assertEquals(1, buf.refCnt(), "the bytes are held until the trailers arrive");
+            DefaultHttpHeaders trailers = new DefaultHttpHeaders();
+            trailers.add("grpc-status", "0");
+            pending.complete(new NettyHttpHeaders(trailers, ConversionService.SHARED));
+
+            assertEquals(0, buf.refCnt(), "nobody takes the buffered body: its bytes are released");
         } finally {
             channel.finishAndReleaseAll();
         }

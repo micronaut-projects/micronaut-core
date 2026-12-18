@@ -25,6 +25,7 @@ import io.micronaut.http.body.ByteBody;
 import io.micronaut.http.body.ByteBodyFactory;
 import io.micronaut.http.body.CloseableAvailableByteBody;
 import io.micronaut.http.body.CloseableByteBody;
+import io.micronaut.http.body.InternalByteBody;
 import io.micronaut.http.simple.SimpleHttpHeaders;
 import io.micronaut.http.simple.SimpleHttpRequest;
 import org.junit.jupiter.api.Test;
@@ -165,6 +166,55 @@ class BufferedBodyTrailersTest {
     }
 
     @Test
+    void cancellingTheBufferOfABodyWithPendingTrailersReleasesItsBytes() {
+        CountingReadBuffer buffer = new CountingReadBuffer("body");
+        CompletableFuture<HttpHeaders> pending = new CompletableFuture<>();
+        CloseableByteBody withTrailers = FACTORY.withTrailers(FACTORY.adapt(buffer), pending);
+
+        CompletableFuture<? extends CloseableAvailableByteBody> buffered = withTrailers.buffer();
+        assertTrue(buffered.cancel(false));
+        assertEquals(0, buffer.closes.get(), "the bytes are held until the trailers arrive");
+        pending.complete(trailers());
+
+        assertEquals(1, buffer.closes.get(), "nobody takes the buffered body: its bytes are released");
+    }
+
+    @Test
+    void cancellingTheBufferFlowOfABodyWithPendingTrailersReleasesItsBytes() {
+        CountingReadBuffer buffer = new CountingReadBuffer("body");
+        CompletableFuture<HttpHeaders> pending = new CompletableFuture<>();
+        CloseableByteBody withTrailers = FACTORY.withTrailers(FACTORY.adapt(buffer), pending);
+
+        InternalByteBody.bufferFlow(withTrailers).cancel();
+        pending.complete(trailers());
+
+        assertEquals(1, buffer.closes.get(), "nobody takes the buffered body: its bytes are released");
+    }
+
+    @Test
+    void aCustomBufferedBodyKeepsTheTrailers() throws Exception {
+        CloseableByteBody withTrailers = FACTORY.withTrailers(new CustomBody(FACTORY.copyOf("body", StandardCharsets.UTF_8)), CompletableFuture.completedFuture(trailers()));
+
+        try (CloseableAvailableByteBody body = withTrailers.buffer().get()) {
+            assertEquals("value", trailer(body));
+            assertEquals("body", body.toString(StandardCharsets.UTF_8));
+        }
+    }
+
+    @Test
+    void aCustomBufferedBodyKeepsPendingTrailers() throws Exception {
+        CompletableFuture<HttpHeaders> pending = new CompletableFuture<>();
+        CloseableByteBody withTrailers = FACTORY.withTrailers(new CustomBody(FACTORY.copyOf("body", StandardCharsets.UTF_8)), pending);
+
+        CompletableFuture<? extends CloseableAvailableByteBody> buffered = withTrailers.buffer();
+        pending.complete(trailers());
+        try (CloseableAvailableByteBody body = buffered.get()) {
+            assertEquals("value", trailer(body));
+            assertEquals("body", body.toString(StandardCharsets.UTF_8));
+        }
+    }
+
+    @Test
     void closingABufferedBodyWithTrailersReleasesItsBytes() throws Exception {
         CountingReadBuffer buffer = new CountingReadBuffer("body");
         CloseableByteBody withTrailers = FACTORY.withTrailers(FACTORY.adapt(buffer), CompletableFuture.completedFuture(trailers()));
@@ -199,6 +249,47 @@ class BufferedBodyTrailersTest {
         try (CloseableAvailableByteBody body = FACTORY.copyOf("body", StandardCharsets.UTF_8)) {
             assertInstanceOf(AvailableByteArrayBody.class, body);
             assertSame(NoTrailers.STAGE, body.trailers());
+        }
+    }
+
+    /**
+     * A buffered body that is not one of the bodies of the framework: it does not carry trailers.
+     */
+    private static final class CustomBody implements CloseableAvailableByteBody {
+        private final CloseableAvailableByteBody delegate;
+
+        CustomBody(CloseableAvailableByteBody delegate) {
+            this.delegate = delegate;
+        }
+
+        @Override
+        public CloseableAvailableByteBody split() {
+            return new CustomBody(delegate.split());
+        }
+
+        @Override
+        public long length() {
+            return delegate.length();
+        }
+
+        @Override
+        public byte[] toByteArray() {
+            return delegate.toByteArray();
+        }
+
+        @Override
+        public CompletableFuture<? extends CloseableAvailableByteBody> buffer() {
+            return CompletableFuture.completedFuture(new CustomBody((CloseableAvailableByteBody) delegate.move()));
+        }
+
+        @Override
+        public CloseableAvailableByteBody move() {
+            return new CustomBody((CloseableAvailableByteBody) delegate.move());
+        }
+
+        @Override
+        public void close() {
+            delegate.close();
         }
     }
 
