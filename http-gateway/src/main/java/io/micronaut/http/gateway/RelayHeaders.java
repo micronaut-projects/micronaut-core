@@ -256,6 +256,14 @@ final class RelayHeaders {
 
     /**
      * @param uri A URI of an upstream
+     * @return The URI without its user info, the same URI if it has none
+     */
+    static URI shown(URI uri) {
+        return userInfo(uri) == null ? uri : URI.create(withoutUserInfo(uri));
+    }
+
+    /**
+     * @param uri A URI of an upstream
      * @return Its raw user info, also of an authority that is not a host, e.g. of a service id
      * with an underscore, which {@link URI#getRawUserInfo()} does not split; {@code null} if none
      */

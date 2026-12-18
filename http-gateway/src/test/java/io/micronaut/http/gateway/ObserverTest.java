@@ -53,6 +53,8 @@ class ObserverTest extends GatewayTestBase {
         p.put(r + "observed.filters", List.of("StripPrefix=1"));
         p.put(r + "unreachable.uri", "http://127.0.0.1:1");
         p.put(r + "unreachable.predicates", List.of("Path=/obs-down/**"));
+        p.put(r + "credentials.uri", "http://user:secret@127.0.0.1:1");
+        p.put(r + "credentials.predicates", List.of("Path=/obs-creds/**"));
         return p;
     }
 
@@ -85,6 +87,16 @@ class ObserverTest extends GatewayTestBase {
         assertEquals(GatewayObserver.Outcome.FAILURE, down.outcome());
         assertEquals(502, down.status());
         assertNotNull(down.failure());
+    }
+
+    @Test
+    void theUpstreamOfAnExchangeHasNoUserInfo() throws IOException, InterruptedException {
+        gateway.getApplicationContext().getBean(Recorder.class).exchanges.clear();
+        assertEquals(502, get("/obs-creds/x").status());
+        GatewayObserver.Exchange exchange = next();
+        assertEquals("credentials", exchange.routeId());
+        assertNotNull(exchange.upstream());
+        assertEquals("http://127.0.0.1:1", exchange.upstream().toString());
     }
 
     @Singleton

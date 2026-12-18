@@ -162,8 +162,8 @@ public final class GatewayRequestContext {
     }
 
     /**
-     * @return The URI of the service instance or of the server the request was last sent to, empty
-     * before the first attempt
+     * @return The URI of the service instance or of the server the request was last sent to,
+     * without its user info; empty before the first attempt
      */
     public Optional<URI> upstream() {
         return Optional.ofNullable(upstream);

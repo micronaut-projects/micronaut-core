@@ -115,7 +115,7 @@ public final class ProxyExchange {
 
     /**
      * @return The URI of the server the request was last sent to: the URI of the route, or of
-     * the service instance the load balancer selected for the attempt
+     * the service instance the load balancer selected for the attempt, without its user info
      */
     public URI target() {
         return Objects.requireNonNull(target.get());

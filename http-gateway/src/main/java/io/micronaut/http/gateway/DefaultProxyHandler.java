@@ -392,7 +392,7 @@ final class DefaultProxyHandler implements ProxyHandler {
                     relayed = shadow.handle(copied, pathVariables);
                 } catch (Exception e) {
                     copied.release();
-                    LOG.debug("The mirror {} of the gateway route {} failed", mirror.uri(), route.getId(), e);
+                    LOG.debug("The mirror {} of the gateway route {} failed", RelayHeaders.redact(mirror.uri()), route.getId(), e);
                     return;
                 }
                 relayed.whenComplete((response, error) -> {
@@ -402,12 +402,12 @@ final class DefaultProxyHandler implements ProxyHandler {
                         byteBodyResponse.close();
                     }
                     if (error != null && LOG.isDebugEnabled()) {
-                        LOG.debug("The mirror {} of the gateway route {} failed: {}", mirror.uri(), route.getId(), error.toString());
+                        LOG.debug("The mirror {} of the gateway route {} failed: {}", RelayHeaders.redact(mirror.uri()), route.getId(), error.toString());
                     }
                 });
             });
         } catch (RuntimeException e) {
-            LOG.debug("The mirror {} of the gateway route {} failed", mirror.uri(), route.getId(), e);
+            LOG.debug("The mirror {} of the gateway route {} failed", RelayHeaders.redact(mirror.uri()), route.getId(), e);
         }
     }
 
@@ -1360,7 +1360,8 @@ final class DefaultProxyHandler implements ProxyHandler {
         }
 
         private CompletionStage<HttpResponse<?>> send(int attempt, @Nullable ServiceInstance instance) {
-            URI target = instance == null ? route.getUri() : instance.getURI();
+            // what the request context, the observers, the filters and the log see: without the credentials
+            URI target = RelayHeaders.shown(instance == null ? route.getUri() : instance.getURI());
             if (instance != null) {
                 tried.add(instance.getURI());
             }

@@ -70,8 +70,8 @@ public interface GatewayObserver {
      *                 504; 0 if there is none, e.g. for a cancel
      * @param outcome  How it ended
      * @param duration The time from the start of the relay until it ended
-     * @param upstream The URI of the upstream of the last attempt, or {@code null} if none was
-     *                 made
+     * @param upstream The URI of the upstream of the last attempt, without its user info, or
+     *                 {@code null} if none was made
      * @param failure  The failure, or {@code null}
      */
     record Exchange(String routeId,
