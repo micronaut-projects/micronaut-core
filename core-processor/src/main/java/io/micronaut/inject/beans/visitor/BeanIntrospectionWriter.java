@@ -261,6 +261,11 @@ final class BeanIntrospectionWriter implements OriginatingElements, Buildable<Li
         "instantiateInternal", Object[].class
     );
 
+    private static final java.lang.reflect.Method INSTANTIATE_INTERNAL_PROVIDED_METHOD = ReflectionUtils.getRequiredInternalMethod(
+            AbstractInitializableBeanIntrospection.class,
+        "instantiateProvidedInternal", Object[].class, boolean[].class
+    );
+
     private static final java.lang.reflect.Method HAS_BUILDER_METHOD = ReflectionUtils.getRequiredMethod(
             BeanIntrospection.class,
         "hasBuilder"
@@ -1193,6 +1198,12 @@ final class BeanIntrospectionWriter implements OriginatingElements, Buildable<Li
             classDefBuilder.addMethod(
                 getInstantiateMethod(constructor, INSTANTIATE_INTERNAL_METHOD)
             );
+            if (MethodGenUtils.hasDefaultsParameters(Arrays.asList(constructor.getParameters()))) {
+                // only parameters with defaults can tell a provided null from an omitted argument
+                classDefBuilder.addMethod(
+                    getInstantiateWithProvidedMethod(constructor)
+                );
+            }
             classDefBuilder.addMethod(
                 getBooleanMethod(IS_BUILDABLE_METHOD, true)
             );
@@ -1528,6 +1539,40 @@ final class BeanIntrospectionWriter implements OriginatingElements, Buildable<Li
                         MethodGenUtils.invokeBeanConstructor(ClassElement.of(introspectionName), constructor, true, values, statements).returning()
                     );
                 }
+                return StatementDef.multi(statements);
+            });
+    }
+
+    /**
+     * Builds the override of {@code instantiateProvidedInternal(Object[], boolean[])}: the presence of each
+     * argument comes from the second parameter instead of from the value not being {@code null}, so an
+     * argument that was not provided takes its parameter's default and a provided {@code null} stays
+     * {@code null}.
+     *
+     * @param constructor The constructor
+     * @return The method
+     */
+    private MethodDef getInstantiateWithProvidedMethod(MethodElement constructor) {
+        return MethodDef.override(INSTANTIATE_INTERNAL_PROVIDED_METHOD)
+            .build((aThis, methodParameters) -> {
+                List<StatementDef> statements = new ArrayList<>();
+                int length = constructor.getParameters().length;
+                List<ExpressionDef> values = IntStream.range(0, length)
+                    .<ExpressionDef>mapToObj(index -> methodParameters.get(0).arrayElement(index))
+                    .toList();
+                List<ExpressionDef> provided = IntStream.range(0, length)
+                    .<ExpressionDef>mapToObj(index -> methodParameters.get(1).arrayElement(index))
+                    .toList();
+                statements.add(
+                    MethodGenUtils.invokeBeanConstructor(
+                        constructor,
+                        constructor.isReflectionRequired(ClassElement.of(introspectionName)),
+                        true,
+                        values,
+                        provided,
+                        statements
+                    ).returning()
+                );
                 return StatementDef.multi(statements);
             });
     }
