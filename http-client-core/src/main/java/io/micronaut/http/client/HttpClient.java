@@ -16,6 +16,7 @@
 package io.micronaut.http.client;
 
 import io.micronaut.context.LifeCycle;
+import io.micronaut.core.annotation.Experimental;
 import org.jspecify.annotations.Nullable;
 import io.micronaut.core.io.buffer.ByteBuffer;
 import io.micronaut.core.type.Argument;
@@ -269,5 +270,32 @@ public interface HttpClient extends Closeable, LifeCycle<HttpClient> {
      */
     static HttpClient create(@Nullable URL url, HttpClientConfiguration configuration) {
         return HttpClientFactoryResolver.getFactory().createClient(url, configuration);
+    }
+
+    /**
+     * Create a new client for requests to untrusted absolute URLs, such as URLs a user supplied,
+     * outside the context of an application. It is the client that
+     * {@link HttpClientRegistry#createIsolatedClient(HttpClientConfiguration)} creates, and
+     * ignores the same settings: it connects directly, verifies TLS with the JVM's default trust
+     * store, presents no client certificate and does not follow redirects. Within an application
+     * inject {@link HttpClientRegistry} and use that method instead.
+     *
+     * <p><b>Experimental:</b> this API may change in a future minor release.</p>
+     *
+     * <p>The caller validates destinations and closes the client. Without an application there
+     * are no beans: the Netty client uses its own event loops, and rejects an
+     * {@code address-resolver-group-name}, which names a bean. JSON bodies are supported when a
+     * JSON mapper implementation is on the classpath.</p>
+     *
+     * @param configuration Source of the settings an isolated client copies, see
+     *                      {@link HttpClientRegistry#createIsolatedClient(HttpClientConfiguration)}
+     * @return A new client with its own connections
+     * @throws UnsupportedOperationException If the client implementation on the classpath does not
+     *                                       support isolated clients
+     * @since 5.3.3
+     */
+    @Experimental
+    static HttpClient createIsolated(HttpClientConfiguration configuration) {
+        return HttpClientFactoryResolver.getFactory().createIsolatedClient(configuration);
     }
 }

@@ -155,6 +155,22 @@ class IsolatedHttpClientTest {
     }
 
     @Test
+    void isolatedClientsCanBeCreatedOutsideAnApplication() throws Exception {
+        try (ServerUnderTest server = ServerUnderTestProviderUtils.getServerUnderTestProvider().getServer(SPEC)) {
+            String base = server.getURL().orElseThrow().toString();
+            var settings = new DefaultHttpClientConfiguration();
+            settings.setFollowRedirects(true);
+            try (HttpClient isolated = HttpClient.createIsolated(settings)) {
+                Assertions.assertEquals("clean", isolated.toBlocking().retrieve(base + PATH));
+                HttpResponse<String> redirect = isolated.toBlocking().exchange(HttpRequest.GET(base + "/isolated/redirect"), String.class);
+                Assertions.assertEquals(HttpStatus.SEE_OTHER, redirect.getStatus(), "the redirect setting is ignored");
+                Assertions.assertEquals(Map.of("name", "doc"), isolated.toBlocking().retrieve(HttpRequest.GET(base + "/isolated/json"), Argument.mapOf(String.class, String.class)),
+                    "the built-in JSON handlers");
+            }
+        }
+    }
+
+    @Test
     void isolatedClientsBoundTheTimeOfASlowResponse() throws Exception {
         HttpServer server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
         server.createContext("/", exchange -> {

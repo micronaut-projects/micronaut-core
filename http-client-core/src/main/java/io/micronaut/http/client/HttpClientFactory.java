@@ -15,6 +15,7 @@
  */
 package io.micronaut.http.client;
 
+import io.micronaut.core.annotation.Experimental;
 import org.jspecify.annotations.Nullable;
 
 import java.net.URL;
@@ -47,4 +48,24 @@ public interface HttpClientFactory {
      * @since 2.2.0
      */
     HttpClient createClient(@Nullable URL url, HttpClientConfiguration configuration);
+
+    /**
+     * Create a new client for requests to untrusted absolute URLs, outside the context of an
+     * application. It is the client that
+     * {@link HttpClientRegistry#createIsolatedClient(HttpClientConfiguration)} creates, without
+     * the beans that the registry can use.
+     *
+     * <p><b>Experimental:</b> this API may change in a future minor release.</p>
+     *
+     * @param configuration Source of the settings an isolated client copies, see
+     *                      {@link HttpClientRegistry#createIsolatedClient(HttpClientConfiguration)}
+     * @return A new client with its own connections, which the caller closes
+     * @throws UnsupportedOperationException If this implementation does not support isolated clients
+     * @since 5.3.3
+     */
+    @Experimental
+    default HttpClient createIsolatedClient(HttpClientConfiguration configuration) {
+        throw new UnsupportedOperationException(getClass().getName() + " does not support isolated clients. "
+            + "Use the Netty (micronaut-http-client) or the JDK (micronaut-http-client-jdk) client.");
+    }
 }

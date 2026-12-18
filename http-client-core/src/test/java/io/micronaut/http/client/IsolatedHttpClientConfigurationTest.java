@@ -405,4 +405,23 @@ class IsolatedHttpClientConfigurationTest {
         var e = assertThrows(UnsupportedOperationException.class, () -> registry.createIsolatedClient(configuration));
         assertTrue(e.getMessage().startsWith(registry.getClass().getName() + " does not support isolated clients."), e.getMessage());
     }
+
+    @Test
+    void factoriesRejectIsolatedClientsUnlessTheyImplementThem() {
+        HttpClientFactory factory = new HttpClientFactory() {
+            @Override
+            public HttpClient createClient(java.net.URL url) {
+                throw new UnsupportedOperationException();
+            }
+
+            @Override
+            public HttpClient createClient(java.net.URL url, HttpClientConfiguration configuration) {
+                throw new UnsupportedOperationException();
+            }
+        };
+        var configuration = new DefaultHttpClientConfiguration();
+
+        var e = assertThrows(UnsupportedOperationException.class, () -> factory.createIsolatedClient(configuration));
+        assertTrue(e.getMessage().startsWith(factory.getClass().getName() + " does not support isolated clients."), e.getMessage());
+    }
 }

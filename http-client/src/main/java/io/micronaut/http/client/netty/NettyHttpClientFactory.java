@@ -15,7 +15,18 @@
  */
 package io.micronaut.http.client.netty;
 
+import io.micronaut.context.exceptions.ConfigurationException;
 import io.micronaut.core.annotation.Internal;
+import io.micronaut.core.convert.ConversionService;
+import io.micronaut.core.util.SupplierUtil;
+import io.micronaut.http.bind.DefaultRequestBinderRegistry;
+import io.micronaut.http.bind.RequestBinderRegistry;
+import io.micronaut.http.body.MessageBodyHandlerRegistry;
+import io.micronaut.http.client.IsolatedHttpClientConfiguration;
+import io.micronaut.http.client.internal.IsolatedClientSupport;
+import io.micronaut.http.client.internal.ReadOnlyMessageBodyHandlerRegistry;
+import io.micronaut.http.codec.MediaTypeCodecRegistry;
+import io.netty.resolver.AddressResolverGroup;
 import org.jspecify.annotations.Nullable;
 import io.micronaut.http.client.HttpClient;
 import io.micronaut.http.client.HttpClientConfiguration;
@@ -34,6 +45,9 @@ import io.micronaut.websocket.WebSocketClientFactory;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.net.URL;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Supplier;
 
 /**
  * A factory to create Netty HTTP clients.
@@ -49,6 +63,23 @@ public class NettyHttpClientFactory implements
         StreamingHttpClientFactory,
         WebSocketClientFactory,
         RawHttpClientFactory {
+
+    /**
+     * The built-in body handlers and request binders of the isolated clients created outside an
+     * application. They hold no application beans, so the clients share them.
+     */
+    private static final Supplier<MessageBodyHandlerRegistry> ISOLATED_HANDLER_REGISTRY =
+        SupplierUtil.memoized(() -> new ReadOnlyMessageBodyHandlerRegistry(
+            NettyHttpClient.createDefaultMessageBodyHandlerRegistry(IsolatedClientSupport.defaultJsonMapper())));
+    private static final Supplier<RequestBinderRegistry> ISOLATED_BINDER_REGISTRY =
+        SupplierUtil.memoized(() -> new DefaultRequestBinderRegistry(ConversionService.SHARED));
+    /**
+     * The resolver groups of the isolated clients created outside an application, by DNS
+     * resolution mode. Their lookup threads are daemons that end when idle, so the groups live
+     * as long as the JVM.
+     */
+    private static final Map<HttpClientConfiguration.DnsResolutionMode, OffloadedAddressResolverGroup> ISOLATED_RESOLVER_GROUPS =
+        new ConcurrentHashMap<>(2);
 
     @Override
     public HttpClient createClient(@Nullable URL url) {
@@ -109,6 +140,37 @@ public class NettyHttpClientFactory implements
     public RawHttpClient createRawClient(@Nullable URI url, HttpClientConfiguration configuration) {
         return createNettyClient(url, configuration);
     }
+
+    @Override
+    public HttpClient createIsolatedClient(HttpClientConfiguration configuration) {
+        var isolated = new IsolatedHttpClientConfiguration(configuration);
+        String resolverGroupName = isolated.getAddressResolverGroupName();
+        if (resolverGroupName != null) {
+            // the named group may be what checks the resolved addresses: do not connect without it
+            throw new ConfigurationException("The address-resolver-group-name setting '" + resolverGroupName
+                + "' names a bean, which an isolated HTTP client created outside an application cannot use. "
+                + "Use HttpClientRegistry#createIsolatedClient in an application");
+        }
+        // the client owns its event loops and closes them when it closes
+        return DefaultHttpClient.builder()
+            .configuration(isolated)
+            .codecRegistry(MediaTypeCodecRegistry.of())
+            .handlerRegistry(ISOLATED_HANDLER_REGISTRY.get())
+            .requestBinderRegistry(ISOLATED_BINDER_REGISTRY.get())
+            .resolverGroup(isolatedResolverGroup(isolated.getDnsResolutionMode()))
+            .build();
+    }
+
+    /**
+     * @param mode The DNS resolution mode of an isolated client
+     * @return A group that resolves off the event loops, or {@code null} for the NOOP mode, which
+     * leaves the resolution to the transport
+     */
+    static @Nullable AddressResolverGroup<?> isolatedResolverGroup(HttpClientConfiguration.DnsResolutionMode mode) {
+        return mode == HttpClientConfiguration.DnsResolutionMode.NOOP ? null : ISOLATED_RESOLVER_GROUPS.computeIfAbsent(mode,
+            m -> new OffloadedAddressResolverGroup(m == HttpClientConfiguration.DnsResolutionMode.ROUND_ROBIN));
+    }
+
 
     private DefaultHttpClient createNettyClient(@Nullable URL url) {
         try {

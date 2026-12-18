@@ -17,8 +17,11 @@ package io.micronaut.http.client.jdk;
 
 import com.sun.net.httpserver.HttpServer;
 import io.micronaut.context.ApplicationContext;
+import io.micronaut.core.type.Argument;
+import io.micronaut.http.MediaType;
 import io.micronaut.http.body.ContextlessMessageBodyHandlerRegistry;
 import io.micronaut.http.client.DefaultHttpClientConfiguration;
+import io.micronaut.http.client.HttpClient;
 import io.micronaut.http.client.HttpClientConfiguration;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -33,9 +36,11 @@ import java.net.URI;
 import java.net.ProxySelector;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
@@ -75,6 +80,36 @@ class IsolatedJdkClientTest {
             assertEquals("direct", isolated.toBlocking().retrieve(url));
         } finally {
             ProxySelector.setDefault(previous);
+        }
+    }
+
+    @Test
+    @ResourceLock("java.net.ProxySelector")
+    void createsTheSameClientOutsideAnApplication() throws InterruptedException {
+        ProxySelector previous = ProxySelector.getDefault();
+        // a proxy nothing listens on: a client that used it would fail to connect
+        ProxySelector.setDefault(ProxySelector.of(new InetSocketAddress(InetAddress.getLoopbackAddress(), 1)));
+        var settings = new DefaultHttpClientConfiguration();
+        settings.setFollowRedirects(true);
+        var isolated = assertInstanceOf(DefaultJdkHttpClient.class, HttpClient.createIsolated(settings));
+        try (isolated; var second = (DefaultJdkHttpClient) new JdkHttpClientFactory().createIsolatedClient(new DefaultHttpClientConfiguration())) {
+            assertFalse(isolated.getConfiguration().isFollowRedirects(), "ignores the redirect setting");
+            assertEquals("direct", isolated.toBlocking().retrieve(url), "ignores the JVM proxy selector");
+            assertSame(isolated.getMessageBodyHandlerRegistry(), second.getMessageBodyHandlerRegistry(), "isolated clients share the handlers");
+            assertFalse(isolated.getMessageBodyHandlerRegistry() instanceof ContextlessMessageBodyHandlerRegistry, "shared registry is read-only");
+        } finally {
+            ProxySelector.setDefault(previous);
+        }
+        assertTrue(isolated.transport().client.awaitTermination(Duration.ofSeconds(5)), "closing the client terminates its transport");
+    }
+
+    @Test
+    void theRegularClientsOfTheFactoryCreateTheirHandlersOnFirstUse() {
+        try (var regular = (DefaultJdkHttpClient) new JdkHttpClientFactory().createClient(null, new DefaultHttpClientConfiguration())) {
+            var handlers = regular.getMessageBodyHandlerRegistry();
+            var json = Argument.mapOf(String.class, Object.class);
+            assertTrue(handlers.findReader(json, List.of(MediaType.APPLICATION_JSON_TYPE)).isPresent(), "JSON reader");
+            assertTrue(handlers.findWriter(json, List.of(MediaType.APPLICATION_JSON_TYPE)).isPresent(), "JSON writer");
         }
     }
 

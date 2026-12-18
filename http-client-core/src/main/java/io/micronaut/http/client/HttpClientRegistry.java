@@ -47,7 +47,8 @@ public interface HttpClientRegistry<T extends HttpClient> {
      * <p>The caller must validate destinations and close the client, or its blocking view, after
      * use. A destination validated before the request is resolved again when the client
      * connects. Create a client once and reuse it, for example in a bean's constructor: a new
-     * client has no pooled connections or TLS sessions.</p>
+     * client has no pooled connections or TLS sessions. Outside an application, use
+     * {@link HttpClient#createIsolated(HttpClientConfiguration)}.</p>
      *
      * <p>Implementation notes: the Netty registry keeps a reference to each isolated client until
      * it is closed and closes the open ones when the registry closes, and it uses the configured

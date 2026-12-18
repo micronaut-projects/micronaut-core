@@ -17,6 +17,10 @@ package io.micronaut.http.client.jdk;
 
 import com.sun.net.httpserver.HttpServer;
 import io.micronaut.context.ApplicationContext;
+import io.micronaut.core.type.Argument;
+import io.micronaut.http.MediaType;
+import io.micronaut.http.client.netty.DefaultHttpClient;
+import io.micronaut.http.client.netty.NettyHttpClientFactory;
 import io.micronaut.http.client.DefaultHttpClientConfiguration;
 import io.micronaut.http.client.HttpClient;
 import io.micronaut.http.client.HttpClientRegistry;
@@ -86,6 +90,26 @@ class IsolatedClientWithoutJsonTest {
             }
         } finally {
             server.stop(0);
+        }
+    }
+
+    @Test
+    void theClientsCreatedOutsideAnApplicationReadNoJson() {
+        assertThrows(IllegalStateException.class, JsonMapper::createDefault, "no JSON mapper on the classpath");
+        var factory = new JdkHttpClientFactory();
+        try (var regular = (DefaultJdkHttpClient) factory.createClient(null, new DefaultHttpClientConfiguration())) {
+            // the factory loads without a JSON mapper, but its regular clients still need one
+            assertThrows(IllegalStateException.class, () -> regular.getMessageBodyHandlerRegistry().findReader(Argument.STRING, MediaType.TEXT_PLAIN_TYPE),
+                "regular client handlers");
+        }
+        try (HttpClient netty = new NettyHttpClientFactory().createIsolatedClient(new DefaultHttpClientConfiguration());
+             HttpClient jdk = factory.createIsolatedClient(new DefaultHttpClientConfiguration())) {
+            var nettyHandlers = ((DefaultHttpClient) netty).getHandlerRegistry();
+            var jdkHandlers = ((DefaultJdkHttpClient) jdk).getMessageBodyHandlerRegistry();
+            for (var handlers : List.of(nettyHandlers, jdkHandlers)) {
+                assertTrue(handlers.findReader(Argument.mapOf(String.class, Object.class), MediaType.APPLICATION_JSON_TYPE).isEmpty(), "no JSON reader");
+                assertTrue(handlers.findReader(Argument.STRING, MediaType.TEXT_PLAIN_TYPE).isPresent(), "a text reader");
+            }
         }
     }
 }
