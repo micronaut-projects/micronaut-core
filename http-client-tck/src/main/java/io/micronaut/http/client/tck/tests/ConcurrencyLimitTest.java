@@ -47,6 +47,7 @@ import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
 import java.net.URI;
+import java.net.URL;
 import java.time.Duration;
 import java.util.HashMap;
 import java.util.List;
@@ -75,25 +76,29 @@ class ConcurrencyLimitTest {
     void programmaticClientsShareTheLimitOfTheirConfiguration() throws Exception {
         DefaultHttpClientConfiguration configuration = new DefaultHttpClientConfiguration();
         configuration.setMaxConcurrentRequests(1);
-        try (ServerUnderTest server = server();
-             HttpClient first = HttpClient.create(null, configuration);
-             HttpClient second = HttpClient.create(server.getURL().orElseThrow(), configuration)) {
-            ClientConcurrencyLimiter limiter = configuration.getConcurrencyLimiter();
-            Assertions.assertNotNull(limiter);
-            Gate gate = server.getApplicationContext().getBean(Gate.class);
-            gate.close();
-            String absolute = server.getURL().orElseThrow() + "/concurrency-limit/slow";
-            CompletableFuture<String> pending = Mono.from(first.retrieve(HttpRequest.GET(absolute), String.class)).toFuture();
-            awaitInFlight(limiter, 1);
-            Assertions.assertInstanceOf(ConcurrencyLimitExceededException.class,
-                failure(Mono.from(second.retrieve(HttpRequest.GET("/concurrency-limit/slow"), String.class)).toFuture()));
-            Assertions.assertTrue(pending.cancel(true));
-            awaitInFlight(limiter, 0);
-            gate.open();
-            Assertions.assertEquals("open", second.toBlocking().retrieve("/concurrency-limit/slow"));
-            awaitInFlight(limiter, 0);
-            Assertions.assertEquals(2, limiter.getAcquiredCount());
-            Assertions.assertEquals(1, limiter.getRejectedCount());
+        try (ServerUnderTest server = server()) {
+            int port = server.getPort().orElseThrow();
+            // two hosts of the same server: the permits are shared, not counted per host
+            String absolute = "http://localhost:" + port + "/concurrency-limit/slow";
+            URL loopback = URI.create("http://127.0.0.1:" + port).toURL();
+            try (HttpClient first = HttpClient.create(null, configuration);
+                 HttpClient second = HttpClient.create(loopback, configuration)) {
+                ClientConcurrencyLimiter limiter = configuration.getConcurrencyLimiter();
+                Assertions.assertNotNull(limiter);
+                Gate gate = server.getApplicationContext().getBean(Gate.class);
+                gate.close();
+                CompletableFuture<String> pending = Mono.from(first.retrieve(HttpRequest.GET(absolute), String.class)).toFuture();
+                awaitInFlight(limiter, 1);
+                Assertions.assertInstanceOf(ConcurrencyLimitExceededException.class,
+                    failure(Mono.from(second.retrieve(HttpRequest.GET("/concurrency-limit/slow"), String.class)).toFuture()));
+                Assertions.assertTrue(pending.cancel(true));
+                awaitInFlight(limiter, 0);
+                gate.open();
+                Assertions.assertEquals("open", second.toBlocking().retrieve("/concurrency-limit/slow"));
+                awaitInFlight(limiter, 0);
+                Assertions.assertEquals(2, limiter.getAcquiredCount());
+                Assertions.assertEquals(1, limiter.getRejectedCount());
+            }
         }
     }
 
