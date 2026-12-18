@@ -16,6 +16,7 @@
 package io.micronaut.jackson.databind;
 
 import io.micronaut.core.annotation.Internal;
+import org.jspecify.annotations.Nullable;
 import tools.jackson.core.JsonParser;
 import tools.jackson.core.JsonToken;
 import tools.jackson.core.util.JsonParserDelegate;
@@ -26,7 +27,9 @@ import tools.jackson.databind.ValueDeserializer;
 import tools.jackson.databind.deser.ValueDeserializerModifier;
 import tools.jackson.databind.deser.jdk.JDKFromStringDeserializer;
 import tools.jackson.databind.deser.jdk.NumberDeserializers;
+import tools.jackson.databind.deser.jdk.PatternDeserializer;
 import tools.jackson.databind.deser.jdk.PrimitiveArrayDeserializers;
+import tools.jackson.databind.deser.jdk.UUIDDeserializer;
 import tools.jackson.databind.deser.std.DelegatingDeserializer;
 import tools.jackson.databind.jsontype.TypeDeserializer;
 import tools.jackson.databind.type.ArrayType;
@@ -43,8 +46,9 @@ final class StrictScalarDeserializerModifier extends ValueDeserializerModifier {
     public ValueDeserializer<?> modifyDeserializer(DeserializationConfig config,
                                                     BeanDescription.Supplier bean,
                                                     ValueDeserializer<?> deserializer) {
-        Class<?> type = bean.getBeanClass();
-        if (deserializer instanceof JDKFromStringDeserializer && (type == StringBuilder.class || type == StringBuffer.class)) {
+        if (deserializer instanceof JDKFromStringDeserializer
+            || deserializer instanceof PatternDeserializer
+            || deserializer instanceof UUIDDeserializer) {
             return new StrictDeserializer(deserializer, Expected.STRING);
         }
         if (deserializer instanceof NumberDeserializers.FloatDeserializer
@@ -69,7 +73,10 @@ final class StrictScalarDeserializerModifier extends ValueDeserializerModifier {
      * The JSON tokens a wrapped deserializer may read.
      */
     private enum Expected {
-        /** Mutable text deserializers call getValueAsString even for numbers and booleans. */
+        /**
+         * Deserializers of types read from text, such as URI, Locale, Path or StringBuilder,
+         * call getValueAsString, which returns the text of numbers and booleans too.
+         */
         STRING,
         /** Jackson recognizes quoted NaN and infinities before checking string coercion. */
         NUMBER,
@@ -115,14 +122,18 @@ final class StrictScalarDeserializerModifier extends ValueDeserializerModifier {
 
         private JsonParser checkTokens(JsonParser parser, DeserializationContext context) {
             return switch (expected) {
-                case STRING -> parser.hasToken(JsonToken.VALUE_STRING)
-                    ? parser
-                    : context.reportInputMismatch(this, "Expected a JSON string for %s", handledType().getName());
+                case STRING -> isNumberOrBoolean(parser.currentToken())
+                    ? context.reportInputMismatch(this, "Expected a JSON string for %s", handledType().getName())
+                    : parser;
                 case NUMBER -> parser.hasToken(JsonToken.VALUE_STRING)
                     ? context.reportInputMismatch(this, "Expected a JSON number for %s", handledType().getName())
                     : parser;
                 case NUMBER_ELEMENTS -> parser.isExpectedStartArrayToken() ? numberElements(parser, context) : parser;
             };
+        }
+
+        private static boolean isNumberOrBoolean(@Nullable JsonToken token) {
+            return token != null && (token.isNumeric() || token.isBoolean());
         }
 
         private JsonParser numberElements(JsonParser parser, DeserializationContext context) {

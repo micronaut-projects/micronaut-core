@@ -48,19 +48,19 @@ final class ReadOptionsBuilder extends JsonMapper.Builder {
     private ReadOptionsBuilder(JsonMapper mapper, JsonReadOptions options) {
         super(new StateImpl(mapper.rebuild()));
         JsonFactory factory = mapper.tokenStreamFactory();
-        JsonFactoryBuilder parser = factory.rebuild();
+        JsonFactoryBuilder factoryBuilder = factory.rebuild();
         StreamReadConstraints constraints = factory.streamReadConstraints();
         if (options.maximumNestingDepth() < constraints.getMaxNestingDepth()) {
-            parser.streamReadConstraints(constraints.rebuild().maxNestingDepth(options.maximumNestingDepth()).build());
+            factoryBuilder.streamReadConstraints(constraints.rebuild().maxNestingDepth(options.maximumNestingDepth()).build());
         }
         if (options.strictSyntax()) {
             // A feature can be enabled on either the factory or the mapper.
             for (JsonReadFeature feature : JsonReadFeature.values()) {
-                parser.disable(feature);
+                factoryBuilder.disable(feature);
                 disable(feature);
             }
         }
-        _streamFactory = parser.build();
+        _streamFactory = factoryBuilder.build();
         if (options.failOnTrailingTokens()) {
             enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
         }
@@ -70,10 +70,12 @@ final class ReadOptionsBuilder extends JsonMapper.Builder {
     }
 
     static JsonMapper apply(ObjectMapper mapper, JsonReadOptions options) {
-        if (!(mapper instanceof JsonMapper jsonMapper) || mapper.tokenStreamFactory().getClass() != JsonFactory.class) {
+        // rebuild() returns a plain mapper with a copy of the factory, which would drop the
+        // overrides of a subclass of either
+        if (mapper.getClass() != JsonMapper.class || mapper.tokenStreamFactory().getClass() != JsonFactory.class) {
             throw new UnsupportedOperationException("Read options require a Jackson JSON mapper with a standard JSON factory");
         }
-        return new ReadOptionsBuilder(jsonMapper, options).build();
+        return new ReadOptionsBuilder((JsonMapper) mapper, options).build();
     }
 
     private void disableCoercions() {
@@ -85,7 +87,14 @@ final class ReadOptionsBuilder extends JsonMapper.Builder {
             DeserializationFeature.ACCEPT_EMPTY_ARRAY_AS_NULL_OBJECT,
             DeserializationFeature.ACCEPT_EMPTY_STRING_AS_NULL_OBJECT);
         // Jackson consults class rules before logical type rules, then defaults, then the
-        // feature flags above. Override conflicting rules at both levels on the copy.
+        // feature flags above. Override conflicting scalar rules at both levels on the copy,
+        // and the empty value rules of structured types at the logical type level.
+        // Rejecting integers also rejects quoted enum indexes such as "1".
+        reject(LogicalType.Enum, List.of(), CoercionInputShape.Integer, CoercionInputShape.EmptyString);
+        reject(LogicalType.POJO, List.of(), CoercionInputShape.EmptyString, CoercionInputShape.EmptyArray);
+        reject(LogicalType.Map, List.of(), CoercionInputShape.EmptyString, CoercionInputShape.EmptyArray);
+        reject(LogicalType.Collection, List.of(), CoercionInputShape.EmptyString);
+        reject(LogicalType.Array, List.of(), CoercionInputShape.EmptyString);
         reject(LogicalType.Textual, List.of(String.class, CharSequence.class, StringBuilder.class,
                 StringBuffer.class, char.class, Character.class),
             CoercionInputShape.Integer, CoercionInputShape.Float, CoercionInputShape.Boolean);

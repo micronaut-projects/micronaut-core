@@ -2,7 +2,10 @@ package io.micronaut.jackson.databind;
 
 import com.fasterxml.jackson.annotation.JsonFormat;
 import com.fasterxml.jackson.annotation.JsonMerge;
+import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.annotation.JsonTypeInfo;
+import com.fasterxml.jackson.annotation.JsonValue;
+import io.micronaut.core.io.buffer.ReadBufferFactory;
 import io.micronaut.core.type.Argument;
 import io.micronaut.json.JsonMapper;
 import io.micronaut.json.JsonReadOptions;
@@ -25,10 +28,17 @@ import tools.jackson.databind.module.SimpleModule;
 import tools.jackson.databind.type.LogicalType;
 import tools.jackson.dataformat.xml.XmlMapper;
 
+import java.io.ByteArrayInputStream;
+import java.io.File;
 import java.io.IOException;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.UUID;
+import java.util.regex.Pattern;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -74,7 +84,8 @@ class JsonReadOptionsTest {
         JsonFactory customFactory = new JsonFactory() { };
         JsonMapper custom = new JacksonDatabindMapper(tools.jackson.databind.json.JsonMapper.builder(customFactory).build());
         JsonMapper xml = new JacksonDatabindMapper(new XmlMapper());
-        for (JsonMapper mapper : List.of(custom, xml)) {
+        JsonMapper subclass = new JacksonDatabindMapper(new tools.jackson.databind.json.JsonMapper() { });
+        for (JsonMapper mapper : List.of(custom, xml, subclass)) {
             UnsupportedOperationException e = assertThrows(UnsupportedOperationException.class,
                 () -> mapper.cloneWithReadOptions(JsonReadOptions.strict(8)));
             assertEquals("Read options require a Jackson JSON mapper with a standard JSON factory", e.getMessage());
@@ -217,6 +228,109 @@ class JsonReadOptionsTest {
     }
 
     @Test
+    void typesReadFromTextRequireAStringToken() throws IOException {
+        JsonMapper original = new JacksonDatabindMapper();
+        JsonMapper strict = original.cloneWithReadOptions(JsonReadOptions.strict(8));
+        for (Class<?> type : List.of(URI.class, Locale.class, Pattern.class, File.class, Path.class, UUID.class)) {
+            assertThrows(MismatchedInputException.class, () -> strict.readValue("1", type), type::getName);
+            assertThrows(MismatchedInputException.class, () -> strict.readValue("true", type), type::getName);
+            assertNull(strict.readValue("null", type), type::getName);
+        }
+        assertEquals(URI.create("https://example.com"), strict.readValue("\"https://example.com\"", URI.class));
+        assertEquals(Locale.forLanguageTag("en-GB"), strict.readValue("\"en-GB\"", Locale.class));
+        assertEquals("a+", strict.readValue("\"a+\"", Pattern.class).pattern());
+        assertEquals(new File("a"), strict.readValue("\"a\"", File.class));
+        assertEquals(Path.of("a"), strict.readValue("\"a\"", Path.class));
+        UUID uuid = UUID.randomUUID();
+        assertEquals(uuid, strict.readValue("\"" + uuid + "\"", UUID.class));
+        assertThrows(MismatchedInputException.class, () -> strict.readValue("{\"uri\":1}", UriHolder.class));
+        assertEquals(URI.create("123"), original.readValue("123", URI.class));
+        assertEquals(URI.create("1"), original.readValue("{\"uri\":1}", UriHolder.class).uri);
+    }
+
+    static final class UriHolder {
+        public URI uri;
+    }
+
+    @Test
+    void enumsRejectNumericIndexes() throws IOException {
+        JsonMapper original = new JacksonDatabindMapper();
+        JsonMapper strict = original.cloneWithReadOptions(JsonReadOptions.strict(8));
+        assertThrows(MismatchedInputException.class, () -> strict.readValue("1", Color.class));
+        assertThrows(MismatchedInputException.class, () -> strict.readValue("\"1\"", Color.class));
+        assertEquals(Color.GREEN, strict.readValue("\"GREEN\"", Color.class));
+        assertEquals(Color.GREEN, original.readValue("1", Color.class));
+        assertEquals(Color.GREEN, original.readValue("\"1\"", Color.class));
+        // numbers that are the declared values of constants still read
+        assertEquals(Code.TWO, strict.readValue("2", Code.class));
+        assertEquals(Named.TWO, strict.readValue("\"2\"", Named.class));
+    }
+
+    enum Color {
+        RED, GREEN
+    }
+
+    enum Code {
+        ONE(1), TWO(2);
+
+        private final int value;
+
+        Code(int value) {
+            this.value = value;
+        }
+
+        @JsonValue
+        int value() {
+            return value;
+        }
+    }
+
+    enum Named {
+        @JsonProperty("1") ONE,
+        @JsonProperty("2") TWO
+    }
+
+    @Test
+    void emptyValuesAreNotNullObjectsDespiteMapperDefaults() throws IOException {
+        JsonMapper original = new JacksonDatabindMapper(tools.jackson.databind.json.JsonMapper.builder()
+            .withCoercionConfigDefaults(c -> c.setCoercion(CoercionInputShape.EmptyString, CoercionAction.AsNull)
+                .setCoercion(CoercionInputShape.EmptyArray, CoercionAction.AsNull))
+            .build());
+        JsonMapper strict = original.cloneWithReadOptions(JsonReadOptions.DEFAULT.withCoercionMode(CoercionMode.STRICT));
+        Argument<?>[] types = {Argument.of(UriHolder.class), Argument.mapOf(String.class, String.class),
+            Argument.listOf(String.class), Argument.of(String[].class), Argument.of(Color.class)};
+        for (Argument<?> type : types) {
+            assertThrows(MismatchedInputException.class, () -> strict.readValue("\"\"", type), type::toString);
+            assertNull(original.readValue("\"\"", type), type::toString);
+        }
+        for (Argument<?> type : List.of(Argument.of(UriHolder.class), Argument.mapOf(String.class, String.class))) {
+            assertThrows(MismatchedInputException.class, () -> strict.readValue("[]", type), type::toString);
+            assertNull(original.readValue("[]", type), type::toString);
+        }
+        assertEquals(List.of(), strict.readValue("[]", Argument.listOf(String.class)));
+        assertArrayEquals(new String[0], strict.readValue("[]", String[].class));
+        assertEquals(Map.of(), strict.readValue("{}", Argument.mapOf(String.class, String.class)));
+    }
+
+    @Test
+    void everySingleValueReadAppliesTheOptions() throws IOException {
+        JsonMapper strict = new JacksonDatabindMapper().cloneWithReadOptions(JsonReadOptions.strict(2));
+        Map<String, Class<? extends Exception>> rejected = Map.of(
+            "{} {}", MismatchedInputException.class,
+            "[/* comment */1]", JsonSyntaxException.class,
+            "[[[1]]]", StreamConstraintsException.class);
+        for (Map.Entry<String, Class<? extends Exception>> input : rejected.entrySet()) {
+            byte[] bytes = input.getKey().getBytes(StandardCharsets.UTF_8);
+            Class<? extends Exception> expected = input.getValue();
+            assertThrows(expected, () -> strict.readValue(new ByteArrayInputStream(bytes), Object.class), input::getKey);
+            assertThrows(expected, () -> strict.readValue(ReadBufferFactory.getJdkFactory().adapt(bytes), Argument.OBJECT_ARGUMENT), input::getKey);
+        }
+        byte[] valid = "[[1]]".getBytes(StandardCharsets.UTF_8);
+        assertEquals(List.of(List.of(1)), strict.readValue(new ByteArrayInputStream(valid), Object.class));
+        assertEquals(List.of(List.of(1)), strict.readValue(ReadBufferFactory.getJdkFactory().adapt(valid), Argument.OBJECT_ARGUMENT));
+    }
+
+    @Test
     void leavesExplicitDeserializersInControl() throws IOException {
         SimpleModule module = new SimpleModule();
         module.addDeserializer(StringBuilder.class, new ValueDeserializer<>() {
@@ -321,6 +435,7 @@ class JsonReadOptionsTest {
             .withCoercionConfig(String.class, c -> c.setCoercion(CoercionInputShape.Integer, CoercionAction.TryConvert))
             .withCoercionConfig(LogicalType.Integer, c -> c.setCoercion(CoercionInputShape.String, CoercionAction.TryConvert))
             .withCoercionConfig(Double.class, c -> c.setCoercion(CoercionInputShape.String, CoercionAction.TryConvert))
+            .withCoercionConfig(LogicalType.Enum, c -> c.setCoercion(CoercionInputShape.Integer, CoercionAction.TryConvert))
             .withCoercionConfigDefaults(c -> c.setCoercion(CoercionInputShape.Integer, CoercionAction.TryConvert))
             .build());
         JsonMapper strict = original.cloneWithReadOptions(JsonReadOptions.strict(8));
@@ -331,11 +446,13 @@ class JsonReadOptionsTest {
         assertThrows(MismatchedInputException.class, () -> strict.readValue("65", Character.class));
         assertThrows(MismatchedInputException.class, () -> strict.readValue("true", String.class));
         assertThrows(MismatchedInputException.class, () -> strict.readValue("1.5", Integer.class));
+        assertThrows(MismatchedInputException.class, () -> strict.readValue("1", Color.class));
         assertEquals("1", strict.readValue("\"1\"", String.class));
         assertEquals("1", original.readValue("1", String.class));
         assertEquals(1, original.readValue("\"1\"", Integer.class));
         assertTrue(original.readValue("1", Boolean.class));
         assertEquals(1.5, original.readValue("\"1.5\"", Double.class));
         assertEquals('A', original.readValue("65", Character.class));
+        assertEquals(Color.GREEN, original.readValue("1", Color.class));
     }
 }
