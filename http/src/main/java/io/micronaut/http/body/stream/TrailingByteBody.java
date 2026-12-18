@@ -24,6 +24,8 @@ import io.micronaut.http.body.CloseableAvailableByteBody;
 import io.micronaut.http.body.CloseableByteBody;
 import io.micronaut.http.body.InternalByteBody;
 import org.reactivestreams.Publisher;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.io.InputStream;
 import java.util.OptionalLong;
@@ -41,6 +43,8 @@ import java.util.concurrent.CompletionStage;
  */
 @Internal
 public final class TrailingByteBody extends InternalByteBody implements CloseableByteBody {
+    private static final Logger LOG = LoggerFactory.getLogger(TrailingByteBody.class);
+
     private final CloseableByteBody delegate;
     private final CompletionStage<HttpHeaders> trailers;
 
@@ -102,32 +106,60 @@ public final class TrailingByteBody extends InternalByteBody implements Closeabl
             try {
                 return ExecutionFlow.just(AvailableByteArrayBody.withTrailers(buffered, trailers));
             } catch (RuntimeException e) {
-                buffered.close();
-                return ExecutionFlow.error(e);
+                return ExecutionFlow.error(closeAfterFailure(buffered, e));
             }
         }
         DelayedExecutionFlow<CloseableAvailableByteBody> result = DelayedExecutionFlow.create();
         future.whenComplete((headers, failure) -> {
             if (failure != null) {
-                buffered.close();
-                result.completeExceptionally(failure instanceof CompletionException ce && ce.getCause() != null ? ce.getCause() : failure);
+                Throwable cause = failure instanceof CompletionException ce && ce.getCause() != null ? ce.getCause() : failure;
+                result.completeExceptionally(closeAfterFailure(buffered, cause));
             } else if (result.isCancelled()) {
                 // the result is no longer wanted: nobody takes the bytes
-                buffered.close();
+                closeUnwanted(buffered);
             } else {
                 CloseableAvailableByteBody withTrailers;
                 try {
                     withTrailers = AvailableByteArrayBody.withTrailers(buffered, trailers);
                 } catch (RuntimeException e) {
                     // e.g. a custom buffered body that fails to hand over its bytes
-                    buffered.close();
-                    result.completeExceptionally(e);
+                    result.completeExceptionally(closeAfterFailure(buffered, e));
                     return;
                 }
                 result.complete(withTrailers);
             }
         });
         return result;
+    }
+
+    /**
+     * Close a buffered body that the buffer fails with the given failure. A failure of the close
+     * must not prevent the buffer from completing: it is added to the given failure as suppressed.
+     *
+     * @param buffered The buffered body
+     * @param failure  The failure the buffer completes with
+     * @return The given failure
+     */
+    private static Throwable closeAfterFailure(CloseableAvailableByteBody buffered, Throwable failure) {
+        try {
+            buffered.close();
+        } catch (RuntimeException closeFailure) {
+            failure.addSuppressed(closeFailure);
+        }
+        return failure;
+    }
+
+    /**
+     * Close a buffered body that nobody takes because the buffer was cancelled.
+     *
+     * @param buffered The buffered body
+     */
+    private static void closeUnwanted(CloseableAvailableByteBody buffered) {
+        try {
+            buffered.close();
+        } catch (RuntimeException closeFailure) {
+            LOG.debug("Failed to close a buffered body whose buffer was cancelled", closeFailure);
+        }
     }
 
     @Override
