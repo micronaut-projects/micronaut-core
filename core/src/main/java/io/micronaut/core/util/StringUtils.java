@@ -289,8 +289,10 @@ public final class StringUtils {
     }
 
     /**
-     * Makes untrusted text safe to include in a log message or an exception message: the text cannot break the log
-     * line, forge a new entry or change how the entry displays, and it cannot flood the log.
+     * Makes untrusted text safer to include in a log message or an exception message: the text cannot break the log
+     * line or start a new entry, it cannot use bidirectional formatting characters to reorder the entry, and its
+     * length is capped. An exception message that is later written to an HTTP response still needs the encoding of
+     * that response.
      *
      * <p>Use it for text that the application does not control, such as a header, a request parameter, a file name or
      * an error message returned by a remote service, before you log it or put it in an exception message. It does two
@@ -303,7 +305,8 @@ public final class StringUtils {
      *     this, text that contains a line break can start what looks like a new log entry, and bidirectional
      *     formatting characters can make the displayed entry read differently from what it contains, which an
      *     attacker can use to forge log entries
-     *     (<a href="https://cwe.mitre.org/data/definitions/117.html">CWE-117</a>).</li>
+     *     (<a href="https://cwe.mitre.org/data/definitions/117.html">CWE-117</a>). The replacement is lossy: the log
+     *     does not show which character was replaced, so {@code "a\nb"} and {@code "a b"} log the same.</li>
      *     <li>If the text is longer than {@code maxChars}, it keeps the first {@code maxChars} characters and appends
      *     {@code ...}, so that a large payload cannot flood the logs. When the cut would split a surrogate pair, it
      *     keeps one character less, so the result never ends with half of that pair. Unpaired surrogates elsewhere
@@ -330,8 +333,15 @@ public final class StringUtils {
      * trace calls on hot paths, for example
      * {@code if (LOG.isDebugEnabled()) { LOG.debug("Invalid name {}", StringUtils.sanitizeForLog(name, 100)); }}.</p>
      *
-     * <p>Invisible characters that do not break or reorder a line, such as zero-width spaces and joiners, are kept, so
-     * two values that look the same in a log viewer can still differ.</p>
+     * <p>The method keeps the text on one line; it does not stop the text from imitating fields of that line. Spaces,
+     * quotes and {@code =} are kept, so in a {@code key=value} or delimited layout put the untrusted value last, or
+     * log it as a structured argument that the encoder escapes. Runs of spaces are kept too, so in a viewer that wraps
+     * long lines, text after them can appear to start a line of its own; keep {@code maxChars} below a typical line
+     * width for a value that precedes other fields.</p>
+     *
+     * <p>Other invisible format characters, such as zero-width spaces and joiners and the tag characters
+     * {@code U+E0000} to {@code U+E007F}, are kept, and right-to-left letters can still reorder the digits and
+     * punctuation next to them, so do not rely on how a value looks in a log viewer.</p>
      *
      * <p>This method does not escape text for HTML, JSON, SQL or any other output format. Use an encoder meant for
      * that format instead, such as {@code io.micronaut.http.util.HtmlSanitizer} in {@code micronaut-http} for
