@@ -26,7 +26,7 @@ Clients that use the same configuration share its permits, even for requests to 
 |Client |Permits
 
 |`@Client(id = "...")` with a `micronaut.http.services.<id>` entry
-|The permits of that service, also when the client names another configuration with `configuration = ...`. The service inherits `micronaut.http.client.max-concurrent-requests` and counts its requests separately. It can override the limit or set it to `0`, which disables it for all its clients.
+|The permits of that service, also when the client names another configuration with `configuration = ...`. The service inherits `micronaut.http.client.max-concurrent-requests` and counts its requests separately. It can override the limit or set it to `0`, which disables it for all its clients and logs at INFO the limit of the configuration it replaces.
 
 |An injected `HttpClient`, `@Client("https://...")`, or a service found only through service discovery, without a `micronaut.http.services.<id>` entry
 |The `default` permits of the default configuration. The Netty and JDK clients each have their own default configuration, so when both are present each has its own `default` permits.
@@ -35,7 +35,7 @@ Clients that use the same configuration share its permits, even for requests to 
 |The permits of `configuration`.
 |===
 
-WARNING: `micronaut.http.client.max-concurrent-requests` is not a total for the application: each service with a `micronaut.http.services.<id>` entry counts its requests separately. Clients of other modules that use the default configuration share the `default` permits with your injected clients, and their requests fail too when the permits are used up. Prefer setting the limit per service.
+WARNING: `micronaut.http.client.max-concurrent-requests` is not a total for the application: each service with a `micronaut.http.services.<id>` entry counts its requests separately. Clients of other modules that use the default configuration share the `default` permits with your injected clients, and their requests fail too when the permits are used up. Prefer setting the limit per service. Give a client that must keep working, such as one that fetches the signing keys of tokens, a `micronaut.http.services.<id>` entry of its own if it uses the default configuration.
 
 === Programmatic Clients
 
@@ -50,6 +50,7 @@ To keep the application's settings, configure a service under `micronaut.http.se
 The limit of a configuration cannot change once a client was created with it, or once its limiter was read.
 A later change, including one made by a configuration refresh, is ignored with a warning until the application restarts.
 A limit set on a configuration whose clients were created without one is ignored too: they stay unlimited, and the change is logged as an error.
+So a refresh can neither lower nor enable the limit at runtime, for example during an incident: set it before the clients are created.
 
 === Requests Over the Limit
 

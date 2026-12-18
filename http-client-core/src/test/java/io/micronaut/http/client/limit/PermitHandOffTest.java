@@ -15,6 +15,10 @@
  */
 package io.micronaut.http.client.limit;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import io.micronaut.core.execution.DelayedExecutionFlow;
 import io.micronaut.core.execution.ExecutionFlow;
 import io.micronaut.http.client.DefaultHttpClientConfiguration;
@@ -24,6 +28,7 @@ import io.micronaut.http.client.exceptions.ConcurrencyLimitExceededException;
 import io.micronaut.runtime.ApplicationConfiguration;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -238,6 +243,40 @@ class PermitHandOffTest {
         @Override
         public ConnectionPoolConfiguration getConnectionPoolConfiguration() {
             return connectionPoolConfiguration;
+        }
+    }
+
+    @Test
+    void aServiceThatDisablesTheLimitLogsTheLimitOfTheConfigurationItReplaces() {
+        DefaultHttpClientConfiguration limited = new DefaultHttpClientConfiguration();
+        limited.setMaxConcurrentRequests(3);
+        ServiceHttpClientConfiguration disabling = service("disabling", new DefaultHttpClientConfiguration());
+        DefaultHttpClientConfiguration inheritedLimit = new DefaultHttpClientConfiguration();
+        inheritedLimit.setMaxConcurrentRequests(2);
+        ServiceHttpClientConfiguration limiting = service("limiting", inheritedLimit);
+
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        Logger logger = (Logger) LoggerFactory.getLogger(PermitHandOff.class);
+        logger.addAppender(appender);
+        try {
+            Assertions.assertNull(PermitHandOff.serviceLimiter(disabling, limited));
+            Assertions.assertEquals(1, appender.list.size());
+            ILoggingEvent event = appender.list.get(0);
+            Assertions.assertEquals(Level.INFO, event.getLevel());
+            Assertions.assertEquals("The limit of 3 for max-concurrent-requests of " + DefaultHttpClientConfiguration.class.getName()
+                + " does not apply to a client of the service [disabling]: the service sets max-concurrent-requests to 0, which disables the limit for all its clients.",
+                event.getFormattedMessage());
+
+            // nothing is replaced: no log line
+            Assertions.assertNull(PermitHandOff.serviceLimiter(disabling, disabling));
+            Assertions.assertNull(PermitHandOff.serviceLimiter(disabling, new DefaultHttpClientConfiguration()));
+            ClientConcurrencyLimiter serviceLimiter = limiting.getConcurrencyLimiter();
+            Assertions.assertNotNull(serviceLimiter);
+            Assertions.assertSame(serviceLimiter, PermitHandOff.serviceLimiter(limiting, limited));
+            Assertions.assertEquals(1, appender.list.size());
+        } finally {
+            logger.detachAppender(appender);
         }
     }
 

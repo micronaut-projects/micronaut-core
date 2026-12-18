@@ -20,9 +20,13 @@ import io.micronaut.core.execution.DelayedExecutionFlow;
 import io.micronaut.core.execution.ExecutionFlow;
 import io.micronaut.discovery.ServiceInstance;
 import io.micronaut.http.HttpRequest;
+import io.micronaut.http.client.HttpClientConfiguration;
+import io.micronaut.http.client.ServiceHttpClientConfiguration;
 import io.micronaut.http.client.exceptions.ConcurrencyLimitExceededException;
 import io.micronaut.http.client.loadbalance.LoadBalancerSelection;
 import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.net.URI;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -54,7 +58,32 @@ public final class PermitHandOff {
      */
     public static final String REDIRECT_TARGET = "redirect";
 
+    private static final Logger LOG = LoggerFactory.getLogger(PermitHandOff.class);
+
     private PermitHandOff() {
+    }
+
+    /**
+     * The limiter of a client of a service: that of the service, whatever the configuration the
+     * client was created with. A service that disables its limit also disables that of the
+     * configuration, which is logged at INFO since a property or an environment variable then
+     * removes a limit that may have been set in code.
+     *
+     * @param service       The configuration of the service of the client
+     * @param configuration The configuration the client was created with
+     * @return The limiter of the service, or {@code null} if its limit is disabled
+     */
+    public static @Nullable ClientConcurrencyLimiter serviceLimiter(ServiceHttpClientConfiguration service,
+                                                                    HttpClientConfiguration configuration) {
+        ClientConcurrencyLimiter limiter = service.getConcurrencyLimiter();
+        if (limiter == null) {
+            ClientConcurrencyLimiter disabled = configuration.getConcurrencyLimiter();
+            if (disabled != null) {
+                LOG.info("The limit of {} for max-concurrent-requests of {} does not apply to a client of the service [{}]: the service sets max-concurrent-requests to 0, which disables the limit for all its clients.",
+                    disabled.getMaxConcurrent(), configuration.getClass().getName(), service.getServiceId());
+            }
+        }
+        return limiter;
     }
 
     /**
