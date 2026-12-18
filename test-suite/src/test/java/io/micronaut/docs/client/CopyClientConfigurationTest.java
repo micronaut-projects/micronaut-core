@@ -16,29 +16,57 @@
 package io.micronaut.docs.client;
 
 import io.micronaut.context.ApplicationContext;
+import io.micronaut.context.annotation.Requires;
+import io.micronaut.http.HttpRequest;
+import io.micronaut.http.HttpResponse;
+import io.micronaut.http.HttpStatus;
+import io.micronaut.http.annotation.Controller;
+import io.micronaut.http.annotation.Get;
+import io.micronaut.http.client.HttpClient;
 import io.micronaut.http.client.HttpClientConfiguration;
+import io.micronaut.runtime.server.EmbeddedServer;
 import org.junit.jupiter.api.Test;
 
-import static org.junit.jupiter.api.Assertions.assertFalse;
+import java.net.Proxy;
+import java.net.URI;
+import java.net.URL;
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class CopyClientConfigurationTest {
+    private static final String SPEC = "CopyClientConfigurationTest";
 
     @Test
-    void overridesRedirectsAndPoolingForOneClient() {
-        try (ApplicationContext context = ApplicationContext.run()) {
-            HttpClientConfiguration defaults = context.getBean(HttpClientConfiguration.class);
+    void overridesRedirectsPoolingAndProxiesForOneClient() {
+        try (EmbeddedServer server = ApplicationContext.run(EmbeddedServer.class, Map.of("spec.name", SPEC))) {
+            HttpClientConfiguration defaults = server.getApplicationContext().getBean(HttpClientConfiguration.class);
+            URL url = server.getURL();
 
             // tag::copy[]
-            HttpClientConfiguration configuration = defaults.copy();
+            HttpClientConfiguration configuration = defaults.copy(); // defaults: the injected HttpClientConfiguration
             configuration.setFollowRedirects(false);
             configuration.getConnectionPoolConfiguration().setEnabled(false);
+            configuration.setProxyType(Proxy.Type.DIRECT);
+            configuration.setProxySelector(null);
+            try (HttpClient client = HttpClient.create(url, configuration)) {
+                HttpResponse<String> response = client.toBlocking().exchange(HttpRequest.GET("/copy/redirect"), String.class);
+                assertEquals(HttpStatus.SEE_OTHER, response.getStatus());
+            }
             // end::copy[]
 
-            assertFalse(configuration.isFollowRedirects());
-            assertFalse(configuration.getConnectionPoolConfiguration().isEnabled());
             assertTrue(defaults.isFollowRedirects());
             assertTrue(defaults.getConnectionPoolConfiguration().isEnabled());
+        }
+    }
+
+    @Requires(property = "spec.name", value = SPEC)
+    @Controller("/copy")
+    static class RedirectController {
+        @Get("/redirect")
+        HttpResponse<?> redirect() {
+            return HttpResponse.seeOther(URI.create("/copy/target"));
         }
     }
 }

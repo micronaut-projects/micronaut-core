@@ -17,15 +17,17 @@ The above example sets the `readTimeout` property of the api:http.client.HttpCli
 
 === Copying client settings
 
-To customize one programmatic client while keeping the application defaults intact, call `copy()` on the injected api:http.client.HttpClientConfiguration[].
+To customize one programmatic client while keeping the application defaults intact, call `copy()` on the injected api:http.client.HttpClientConfiguration[], change the copy, and pass it to `HttpClient.create(URL, HttpClientConfiguration)`:
 
 snippet::io.micronaut.docs.client.CopyClientConfigurationTest[tags="copy", indent=0, languages="java"]
 
-The copy has its own pool, HTTP/2, WebSocket compression and TLS settings, including TLS key and store passwords. It shares external objects such as the SSL context, hostname verifier and proxy selector.
+NOTE: `copy()` is experimental and may change in a future release.
 
-Proxy credentials are copied only when they are configured explicitly. Credentials from the `<type>.proxyUser` and `<type>.proxyPassword` system properties are still read for the proxy type of the copy, so changing its proxy type changes which of them apply.
+The copy has its own pool, HTTP/2, WebSocket compression and TLS settings. The TLS settings include the key and store passwords, so the copy can load the same key and trust stores. The copy shares external objects such as the SSL context, hostname verifier and proxy selector. It is not bound to configuration, so later configuration changes do not reach it.
 
-The copy is a plain api:http.client.HttpClientConfiguration[]. It does not include service settings such as URLs, the context path and health checks, nor implementation-specific settings such as `micronaut.http.client.jdk.*`. A JDK client built from the copy uses the default JDK client settings, which decide for example whether Micronaut or the JDK follows redirects.
+Proxy credentials you set explicitly are copied. Credentials that come from system properties are not copied: the copy reads them itself, using its own proxy type, so `http.proxyUser` and `http.proxyPassword` for an HTTP proxy, and `socks.proxyUser` and `socks.proxyPassword` for SOCKS. If you change the proxy type of the copy, different system properties apply.
+
+The copy is a plain api:http.client.HttpClientConfiguration[]. It does not include service settings such as URLs, the context path and health checks, nor implementation-specific settings such as `micronaut.http.client.jdk.*`. A JDK client that the application context creates from the copy uses the application's `micronaut.http.client.jdk.*` settings; one created with `HttpClient.create` uses their built-in defaults. These settings decide, for example, whether Micronaut or the JDK follows redirects.
 
 === Client Specific Configuration
 

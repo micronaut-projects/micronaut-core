@@ -420,7 +420,8 @@ public class SslConfiguration implements Toggleable {
     }
 
     /**
-     * Copy the TLS settings of a client or its proxy, including mutable store settings.
+     * Copy the TLS settings of a client or its proxy, including mutable store settings. Internal:
+     * use {@code HttpClientConfiguration#copy()} to copy the TLS settings of a client.
      *
      * @param source The TLS settings to copy
      * @return An independent configuration using the same SSL context and hostname verifier
