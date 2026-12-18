@@ -15,21 +15,32 @@
  */
 package io.micronaut.http.ssl;
 
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 
 import javax.net.ssl.HostnameVerifier;
 import javax.net.ssl.SSLContext;
+import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.time.Duration;
+import java.util.Arrays;
+import java.util.Optional;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class SslConfigurationCopyTest {
+    /**
+     * Getters of the nested key and store configurations, which are compared getter by getter.
+     */
+    private static final Set<String> NESTED = Set.of("getKey", "getKeyStore", "getTrustStore");
 
     @Test
     void copiesEveryClientSetting() throws Exception {
@@ -60,6 +71,60 @@ class SslConfigurationCopyTest {
 
         assertEquals(SslConfiguration.class, copy.getClass());
         assertCommonSettingsCopied(source, copy);
+    }
+
+    @Test
+    void keepsTheProtocolsThatTheStrictPolicyDerives() {
+        var source = new ClientSslConfiguration();
+        source.setPqcPolicy(PqcPolicy.STRICT);
+
+        SslConfiguration copy = SslConfiguration.copyOf(source);
+        assertArrayEquals(new String[]{"TLSv1.3"}, copy.getProtocols().orElseThrow());
+
+        copy.setPqcPolicy(PqcPolicy.RELAXED);
+        assertTrue(copy.getProtocols().isEmpty());
+    }
+
+    /**
+     * Fails when a TLS setting is added without being configured here and copied by
+     * {@link SslConfiguration#copyOf(SslConfiguration)}.
+     */
+    @Test
+    void copiesEverySettingThatHasAGetter() throws Exception {
+        var source = new ClientSslConfiguration();
+        source.setInsecureTrustAllCertificates(true);
+        source.setEndpointIdentification(false);
+        source.setHostnameVerifier((host, session) -> true);
+        source.setSslContext(SSLContext.getDefault());
+        configureCommonSettings(source);
+        var defaults = new ClientSslConfiguration();
+
+        SslConfiguration copy = SslConfiguration.copyOf(source);
+
+        assertGettersCopied(SslConfiguration.class, defaults, source, copy);
+        assertGettersCopied(AbstractClientSslConfiguration.class, defaults, source, copy);
+        assertGettersCopied(SslConfiguration.KeyConfiguration.class, defaults.getKey(), source.getKey(), copy.getKey());
+        assertGettersCopied(SslConfiguration.KeyStoreConfiguration.class, defaults.getKeyStore(), source.getKeyStore(), copy.getKeyStore());
+        assertGettersCopied(SslConfiguration.TrustStoreConfiguration.class, defaults.getTrustStore(), source.getTrustStore(), copy.getTrustStore());
+    }
+
+    private static void assertGettersCopied(Class<?> type, Object defaults, Object source, Object copy) throws ReflectiveOperationException {
+        for (Method getter : type.getDeclaredMethods()) {
+            int modifiers = getter.getModifiers();
+            if (!Modifier.isPublic(modifiers) || Modifier.isStatic(modifiers) || getter.getParameterCount() > 0
+                || getter.getReturnType() == void.class || NESTED.contains(getter.getName())) {
+                continue;
+            }
+            String name = type.getSimpleName() + "." + getter.getName();
+            Object expected = comparable(getter.invoke(source));
+            assertNotEquals(comparable(getter.invoke(defaults)), expected, name + " needs a non-default value in the fixture");
+            assertEquals(expected, comparable(getter.invoke(copy)), name);
+        }
+    }
+
+    private static @Nullable Object comparable(@Nullable Object value) {
+        Object unwrapped = value instanceof Optional<?> optional ? optional.orElse(null) : value;
+        return unwrapped instanceof Object[] array ? Arrays.asList(array) : unwrapped;
     }
 
     private static void configureCommonSettings(SslConfiguration source) {

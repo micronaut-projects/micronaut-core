@@ -460,7 +460,9 @@ public class SslConfiguration implements Toggleable {
         copy.trustName = source.getTrustName();
         copy.clientAuthentication = source.getClientAuthentication().orElse(null);
         copy.ciphers = source.getCiphers().map(String[]::clone).orElse(null);
-        copy.protocols = source.getProtocols().map(String[]::clone).orElse(null);
+        // getProtocols() derives TLS 1.3 from the strict policy when none are set: keep it derived, not pinned
+        boolean derivedProtocols = source.protocols == null && source.pqcPolicy == PqcPolicy.STRICT;
+        copy.protocols = derivedProtocols ? null : source.getProtocols().map(String[]::clone).orElse(null);
         copy.keyExchangeGroups = source.getKeyExchangeGroups().map(String[]::clone).orElse(null);
         copy.pqcPolicy = source.getPqcPolicy();
         copy.protocol = source.getProtocol().orElse(DEFAULT_PROTOCOL);
