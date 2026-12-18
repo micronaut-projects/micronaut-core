@@ -166,12 +166,12 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.Set;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.RejectedExecutionException;
-import java.util.concurrent.ArrayBlockingQueue;
-import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.SynchronousQueue;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ThreadFactory;
@@ -269,6 +269,11 @@ public class ConnectionManager {
 
     private final AddressResolverGroup<?> resolverGroup;
     /**
+     * Whether {@link #resolverGroup} checks every new connection against the
+     * {@link HttpClientConfiguration#getAddressPolicy() address policy}.
+     */
+    private final boolean addressPolicy;
+    /**
      * Runs policy and HTTP/3 alternative lookups, see {@link #MAX_RESOLUTION_THREADS}. It is shut down by
      * {@link #shutdown()} and made again by {@link #start()}.
      */
@@ -344,7 +349,11 @@ public class ConnectionManager {
         this.log = from.log;
         this.group = from.group;
         this.shutdownGroup = from.shutdownGroup;
-        this.resolverGroup = from.resolverGroup;
+        this.addressPolicy = from.addressPolicy;
+        // the policy group of the copy runs its lookups on the executor of the copy
+        this.resolverGroup = from.resolverGroup instanceof PolicyAddressResolverGroup guarded
+            ? new PolicyAddressResolverGroup(guarded.delegate(), guarded.policy(), task -> lookupExecutor().execute(task))
+            : from.resolverGroup;
         this.resolutionExecutor.set(newResolutionExecutor());
         this.resolverGroupMode = from.resolverGroupMode;
         this.threadFactory = from.threadFactory;
@@ -422,6 +431,7 @@ public class ConnectionManager {
         }
 
         AddressResolverGroup<?> resolver = builder.resolverGroup == null ? getResolver(configuration.getDnsResolutionMode()) : builder.resolverGroup;
+        this.addressPolicy = policy != null;
         this.resolverGroup = policy == null ? resolver : new PolicyAddressResolverGroup(
             resolver, policy, task -> lookupExecutor().execute(task));
         resolutionExecutor.set(newResolutionExecutor());
@@ -647,17 +657,23 @@ public class ConnectionManager {
      * Alt-Svc alternatives, or a transport that resolves the host itself.
      */
     private static void requireDirectResolvedConnections(HttpClientConfiguration configuration, HttpVersionSelection httpVersion, boolean customResolver) {
-        boolean proxied = configuration.getProxySelector().isPresent() || configuration.getProxyAddress().isPresent()
-            || configuration.getProxyType() != Proxy.Type.DIRECT;
-        boolean udp = httpVersion.isHttp3() || configuration.isFollowAltSvc();
-        boolean unresolved = !customResolver && configuration.getDnsResolutionMode() == HttpClientConfiguration.DnsResolutionMode.NOOP;
-        if (proxied || udp || unresolved) {
-            throw new ConfigurationException("An HTTP client address policy requires direct TCP connections with DNS resolution and no Alt-Svc");
+        if (configuration.getProxySelector().isPresent() || configuration.getProxyAddress().isPresent()
+            || configuration.getProxyType() != Proxy.Type.DIRECT) {
+            throw new ConfigurationException("An HTTP client address policy cannot be used with a proxy: remove proxy-type, proxy-address and proxy-selector");
+        }
+        if (httpVersion.isHttp3()) {
+            throw new ConfigurationException("An HTTP client address policy cannot be used with HTTP/3: remove h3 from alpn-modes");
+        }
+        if (configuration.isFollowAltSvc()) {
+            throw new ConfigurationException("An HTTP client address policy cannot be used with Alt-Svc: disable follow-alt-svc");
+        }
+        if (!customResolver && configuration.getDnsResolutionMode() == HttpClientConfiguration.DnsResolutionMode.NOOP) {
+            throw new ConfigurationException("An HTTP client address policy requires DNS resolution: use a dns-resolution-mode other than NOOP or an address-resolver-group-name");
         }
     }
 
     private boolean hasAddressPolicy() {
-        return resolverGroup instanceof PolicyAddressResolverGroup;
+        return addressPolicy;
     }
 
     private ResolutionExecutor newResolutionExecutor() {

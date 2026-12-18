@@ -1323,6 +1323,7 @@ public abstract class HttpClientConfiguration {
     }
 
     /**
+     * Set the policy in code: there is no configuration property for it.
      * @param addressPolicy The policy to apply before connecting, or {@code null} to disable it
      * @since 5.3.3
      */

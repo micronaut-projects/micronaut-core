@@ -99,13 +99,46 @@ ReactorHttpClient httpClient;
 
 For clients fetching external resources, call `configuration.setAddressPolicy(HttpClientAddressPolicy.publicAddresses())` before creating the client.
 The Netty client checks every address returned by the resolver and refuses the entire destination if any address is forbidden.
-It connects to a checked address and keeps the original host for TLS verification and the HTTP authority.
+It connects to the first checked address of that lookup and keeps the original host for TLS verification and the HTTP authority.
 The check runs for every new connection, including IP literals and new redirect targets.
 A request that reuses a connection does not repeat the lookup.
 
+The policy can only be set in code: a value for `micronaut.http.client.address-policy` in the configuration is ignored.
+Do not set it on the default client configuration bean, because every client that uses that configuration would then be restricted, including clients that call internal services.
+Give the clients that fetch external resources a configuration of their own instead:
+
+.A client configuration restricted to public addresses
+[source,java]
+----
+@Named("external")
+@Singleton
+class ExternalHttpClientConfiguration extends HttpClientConfiguration {
+    public ExternalHttpClientConfiguration(ApplicationConfiguration configuration) {
+        super(configuration);
+        setAddressPolicy(HttpClientAddressPolicy.publicAddresses());
+    }
+}
+----
+
+.Injecting a restricted HTTP client
+[source,java]
+----
+@Client(configuration = ExternalHttpClientConfiguration.class)
+@Inject
+HttpClient httpClient;
+----
+
 You can supply your own api:http.client.HttpClientAddressPolicy[] to enforce additional restrictions on hosts, ports and IP ranges.
+The client calls it on an event loop thread, so it must not block.
 The built-in policy cannot detect addresses routed internally by your network.
+It also rejects the NAT64 prefixes, so on an IPv6-only network that uses DNS64 it refuses every destination that only has an IPv4 address.
 Validate URLs separately and restrict outbound network access as appropriate.
+
+Address lookups run on up to 8 worker threads per client, and up to 64 more lookups wait for a free worker.
+A new connection fails at once when that queue is full.
+Because the time spent waiting is not part of the connect timeout, set `pool.acquire-timeout` to bound it.
+The default resolver blocks for the full system DNS timeout when a name server does not answer, so a few such host names can occupy every worker.
+For clients that fetch user-supplied URLs, consider an asynchronous Netty `DnsAddressResolverGroup` bean with a query timeout, selected with `address-resolver-group-name`.
 
 The policy requires direct TCP connections with DNS resolution.
 Netty rejects proxies, HTTP/3, following Alt-Svc and disabled resolution when a policy is set.

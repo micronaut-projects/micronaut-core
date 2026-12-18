@@ -29,6 +29,7 @@ import java.net.SocketAddress;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.Executor;
+import java.util.concurrent.RejectedExecutionException;
 
 /**
  * Resolve all candidates once, then give Netty only the validated socket addresses.
@@ -47,6 +48,10 @@ final class PolicyAddressResolverGroup extends AddressResolverGroup<InetSocketAd
 
     AddressResolverGroup<?> delegate() {
         return delegate;
+    }
+
+    HttpClientAddressPolicy policy() {
+        return policy;
     }
 
     @Override
@@ -75,7 +80,10 @@ final class PolicyAddressResolverGroup extends AddressResolverGroup<InetSocketAd
             @Override
             protected void doResolveAll(InetSocketAddress address, Promise<List<InetSocketAddress>> promise) {
                 // The default JDK lookup blocks. Use the same bounded workers as Alt-Svc resolution.
-                lookupExecutor.execute(new PendingLookup(promise, () -> {
+                // Any throwable must fail the promise: nothing else bounds the wait for a connection
+                // that has not started to connect, and a policy written in Groovy or Kotlin can
+                // throw a checked exception.
+                var pending = new PendingLookup(promise, () -> {
                     try {
                         var lookup = resolver.resolveAll(address);
                         lookup.addListener(future -> {
@@ -85,14 +93,20 @@ final class PolicyAddressResolverGroup extends AddressResolverGroup<InetSocketAd
                             }
                             try {
                                 promise.trySuccess(validate(address, lookup.getNow()));
-                            } catch (RuntimeException e) {
+                            } catch (Throwable e) {
                                 promise.tryFailure(e);
                             }
                         });
-                    } catch (RuntimeException e) {
+                    } catch (Throwable e) {
                         promise.tryFailure(e);
                     }
-                }));
+                });
+                try {
+                    lookupExecutor.execute(pending);
+                } catch (RejectedExecutionException e) {
+                    promise.tryFailure(new HttpClientException(
+                        "The address lookup for " + address.getHostString() + " was refused: too many lookups are pending or the HTTP client is closed", e));
+                }
             }
         };
     }

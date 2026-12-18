@@ -9,10 +9,16 @@ import io.micronaut.http.annotation.Get
 import io.micronaut.http.client.DefaultHttpClientConfiguration
 import io.micronaut.http.client.HttpClient
 import io.micronaut.http.client.HttpClientAddressPolicy
-import io.micronaut.http.client.LoadBalancer
-import io.micronaut.http.client.exceptions.HttpClientException
 import io.micronaut.http.client.HttpClientConfiguration
+import io.micronaut.http.client.LoadBalancer
+import io.micronaut.http.client.annotation.Client
+import io.micronaut.http.client.exceptions.HttpClientException
+import io.micronaut.runtime.ApplicationConfiguration
 import io.micronaut.runtime.server.EmbeddedServer
+import io.micronaut.websocket.WebSocketClient
+import io.micronaut.websocket.annotation.ClientWebSocket
+import io.micronaut.websocket.annotation.OnMessage
+import io.micronaut.websocket.exceptions.WebSocketClientException
 import io.netty.channel.nio.NioEventLoopGroup
 import io.netty.handler.ssl.util.SelfSignedCertificate
 import io.netty.resolver.AbstractAddressResolver
@@ -20,14 +26,16 @@ import io.netty.resolver.AddressResolver
 import io.netty.resolver.AddressResolverGroup
 import io.netty.util.concurrent.EventExecutor
 import io.netty.util.concurrent.Promise
+import jakarta.inject.Inject
 import jakarta.inject.Named
 import jakarta.inject.Singleton
+import reactor.core.publisher.Mono
 import spock.lang.Specification
 import spock.util.concurrent.PollingConditions
 
-import reactor.core.publisher.Mono
-
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.stream.Stream
@@ -235,6 +243,125 @@ class DnsSpec extends Specification {
             all << t
         }
         return all
+    }
+
+    def "a round-robin client applies the policy"() {
+        given:
+        def server = ApplicationContext.run(EmbeddedServer, ['spec.name': 'DnsSpec', 'micronaut.server.port': -1])
+        List<String> checked = new CopyOnWriteArrayList<>()
+        def config = new DefaultHttpClientConfiguration()
+        config.dnsResolutionMode = HttpClientConfiguration.DnsResolutionMode.ROUND_ROBIN
+        config.addressPolicy = { host, port, addresses -> checked << "$host=$addresses".toString() } as HttpClientAddressPolicy
+        def client = server.applicationContext.createBean(HttpClient, LoadBalancer.empty(), config)
+
+        expect:
+        client.toBlocking().retrieve("http://127.0.0.1:${server.port}/dns-spec/foo".toString()) == "foo"
+        checked == ["127.0.0.1=${[InetAddress.ofLiteral('127.0.0.1')]}".toString()]
+
+        cleanup:
+        client?.close()
+        server.close()
+    }
+
+    def "a WebSocket connection is checked"() {
+        given:
+        def server = ApplicationContext.run(EmbeddedServer, ['spec.name': 'DnsSpec', 'micronaut.server.port': -1])
+        List<String> checked = new CopyOnWriteArrayList<>()
+        def config = new DefaultHttpClientConfiguration()
+        config.addressResolverGroupName = 'test-resolver'
+        config.addressPolicy = { host, port, addresses ->
+            checked << host
+            throw new HttpClientException("refused")
+        } as HttpClientAddressPolicy
+        def client = (WebSocketClient) server.applicationContext.createBean(HttpClient, LoadBalancer.empty(), config)
+
+        when:
+        Mono.from(client.connect(PolicyWebSocket, HttpRequest.GET("ws://example.com:${server.port}/dns-spec/ws".toString())))
+            .toFuture().get(10, TimeUnit.SECONDS)
+
+        then:
+        def e = thrown(ExecutionException)
+        e.cause instanceof WebSocketClientException
+        checked == ['example.com']
+
+        cleanup:
+        client?.close()
+        server.close()
+    }
+
+    def "a restarted client checks new connections on new workers"() {
+        given:
+        def server = ApplicationContext.run(EmbeddedServer, ['spec.name': 'DnsSpec', 'micronaut.server.port': -1])
+        def resolver = server.applicationContext.getBean(TestResolverGroup)
+        def config = new DefaultHttpClientConfiguration()
+        config.addressResolverGroupName = 'test-resolver'
+        config.addressPolicy = { host, port, addresses -> } as HttpClientAddressPolicy
+        def client = server.applicationContext.createBean(HttpClient, LoadBalancer.empty(), config)
+        def url = "http://example.com:${server.port}/dns-spec/foo".toString()
+        client.toBlocking().retrieve(url)
+        def first = client.connectionManager().lookupExecutor()
+
+        when:
+        client.stop()
+        client.start()
+
+        then:
+        first.isShutdown()
+        !client.connectionManager().lookupExecutor().isShutdown()
+        client.toBlocking().retrieve(url) == "foo"
+        resolver.lookups.get() == 2
+
+        cleanup:
+        client?.close()
+        server.close()
+    }
+
+    def "an injected client with a configuration of its own is restricted"() {
+        given:
+        def server = ApplicationContext.run(EmbeddedServer, ['spec.name': 'DnsSpec', 'micronaut.server.port': -1])
+        def holder = server.applicationContext.getBean(ExternalClientHolder)
+
+        when:
+        holder.httpClient.toBlocking().retrieve("http://127.0.0.1:${server.port}/dns-spec/foo".toString())
+
+        then:
+        def e = thrown(HttpClientException)
+        e.message.contains("rejected the destination 127.0.0.1:${server.port}")
+
+        cleanup:
+        server.close()
+    }
+
+    @Named("external")
+    @Singleton
+    @Requires(property = "spec.name", value = "DnsSpec")
+    static class ExternalHttpClientConfiguration extends HttpClientConfiguration {
+        private final ConnectionPoolConfiguration pool = new ConnectionPoolConfiguration()
+
+        ExternalHttpClientConfiguration(ApplicationConfiguration configuration) {
+            super(configuration)
+            setAddressPolicy(HttpClientAddressPolicy.publicAddresses())
+        }
+
+        @Override
+        ConnectionPoolConfiguration getConnectionPoolConfiguration() {
+            return pool
+        }
+    }
+
+    @Singleton
+    @Requires(property = "spec.name", value = "DnsSpec")
+    static class ExternalClientHolder {
+        @Inject
+        @Client(configuration = ExternalHttpClientConfiguration)
+        HttpClient httpClient
+    }
+
+    @ClientWebSocket
+    static abstract class PolicyWebSocket implements AutoCloseable {
+        @OnMessage
+        void onMessage(String message) {
+        }
     }
 
     @Singleton

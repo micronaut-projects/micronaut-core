@@ -36,7 +36,7 @@ enum PublicAddressPolicy implements HttpClientAddressPolicy {
         for (InetAddress address : addresses) {
             byte[] bytes = address.getAddress();
             if (address instanceof Inet4Address ? isForbiddenIpv4(bytes) : isForbiddenIpv6(bytes)) {
-                throw new HttpClientException("The HTTP client address policy rejected the destination");
+                throw new HttpClientException("The HTTP client address policy rejected the destination " + host + ":" + port);
             }
         }
     }

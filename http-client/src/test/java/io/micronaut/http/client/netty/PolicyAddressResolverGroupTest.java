@@ -30,12 +30,14 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 
+import java.io.IOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.SocketAddress;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 import java.util.stream.Stream;
@@ -55,18 +57,6 @@ class PolicyAddressResolverGroupTest {
     void tearDown() {
         release.countDown();
         executor.shutdown();
-    }
-
-    @Test
-    void aPrimaryLookupWaitsForABusyWorker() throws InterruptedException {
-        occupyAllWorkers();
-        var ran = new CountDownLatch(1);
-
-        executor.execute(ran::countDown);
-
-        assertEquals(1, executor.queuedLookups());
-        release.countDown();
-        assertTrue(ran.await(10, TimeUnit.SECONDS));
     }
 
     @Test
@@ -163,6 +153,51 @@ class PolicyAddressResolverGroupTest {
             Arguments.of("an unresolved address", List.of(InetSocketAddress.createUnresolved("example.com", 80))),
             Arguments.of("another port", List.of(loopback(80), loopback(81)))
         );
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("policyFailures")
+    void anyThrowableOfThePolicyFailsTheLookup(Throwable failure) throws InterruptedException {
+        Future<List<InetSocketAddress>> lookup = withResolver(target -> List.of(loopback(target.getPort())),
+            (host, port, addresses) -> sneakyThrow(failure),
+            resolver -> resolver.resolveAll(InetSocketAddress.createUnresolved("example.com", 80)));
+
+        assertSame(failure, lookup.cause());
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("policyFailures")
+    void anyThrowableOfTheResolverFailsTheLookup(Throwable failure) throws InterruptedException {
+        Future<List<InetSocketAddress>> lookup = withResolver(target -> sneakyThrow(failure),
+            (host, port, addresses) -> { },
+            resolver -> resolver.resolveAll(InetSocketAddress.createUnresolved("example.com", 80)));
+
+        assertSame(failure, lookup.cause());
+    }
+
+    static Stream<Throwable> policyFailures() {
+        return Stream.of(new IOException("checked"), new AssertionError("error"));
+    }
+
+    @Test
+    void aLookupBeyondTheQueueFailsAtOnce() throws InterruptedException {
+        occupyAllWorkers();
+        for (int i = 0; i < 64; i++) {
+            executor.execute(() -> { });
+        }
+
+        Future<List<InetSocketAddress>> lookup = withResolver(target -> List.of(loopback(target.getPort())),
+            (host, port, addresses) -> { },
+            resolver -> resolver.resolveAll(InetSocketAddress.createUnresolved("example.com", 80)));
+
+        var failure = assertInstanceOf(HttpClientException.class, lookup.cause());
+        assertInstanceOf(RejectedExecutionException.class, failure.getCause());
+        assertTrue(failure.getMessage().contains("example.com"), failure.getMessage());
+    }
+
+    @SuppressWarnings("unchecked")
+    private static <T, E extends Throwable> T sneakyThrow(Throwable failure) throws E {
+        throw (E) failure;
     }
 
     private <T> Future<T> withResolver(Function<InetSocketAddress, List<? extends SocketAddress>> answers,

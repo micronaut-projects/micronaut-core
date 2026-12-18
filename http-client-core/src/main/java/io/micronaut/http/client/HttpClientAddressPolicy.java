@@ -27,7 +27,9 @@ import java.util.List;
  * for TLS and the HTTP authority. Reusing an open connection does not trigger a new check.
  *
  * <p>Set the policy before creating the client. The Netty client supports direct TCP connections.
- * The JDK client cannot control the address used by its transport and rejects this setting.</p>
+ * The JDK client cannot control the address used by its transport and rejects this setting.
+ * The policy cannot be set through configuration properties: a value for
+ * {@code micronaut.http.client.address-policy} is ignored.</p>
  *
  * @since 5.3.3
  */
@@ -36,9 +38,13 @@ import java.util.List;
 public interface HttpClientAddressPolicy {
 
     /**
-     * Check all candidate addresses together. Implementations must be thread-safe and nonblocking.
+     * Check all candidate addresses together. Implementations must be thread-safe and must not
+     * block: the Netty client calls this method on the event loop of the connection, so a slow
+     * check, such as a database query or a reverse DNS lookup, delays every connection of that
+     * event loop. Any exception refuses the connection and fails the request with it.
      *
-     * @param host The requested host
+     * @param host The requested host as it appears in the URI, so an IPv6 literal keeps its
+     *             brackets, for example {@code [2001:db8::1]}
      * @param port The requested port
      * @param addresses An immutable, nonempty list of addresses from one lookup
      * @throws HttpClientException To refuse the connection
@@ -51,6 +57,8 @@ public interface HttpClientAddressPolicy {
      * and excludes transition and IETF protocol assignment prefixes. Also excludes the Azure
      * platform address 168.63.129.16. Some globally reachable special-purpose addresses such
      * as AS112 remain allowed.
+     * The NAT64 prefixes are rejected too, so on an IPv6-only network that uses DNS64 every
+     * destination that only has an IPv4 address is refused.
      * This cannot account for site-specific routing of public addresses.
      *
      * @return A conservative policy for fetching public resources
