@@ -3,3 +3,6 @@ The application created in the previous section contains a main class located in
 snippet::io.micronaut.docs.server.intro.Application[tags="imports,class"]
 
 This is the class that is run when starting the application via Gradle/Maven or via deployment. You can also run the main class directly within your IDE.
+
+[.lang-typescript]
+NOTE: An application written in TypeScript has no main class or other entry point of its own yet, so this class has no TypeScript form. The tests of the application run it in the JVM; see <<tsTesting, Testing>>.

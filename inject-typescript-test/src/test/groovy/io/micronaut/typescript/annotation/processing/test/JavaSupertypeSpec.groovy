@@ -1,0 +1,556 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.typescript.annotation.processing.test
+
+import io.micronaut.context.ApplicationContext
+import io.micronaut.core.bind.annotation.Bindable
+import io.micronaut.http.annotation.Controller
+import io.micronaut.http.annotation.Get
+import io.micronaut.inject.BeanDefinition
+import io.micronaut.typescript.annotation.processing.test.fixture.Fetcher
+import io.micronaut.typescript.annotation.processing.test.fixture.Group
+import io.micronaut.typescript.annotation.processing.test.fixture.Judge
+import io.micronaut.typescript.annotation.processing.test.fixture.Marked
+import io.micronaut.typescript.annotation.processing.test.fixture.StubInterceptor
+import io.micronaut.typescript.annotation.processing.test.fixture.Tagged
+
+/**
+ * What a TypeScript class has from the Java interfaces it implements: the annotations of the methods it writes, the
+ * default methods, and the abstract methods the framework implements for an abstract class.
+ */
+class JavaSupertypeSpec extends AbstractTypeScriptTypeElementSpec {
+
+    void "a class has the routes of the Java interface it implements, also the one a default method serves"() {
+        given:
+        String source = '''\
+import { Controller } from "java:io.micronaut.http.annotation";
+import { GreetingApi } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
+
+@Controller
+export class GreetingController implements GreetingApi.Required {
+    greet(name: string): string {
+        return `Hello ${name}`;
+    }
+}
+'''
+        BeanDefinition definition = buildBeanDefinition("app", "GreetingController", source)
+
+        expect:
+        definition.executableMethods*.name.sort() == ["greet", "shout"]
+        definition.findMethod("greet", String).get().stringValue(Get).get() == "/api/greet/{name}"
+        definition.findMethod("shout", String).get().stringValue(Get).get() == "/api/shout/{name}"
+
+        and: "what is put on the class reaches the method it inherits"
+        definition.findMethod("shout", String).get().hasStereotype(Controller)
+
+        when:
+        ApplicationContext context = buildContext(source)
+
+        then:
+        getBean(context, "app.GreetingController").shout("Sam") == "HELLO SAM"
+
+        cleanup:
+        context?.close()
+    }
+
+    void "a method that implements a Java method has the signature of the Java method"() {
+        given:
+        String source = '''\
+import { Singleton } from "java:jakarta.inject";
+import { Measured } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
+
+@Singleton
+export class Shelf implements Measured.Required<string> {
+    private readonly keys: string[] = [];
+
+    size(): number {
+        return 3;
+    }
+
+    total(start: number): number {
+        return start + this.keys.length;
+    }
+
+    boxed(value: number): number {
+        return value + 1;
+    }
+
+    ratio(part: number, whole: number): number {
+        return part / whole;
+    }
+
+    first(): string {
+        return "books";
+    }
+
+    keep<S extends string>(item: S): S {
+        return item;
+    }
+
+    put(key: string, count?: number): void {
+        this.keys.push(count === undefined ? key : `${key} x${count}`);
+    }
+
+    kept(): string {
+        return this.keys.join(", ");
+    }
+}
+'''
+        ApplicationContext context = buildContext(source)
+        def shelf = getBean(context, "app.Shelf")
+        def loop = eventLoops(context).loops().get(0)
+        String stub = buildStubSources("app", source)["app.Shelf"]
+
+        expect: "Java calls every method of the interface, also the two of one name"
+        loop.submit { [shelf.describe(), shelf.kept()] }.get(5, java.util.concurrent.TimeUnit.SECONDS) ==
+            ["3 of books, total 12, boxed 5, ratio 0.25, kept books", "described, counted x2"]
+
+        and: "the Java type declares what the interface declares"
+        stub.contains("public int size()")
+        stub.contains("public long total(long start)")
+        stub.contains("public Integer boxed(Integer value)")
+        stub.contains("public float ratio(short part, byte whole)")
+        stub.contains("public String first()")
+        stub.contains("public void put(String key)")
+        stub.contains("public void put(String key, int count)")
+
+        cleanup:
+        context?.close()
+    }
+
+    void "a generic Java interface that is implemented without a type argument is implemented with the defaults of its declaration"() {
+        given: "TypeScript reads any for the type variable that is not named, and the method is written with it"
+        ApplicationContext context = buildContext('''\
+import { Singleton } from "java:jakarta.inject";
+import { Judge } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
+import type { JavaList } from "micronaut";
+
+@Singleton
+export class Lenient implements Judge {
+    judge(subject: any, others: JavaList<any> | readonly any[]): string {
+        return `${subject} is fine among ${[...others].length}`;
+    }
+}
+
+@Singleton
+export class Strict implements Judge<string> {
+    judge(subject: string, others: JavaList<string> | readonly string[]): string {
+        return `${subject.toUpperCase()} among ${[...others].join(" and ")}`;
+    }
+}
+''', [:])
+
+        expect: "the Java type of each overrides the method of the interface, with a type argument or without"
+        (getBean(context, "app.Lenient") as Judge).judge("this", ["that", "those"]) == "this is fine among 2"
+        (getBean(context, "app.Strict") as Judge).judge("this", ["that", "those"]) == "THIS among that and those"
+        context.getBeansOfType(Judge).size() == 2
+
+        cleanup:
+        context?.close()
+    }
+
+    void "an async method that implements a Java method which may block is waited for by Java"() {
+        given: "the declarations give a method marked @Blocking as one that returns a promise"
+        ApplicationContext context = buildContext('''\
+import { Singleton } from "java:jakarta.inject";
+import { Fetcher } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
+
+@Singleton
+export class Slow implements Fetcher {
+    async fetch(name: string): Promise<string> {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        if (name === "nothing") {
+            throw new Error("nothing to fetch");
+        }
+        return `fetched ${name}`;
+    }
+}
+
+@Singleton
+export class Caller {
+    constructor(private readonly slow: Slow) {
+    }
+
+    // from JavaScript the method is called as it is written, and awaited
+    async viaTypeScript(name: string): Promise<string> {
+        return await this.slow.fetch(name);
+    }
+}
+''', [:])
+        Fetcher fetcher = getBean(context, "app.Slow") as Fetcher
+
+        expect: "a thread of Java is handed the value, once the promise has settled"
+        fetcher.fetch("this") == "fetched this"
+        getBean(context, "app.Caller").viaTypeScript("that").toCompletableFuture().get(10, java.util.concurrent.TimeUnit.SECONDS) == "fetched that"
+
+        when: "the promise is rejected"
+        fetcher.fetch("nothing")
+
+        then: "the caller is thrown what it was rejected with"
+        Exception e = thrown()
+        e.message.contains("nothing to fetch")
+
+        when: "an event loop calls the Java method, which it cannot wait for"
+        eventLoops(context).next().submit({ fetcher.fetch("on a loop") } as java.util.function.Supplier).get(10, java.util.concurrent.TimeUnit.SECONDS)
+
+        then:
+        Exception refused = thrown()
+        (refused.cause ?: refused).message.contains("returns a promise, and the Java method it implements returns the value")
+
+        cleanup:
+        context?.close()
+    }
+
+    void "an interface with a nested type named Required has its type to implement named Required\$"() {
+        given:
+        String source = '''\
+import { Singleton } from "java:jakarta.inject";
+import { Tagged } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
+
+@Singleton
+export class Labels implements Tagged.Required$ {
+    tag(): string {
+        return "ts";
+    }
+}
+
+@Singleton
+export class Needs implements Tagged.Required {
+    need(): string {
+        return "tests";
+    }
+}
+'''
+        ApplicationContext context = buildContext(source)
+        def labels = getBean(context, "app.Labels")
+        def needs = getBean(context, "app.Needs")
+
+        expect: "the class that implements Required\$ is a Tagged, with its default method"
+        labels instanceof Tagged
+        !(labels instanceof Tagged.Required)
+        labels.label() == "[ts]"
+
+        and: "the class that implements the nested Java type is that type, not the interface around it"
+        needs instanceof Tagged.Required
+        !(needs instanceof Tagged)
+        needs.need() == "tests"
+
+        cleanup:
+        context?.close()
+    }
+
+    void "of several Java methods of one name a class implements the abstract ones and overrides the one it writes"() {
+        given:
+        String source = '''\
+import { Controller } from "java:io.micronaut.http.annotation";
+import { Handled } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
+
+@Controller
+export class Handler implements Handled.Required {
+    handle(value: string | number): string {
+        return typeof value === "number" ? `number ${value}` : `name ${value}`;
+    }
+
+    echo(value: string): string {
+        return `written in TypeScript for ${value}`;
+    }
+}
+'''
+        ApplicationContext context = buildContext(source)
+        def handler = getBean(context, "app.Handler")
+        def definition = context.getBeanDefinition(handler.getClass())
+        String stub = buildStubSources("app", source)["app.Handler"]
+
+        expect: "the one method stands for both that take one parameter, and the method Java wrote calls it"
+        handler.all() == "name a, number 2, name bname b, written in TypeScript for 5, written in TypeScript for text"
+
+        and: "the method Java wrote with other parameters is still a member of the bean, with its route"
+        definition.findMethod("handle", String, int).get().stringValue(Get).get() == "/handled/{name}/{times}"
+
+        and: "a method is the Java method its parameters are closest to: the one that takes a string, which Java wrote"
+        stub.contains("public String echo(String value)")
+        stub.contains("public String echo(Object value)")
+        stub.contains("public String handle(String value)")
+        stub.contains("public String handle(Integer number)")
+        !stub.contains("handle(String name, int times)")
+
+        cleanup:
+        context?.close()
+    }
+
+    void "a class hands its own type parameter on to the Java interface it implements"() {
+        given:
+        String source = '''\
+import { Singleton } from "java:jakarta.inject";
+import { Lookup } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
+import type { int } from "micronaut";
+
+export class Kept<T> implements Lookup.Required<T> {
+    constructor(protected readonly kept: T) {
+    }
+
+    find(id: string): T {
+        return this.kept;
+    }
+
+    size(): int {
+        return 1;
+    }
+}
+
+@Singleton
+export class Word extends Kept<string> {
+    constructor() {
+        super("word");
+    }
+}
+'''
+        ApplicationContext context = buildContext(source)
+        def word = getBean(context, "app.Word")
+
+        expect:
+        word.find("1") == "word"
+        word.summary() == "1 in all, the first is word"
+        buildStubSources("app", source)["app.Kept"].contains("public T find(String id)")
+
+        cleanup:
+        context?.close()
+    }
+
+    void "a Java interface reaches a class through a TypeScript interface and a TypeScript superclass"() {
+        given:
+        String source = '''\
+import { Singleton } from "java:jakarta.inject";
+import { Lookup } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
+import type { int } from "micronaut";
+
+export interface Names extends Lookup.Required<string> {
+    longest(): string;
+}
+
+export class Fixed implements Names {
+    find(id: string): string {
+        return `name ${id}`;
+    }
+
+    size(): int {
+        return 2;
+    }
+
+    longest(): string {
+        return "none";
+    }
+}
+
+export interface Listed extends Lookup<string> {
+}
+
+@Singleton
+export class Listed extends Fixed {
+    describe(): string {
+        return `listed: ${this.summary()}`;
+    }
+}
+'''
+        ApplicationContext context = buildContext(source)
+        def listed = getBean(context, "app.Listed")
+
+        expect: "Java finds the default method on it"
+        listed.summary() == "2 in all, the first is name 0"
+        context.getBeanDefinition(listed.getClass()).executableMethods.isEmpty()
+        io.micronaut.typescript.annotation.processing.test.fixture.Lookup.isInstance(listed)
+
+        and: "and so does the class itself, which the merged interface lets the compiler accept"
+        listed.describe() == "listed: 2 in all, the first is name 0"
+
+        cleanup:
+        context.close()
+    }
+
+    void "a default method of a Java interface is called from Java and calls the TypeScript methods"() {
+        given:
+        String source = '''\
+import { Singleton } from "java:jakarta.inject";
+import { Lookup } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
+import type { int } from "micronaut";
+
+@Singleton
+export class Names implements Lookup.Required<string> {
+    find(id: string): string {
+        return `name ${id}`;
+    }
+
+    size(): int {
+        return 3;
+    }
+}
+'''
+        ApplicationContext context = buildContext(source)
+        def names = getBean(context, "app.Names")
+
+        expect:
+        names.find("1") == "name 1"
+        names.size() == 3
+        names.summary() == "3 in all, the first is name 0"
+
+        cleanup:
+        context.close()
+    }
+
+    void "the framework implements the methods of a Java interface an abstract class declares again"() {
+        given:
+        String source = '''\
+import { Lookup, Stub } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
+import type { int } from "micronaut";
+
+@Stub
+export abstract class Titles implements Lookup.Required<string> {
+    abstract find(id: string): string;
+    abstract size(): int;
+
+    own(): string {
+        return "own " + this.find("7");
+    }
+}
+'''
+        ApplicationContext context = buildContext(source)
+        context.registerSingleton(new StubInterceptor())
+        def titles = getBean(context, "app.Titles")
+
+        expect:
+        titles.find("1") == "find[1]"
+        titles.size() == 1
+        titles.summary() == "1 in all, the first is find[0]"
+        titles.own() == "own find[7]"
+
+        cleanup:
+        context?.close()
+    }
+
+    void "the framework implements the methods of a Java interface the class is merged with"() {
+        given:
+        String source = '''\
+import { Lookup, Stub } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
+
+export interface Titles extends Lookup<string> {
+}
+
+@Stub
+export abstract class Titles {
+    own(): string {
+        return "own " + this.find("7") + " of " + this.size() + ": " + this.summary();
+    }
+}
+'''
+        ApplicationContext context = buildContext(source)
+        context.registerSingleton(new StubInterceptor())
+        def titles = getBean(context, "app.Titles")
+
+        expect:
+        titles.find("1") == "find[1]"
+        titles.size() == 1
+        titles.own() == "own find[7] of 1: 1 in all, the first is find[0]"
+
+        cleanup:
+        context?.close()
+    }
+
+    void "an annotation the sources declare is the class a Java method returns and the type argument of the interface"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { AliasFor } from "java:io.micronaut.context.annotation";
+import { Bindable } from "java:io.micronaut.core.bind.annotation";
+import { Singleton } from "java:jakarta.inject";
+import { Marked } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
+import { annotation } from "micronaut";
+import type { JavaClass } from "micronaut";
+
+@Bindable
+class NamedMembers {
+    @AliasFor({ member: "name" })
+    value?: string = "";
+
+    @AliasFor({ member: "value" })
+    name?: string = "";
+}
+export const Named = annotation(NamedMembers);
+
+@Singleton
+export class NamedBinder implements Marked<typeof Named> {
+    getAnnotationType(): JavaClass<typeof Named> {
+        return Named;
+    }
+
+    names(): string {
+        return `${Named.getName()} ${Named.getSimpleName()}`;
+    }
+}
+''', [:])
+        def binder = getBean(context, "app.NamedBinder")
+
+        expect: "the method returns the Java type of the annotation, which the interface is implemented for"
+        binder instanceof Marked
+        binder.annotationType.name == "app.Named"
+        binder.annotationType.isAnnotation()
+        binder.class.genericInterfaces.any { it.typeName == "${Marked.name}<app.Named>" }
+
+        and: "an annotation of annotation types is written on the class that declares the members"
+        binder.annotationType.isAnnotationPresent(Bindable)
+
+        and: "the annotation answers what TypeScript may ask a class"
+        binder.names() == "app.Named Named"
+
+        cleanup:
+        context?.close()
+    }
+
+    void "javaInterface declares a Java interface that is a class where Java takes one"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { Singleton } from "java:jakarta.inject";
+import { Group } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
+import { javaInterface } from "micronaut";
+import type { JavaClass } from "micronaut";
+
+export const Marker = javaInterface(Group);
+
+@Singleton
+export class Groups {
+    group(): JavaClass {
+        return Marker;
+    }
+
+    names(): string {
+        return `${Marker.getName()} ${Marker.getSimpleName()}`;
+    }
+}
+''', [:])
+        def groups = getBean(context, "app.Groups")
+        Class marker = context.classLoader.loadClass("app.Marker")
+
+        expect: "the build wrote an interface without methods that extends the interfaces it was given"
+        marker.isInterface()
+        marker.interfaces as List == [Group]
+        marker.declaredMethods.length == 0
+
+        and: "the constant is that interface where Java takes a class, and answers what TypeScript may ask a class"
+        groups.group().is(marker)
+        groups.names() == "app.Marker Marker"
+
+        cleanup:
+        context?.close()
+    }
+}

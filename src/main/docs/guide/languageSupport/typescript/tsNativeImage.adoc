@@ -1,0 +1,87 @@
+Building a GraalVM native image for a Micronaut TypeScript application follows the same process as for a Java application: pass the application classpath to `native-image`. GraalJS and the Truffle runtime are compiled into the binary, and your emitted JavaScript modules load and run inside the image.
+
+* **Runtime JIT compilation**: Images built with Oracle GraalVM JIT-compile JavaScript to machine code at runtime, just as a GraalVM JDK does. GraalVM Community Edition native images have not been benchmarked.
+* **No extra flags**: No TypeScript-specific `native-image` flags are required. Use a GraalVM distribution from the same release line as the GraalJS artifacts on your classpath.
+* **Use the GraalVM build plugins**: Build the image with the GraalVM Gradle or Maven plugin (or an equivalent tool) so metadata from the https://github.com/oracle/graalvm-reachability-metadata[GraalVM reachability metadata repository] is applied and conflicting library configurations are excluded. Without this, Netty-based applications fail to build in both Java and TypeScript because Netty JARs request build-time initialization and capture Logback loggers that `native-image` rejects.
+
+== Automatic native-image metadata
+
+A native image only includes code, resources, and reflection entries declared at build time. Three pieces are configured automatically for TypeScript:
+
+Language runtime::
+The GraalJS and Truffle dependencies pulled in by `micronaut-context-typescript` ship their own `native-image` configuration.
+
+JavaScript modules and resources::
+Emitted JavaScript modules, source line tables, and runtime manifests live under `META-INF/micronaut`, which every Micronaut application includes in its native image.
+
+Java reflection and proxies::
+GraalJS invokes Java members via reflection. During compilation, the TypeScript build analyzes what your JavaScript can reach and writes `META-INF/native-image/io.micronaut.typescript/sources-<hash>/reachability-metadata.json` alongside your compiled classes (or `META-INF/native-image/<group>/<module>-typescript/reachability-metadata.json` when `-Amicronaut.processing.group` and `-Amicronaut.processing.module` are passed).
+
+Specifically, the generated `reachability-metadata.json` registers:
+
+* All Java classes generated for your TypeScript classes (constructors, methods, and fields).
+* Every imported Java type and every Java type referenced in a TypeScript class's method, field, or constructor signatures—registering public methods and fields accessed by property name (dot access or string literal), recursively through parameter and return types. For example, `request.getHeaders().get("Accept")` registers `getHeaders` on `HttpMessage` and `get` on the returned headers type.
+* Public constructors of Java classes referenced as values (which JavaScript may instantiate with `new`).
+* Dynamic proxies for functional interfaces that may receive a JavaScript function—excluding reflective type-descriptor interfaces such as `java.lang.reflect.GenericArrayType` (GraalJS queries these during JIT compilation, where `native-image` prohibits proxies).
+
+Methods are registered on their declaring type, which automatically covers concrete implementations such as Netty's request class implementing `HttpMessage`. Additionally, `micronaut-context-typescript` registers its own runtime internals along with `java.util` collections, `Optional`, `Throwable`, and the functional interfaces in `java.util.function`.
+
+== Manual reachability metadata
+
+Add your own `META-INF/native-image/<group>/<artifact>/reachability-metadata.json` resource for reflection patterns that static analysis cannot observe:
+
+* **Dynamic property access**: Members accessed via computed keys (`object[name]`) or extracted from a Java object via destructuring.
+* **Type-only casts**: Java types imported with `import type` and used exclusively in type assertions when no called method returns that type.
+* **Overridden methods on separately registered classes**: A concrete Java class registered by another metadata file without its methods that overrides a method TypeScript calls through an interface or superclass. Calling it throws `MissingReflectionRegistrationError`, whose message gives the exact entry to add:
+
+[source,json]
+----
+{
+  "reflection": [
+    {
+      "type": "com.example.DefaultInventory",
+      "methods": [
+        { "name": "count", "parameterTypes": ["java.lang.String"] }
+      ]
+    }
+  ]
+}
+----
+
+TIP: If a Java type is completely unregistered, it appears to have no members at runtime and fails with `TypeError: invokeMember (count) on com.example.Inventory failed due to: Unknown identifier: count`.
+
+== Benchmark reference
+
+The `test-suite-typescript-graalvm` module in Micronaut Core contains a TypeScript controller, a TypeScript bean, TypeScript data classes, and a Java bean. On a 12-core Apple Silicon machine using Oracle GraalVM 25:
+
+[cols="2,2,2"]
+|===
+|Metric |Native image |JVM (Graal compiler)
+
+|Build time & peak memory
+|~4 min, 7–10 GiB peak RAM (test image with `GRAALVM_QUICK_BUILD=true`: ~2 min)
+|—
+
+|Binary size
+|197 MiB (quick-build test image: 146 MiB)
+|—
+
+|Time to first HTTP response
+|63 ms
+|1.9 s
+
+|Resident memory (post-load test)
+|~130 MiB
+|~640 MiB
+
+|Throughput (JSON data-class route, after 30 s warm-up)
+|104,000–116,000 req/s (80%–85% of JVM; no PGO, serial GC)
+|126,000–135,000 req/s
+|===
+
+NOTE: These measurements come from a single non-isolated workstation and indicate order of magnitude only.
+
+== Native image limitations
+
+* **Testing**: TypeScript tests (both Vitest files and JUnit-annotated classes) have not been executed inside a native image. Verify native images with Java tests that call the running binary over HTTP.
+* **Development mode**: Development mode hot-reload does not apply to native images.

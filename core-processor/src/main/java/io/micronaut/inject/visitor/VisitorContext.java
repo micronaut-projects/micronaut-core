@@ -567,7 +567,8 @@ public interface VisitorContext extends MutableConvertibleValues<Object>, ClassW
         GROOVY("Groovy"),
         KOTLIN("Kotlin"),
         PYTHON("Python"),
-        SCALA("Scala");
+        SCALA("Scala"),
+        TYPESCRIPT("TypeScript");
 
         private final String displayName;
 

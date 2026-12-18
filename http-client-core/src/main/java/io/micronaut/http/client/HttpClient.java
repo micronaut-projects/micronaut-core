@@ -17,6 +17,7 @@ package io.micronaut.http.client;
 
 import io.micronaut.context.LifeCycle;
 import org.jspecify.annotations.Nullable;
+import io.micronaut.core.async.annotation.SingleResult;
 import io.micronaut.core.io.buffer.ByteBuffer;
 import io.micronaut.core.type.Argument;
 import io.micronaut.http.HttpRequest;
@@ -75,6 +76,7 @@ public interface HttpClient extends Closeable, LifeCycle<HttpClient> {
      * @param <E>      The error type
      * @return A {@link Publisher} that emits the full {@link HttpResponse} object
      */
+    @SingleResult
     <I, O, E> Publisher<HttpResponse<O>> exchange(HttpRequest<I> request, @Nullable Argument<O> bodyType, Argument<E> errorType);
 
     /**
@@ -93,6 +95,7 @@ public interface HttpClient extends Closeable, LifeCycle<HttpClient> {
      * @param <O>      The response body type
      * @return A {@link Publisher} that emits the full {@link HttpResponse} object
      */
+    @SingleResult
     default <I, O> Publisher<HttpResponse<O>> exchange(HttpRequest<I> request, Argument<O> bodyType) {
         return exchange(request, bodyType, DEFAULT_ERROR_TYPE);
     }
@@ -105,6 +108,7 @@ public interface HttpClient extends Closeable, LifeCycle<HttpClient> {
      * @param <I>     The request body type
      * @return A {@link Publisher} that emits the full {@link HttpResponse} object
      */
+    @SingleResult
     default <I> Publisher<HttpResponse<ByteBuffer>> exchange(HttpRequest<I> request) {
         return exchange(request, ByteBuffer.class);
     }
@@ -116,6 +120,7 @@ public interface HttpClient extends Closeable, LifeCycle<HttpClient> {
      * @param uri The Uri
      * @return A {@link Publisher} that emits the full {@link HttpResponse} object
      */
+    @SingleResult
     default Publisher<HttpResponse<ByteBuffer>> exchange(String uri) {
         return exchange(HttpRequest.GET(uri), ByteBuffer.class);
     }
@@ -129,6 +134,7 @@ public interface HttpClient extends Closeable, LifeCycle<HttpClient> {
      * @param <O>      The response body type
      * @return A {@link Publisher} that emits the full {@link HttpResponse} object
      */
+    @SingleResult
     default <O> Publisher<HttpResponse<O>> exchange(String uri, Class<O> bodyType) {
         return exchange(HttpRequest.GET(uri), Argument.of(bodyType));
     }
@@ -143,6 +149,7 @@ public interface HttpClient extends Closeable, LifeCycle<HttpClient> {
      * @param <O>      The response body type
      * @return A {@link Publisher} that emits the full {@link HttpResponse} object
      */
+    @SingleResult
     default <I, O> Publisher<HttpResponse<O>> exchange(HttpRequest<I> request, Class<O> bodyType) {
         return exchange(request, Argument.of(bodyType));
     }
@@ -160,6 +167,7 @@ public interface HttpClient extends Closeable, LifeCycle<HttpClient> {
      * @return A {@link Publisher} that emits a result of the given type
      */
     @SuppressWarnings("unchecked")
+    @SingleResult
     default <I, O, E> Publisher<O> retrieve(HttpRequest<I> request, Argument<O> bodyType, Argument<E> errorType) {
         // note: this default impl isn't used by us anymore, it's overridden by DefaultHttpClient
         Flux<HttpResponse<O>> exchange = Flux.from(exchange(request, bodyType, errorType));
@@ -197,6 +205,7 @@ public interface HttpClient extends Closeable, LifeCycle<HttpClient> {
      * @param <O>      The response body type
      * @return A {@link Publisher} that emits a result of the given type
      */
+    @SingleResult
     default <I, O> Publisher<O> retrieve(HttpRequest<I> request, Argument<O> bodyType) {
         return retrieve(request, bodyType, DEFAULT_ERROR_TYPE);
     }
@@ -211,6 +220,7 @@ public interface HttpClient extends Closeable, LifeCycle<HttpClient> {
      * @param <O>      The response body type
      * @return A {@link Publisher} that emits a result of the given type
      */
+    @SingleResult
     default <I, O> Publisher<O> retrieve(HttpRequest<I> request, Class<O> bodyType) {
         return retrieve(request, Argument.of(bodyType));
     }
@@ -223,6 +233,7 @@ public interface HttpClient extends Closeable, LifeCycle<HttpClient> {
      * @param <I>     The request body type
      * @return A {@link Publisher} that emits String result
      */
+    @SingleResult
     default <I> Publisher<String> retrieve(HttpRequest<I> request) {
         return retrieve(request, String.class);
     }
@@ -234,6 +245,7 @@ public interface HttpClient extends Closeable, LifeCycle<HttpClient> {
      * @param uri The URI
      * @return A {@link Publisher} that emits String result
      */
+    @SingleResult
     default Publisher<String> retrieve(String uri) {
         return retrieve(HttpRequest.GET(uri), String.class);
     }

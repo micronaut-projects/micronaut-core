@@ -1,0 +1,205 @@
+name: TypeScript CI
+# Runs the tests that compile or run TypeScript, with the compiler and the npm packages that
+# .github/typescript/package.json pins and package-lock.json pins by checksum: the compiler of each platform, Vitest,
+# React and esbuild, which bundles React for the tests that render a page. Gradle installs them: neither Node nor npm
+# is used, and no install script of a package runs. Renovate keeps both files up to date. The Java CI has no TypeScript
+# compiler, so those tests are skipped there.
+#
+# A workflow of its own, as the Python tests have one, so that the Java CI stays as fast as it is and the two report
+# apart. Unlike python.yml, which gradle.yml calls once its build passes, it has triggers of its own: gradle.yml is
+# synced from micronaut-project-template, and the projects that compile TypeScript are only in this repository. Like
+# python-static-compilation.yml, this file is not synced from micronaut-project-template.
+on:
+  pull_request:
+    branches:
+      - master
+      - main
+      - '[0-9]+.[0-9]+.x'
+      - 'stack/**'
+    types: [opened, synchronize, reopened, ready_for_review]
+  push:
+    branches:
+      - master
+      - main
+      - '[0-9]+.[0-9]+.x'
+  workflow_dispatch:
+# A new push to a pull request cancels its older run; pushes and manual runs get a group of their own.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+  # the test reports are published as checks
+  checks: write
+jobs:
+  build:
+    name: build (${{ matrix.platform.name }}, ${{ matrix.part.name }})
+    if: github.repository == 'micronaut-projects/micronaut-core' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
+    runs-on: ${{ matrix.platform.os }}
+    timeout-minutes: 60
+    # a platform that is experimental reports its tests without failing the run
+    continue-on-error: ${{ matrix.platform.experimental }}
+    strategy:
+      # every platform and every part reports its own tests
+      fail-fast: false
+      matrix:
+        # Linux alone for now. The lock pins the compiler and esbuild for macOS on ARM, Linux on ARM and Windows too
+        # (the packages @typescript/typescript-<os>-<cpu> and @esbuild/<os>-<cpu> among the optionalDependencies of
+        # .github/typescript/package.json), so a platform comes back with an entry here:
+        #   {"name": "darwin-arm64", "os": "macos-latest", "experimental": false}
+        #   {"name": "linux-arm64", "os": "ubuntu-24.04-arm", "experimental": true}
+        #   {"name": "win32-x64", "os": "windows-latest", "experimental": true}
+        platform:
+          - name: linux-x64
+            os: ubuntu-latest
+            experimental: false
+        # The specifications of the compiler, and the run time with the test suites, in a job each
+        part:
+          - name: compiler
+            tasks: typescriptCompilerCheck
+          - name: runtime
+            tasks: typescriptRuntimeCheck
+    defaults:
+      run:
+        shell: bash
+    env:
+      # as gradle.yml: branch pushes write to the remote build cache, and pull requests only read it. Only Linux
+      # writes, as gradle.yml does: a test that passed on another system is no result for Linux
+      ORG_GRADLE_PROJECT_cachePush: ${{ github.event_name == 'push' && matrix.platform.name == 'linux-x64' }}
+    steps:
+      # https://github.com/actions/virtual-environments/issues/709
+      - name: Remove system JDKs
+        if: runner.os == 'Linux'
+        run: |
+          sudo rm -rf /usr/lib/jvm/*
+          unset JAVA_HOME
+          PATH=$(echo "$PATH" | tr ':' '\n' | grep -v '/usr/lib/jvm' | paste -sd:)
+          export PATH
+      # the paths of the test projects below the build directories are longer than Windows allows by default
+      - name: "🪟 Allow long paths"
+        if: runner.os == 'Windows'
+        run: git config --global core.longpaths true
+      - name: "📥 Checkout repository"
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+      - name: "🔧 Setup GraalVM CE"
+        uses: graalvm/setup-graalvm@60e76998d25690099182b796e99b8804da582d90 # v1
+        with:
+          distribution: 'graalvm'
+          java-version: '25'
+          version: '25.6'
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: "🔧 Setup Gradle"
+        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6
+        with:
+          develocity-access-key: >-
+            ${{ (github.event_name == 'push' && secrets.GRADLE_ENTERPRISE_ACCESS_KEY) ||
+                (github.event_name != 'push' && (secrets.DEVELOCITY_PULL_REQUEST_ACCESS_KEY || secrets.GRADLE_ENTERPRISE_ACCESS_KEY)) ||
+                '' }}
+      # among them a check that package.json and its lock agree, which an update by hand could break
+      - name: "🧪 Test the build logic that installs the TypeScript tools"
+        # once for each platform
+        if: matrix.part.name == 'runtime'
+        run: ./gradlew -p buildSrc test --no-daemon
+      - name: "🟦 Run the TypeScript tests"
+        env:
+          GH_TOKEN_PUBLIC_REPOS_READONLY: ${{ secrets.GH_TOKEN_PUBLIC_REPOS_READONLY }}
+          GH_USERNAME: ${{ secrets.GH_USERNAME }}
+        # -Pmicronaut.typescript.provision has provisionTypeScriptTools download the compiler and the npm packages
+        # that the lock pins for this platform. It refuses a package whose checksum is not the one of the lock. The
+        # check fails where no compiler, no Vitest or no esbuild is installed, rather than skip the tests that need them.
+        #
+        # Two workers: a test JVM of these projects takes up to 2 GB, and each one has a TypeScript compiler of several
+        # hundred MB. A watcher prints the memory every five minutes, and the threads of the test JVMs after 35
+        # minutes, so that a job that runs out of memory or a test that hangs says so.
+        run: |
+          (
+            elapsed=0
+            while sleep 300; do
+              elapsed=$((elapsed + 5))
+              echo "::group::memory after ${elapsed} minutes"
+              if command -v free > /dev/null; then free -m; else vm_stat | head -6; sysctl vm.swapusage; fi
+              echo "::endgroup::"
+              if [ "${elapsed}" -eq 35 ]; then
+                for pid in $(jps -l | awk '/GradleWorkerMain/ {print $1}'); do
+                  echo "::group::threads of the test JVM ${pid}"
+                  jcmd "${pid}" Thread.print || true
+                  echo "::endgroup::"
+                done
+              fi
+            done
+          ) &
+          watcher=$!
+          status=0
+          ./gradlew ${{ matrix.part.tasks }} requireTypeScriptTools -Pmicronaut.typescript.provision --no-daemon --continue --max-workers=2 || status=$?
+          kill "${watcher}" 2> /dev/null || true
+          exit "${status}"
+      - name: "📊 Publish Test Report"
+        if: always()
+        uses: mikepenz/action-junit-report@a16be3a69023e9bd7e748ede768b3282ea7b30ce # v6
+        with:
+          check_name: "TypeScript CI / Test Report (${{ matrix.platform.name }}, ${{ matrix.part.name }})"
+          report_paths: '**/build/test-results/test/TEST-*.xml'
+          check_retries: 'true'
+  # The native image of an application written in TypeScript. test-suite-typescript-graalvm has a nativeTest task
+  # only with the typescriptNativeTests property, so the GraalVM workflows do not build this image a second time.
+  native:
+    # only once the tests on the JVM passed, so that a red build takes no runner for minutes of native image
+    needs: build
+    if: github.repository == 'micronaut-projects/micronaut-core' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      ORG_GRADLE_PROJECT_cachePush: ${{ github.event_name == 'push' }}
+      NATIVE_IMAGE_OPTIONS: "-H:+ReportExceptionStackTraces"
+    steps:
+      - name: Remove system JDKs
+        run: |
+          sudo rm -rf /usr/lib/jvm/*
+          unset JAVA_HOME
+          PATH=$(echo "$PATH" | tr ':' '\n' | grep -v '/usr/lib/jvm' | paste -sd:)
+          export PATH
+      # a native image of GraalJS needs several gigabytes of disk, as the images of gradle.yml do
+      - name: "🗑 Free disk space"
+        run: |
+          sudo rm -rf "/usr/local/share/boost"
+          sudo rm -rf "$AGENT_TOOLSDIRECTORY"
+          sudo rm -rf "/opt/ghc"
+          sudo rm -rf "/usr/share/dotnet"
+          sudo rm -rf "/usr/local/lib/android"
+          sudo apt-get clean
+          df -h
+      - name: "📥 Checkout repository"
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+      - name: "🔧 Setup GraalVM CE"
+        uses: graalvm/setup-graalvm@60e76998d25690099182b796e99b8804da582d90 # v1
+        with:
+          distribution: 'graalvm'
+          java-version: '25'
+          version: '25.6'
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          native-image-job-reports: true
+      - name: "🔧 Setup Gradle"
+        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6
+        with:
+          develocity-access-key: >-
+            ${{ (github.event_name == 'push' && secrets.GRADLE_ENTERPRISE_ACCESS_KEY) ||
+                (github.event_name != 'push' && (secrets.DEVELOCITY_PULL_REQUEST_ACCESS_KEY || secrets.GRADLE_ENTERPRISE_ACCESS_KEY)) ||
+                '' }}
+      - name: "🟦 Run the TypeScript tests in a native image"
+        env:
+          GH_TOKEN_PUBLIC_REPOS_READONLY: ${{ secrets.GH_TOKEN_PUBLIC_REPOS_READONLY }}
+          GH_USERNAME: ${{ secrets.GH_USERNAME }}
+        run: |
+          ./gradlew :test-suite-typescript-graalvm:nativeTest -PtypescriptNativeTests=true -Pmicronaut.typescript.provision \
+            --no-daemon --continue
+      - name: "📊 Publish Test Report"
+        if: always()
+        uses: mikepenz/action-junit-report@a16be3a69023e9bd7e748ede768b3282ea7b30ce # v6
+        with:
+          check_name: "TypeScript CI / Native Test Report"
+          report_paths: 'test-suite-typescript-graalvm/build/test-results/test-native/TEST-*.xml'
+          check_retries: 'true'

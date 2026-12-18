@@ -25,6 +25,11 @@ The following table summarizes example return type signatures and the behaviour 
 
 |===
 
+[.lang-typescript]
+--
+In TypeScript the method is an `async *` generator, or returns an `AsyncIterable<T>`, which is a rs:Publisher[] to Java. The server starts it when it subscribes and asks for one item at a time: each string is a chunk, and an object of a data class is encoded as JSON. See <<tsAsync, Promises and Blocking Calls>>.
+--
+
 When returning a reactive type, the server uses a `Transfer-Encoding` of `chunked` and keeps writing data until the rs:Publisher[] `onComplete` method is called.
 
 The server requests a single item from the rs:Publisher[], writes it, and requests the next, controlling back pressure.
@@ -55,6 +60,11 @@ snippet::io.micronaut.docs.writable.TemplateController[tags="imports,clazz", ind
 <2> The controller method returns a api:core.io.Writable[]
 <3> The returned function receives a link:{jdkapi}/java.base/java/io/Writer.html[Writer] and calls `writeTo` on the template.
 
+[.lang-typescript]
+--
+In TypeScript the controller returns an object of a class that implements `Writable.Required`. An object of a TypeScript class never leaves its event loop, so the call of its `writeTo` is carried to the loop the object was created on and runs there; see <<tsEventLoops, Event Loops and State>>.
+--
+
 ==== InputStream
 
 Another option is to return an input stream. This is useful for many scenarios that interact with other APIs that expose a stream.
@@ -75,6 +85,11 @@ snippet::io.micronaut.docs.respondingnotfound.BooksController[tags="clazz", inde
 
 <1> Returning `null` triggers a 404 (Not Found) response.
 <2> Returning an empty `Mono` triggers a 404 (Not Found) response.
+
+[.lang-typescript]
+--
+In TypeScript the second method returns a promise of `null`, which triggers a 404 (Not Found) response as well.
+--
 
 NOTE: Responding with an empty `Publisher` or `Flux` is a streaming response, which results in an empty array being returned if the content type is JSON. Annotate the method with api:core.async.annotation.SingleResult[] to disable streaming.
 

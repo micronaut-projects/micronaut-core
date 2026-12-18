@@ -27,7 +27,7 @@ import org.graalvm.polyglot.Value;
 @Internal
 @FunctionalInterface
 @Experimental
-public interface PolyglotValueConverter<T> {
+public interface PolyglotValueConverter<T> extends io.micronaut.context.polyglot.PolyglotValueConverter<T> { // NOSONAR the Python name of the shared interface, which generated code and applications use
 
     /**
      * Convert the supplied value.
@@ -35,5 +35,6 @@ public interface PolyglotValueConverter<T> {
      * @param value The source value
      * @return The converted value
      */
+    @Override
     T convert(Value value);
 }

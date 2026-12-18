@@ -13,6 +13,11 @@ snippet::io.micronaut.docs.config.properties.EngineConfig[tags="imports,class",i
 <4> Static inner classes can provide nested configuration
 <5> Optional configuration values can be wrapped in `java.util.Optional`
 
+[.lang-typescript]
+--
+In TypeScript the properties are the fields of the class, as <<tsData, Data Classes>> explains. A nested configuration is a class of its own with the whole prefix, taken through the constructor, and an optional value is declared with `| null`.
+--
+
 Once you have prepared a type-safe configuration it can be injected into your beans like any other bean:
 
 snippet::io.micronaut.docs.config.properties.EngineImpl[tags="class",indent=0,title="@ConfigurationProperties Dependency Injection"]
@@ -72,6 +77,11 @@ For the cases where the configuration properties class inherits properties from 
 
 The names supplied to the includes/excludes list must be the "property" name. For example if a setter method is injected, the property name is the de-capitalized setter name (`setConnectionTimeout` -> `connectionTimeout`).
 
+[.lang-typescript]
+--
+In TypeScript the property name is the name of the field.
+--
+
 [[configurationPropertiesAccessorsStyle]]
 == Change accessors style
 
@@ -119,6 +129,9 @@ public class EngineConfig {
 <2> Define the getters and setters with an empty prefix.
 
 Now you can inject `EngineConfig` and use it with `engineConfig.manufacturer()` and `engineConfig.cylinders()` to retrieve the values from configuration.
+
+[.lang-typescript]
+NOTE: `@AccessorsStyle` changes nothing for a TypeScript class: its properties are its public fields, which are bound by their names. An accessor of the class runs in TypeScript and is not a property that is bound.
 
 == Property Type Conversion
 
@@ -181,6 +194,11 @@ For the above example configurations you can define properties to bind to with t
 [source,java]
 List<Integer> integers;
 List<URL> urls;
+
+[.lang-typescript]
+--
+In TypeScript a property declared as an array, such as `tags: string[] = []`, is a `List` to Java and is bound the same way.
+--
 
 === Readable Bytes
 

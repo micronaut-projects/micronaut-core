@@ -1,5 +1,6 @@
 package io.micronaut.http.server.stack;
 
+import io.micronaut.serde.annotation.Serdeable;
 import io.micronaut.context.ApplicationContext;
 import io.micronaut.context.annotation.Requires;
 import org.jspecify.annotations.Nullable;
@@ -387,9 +388,11 @@ public class ControllersBenchmark {
         }
     }
 
+    @Serdeable
     public record SomeBean1(int id, String message) {
     }
 
+    @Serdeable
     public static class SomeBean2 {
         private int id;
         private int randomNumber;

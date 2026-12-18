@@ -29,7 +29,7 @@ The launcher reads the entries as follows:
 * `@file` reads a list from an argument file.
 * A system property of the same name overrides an entry.
 
-Besides the entries above, a manifest may give these. `<language>` is `java`, `kotlin`, `groovy` or `python`:
+Besides the entries above, a manifest may give these. `<language>` is `java`, `kotlin`, `groovy`, `python` or `typescript`:
 
 [cols="2,2,4"]
 |===
@@ -227,6 +227,29 @@ Python compiles through the Pyronaut compiler of `micronaut-inject-python` when 
 The Python modules are resources of the class output, so a Python edit starts a new generation, whose GraalPy context imports the new modules; the GraalPy engine stays loaded.
 
 On a JVM, a launch with Python sources initializes a GraalPy context on a thread of its own as it starts, and closes it, so that the application's first context finds GraalPy's classes loaded. `micronaut.dev.python.warm-up=false` turns this off, which an application needs to get the `engine.CompilerThreads` it configures in `graalpy.engine.options`, since the first engine of the JVM sizes the compiler queue.
+
+TypeScript compiles through the compile tool of `micronaut-inject-typescript`, the one a build runs for a source set, when it is on the launch classpath:
+
+[source,properties]
+----
+micronaut.dev.main-class=io.micronaut.context.typescript.TypeScriptApplication
+micronaut.dev.reloadable=build/classes/java/main,build/classes/typescript/main,build/resources/main
+micronaut.dev.sources.typescript=src/main/typescript
+micronaut.dev.compile.typescript.output=build/classes/typescript/main
+micronaut.dev.compile.typescript.options=--tsc,/opt/typescript/lib/tsc,--node-modules,/work/shop/node_modules
+----
+
+* The tool needs the `tsc` executable of TypeScript 7. The launcher takes it from `--tsc` among the options of the language, or else from the system property `micronaut.typescript.tsc`, or else from the environment variable `MICRONAUT_TYPESCRIPT_TSC`. A compilation that finds none fails and says so.
+* The options of the language are the arguments of the tool: `--tsc`, `--node-modules`, `--packages`, `--name`, `--work` and `--tests-in`, each followed by its value, and the `-A` options of the processors. `--tests-in` names the directory of the tests where they are sources of their own: a test file among the sources of the application is then left out with a warning. Without `--node-modules`, the system property `micronaut.typescript.node-modules` names the directory of the npm packages. Write the options to an argument file when a value holds a comma.
+* The TypeScript sources compile after the Java sources of the project, against their classes, since a TypeScript source imports Java types and a Java source cannot name the Java type written for a TypeScript one. A change of what a Java class declares compiles the TypeScript sources again; a change of the body of a Java method does not.
+* The TypeScript sources compile into a class output of their own, which is among the reloadable directories and which no other language writes to. A compilation into an output shared with another language fails and says so.
+* A compilation compiles the TypeScript sources that changed, as <<tsModules, the compile tool>> does for a build: the changed sources, those that import one whose declarations changed, and those whose Java types name a type of one. An edit of what a method does compiles its source alone and writes its module and no class. A compilation after a class of the compile classpath changed what it declares compiles every source; an edit of what a Java method does compiles none. A session that starts goes on from what the last one kept, where its record was written with the same compiler, classpath and options.
+* One process of the TypeScript compiler serves the compilations of a session, and the declarations of the Java API are written again only when the compile classpath changes or the sources import more of Java. The tool keeps its output beside the class output; in one transaction, what changed then replaces the files of the class output and what is no longer produced is removed, so a compilation that fails leaves the class output as it was.
+* The launcher takes a class output that is there as what the sources compile to: a build plugin compiled before it started the launcher. A tool that starts the launcher with a manifest and compiles nothing itself has the output the last session left, which a source edited since is newer than. `micronaut.dev.compile.typescript.at-start=true` has the launcher bring the output up to date before the application starts, which takes the TypeScript compiler a moment where nothing changed; `micronaut.dev.test.compile.typescript.at-start` is the same for the test sources.
+* The launcher leaves out what a native image is told of the modules, which an application on the JVM does not read; `-Amicronaut.typescript.native.metadata=true` among the options of the language writes it.
+* The annotation processors and the visitors are those of the launch classpath, as they are those of the classpath a build runs the tool with. The processor path of the manifest is not read for TypeScript.
+
+The JavaScript modules are resources of the class output. An edit that changes what methods and functions do changes the modules and no class, and the run time gives the running modules the new methods, see <<devModeReload, Reloading>>. Any other edit of a TypeScript source starts a new generation, whose event loops load the new modules. The compiler process stays, and so do the event loops of the HTTP server.
 
 The native image of Pyronaut runs the launcher too. The image is the parent tier, and each generation's classes are defined at runtime by GraalVM's runtime class loading (`-H:+RuntimeClassLoading`), with the framework methods they call kept in the image by `-H:Preserve`. In a native image:
 

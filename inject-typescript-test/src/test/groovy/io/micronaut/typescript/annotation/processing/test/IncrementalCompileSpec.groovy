@@ -1,0 +1,959 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.typescript.annotation.processing.test
+
+import io.micronaut.context.ApplicationContext
+import io.micronaut.typescript.tool.TypeScriptCompile
+import spock.lang.Requires
+import spock.lang.Shared
+import spock.lang.Specification
+import spock.lang.TempDir
+
+import java.nio.file.Files
+import java.nio.file.Path
+
+/**
+ * A compilation that keeps its output and compiles the sources that changed: which sources it compiles after an
+ * edit, and that its output is then, byte for byte, what a compilation of every source writes.
+ */
+@Requires({ System.getProperty("micronaut.typescript.tsc") })
+class IncrementalCompileSpec extends Specification {
+
+    private static final String ITEMS = '''\
+import { Introspected } from "java:io.micronaut.core.annotation";
+import { Singleton } from "java:jakarta.inject";
+
+@Introspected
+export class Item {
+    constructor(readonly name: string, readonly price: number) {
+    }
+}
+
+@Singleton
+export class Stock {
+    private readonly items = [new Item("shirt", 20), new Item("hat", 5)];
+
+    find(name: string): Item | undefined {
+        return this.items.find(item => item.name === name);
+    }
+}
+'''
+
+    private static final String ORDERS = '''\
+import { Singleton } from "java:jakarta.inject";
+import { Stock } from "./items";
+
+@Singleton
+export class Orders {
+    constructor(private readonly stock: Stock) {
+    }
+
+    price(name: string): number {
+        return this.stock.find(name)?.price ?? 0;
+    }
+}
+'''
+
+    private static final String CLOCK = '''\
+import { Singleton } from "java:jakarta.inject";
+
+@Singleton
+export class Clock {
+    now(): string {
+        return "noon";
+    }
+}
+'''
+
+    // what a source returns of another without importing it: the compiler works the type out
+    private static final String FACTORY = '''\
+import { Item } from "../shop/items";
+
+export function cheapest() {
+    return new Item("pin", 1);
+}
+'''
+
+    private static final String OFFERS = '''\
+import { Singleton } from "java:jakarta.inject";
+import { cheapest } from "./factory";
+
+@Singleton
+export class Offers {
+    first() {
+        return cheapest();
+    }
+}
+'''
+
+    // what a source reads of another through a module that exports it again
+    private static final String TILL = '''\
+import { Singleton } from "java:jakarta.inject";
+import { Money, Id } from "./index";
+
+@Singleton
+export class Till {
+    total(): number {
+        const money: Money = { amount: 5 };
+        return money.amount;
+    }
+
+    name(): Id {
+        return "till";
+    }
+}
+'''
+
+    @TempDir
+    Path directory
+
+    // the compiler process and the declarations of the Java API, which every compilation of the specification shares
+    @Shared
+    TypeScriptCompile.Session session = new TypeScriptCompile.Session()
+
+    private Path source
+    private Path output
+    private Path nodeModules
+    private Path testsIn
+    private String messages = ""
+    private TypeScriptCompile last
+
+    def setup() {
+        source = directory.resolve("src")
+        output = directory.resolve("classes")
+        write("shop/items.ts", ITEMS)
+        write("shop/orders.ts", ORDERS)
+        write("clock/clock.ts", CLOCK)
+        write("offers/factory.ts", FACTORY)
+        write("offers/offers.ts", OFFERS)
+    }
+
+    def cleanupSpec() {
+        session.close()
+    }
+
+    void "the first compilation compiles every source, and one after no edit compiles none"() {
+        expect:
+        compile() == ["clock/clock.ts", "offers/factory.ts", "offers/offers.ts", "shop/items.ts", "shop/orders.ts"]
+        last.outputChanges == null
+        sameAsACompilationOfEverySource()
+
+        and: "nothing to do"
+        compile() == []
+        last.outputChanges.written().empty
+        last.outputChanges.removed().empty
+    }
+
+    void "an edit of what a method does compiles its source, and writes its module and no class"() {
+        given:
+        compile()
+
+        when:
+        write("shop/items.ts", ITEMS.replace('return this.items.find(item => item.name === name);', '''\
+// the first of that name
+        const found = this.items.find(item => item.name === name);
+        return found;'''))
+
+        then: "the source that imports it is not compiled: what it sees of the other is what it was"
+        compile() == ["shop/items.ts"]
+        last.outputChanges.written().findAll { it.endsWith(".class") }.empty
+        last.outputChanges.written().contains("META-INF/micronaut/typescript/modules/shop/items.js")
+        last.outputChanges.removed().empty
+        sameAsACompilationOfEverySource()
+
+        and: "the application runs with the edit"
+        price("shirt") == 20d
+    }
+
+    void "an edit of what a class declares compiles the sources that import its source"() {
+        given:
+        compile()
+
+        when: "a method of the bean takes another parameter"
+        write("shop/items.ts", ITEMS.replace('find(name: string): Item | undefined {', 'find(name: string, fallback?: Item): Item | undefined {'))
+
+        then: "the source that imports it, the one that imports a type of it, the one that imports what the second declares with that type, and no other"
+        compile() == ["offers/factory.ts", "offers/offers.ts", "shop/items.ts", "shop/orders.ts"]
+        sameAsACompilationOfEverySource()
+    }
+
+    void "a source whose Java type names a type it does not import is compiled when that type changes"() {
+        given:
+        compile()
+
+        when: "the data class has another property, which the method of a third source returns without naming it"
+        write("shop/items.ts", ITEMS.replace('constructor(readonly name: string, readonly price: number) {', 'constructor(readonly name: string, readonly price: number, readonly size: number = 1) {'))
+
+        then: "the importers, and the source that returns the type through another"
+        compile() == ["offers/factory.ts", "offers/offers.ts", "shop/items.ts", "shop/orders.ts"]
+        sameAsACompilationOfEverySource()
+    }
+
+    void "an edit reaches the sources that import what changed through a module that exports it again"() {
+        given: "a module that exports what another declares, and a source that imports from it alone"
+        write("prices/money.ts", '''\
+export interface Money {
+    amount: number;
+}
+
+export type Id = string;
+''')
+        write("prices/index.ts", 'export * from "./money";\n')
+        write("prices/till.ts", TILL)
+        compile()
+
+        when: "a property is of another type, which only what a method of the third source does reads"
+        write("prices/money.ts", '''\
+export interface Money {
+    amount: string;
+}
+
+export type Id = string;
+''')
+
+        then: "the third source is compiled, and says so"
+        !run()
+        messages.contains("till.ts")
+
+        when: "the alias its signatures are written with is another type"
+        write("prices/money.ts", '''\
+export interface Money {
+    amount: number;
+}
+
+export type Id = number;
+''')
+        write("prices/till.ts", TILL.replace('return "till";', 'return 1;'))
+
+        then: "its Java type is written with the other type"
+        compile() == ["prices/index.ts", "prices/money.ts", "prices/till.ts"]
+        sameAsACompilationOfEverySource()
+    }
+
+    void "an edit of an alias reaches a source that imports it through a module that exports it again"() {
+        given:
+        write("prices/money.ts", 'export type Id = string;\n')
+        write("prices/index.ts", 'export * from "./money";\n')
+        write("prices/tags.ts", '''\
+import { Singleton } from "java:jakarta.inject";
+import { Id } from "./index";
+
+@Singleton
+export class Tags {
+    same(id: Id): Id {
+        return id;
+    }
+}
+''')
+        compile()
+
+        when: "the alias is another type, and the source that is written with it compiles as it is"
+        write("prices/money.ts", 'export type Id = number;\n')
+
+        then: "its Java type is written with the other type"
+        compile() == ["prices/index.ts", "prices/money.ts", "prices/tags.ts"]
+        sameAsACompilationOfEverySource()
+    }
+
+    void "an edit reaches the sources that import a type through what another source returns"() {
+        given: "a source that returns a type of another, and one that imports the first alone"
+        write("prices/money.ts", '''\
+export interface Money {
+    amount: number;
+}
+''')
+        write("prices/mint.ts", '''\
+import { Money } from "./money";
+
+export function coin(): Money {
+    return { amount: 1 } as unknown as Money;
+}
+''')
+        write("prices/purse.ts", '''\
+import { Singleton } from "java:jakarta.inject";
+import { coin } from "./mint";
+
+@Singleton
+export class Purse {
+    total(): number {
+        return coin().amount + 1;
+    }
+}
+''')
+        compile()
+
+        when: "the property is a string: the declarations of the source between are what they were"
+        write("prices/money.ts", '''\
+export interface Money {
+    amount: string;
+}
+''')
+
+        then: "the third source returns a string where it says a number"
+        !run()
+        messages.contains("purse.ts")
+    }
+
+    void "an edit that does not compile leaves the output, and the next one starts from what it was"() {
+        given:
+        compile()
+
+        when: "the bean loses the method another source calls"
+        write("shop/items.ts", ITEMS.replace('find(name: string)', 'lookup(name: string)'))
+
+        then: "the source that calls it is compiled with it, and says so"
+        !run()
+        messages.contains("orders.ts")
+        messages.contains("'find'")
+        price("hat") == 5d
+
+        when: "the other source follows"
+        write("shop/orders.ts", ORDERS.replace('this.stock.find(name)', 'this.stock.lookup(name)'))
+
+        then:
+        compile() == ["offers/factory.ts", "offers/offers.ts", "shop/items.ts", "shop/orders.ts"]
+        sameAsACompilationOfEverySource()
+        price("hat") == 5d
+    }
+
+    void "a new source is compiled alone, and a deleted one takes what was written for it"() {
+        given:
+        compile()
+
+        when:
+        write("shop/shelf.ts", '''\
+import { Singleton } from "java:jakarta.inject";
+import { Item } from "./items";
+
+@Singleton
+export class Shelf {
+    private readonly items: Item[] = [];
+
+    add(item: Item): number {
+        this.items.push(item);
+        return this.items.length;
+    }
+}
+''')
+
+        then:
+        compile() == ["shop/shelf.ts"]
+        Files.exists(output.resolve('shop/$Shelf$Definition.class'))
+        sameAsACompilationOfEverySource()
+
+        when: "the class is given another name"
+        write("shop/shelf.ts", Files.readString(source.resolve("shop/shelf.ts")).replace("export class Shelf {", "export class Rack {"))
+
+        then: "what was written for the old name is gone"
+        compile() == ["shop/shelf.ts"]
+        !Files.exists(output.resolve("shop/Shelf.class"))
+        !Files.exists(output.resolve('shop/$Shelf$Definition.class'))
+        Files.exists(output.resolve('shop/$Rack$Definition.class'))
+        last.outputChanges.removed().contains("shop/Shelf.class")
+        sameAsACompilationOfEverySource()
+
+        when:
+        Files.delete(source.resolve("shop/shelf.ts"))
+
+        then: "nothing is left to compile, and nothing of the source is left"
+        compile() == []
+        !Files.exists(output.resolve("shop/Rack.class"))
+        !Files.exists(output.resolve("META-INF/micronaut/typescript/modules/shop/shelf.js"))
+        !Files.exists(output.resolve(TypeScriptCompile.DECLARATIONS + "shop/shelf.d.ts"))
+        sameAsACompilationOfEverySource()
+    }
+
+    @Requires({ System.getProperty("micronaut.typescript.node-modules") })
+    void "a test file among sources whose tests are elsewhere is left out, and what was written for it goes"() {
+        given: "a test file that was compiled with the sources"
+        nodeModules = Path.of(System.getProperty("micronaut.typescript.node-modules"))
+        write("shop/items.test.ts", '''\
+import { expect, test } from "vitest";
+import { Item } from "./items";
+
+test("an item has a price", () => {
+    expect(new Item("shirt", 20).price).toBe(20);
+});
+''')
+        compile()
+        Path module = output.resolve("META-INF/micronaut/typescript/modules/shop/items.test.js")
+
+        expect:
+        Files.exists(module)
+
+        when: "the tests of the sources are said to be in a directory of their own"
+        testsIn = directory.resolve("test")
+
+        then: "no other source is compiled, and nothing of the test file is left"
+        compile() == []
+        messages.contains("warning: 1 test file(s) among the sources are not compiled, since the tests of these sources are in ${testsIn}: [${source.resolve("shop/items.test.ts")}]")
+        !Files.exists(module)
+        files(output).keySet().findAll { it.contains("items.test") || it.contains("items_test") }.empty
+        last.outputChanges.removed().contains("META-INF/micronaut/typescript/modules/shop/items.test.js")
+        sameAsACompilationOfEverySource()
+
+        and: "said once to what compiles on every edit"
+        compile() == []
+        messages == ""
+
+        when: "an edit of the test file"
+        write("shop/items.test.ts", Files.readString(source.resolve("shop/items.test.ts")).replace("an item has a price", "an item costs"))
+
+        then:
+        compile() == []
+        !Files.exists(module)
+
+        when: "the file is a source like the others again"
+        testsIn = null
+
+        then:
+        compile() == ["shop/items.test.ts"]
+        Files.exists(module)
+    }
+
+    void "a source that is deleted while another imports it does not compile"() {
+        given:
+        compile()
+
+        when:
+        Files.delete(source.resolve("offers/factory.ts"))
+
+        then:
+        !run()
+        messages.contains("offers.ts")
+    }
+
+    void "what a source declares to every other compiles them all"() {
+        given:
+        write("shop/ambient.d.ts", "declare const RELEASE: string;\n")
+        compile()
+
+        when:
+        write("shop/ambient.d.ts", "declare const RELEASE: string;\ndeclare const BUILD: number;\n")
+
+        then:
+        compile().size() == 6
+        last.outputChanges == null
+        sameAsACompilationOfEverySource()
+    }
+
+    void "what a visitor writes from every class is written from the classes of every source"() {
+        given: "two classes the configuration is bound to, whose properties one file of the output lists"
+        write("settings/engine.ts", '''\
+import { ConfigurationProperties } from "java:io.micronaut.context.annotation";
+
+@ConfigurationProperties("engine")
+export class EngineSettings {
+    cylinders: number = 4;
+}
+''')
+        write("settings/wheels.ts", '''\
+import { ConfigurationProperties } from "java:io.micronaut.context.annotation";
+
+@ConfigurationProperties("wheels")
+export class WheelSettings {
+    count: number = 4;
+}
+''')
+        compile()
+        String listed = "META-INF/spring-configuration-metadata.json"
+
+        expect:
+        Files.readString(output.resolve(listed)).contains("engine.cylinders")
+        Files.readString(output.resolve(listed)).contains("wheels.count")
+
+        when: "one of them has another property"
+        write("settings/engine.ts", Files.readString(source.resolve("settings/engine.ts")).replace("cylinders: number = 4;", "cylinders: number = 4;\n    turbo: boolean = false;"))
+
+        then: "its source alone is compiled, and the file lists the properties of both: the visitor saw the class of the other"
+        compile() == ["settings/engine.ts"]
+        last.outputChanges.written().contains(listed)
+        Files.readString(output.resolve(listed)).contains("engine.turbo")
+        Files.readString(output.resolve(listed)).contains("wheels.count")
+        sameAsACompilationOfEverySource()
+
+        when: "what a method of another source does changes"
+        write("clock/clock.ts", CLOCK.replace('return "noon";', 'return "midnight";'))
+
+        then: "its source alone, and the file is what it was"
+        compile() == ["clock/clock.ts"]
+        sameAsACompilationOfEverySource()
+    }
+
+    void "an edit of what a Java method does is no other class path, and an edit of what a Java class declares is"() {
+        given: "a Java class of the project, compiled into a directory of the class path, which a source calls"
+        Path java = directory.resolve("java")
+        String salutation = '''\
+package base;
+
+public final class Salutation {
+    public static String text() {
+        return "Hello";
+    }
+}
+'''
+        compileJava(java, salutation)
+        write("clock/clock.ts", '''\
+import { Singleton } from "java:jakarta.inject";
+import { Salutation } from "java:base";
+
+@Singleton
+export class Clock {
+    now(): string {
+        return Salutation.text() + ", it is noon";
+    }
+}
+''')
+        List<Path> against = [java.resolve("classes")]
+        compile([], against)
+
+        when: "the Java method returns something else, and a method of a TypeScript source does"
+        compileJava(java, salutation.replace('return "Hello";', 'String greeting = "Good day";\n        return greeting;'))
+
+        then: "nothing is compiled for the Java edit alone"
+        compile([], against) == []
+
+        when:
+        write("shop/orders.ts", ORDERS.replace('?? 0', '?? -1'))
+
+        then: "and the edited source alone after it"
+        compile([], against) == ["shop/orders.ts"]
+        sameAsACompilationOfEverySource([], against)
+
+        when: "the Java class declares another method"
+        compileJava(java, salutation.replace('    public static String text() {', '    public static String words() {\n        return "Hi";\n    }\n\n    public static String text() {'))
+
+        then: "every source is compiled against it"
+        compile([], against).size() == 5
+        sameAsACompilationOfEverySource([], against)
+    }
+
+    private static void compileJava(Path project, String source) {
+        Path file = project.resolve("src/base/Salutation.java")
+        Files.createDirectories(file.parent)
+        Files.writeString(file, source)
+        Files.createDirectories(project.resolve("classes"))
+        assert javax.tools.ToolProvider.systemJavaCompiler.run(null, null, null, "-proc:none", "-d", project.resolve("classes").toString(), file.toString()) == 0
+    }
+
+    void "what a visitor writes beside a class, named after no source, goes when the class no longer asks for it"() {
+        given: "a class a visitor registers a bean beside: the bean definition is named after the bean, a Java class"
+        String racks = '''\
+import { Shelved } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
+
+@Shelved
+export class Rack {
+    size(): number {
+        return 1;
+    }
+}
+'''
+        write("shop/racks.ts", racks)
+        compile()
+        Set<String> beside = files(output).keySet().findAll { it.contains("Shelf") }
+
+        expect:
+        !beside.empty
+
+        when: "the class is no longer marked"
+        write("shop/racks.ts", racks.replace("@Shelved\n", ""))
+
+        then: "its source alone is compiled, and what the visitor wrote for it is gone"
+        compile() == ["shop/racks.ts"]
+        files(output).keySet().findAll { it.contains("Shelf") }.empty
+        sameAsACompilationOfEverySource()
+
+        when: "and marked again"
+        write("shop/racks.ts", racks)
+
+        then:
+        compile() == ["shop/racks.ts"]
+        files(output).keySet().findAll { it.contains("Shelf") } == beside
+        sameAsACompilationOfEverySource()
+    }
+
+    void "the Java type written for an interface of a library goes when no source names the interface any more"() {
+        given: "a library with an interface that has only properties, which has no Java type until a signature names it"
+        Path librarySource = directory.resolve("library/src")
+        Files.createDirectories(librarySource.resolve("stock"))
+        Files.writeString(librarySource.resolve("stock/shapes.ts"), '''\
+export interface Basket {
+    owner: string;
+    total: number;
+}
+
+// the mapping of Basket is BasketTargetTypeMapping: a name that starts with the name of this one
+export interface BasketTarget {
+    aisle: string;
+}
+''')
+        Path library = directory.resolve("library/classes")
+        ByteArrayOutputStream told = new ByteArrayOutputStream()
+        assert new TypeScriptCompile(Path.of(System.getProperty("micronaut.typescript.tsc")), [librarySource], classpath(), library, directory.resolve("library/work"),
+            TypeScriptCompile.DEFAULT_PACKAGES, []).session(session).run(new PrintStream(told, true)): told.toString()
+        List<Path> against = [library]
+        String baskets = '''\
+import { Singleton } from "java:jakarta.inject";
+import { Basket, BasketTarget } from "../stock/shapes";
+
+@Singleton
+export class Baskets {
+    open(owner: string): Basket {
+        return { owner, total: 0 };
+    }
+
+    target(aisle: string): BasketTarget {
+        return { aisle };
+    }
+}
+'''
+        write("shop/baskets.ts", baskets)
+        compile([], against)
+
+        expect: "this compilation is the first to name the interfaces, and writes their Java types"
+        !Files.exists(library.resolve("stock/Basket.class"))
+        Files.exists(output.resolve("stock/Basket.class"))
+        Files.exists(output.resolve("stock/BasketTargetTypeMapping.class"))
+        Files.exists(output.resolve("stock/BasketTarget.class"))
+        Files.exists(output.resolve("stock/BasketTargetTargetTypeMapping.class"))
+
+        when: "one of them is named no longer"
+        String one = baskets.replace('import { Basket, BasketTarget }', 'import { Basket }').replace('''
+    target(aisle: string): BasketTarget {
+        return { aisle };
+    }
+''', '')
+        write("shop/baskets.ts", one)
+
+        then: "its Java type is gone, and the mapping of the other, whose name starts alike, is not"
+        compile([], against) == ["shop/baskets.ts"]
+        Files.exists(output.resolve("stock/Basket.class"))
+        Files.exists(output.resolve("stock/BasketTargetTypeMapping.class"))
+        !Files.exists(output.resolve("stock/BasketTarget.class"))
+        !Files.exists(output.resolve("stock/BasketTargetTargetTypeMapping.class"))
+        sameAsACompilationOfEverySource([], against)
+
+        when: "the other method returns something else too"
+        write("shop/baskets.ts", one.replace('import { Basket } from "../stock/shapes";\n', '').replace('open(owner: string): Basket {\n        return { owner, total: 0 };', 'open(owner: string): string {\n        return owner;'))
+
+        then: "the Java type of the interface is gone with what was written for it"
+        compile([], against) == ["shop/baskets.ts"]
+        files(output).keySet().findAll { it.contains("Basket") && !it.contains("Baskets") && !it.contains("baskets") }.empty
+        sameAsACompilationOfEverySource([], against)
+
+        when: "and names it again"
+        write("shop/baskets.ts", baskets)
+
+        then:
+        compile([], against) == ["shop/baskets.ts"]
+        Files.exists(output.resolve("stock/Basket.class"))
+        sameAsACompilationOfEverySource([], against)
+    }
+
+    void "other declarations of a library that has the same classes compile every source"() {
+        given: "a library with an interface that has no Java type, and a source that reads it in what a method does"
+        Path librarySource = directory.resolve("library/src")
+        Files.createDirectories(librarySource.resolve("stock"))
+        String shapes = '''\
+export interface Basket {
+    owner: string;
+    total: number;
+}
+
+export function emptyBasket(owner: string): Basket {
+    // nothing in it
+    return { owner, total: 0 };
+}
+'''
+        Files.writeString(librarySource.resolve("stock/shapes.ts"), shapes)
+        Path library = directory.resolve("library/classes")
+        Closure<Boolean> compileLibrary = {
+            ByteArrayOutputStream told = new ByteArrayOutputStream()
+            assert new TypeScriptCompile(Path.of(System.getProperty("micronaut.typescript.tsc")), [librarySource], classpath(), library, directory.resolve("library/work"),
+                TypeScriptCompile.DEFAULT_PACKAGES, []).session(session).incremental(true).run(new PrintStream(told, true)): told.toString()
+            true
+        }
+        compileLibrary()
+        List<Path> against = [library]
+        write("shop/baskets.ts", '''\
+import { Singleton } from "java:jakarta.inject";
+import { Basket } from "../stock/shapes";
+
+@Singleton
+export class Baskets {
+    total(owner: string): number {
+        const basket: Basket = { owner, total: 0 };
+        return basket.total + 1;
+    }
+}
+''')
+        compile([], against)
+        Map<String, byte[]> classes = files(library).findAll { it.key.endsWith(".class") }
+
+        when: "what a function of the library does is another line longer"
+        Files.writeString(librarySource.resolve("stock/shapes.ts"), shapes.replace('// nothing in it', '// nothing in it\n    // yet'))
+        compileLibrary()
+
+        then: "the library declares what it did, and nothing is compiled"
+        compile([], against) == []
+
+        when: "a property of the interface is of another type"
+        Files.writeString(librarySource.resolve("stock/shapes.ts"), shapes.replace('total: number;', 'total: string;').replace('total: 0', 'total: "0"'))
+        compileLibrary()
+
+        then: "the library has the classes it had"
+        files(library).findAll { it.key.endsWith(".class") }.every { Arrays.equals(it.value, classes[it.key]) }
+
+        and: "the source that reads the property is compiled, and says so"
+        !run([], against)
+        messages.contains("baskets.ts")
+    }
+
+    void "another installation of the npm packages compiles every source, and an edit leaves what an editor reads alone"() {
+        given: "a package the sources import nothing from"
+        nodeModules = directory.resolve("node_modules")
+        Files.createDirectories(nodeModules.resolve("left-pad"))
+        Files.writeString(nodeModules.resolve("left-pad/package.json"), '{ "name": "left-pad", "version": "1.0.0" }\n')
+        compile()
+
+        expect:
+        compile() == []
+
+        when: "what a method does"
+        Path work = directory.resolve("work").toRealPath()
+        Closure<List> written = {
+            [Files.getLastModifiedTime(work.resolve("tsconfig.editor.json")),
+             Files.getLastModifiedTime(work.resolve("node_modules"), java.nio.file.LinkOption.NOFOLLOW_LINKS),
+             Files.getLastModifiedTime(work.resolve(".micronaut/types/micronaut-node.d.ts"))]
+        }
+        List before = written()
+        sleep(20)
+        write("clock/clock.ts", CLOCK.replace('return "noon";', 'return "midnight";'))
+
+        then: "the configuration of the editor, the link to the packages and the declarations are the files they were"
+        compile() == ["clock/clock.ts"]
+        written() == before
+
+        when: "the package is another version"
+        Files.writeString(nodeModules.resolve("left-pad/package.json"), '{ "name": "left-pad", "version": "1.0.10" }\n')
+
+        then:
+        compile().size() == 5
+        compile() == []
+        sameAsACompilationOfEverySource()
+    }
+
+    @Requires({ !System.getProperty("os.name").toLowerCase().contains("win") })
+    void "a run that finds nothing to compile starts no compiler and writes the declarations of the Java API no second time"() {
+        given: "the compiler behind a script, and no session: a JVM that compiles once, as a command of a build tool does"
+        Path tsc = directory.resolve("tsc-of-the-test")
+        Files.writeString(tsc, "#!/bin/sh\nexec '${System.getProperty("micronaut.typescript.tsc")}' \"\$@\"\n")
+        tsc.toFile().setExecutable(true)
+        ByteArrayOutputStream told = new ByteArrayOutputStream()
+        Closure<TypeScriptCompile> tool = {
+            new TypeScriptCompile(tsc, [source], classpath(), output, directory.resolve("work"), TypeScriptCompile.DEFAULT_PACKAGES, []).incremental(true)
+        }
+        TypeScriptCompile first = tool()
+        assert first.run(new PrintStream(told, true)): told.toString()
+        Path declarations = directory.resolve("work").toRealPath().resolve(".micronaut/types/micronaut.d.ts")
+        def written = Files.getLastModifiedTime(declarations)
+
+        expect:
+        first.compiledSources.size() == 5
+
+        when: "the script starts nothing any more"
+        Files.writeString(tsc, "#!/bin/sh\nexit 1\n")
+        sleep(20)
+        TypeScriptCompile second = tool()
+
+        then: "the run needs no compiler, and the declarations are the file they were"
+        second.run(new PrintStream(told, true))
+        second.compiledSources == []
+        Files.getLastModifiedTime(declarations) == written
+
+        when: "the script is the compiler again, and a source changed"
+        Files.writeString(tsc, "#!/bin/sh\nexec '${System.getProperty("micronaut.typescript.tsc")}' \"\$@\"\n")
+        write("clock/clock.ts", CLOCK.replace('return "noon";', 'return "one";'))
+        TypeScriptCompile third = tool()
+
+        then: "the compiler is started for it, and the declarations are still those that were written"
+        third.run(new PrintStream(told, true))
+        third.compiledSources == ["clock/clock.ts"]
+        Files.getLastModifiedTime(declarations) == written
+    }
+
+    void "what the processors warn of is said, with the source and the line"() {
+        given: "a bean that keeps a count, of which every event loop has its own"
+        write("shop/visits.ts", '''\
+import { Singleton } from "java:jakarta.inject";
+
+@Singleton
+export class Visits {
+    private count = 0;
+
+    seen(): number {
+        return ++this.count;
+    }
+}
+''')
+
+        when:
+        compile()
+
+        then: "the warning of the processor is among what the tool says"
+        messages.readLines().count { it.startsWith("warning: ") && it.contains("shop/visits.ts:4") && it.contains("[count]") && it.contains("every event loop has its own object of the bean") } == 1
+
+        when: "a test file keeps what a hook finds in a variable, as test files do, and a module of the application counts in one"
+        nodeModules = Path.of(System.getProperty("micronaut.typescript.node-modules"))
+        write("shop/visits.test.ts", '''\
+import { beforeAll, expect, test } from "vitest";
+
+let found: number;
+
+beforeAll(() => {
+    found = 1;
+});
+
+test("what the hook found is there", () => {
+    expect(found).toBe(1);
+});
+''')
+        write("shop/hits.ts", '''\
+let hits = 0;
+
+export function hit(): number {
+    return ++hits;
+}
+''')
+        compile()
+
+        then: "the module is warned of, by its path below the sources and its line, and the test file is not"
+        messages.readLines().count { it.startsWith("warning: shop/hits.ts:1: The variable [hits] is assigned by a function") } == 1
+        !messages.contains("[found]")
+
+        when: "another source is edited"
+        write("clock/clock.ts", CLOCK.replace('return "noon";', 'return "one";'))
+
+        then: "the bean is not compiled again, and is not warned of again"
+        compile() == ["clock/clock.ts"]
+        !messages.contains("[count]")
+
+        when: "the option that leaves the messages about state out"
+        write("shop/visits.ts", Files.readString(source.resolve("shop/visits.ts")) + "\n")
+
+        then:
+        compile(["-Amicronaut.typescript.loop.state.messages=false"]).contains("shop/visits.ts")
+        !messages.contains("[count]")
+    }
+
+    void "another class path, another option or an output that is gone compile every source"() {
+        given:
+        compile()
+
+        expect: "an option of the processors"
+        compile(["-Amicronaut.typescript.loop.state.messages=false"]).size() == 5
+        compile(["-Amicronaut.typescript.loop.state.messages=false"]) == []
+
+        when: "the output is removed, as a clean of the build removes it"
+        output.toFile().deleteDir()
+
+        then:
+        compile(["-Amicronaut.typescript.loop.state.messages=false"]).size() == 5
+
+        when: "the record is one this build does not read"
+        Files.writeString(directory.resolve("work/incremental.record"), "something else\n")
+
+        then:
+        compile(["-Amicronaut.typescript.loop.state.messages=false"]).size() == 5
+        sameAsACompilationOfEverySource(["-Amicronaut.typescript.loop.state.messages=false"])
+    }
+
+    private void write(String path, String text) {
+        Path file = source.resolve(path)
+        Files.createDirectories(file.parent)
+        Files.writeString(file, text)
+    }
+
+    // The sources the compilation compiled, which must compile
+    private List<String> compile(List<String> options = [], List<Path> against = []) {
+        assert run(options, against): messages
+        return last.compiledSources.toSorted()
+    }
+
+    private boolean run(List<String> options = [], List<Path> against = []) {
+        ByteArrayOutputStream told = new ByteArrayOutputStream()
+        last = new TypeScriptCompile(Path.of(System.getProperty("micronaut.typescript.tsc")), [source], against + classpath(), output, directory.resolve("work"),
+            TypeScriptCompile.DEFAULT_PACKAGES, options).session(session).incremental(true)
+        if (nodeModules != null) {
+            last.nodeModules(nodeModules)
+        }
+        if (testsIn != null) {
+            last.testsIn(testsIn)
+        }
+        boolean compiled = last.run(new PrintStream(told, true))
+        messages = told.toString()
+        return compiled
+    }
+
+    private static List<Path> classpath() {
+        System.getProperty("java.class.path").split(File.pathSeparator).collect { Path.of(it) }
+    }
+
+    // Compiles every source into another directory, and compares the two outputs file by file
+    private boolean sameAsACompilationOfEverySource(List<String> options = [], List<Path> against = []) {
+        Path all = directory.resolve("all-classes")
+        all.toFile().deleteDir()
+        ByteArrayOutputStream told = new ByteArrayOutputStream()
+        TypeScriptCompile compile = new TypeScriptCompile(Path.of(System.getProperty("micronaut.typescript.tsc")), [source], against + classpath(), all, directory.resolve("all-work"),
+            TypeScriptCompile.DEFAULT_PACKAGES, options).session(session)
+        if (nodeModules != null) {
+            compile.nodeModules(nodeModules)
+        }
+        if (testsIn != null) {
+            compile.testsIn(testsIn)
+        }
+        assert compile.run(new PrintStream(told, true)): told.toString()
+        Map<String, byte[]> expected = files(all)
+        Map<String, byte[]> written = files(output)
+        assert written.keySet() == expected.keySet()
+        List<String> different = expected.keySet().findAll { !Arrays.equals(expected[it], written[it]) }.toList()
+        assert different == []
+        return true
+    }
+
+    private static Map<String, byte[]> files(Path directory) {
+        Map<String, byte[]> files = new TreeMap<>()
+        Files.walk(directory).withCloseable { walk ->
+            walk.filter { Files.isRegularFile(it) }.forEach { Path file ->
+                files[directory.relativize(file).toString().replace(File.separatorChar, (char) '/')] = Files.readAllBytes(file)
+            }
+        }
+        return files
+    }
+
+    // Runs the application the output holds, and asks its bean for a price
+    private double price(String name) {
+        URLClassLoader loader = new URLClassLoader([output.toUri().toURL()] as URL[], getClass().classLoader)
+        ApplicationContext context = null
+        try {
+            context = ApplicationContext.builder().classLoader(loader).properties(["micronaut.typescript.event-loops": 1]).start()
+            return context.getBean(loader.loadClass("shop.Orders")).price(name)
+        } finally {
+            context?.close()
+            loader.close()
+        }
+    }
+}

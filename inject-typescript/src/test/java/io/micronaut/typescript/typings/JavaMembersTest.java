@@ -1,0 +1,113 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.typescript.typings;
+
+import io.micronaut.typescript.typings.members.TakesFunctions;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+
+import java.lang.classfile.ClassFile;
+import java.lang.constant.ClassDesc;
+import java.lang.constant.ConstantDescs;
+import java.lang.constant.MethodTypeDesc;
+import java.lang.reflect.AccessFlag;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * What the declarations of Java members say: what may be null where a declaration says so, an override that names its
+ * parameters otherwise, a functional interface whose method is inherited, a bound imported by another name, and a
+ * class of the default package.
+ */
+class JavaMembersTest {
+
+    private static String members;
+
+    @BeforeAll
+    static void generate() throws Exception {
+        Path classes = Path.of(TakesFunctions.class.getProtectionDomain().getCodeSource().getLocation().toURI());
+        JavaApiTypings.Result result = JavaApiTypings.generate(List.of(classes), name -> name.equals("io.micronaut.typescript.typings.members"), Map.of());
+        members = result.files().get("java/io.micronaut.typescript.typings.members.d.ts");
+    }
+
+    // the declaration of one class, from its line to the line that closes it
+    private static String declarationOf(String name) {
+        int start = members.indexOf("class " + name + " ");
+        if (start < 0) {
+            start = members.indexOf("class " + name + "<");
+        }
+        int end = members.indexOf("\n    }\n", start);
+        assertTrue(start >= 0 && end > start, members);
+        return members.substring(start, end);
+    }
+
+    @Test
+    void aDeclarationThatSaysNullMayBeIsReadAsTheTypeSays() {
+        String declared = declarationOf("DeclaredNulls");
+
+        assertTrue(declared.contains("note: string | null;"), declared);
+        assertTrue(declared.contains("readonly NONE: string | null;"), declared);
+        assertTrue(declared.contains("plain: string;"), declared);
+        assertTrue(declared.contains("find(): string | null;"), declared);
+        assertTrue(declared.contains("hidden(): string | null;"), declared);
+        assertTrue(declared.contains("take(value: string | null, other: string): void;"), declared);
+    }
+
+    @Test
+    void anOverrideThatNamesItsParameterOtherwiseIsTheOverloadItOverrides() {
+        String declared = declarationOf("Renamed");
+
+        assertTrue(declared.contains("name(other: string): string;"), declared);
+        assertFalse(declared.contains("name(id: string)"), declared);
+        assertFalse(declared.contains("| null"), declared);
+    }
+
+    @Test
+    void aFunctionalInterfaceWhoseMethodIsInheritedOrLeftByADefaultTakesAFunction() {
+        String declared = declarationOf("TakesFunctions");
+
+        assertTrue(declared.contains("static upper(upper: Upper | ((value: string) => string) | Upper.Required): string;"), declared);
+        assertTrue(declared.contains("static repeated(defaulted: Defaulted | ((count: int) => string) | Defaulted.Required): string;"), declared);
+        assertTrue(declared.contains("static overloaded(overloaded: Overloaded"), declared);
+        assertFalse(declared.contains("overloaded: Overloaded | (("), declared);
+        assertTrue(declared.contains("static inheritsBoth(both: InheritsBoth"), declared);
+        assertFalse(declared.contains("both: InheritsBoth | (("), declared);
+    }
+
+    @Test
+    void aBoundImportedByAnotherNameIsKept() {
+        String declared = declarationOf("BoundElsewhere");
+
+        assertTrue(declared.contains("class BoundElsewhere<T extends io_micronaut_typescript_typings_elsewhere_Outline = any>"), declared);
+    }
+
+    @Test
+    void aClassOfTheDefaultPackageKeepsItsName() throws Exception {
+        byte[] loose = ClassFile.of().build(ClassDesc.of("Loose"), type -> type.withFlags(AccessFlag.PUBLIC)
+            .withMethodBody("name", MethodTypeDesc.of(ConstantDescs.CD_String), ClassFile.ACC_PUBLIC, code -> code.aconst_null().areturn()));
+
+        JavaApiTypings.Result result = JavaApiTypings.generate(List.of(), List.of(loose), name -> name.isEmpty(), Map.of());
+
+        String declared = String.join("\n", result.files().values());
+        assertTrue(declared.contains("class Loose "), declared);
+        assertEquals(-1, declared.indexOf("class oose"), declared);
+    }
+}

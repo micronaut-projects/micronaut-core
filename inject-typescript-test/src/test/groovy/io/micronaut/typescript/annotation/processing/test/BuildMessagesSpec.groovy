@@ -1,0 +1,529 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.typescript.annotation.processing.test
+
+import io.micronaut.context.ApplicationContext
+import io.micronaut.typescript.processing.TypeScriptBeanDefinitionProcessor
+
+/**
+ * What the build says about a source that compiles and would not do at run time what it reads like: a bean the
+ * runtime cannot reach, and state that every event loop has its own copy of.
+ */
+class BuildMessagesSpec extends AbstractTypeScriptTypeElementSpec {
+
+    void "a bean that its module does not export fails the build"() {
+        when:
+        buildBeanDefinition("app", "Hidden", '''
+import { Singleton } from "java:jakarta.inject";
+
+@Singleton
+class Hidden {
+}
+''')
+
+        then:
+        RuntimeException e = thrown()
+        e.message.contains("The class [app.Hidden] is a bean, but its module does not export it")
+
+        and: "the message names the TypeScript source and the line the class is written on"
+        e.message.contains("app/source.ts:5: The class [app.Hidden] is a bean")
+    }
+
+    void "a class that is no bean needs no export"() {
+        expect:
+        buildBeanDefinition("app", "Shown", '''
+import { Singleton } from "java:jakarta.inject";
+
+class Helper {
+    help(): string {
+        return "help";
+    }
+}
+
+@Singleton
+export class Shown {
+    private readonly helper = new Helper();
+}
+''') != null
+    }
+
+    void "a bean is created by the name its module exports it with"() {
+        given:
+        ApplicationContext context = buildContext('''
+import { Singleton } from "java:jakarta.inject";
+
+@Singleton
+class Renamed {
+    name(): string {
+        return "renamed";
+    }
+}
+
+@Singleton
+class Chosen {
+    name(): string {
+        return "default";
+    }
+}
+
+export { Renamed as Other };
+export default Chosen;
+''')
+
+        expect:
+        getBean(context, "app.Renamed").name() == "renamed"
+        getBean(context, "app.Chosen").name() == "default"
+
+        cleanup:
+        context.close()
+    }
+
+    void "a method that runs on every loop has no value to return"() {
+        when:
+        buildBeanDefinition("app", "Rates", '''
+import { Singleton } from "java:jakarta.inject";
+import { EveryLoop } from "java:io.micronaut.context.typescript";
+
+@Singleton
+export class Rates {
+    @EveryLoop
+    forget(sku: string): number {
+        return sku.length;
+    }
+}
+''')
+
+        then:
+        RuntimeException e = thrown()
+        e.message.contains("The method [forget] of [app.Rates] runs on every event loop, so it has no one value to return")
+        // said at the method, in the source that declares it
+        e.message.contains("app/source.ts:")
+    }
+
+    void "the type element visitors check a TypeScript class as they check a Java one"() {
+        when: "the visitor that validates routes sees a route with a variable no parameter takes"
+        buildBeanDefinition("app", "Books", '''
+import { Controller, Get } from "java:io.micronaut.http.annotation";
+
+@Controller("/books")
+export class Books {
+    @Get("/{id}")
+    find(name: string): string {
+        return name;
+    }
+}
+''')
+
+        then:
+        RuntimeException e = thrown()
+        e.message.contains("The route declares a uri variable named [id], but no corresponding method argument is present")
+
+        and: "and says where the method is written, as the visitor would for a Java source"
+        e.message.contains("app/source.ts:7: The route declares")
+    }
+
+    void "a class whose objects are data can be created from the Java type that stands for it"() {
+        when: "the module keeps the class to itself"
+        buildBeanDefinition("app", "Book", '''
+import { Introspected } from "java:io.micronaut.core.annotation";
+
+@Introspected
+class Book {
+    constructor(readonly title: string) {
+    }
+}
+''')
+
+        then:
+        RuntimeException unexported = thrown()
+        unexported.message.contains("The objects of [app.Book] are data")
+        unexported.message.contains("but its module does not export the class")
+
+        when: "the constructor takes what no property keeps"
+        buildBeanDefinition("app", "Book", '''
+import { Introspected } from "java:io.micronaut.core.annotation";
+
+@Introspected
+export class Book {
+    readonly slug: string;
+
+    constructor(readonly title: string, separator: string) {
+        this.slug = title.replaceAll(" ", separator);
+    }
+}
+''')
+
+        then:
+        RuntimeException parameter = thrown()
+        parameter.message.contains("the parameter [separator] of its constructor is not a property of the class")
+
+        when: "a property holds an object that stays on its event loop"
+        buildBeanDefinition("app", "Book", '''
+import { Introspected } from "java:io.micronaut.core.annotation";
+
+export class Printer {
+    print(): void {
+    }
+}
+
+@Introspected
+export class Book {
+    printers: Printer[] = [];
+
+    constructor(readonly title: string) {
+    }
+}
+''')
+
+        then:
+        RuntimeException held = thrown()
+        held.message.contains("the property [printers] holds an object of a class that is not data")
+
+        when: "a data class holds one through its type argument"
+        buildBeanDefinition("app", "Book", '''
+import { Introspected } from "java:io.micronaut.core.annotation";
+
+export class Printer {
+    print(): void {
+    }
+}
+
+@Introspected
+export class Box<T> {
+    constructor(readonly content: T) {
+    }
+}
+
+@Introspected
+export class Book {
+    constructor(readonly title: string, readonly printer: Box<Printer>) {
+    }
+}
+''')
+
+        then:
+        RuntimeException boxed = thrown()
+        boxed.message.contains("the property [printer] holds an object of a class that is not data")
+    }
+
+    void "a field of a data class that a copy does not keep is pointed out"() {
+        when:
+        List<String> warnings = buildWarnings("app", '''
+import { Introspected } from "java:io.micronaut.core.annotation";
+
+export class Printer {
+    print(): void {
+    }
+}
+
+@Introspected
+export class Book {
+    #opened = 0;
+    private notes: string[] = [];
+    private printer: Printer | null = null;
+    private readonly formatter = new Printer();
+    private listeners = new Map<string, () => void>();
+
+    constructor(readonly title: string) {
+    }
+
+    getTitle(): string {
+        return this.title.toUpperCase();
+    }
+}
+''').findAll { it.contains("[app.Book]") }
+
+        then: "a private name, and a field that holds what cannot be copied, unless the class sets it once"
+        warnings.findAll { it.contains("is not copied") }.collect { it.substring(it.indexOf("the field [") + 11, it.indexOf("] is not copied")) }.sort() == ["#opened", "listeners", "printer"]
+        warnings.find { it.contains("[#opened]") }.contains("nothing outside the class reads a private name")
+        warnings.find { it.contains("[printer]") }.contains("it holds what is neither a value nor data")
+
+        and: "a method Java cannot declare is pointed out too"
+        warnings.any { it.contains("The method [getTitle]") && it.contains("is not one Java can call") && it.contains("source.ts:") }
+    }
+
+    void "a field of a singleton that a method assigns is pointed out"() {
+        when:
+        List<String> warnings = buildWarnings("app", '''
+import { Singleton } from "java:jakarta.inject";
+import { Prototype } from "java:io.micronaut.context.annotation";
+
+@Singleton
+export class Visits {
+    private count = 0;
+    private last: string | null = null;
+    private readonly names = new Map<string, number>();
+    private readonly seen: string[] = [];
+    private readonly ledger = new Ledger();
+    private started: number;
+    static total = 0;
+    #secret = 1;
+
+    constructor(private limit: number, private readonly origin: string) {
+        this.started = 1;
+    }
+
+    visit(name: string): number {
+        this.last = name;
+        this.names.set(name, 1);
+        this.seen[0] = name;
+        this.ledger.add(name);
+        Visits.total++;
+        this.#secret *= 2;
+        if (this.limit === 0) {
+            this.limit -= 1;
+        }
+        return ++this.count;
+    }
+}
+
+export class Ledger {
+    add(name: string): void {
+    }
+}
+
+@Prototype
+export class Draft {
+    private text = "";
+    static drafts = 0;
+
+    append(more: string): void {
+        this.text += more;
+    }
+}
+''')
+
+        then: "the fields a method assigns or changes the collection of, and not the ones only the constructor does, nor an object that is no collection"
+        fieldsOf(warnings, "app.Visits") == ["#secret", "count", "last", "limit", "names", "seen", "total"]
+
+        and: "an object that lives as long as its owner is the owner's business"
+        fieldsOf(warnings, "app.Draft") == []
+
+        and:
+        warnings.find { it.contains("[count]") }.contains("every event loop has its own object of the bean")
+        warnings.find { it.contains("[count]") }.contains("@LoopLocal")
+        warnings.find { it.contains("[count]") }.contains(TypeScriptBeanDefinitionProcessor.LOOP_STATE_MESSAGES + "=false")
+    }
+
+    void "a field of a bean that has one object is not pointed out"() {
+        expect:
+        buildWarnings("app", '''
+import { Singleton } from "java:jakarta.inject";
+import { OneObject } from "java:io.micronaut.context.typescript";
+
+@Singleton
+@OneObject
+export class Counter {
+    private count = 0;
+
+    next(): number {
+        return ++this.count;
+    }
+}
+''').findAll { it.contains("event loop") } == []
+    }
+
+    void "a field marked as local to the loop is not pointed out"() {
+        expect:
+        buildWarnings("app", '''
+import { Singleton } from "java:jakarta.inject";
+import { LoopLocal } from "java:io.micronaut.context.typescript";
+
+@Singleton
+export class Templates {
+    @LoopLocal
+    private compiled: string | null = null;
+
+    render(): string {
+        this.compiled ??= "compiled";
+        return this.compiled;
+    }
+}
+''').findAll { it.contains("event loop") } == []
+    }
+
+    void "a variable of a module that a function assigns is pointed out"() {
+        when:
+        List<String> warnings = buildWarnings("app", '''
+import { Singleton } from "java:jakarta.inject";
+
+let hits = 0;
+let started = 0;
+let label = "none";
+const limits = new Map<string, number>();
+/** The requests this loop has served: each loop counts its own. @LoopLocal */
+let served = 0;
+started = 1;
+
+function rename(label: string): string {
+    label = label.trim();
+    return label;
+}
+
+@Singleton
+export class Counter {
+    hit(): number {
+        let hits2 = 0;
+        hits2++;
+        limits.set("a", hits2);
+        const local = () => {
+            let started = 5;
+            started += 1;
+            return started;
+        };
+        local();
+        served++;
+        return ++hits;
+    }
+
+    name(): string {
+        return rename(label);
+    }
+}
+''')
+
+        then: "what a module assigns as it loads, and what a function declares again, are left alone; a collection a function changes is pointed out"
+        warnings.findAll { it.contains("of the module") }.collect { it.substring(it.indexOf('[') + 1, it.indexOf(']')) } == ["hits", "limits"]
+        warnings.find { it.contains("[hits]") }.contains("Tag its documentation comment @LoopLocal")
+        !warnings.any { it.contains("[served]") }
+        warnings.find { it.contains("[hits]") }.contains("every event loop has its own copy of the module")
+
+        and: "each names the source and the line the variable is declared on"
+        warnings.find { it.contains("[hits]") } ==~ /(?s)app\/\w+\.ts:4: The variable \[hits] is assigned by a function.*/
+        warnings.find { it.contains("[limits]") } ==~ /(?s)app\/\w+\.ts:7: The variable \[limits] is assigned by a function.*/
+    }
+
+    void "the messages about the state of a loop can be switched off"() {
+        expect:
+        buildWarnings("app", '''
+import { Singleton } from "java:jakarta.inject";
+
+let hits = 0;
+
+@Singleton
+export class Counter {
+    private count = 0;
+
+    hit(): number {
+        hits++;
+        return ++this.count;
+    }
+}
+''', [(TypeScriptBeanDefinitionProcessor.LOOP_STATE_MESSAGES): "false"]).findAll { it.contains("event loop") } == []
+    }
+
+    private static List<String> fieldsOf(List<String> warnings, String type) {
+        return warnings.findAll { it.contains("] of [" + type + "]") }
+            .collect { it.substring(it.indexOf('[') + 1, it.indexOf(']')) }
+            .sort()
+    }
+
+    void "an annotation written twice has to be repeatable"() {
+        when:
+        buildBeanDefinition("app", "Payments", '''
+import { Singleton } from "java:jakarta.inject";
+import { Requires } from "java:io.micronaut.context.annotation";
+import { annotation } from "micronaut";
+
+export const Audit = annotation<{ value: string }>();
+
+@Singleton
+@Requires({ property: "payments.enabled" })
+@Requires({ property: "payments.audited" })
+@Audit("security")
+@Audit("billing")
+export class Payments {
+}
+''')
+
+        then: "a repeatable annotation of Java may be, and one that is not repeatable is refused"
+        RuntimeException e = thrown()
+        e.message.contains("The annotation [app.Audit] is written more than once on the class of [app.Payments], and is not repeatable")
+        !e.message.contains("Requires")
+
+        when: "it is written twice on a parameter of the constructor"
+        buildBeanDefinition("app", "Payments", '''
+import { Singleton } from "java:jakarta.inject";
+import { annotation } from "micronaut";
+
+export const Audit = annotation<{ value: string }>();
+
+@Singleton
+export class Payments {
+    constructor(@Audit("security") @Audit("billing") readonly name: string) {
+    }
+}
+''')
+
+        then:
+        RuntimeException constructor = thrown()
+        constructor.message.contains("The annotation [app.Audit] is written more than once on the parameter [name] of the constructor of [app.Payments], and is not repeatable")
+    }
+
+    void "an annotation that TypeScript declares is repeatable through a container it declares"() {
+        when:
+        def definition = buildBeanDefinition("app", "Payments", '''
+import { Singleton } from "java:jakarta.inject";
+import { Repeatable } from "java:java.lang.annotation";
+import { annotation } from "micronaut";
+
+class AuditsMembers {
+    declare value: (typeof Audit)[];
+}
+export const Audits = annotation(AuditsMembers);
+
+@Repeatable(Audits)
+class AuditMembers {
+    declare value: string;
+}
+export const Audit = annotation(AuditMembers);
+
+@Singleton
+@Audit("security")
+@Audit("billing")
+export class Payments {
+}
+''')
+
+        then: "both occurrences are read, as Java reads a repeated annotation"
+        definition.getAnnotationValuesByName("app.Audit")*.stringValue()*.orElse(null) == ["security", "billing"]
+    }
+
+    void "a class or an interface that extends itself is refused by the TypeScript compiler, before anything walks its supertypes"() {
+        when: "two classes extend each other"
+        List<String> classes = buildErrors("app", """
+export class First extends Second {
+}
+
+export class Second extends First {
+}
+""")
+
+        and: "an interface extends a class that implements the interface"
+        List<String> mixed = buildErrors("app", """
+export interface Shaped extends Shape {
+}
+
+export class Shape implements Shaped {
+}
+""")
+
+        then:
+        !classes.empty
+        classes.every { it.contains("TS") }
+        mixed.empty || mixed.every { it.contains("TS") }
+    }
+}

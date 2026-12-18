@@ -60,3 +60,26 @@ try (ApplicationContext context = ApplicationContext.run()) { // <1>
 
 NOTE: The example uses Java https://docs.oracle.com/javase/tutorial/essential/exceptions/tryResourceClose.html[try-with-resources] syntax to ensure the api:context.ApplicationContext[] is cleanly shutdown when the application exits.
 --
+
+[.lang-typescript]
+--
+TypeScript support is experimental, and there is no build plugin for TypeScript applications yet (<<tsLimitations, Limitations>>). The build writes the same bean definitions for a TypeScript class as for a Java class, and the compiled JavaScript runs on GraalJS in the same application context (<<tsRuntime, Runtime Requirements>>).
+
+The entry point is the api:context.ApplicationContext[] interface here too:
+
+.Running the `ApplicationContext`
+[source,typescript]
+----
+const context = ApplicationContext.run(); // <1>
+try {
+    const myBean = context.getBean(MyBean); // <2>
+    // do something with your bean
+} finally {
+    context.close(); // <3>
+}
+----
+
+<1> Run the api:context.ApplicationContext[]
+<2> Retrieve a bean from the `ApplicationContext`
+<3> Close the context when the work is done
+--

@@ -57,5 +57,12 @@ annotation class Driver
 def Driver(func):
     return func
 ----
+[source.multi-language-sample,typescript]
+----
+export const Driver = annotation(
+    Requires({ classes: Car }),
+    DefaultScope(Singleton) // <1>
+);
+----
 
 <1> api:context.annotation.DefaultScope[] declares the scope to use if none is specified

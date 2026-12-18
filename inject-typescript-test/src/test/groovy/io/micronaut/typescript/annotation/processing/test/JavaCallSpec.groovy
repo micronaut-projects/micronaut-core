@@ -1,0 +1,912 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.typescript.annotation.processing.test
+
+import io.micronaut.context.ApplicationContext
+import io.micronaut.context.RuntimeBeanDefinition
+import io.micronaut.core.propagation.PropagatedContext
+import io.micronaut.core.type.Argument
+import io.micronaut.typescript.annotation.processing.test.fixture.Carried
+import io.micronaut.typescript.annotation.processing.test.fixture.ElsewhereInterceptor
+import io.micronaut.typescript.annotation.processing.test.fixture.Envelope
+import io.micronaut.typescript.annotation.processing.test.fixture.Store
+import io.micronaut.typescript.annotation.processing.test.fixture.Untyped
+import io.micronaut.typescript.compiler.TypeScriptCompilationException
+
+import java.util.concurrent.TimeUnit
+import java.util.function.Supplier
+
+/**
+ * What passes between TypeScript and a Java object it calls: an object a Java method returns, and what a Java method
+ * that declares no type is handed.
+ */
+class JavaCallSpec extends AbstractTypeScriptTypeElementSpec {
+
+    void "a Java object that a Java method returns hands data over as the method of the bean does"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { Introspected } from "java:io.micronaut.core.annotation";
+import { Singleton } from "java:jakarta.inject";
+import type { Store } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
+import type { int } from "micronaut";
+
+@Introspected
+export class Book {
+    constructor(readonly title: string, public pages: int) {
+    }
+
+    label(): string {
+        return `${this.title} (${this.pages})`;
+    }
+
+    toString(): string {
+        return this.title;
+    }
+}
+
+@Singleton
+export class Library {
+    constructor(private readonly store: Store<Book>) {
+        store.save(new Book("Dune", 412));
+        store.save(new Book("Emma", 474));
+    }
+
+    labels(): string[] {
+        const slice = this.store.slice();
+        return [slice.first().label(), slice.last().get().label(), slice.getContent().get(1).label()];
+    }
+
+    further(): string {
+        const next = this.store.slice().next();
+        return `${next.getNumber()} ${next.first() instanceof Book} ${next.first().label()}`;
+    }
+
+    given(): string {
+        return this.store.slice().describe(new Book("Emma", 474));
+    }
+}
+''', [:])
+        Store store = new Store()
+        context.registerBeanDefinition(RuntimeBeanDefinition.builder(Argument.of(Store, context.classLoader.loadClass("app.Book")), { store } as Supplier)
+            .singleton(true).build())
+        def library = getBean(context, "app.Library")
+
+        expect: "what the returned object hands out is an object of the TypeScript class"
+        library.labels() == ["Dune (412)", "Emma (474)", "Emma (474)"]
+
+        and: "so is what an object returns that the returned object returned"
+        library.further() == "1 true Dune (412)"
+
+        and: "an object of TypeScript that it is given is the Java type of its class"
+        library.given() == "app.Book true"
+
+        cleanup:
+        context?.close()
+    }
+
+    void "a collection of data that a Java method returned goes back to Java as the Java beans"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { Introspected } from "java:io.micronaut.core.annotation";
+import { Singleton } from "java:jakarta.inject";
+import type { Store } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
+import type { int } from "micronaut";
+
+@Introspected
+export class Book {
+    constructor(readonly title: string, public pages: int) {
+    }
+}
+
+@Singleton
+export class Library {
+    constructor(private readonly store: Store<Book>) {
+    }
+
+    all() {
+        return this.store.all();
+    }
+
+    found() {
+        return this.store.find(1);
+    }
+
+    numbered() {
+        return this.store.numbered();
+    }
+
+    untyped(): unknown {
+        return this.store.all();
+    }
+
+    read(): string {
+        return this.store.all().get(1).title + " " + this.store.numbered().get("0")!.title;
+    }
+}
+''', [:])
+        Store store = new Store()
+        Class book = context.classLoader.loadClass("app.Book")
+        store.save(book.newInstance("Dune", 412))
+        store.save(book.newInstance("Emma", 474))
+        context.registerBeanDefinition(RuntimeBeanDefinition.builder(Argument.of(Store, book), { store } as Supplier)
+            .singleton(true).build())
+        def library = getBean(context, "app.Library")
+
+        expect: "TypeScript reads the list and the map with objects of its class"
+        library.read() == "Emma Dune"
+
+        and: "a list that TypeScript hands back holds the Java beans, and not objects of JavaScript"
+        library.all().every { book.isInstance(it) }
+        library.all()*.title == ["Dune", "Emma"]
+
+        and: "so do an optional and a map"
+        book.isInstance(library.found().get())
+        library.numbered().collectEntries { [it.key, it.value.title] } == ["0": "Dune", "1": "Emma"]
+        library.numbered().values().every { book.isInstance(it) }
+
+        and: "a list that is handed back where no type is declared holds no object of JavaScript"
+        library.untyped().size() == 2
+        library.untyped().every { !(it instanceof org.graalvm.polyglot.Value) }
+
+        cleanup:
+        context?.close()
+    }
+
+    void "data that a Java object from outside hands over is read as the object of its class"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { Introspected } from "java:io.micronaut.core.annotation";
+import { Singleton } from "java:jakarta.inject";
+import type { Envelope } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
+import type { int } from "micronaut";
+
+@Introspected
+export class Book {
+    constructor(readonly title: string, public pages: int) {
+    }
+
+    label(): string {
+        return `${this.title} (${this.pages})`;
+    }
+}
+
+@Singleton
+export class Reader {
+    read(envelope: Envelope<Book>): string {
+        const book = envelope.body();
+        return `${book.title} ${book.pages} ${book.label()}`;
+    }
+
+    found(envelope: Envelope<Book>): string {
+        const label = envelope.getBody().map((book) => book.label());
+        return label.isPresent() ? label.get() : "none";
+    }
+
+    write(envelope: Envelope<Book>): string {
+        const book = envelope.body();
+        try {
+            book.pages = 500;
+            return "written";
+        } catch (e) {
+            return e instanceof TypeError ? "refused" : String(e);
+        }
+    }
+
+    missing(envelope: Envelope<Book>): string {
+        return String((envelope.body() as any).isbn) + " " + String((envelope as any).isbn);
+    }
+}
+''', [:])
+        def book = new CompiledIntrospector(context.classLoader).getIntrospection(context.classLoader.loadClass("app.Book")).instantiate("Dune", 412)
+        def reader = getBean(context, "app.Reader")
+
+        expect: "the fields and the methods of the class are found on the copy Java holds"
+        reader.read(new Envelope(book)) == "Dune 412 Dune (412)"
+        reader.found(new Envelope(book)) == "Dune (412)"
+
+        and: "it is read only: an assignment fails, where it would otherwise be lost"
+        reader.write(new Envelope(book)) == "refused"
+        book.pages == 412
+
+        and: "a member neither has is undefined, as it is of any other Java object"
+        reader.missing(new Envelope(book)) == "undefined undefined"
+
+        cleanup:
+        context?.close()
+    }
+
+    void "bytes are Java's array to TypeScript, and an array of TypeScript is copied where Java takes bytes"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { Singleton } from "java:jakarta.inject";
+import { ByteCodec } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
+import type { bytes, int } from "micronaut";
+
+@Singleton
+export class Wire {
+    size(data: bytes): int {
+        return data.length;
+    }
+
+    last(data: bytes): int {
+        return data[data.length - 1];
+    }
+
+    made(): bytes {
+        return new Uint8Array([104, 105, 200]);
+    }
+
+    same(data: bytes): bytes {
+        return data;
+    }
+
+    hex(): string {
+        const codec = new ByteCodec();
+        return codec.hex(new Uint8Array([1, 200, 255])) + " " + codec.hex([1, 2]) + " " + codec.hex(codec.of("hi"));
+    }
+
+    text(): string {
+        return String.fromCharCode(...Uint8Array.from(new ByteCodec().of("hi")));
+    }
+}
+''', [:])
+        def wire = getBean(context, "app.Wire")
+        byte[] data = [1, 2, -56]
+
+        expect: "a method is given the bytes of Java, which are read by index"
+        wire.size(data) == 3
+        wire.last(data) == -56
+
+        and: "what it returns is a Java array: a copy of an array of TypeScript, or the array it was given"
+        wire.made() == [104, 105, -56] as byte[]
+        wire.same(data).is(data)
+
+        and: "a Java method that takes bytes is given a Uint8Array, an array of numbers or bytes of Java"
+        wire.hex() == "01c8ff 0102 6869"
+
+        and: "the bytes Java returns are copied to a Uint8Array where TypeScript wants one"
+        wire.text() == "hi"
+
+        cleanup:
+        context?.close()
+    }
+
+    void "what an async generator returns is a publisher where a Java method takes one"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { Singleton } from "java:jakarta.inject";
+import { Collector } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
+
+async function* ticks(): AsyncGenerator<string> {
+    for (let i = 1; i <= 3; i++) {
+        yield "tick " + i;
+    }
+}
+
+@Singleton
+export class Ticker {
+    async collected(): Promise<string> {
+        const items = await new Collector().collect(ticks());
+        return items.toString();
+    }
+}
+''', [:])
+        def ticker = getBean(context, "app.Ticker")
+
+        expect: "Java subscribes, and is given the items as they are asked for"
+        ticker.collected().toCompletableFuture().get(10, TimeUnit.SECONDS) == "[tick 1, tick 2, tick 3]"
+
+        cleanup:
+        context?.close()
+    }
+
+    void "a call that is carried to an event loop runs with the propagated context of the caller"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { PropagatedContext } from "java:io.micronaut.core.propagation";
+import { Singleton } from "java:jakarta.inject";
+import { Carried } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
+
+@Singleton
+export class Reader {
+    label(): string {
+        const carried = PropagatedContext.getOrEmpty().find(Carried);
+        return carried.isPresent() ? carried.get().label() : "none";
+    }
+}
+''', [:])
+        def reader = getBean(context, "app.Reader")
+
+        expect: "what the calling thread propagates is there for the call, and gone after it"
+        reader.label() == "none"
+        PropagatedContext.getOrEmpty().plus(new Carried("acme")).propagate({ reader.label() } as Supplier) == "acme"
+        reader.label() == "none"
+
+        cleanup:
+        context?.close()
+    }
+
+    void "a method the framework implements is given copies that any thread may read"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { Introspected } from "java:io.micronaut.core.annotation";
+import { Singleton } from "java:jakarta.inject";
+import { Elsewhere } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
+import { provided } from "micronaut";
+import type { int } from "micronaut";
+
+@Introspected
+export class Book {
+    constructor(readonly title: string, public pages: int) {
+    }
+
+    toString(): string {
+        return this.title;
+    }
+}
+
+@Elsewhere
+export class Archive {
+    keep(books: Book[], byTitle: Map<string, Book>, first: Book, count: int, note: string | null): Promise<string> {
+        return provided();
+    }
+}
+
+@Singleton
+export class Clerk {
+    constructor(private readonly archive: Archive) {
+    }
+
+    file(): Promise<string> {
+        const dune = new Book("Dune", 412);
+        return this.archive.keep([dune, new Book("Emma", 474)], new Map([["Dune", dune]]), dune, 2, null);
+    }
+}
+''')
+        context.registerSingleton(new ElsewhereInterceptor())
+        def clerk = getBean(context, "app.Clerk")
+
+        when: "the implementation reads what it was given on a thread of its own"
+        String kept = clerk.file().toCompletableFuture().get(10, TimeUnit.SECONDS)
+
+        then: "a list, a map and an object of a data class are Java's own, with what they hold copied"
+        kept == "java.util.ArrayList [Dune, Emma]; io.micronaut.context.typescript.JsKeyedMap {Dune=Dune}; app.Book Dune; java.lang.Integer 2; nothing; "
+
+        cleanup:
+        context?.close()
+    }
+
+    void "a Java method that declares no type is handed a copy of a plain object and of an array"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { Singleton } from "java:jakarta.inject";
+import type { Untyped } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
+
+@Singleton
+export class Desk {
+    constructor(private readonly untyped: Untyped) {
+    }
+
+    types(): string[] {
+        return [
+            this.untyped.describe({ title: "no class", tags: ["a"], inner: { pages: 1 } }),
+            this.untyped.describe(["a", { title: "in a list" }]),
+            this.untyped.describe(new Map([["a", 1]])),
+            this.untyped.typeOf(() => 1),
+            this.untyped.describe("text")
+        ];
+    }
+}
+''', [:])
+        context.registerSingleton(Untyped, new Untyped())
+
+        when:
+        List<String> types = getBean(context, "app.Desk").types()
+
+        then: "an object, an array and a Map arrive as Java's own map and list, with what they hold copied"
+        types[0] == "java.util.LinkedHashMap {title=no class, tags=[a], inner={pages=1}}"
+        types[1] == "java.util.ArrayList [a, {title=in a list}]"
+        types[2].endsWith("{a=1}")
+        !types[2].contains("Polyglot")
+
+        and: "a function is still what the engine hands over, and a value is a value"
+        types[3].contains("Polyglot")
+        types[4] == "java.lang.String text"
+
+        cleanup:
+        context?.close()
+    }
+
+    void "a bean that a method of an injected Java object returns is the object of the event loop"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { ApplicationContext, BeanProvider } from "java:io.micronaut.context";
+import { Singleton } from "java:jakarta.inject";
+import type { int } from "micronaut";
+
+export abstract class Engine {
+    abstract cylinders(): int;
+}
+
+@Singleton
+export class V8Engine extends Engine {
+    readonly name: string = "V8";
+
+    cylinders(): int {
+        return 8;
+    }
+}
+
+@Singleton
+export class Garage {
+    constructor(private readonly context: ApplicationContext, private readonly provider: BeanProvider<Engine>, private readonly own: V8Engine) {
+    }
+
+    describe(): string {
+        const found = this.context.getBean(V8Engine);
+        const byType = this.context.getBean(Engine);
+        const maybe = this.context.findBean(V8Engine);
+        let count = 0;
+        let same = true;
+        for (const engine of this.context.getBeansOfType(Engine)) {
+            count++;
+            same = same && engine === this.own;
+        }
+        return [found === this.own, found instanceof V8Engine, found.name, byType === this.own, maybe.get() === this.own, count, same,
+            this.provider.get() === this.own, this.context.containsBean(V8Engine)].join(" ");
+    }
+}
+''')
+
+        expect: "the bean the context hands out is the object the class was given, with its fields and its class"
+        getBean(context, "app.Garage").describe() == "true true V8 true true 1 true true true"
+
+        cleanup:
+        context.close()
+    }
+
+    void "a type of the JDK that the Java API names and no source imports is declared, the Stream of a provider"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { BeanProvider } from "java:io.micronaut.context";
+import { Singleton } from "java:jakarta.inject";
+
+export abstract class Engine {
+    abstract name(): string;
+}
+
+@Singleton
+export class V8Engine extends Engine {
+    name(): string {
+        return "V8";
+    }
+}
+
+@Singleton
+export class Garage {
+    constructor(private readonly provider: BeanProvider<Engine>) {
+    }
+
+    names(): string {
+        return [...this.provider.stream().map(engine => engine.name()).toList()].join(",") + " " + this.provider.stream().count();
+    }
+}
+''')
+
+        expect: "the stream is a Java stream that TypeScript calls as declared"
+        getBean(context, "app.Garage").names() == "V8 1"
+
+        cleanup:
+        context.close()
+    }
+
+    void "a call that the Stream of a provider does not have is a type error, where it was any before"() {
+        when:
+        buildBeanDefinition("app", "Garage", '''
+import { BeanProvider } from "java:io.micronaut.context";
+import { Singleton } from "java:jakarta.inject";
+
+@Singleton
+export class Garage {
+    constructor(private readonly provider: BeanProvider<string>) {
+    }
+
+    count(): number {
+        return this.provider.stream().size();
+    }
+}
+''')
+
+        then:
+        def e = thrown(TypeScriptCompilationException)
+        e.message.contains("TS2339: Property 'size' does not exist on type 'Stream<string>'.")
+    }
+
+    void "a collection of the JDK that a source imports by its name is the type the Java API returns"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { List, Map, Set } from "java:java.util";
+import { Singleton } from "java:jakarta.inject";
+
+@Singleton
+export class Tags {
+    describe(): string {
+        const tags: Set<string> = Set.of("a", "b");
+        const names: List<string> = List.of("x", "y");
+        const sizes: Map<string, number> = Map.of("x", 1);
+        const entry: Map.Entry<string, number> = Map.entry("k", 2);
+        const unknown: unknown = names;
+        const listed = unknown instanceof List ? unknown.get(0) : "none";
+        return [tags.size(), tags.contains("a"), names.get(1), sizes.get("x"), listed, unknown instanceof Set, entry.getKey() + entry.getValue()].join(" ");
+    }
+}
+''')
+
+        expect: "what Set.of() returns is a Set, and so for a list and a map, instanceof narrows to the type, and Map.Entry is the type Map nests"
+        getBean(context, "app.Tags").describe() == "2 true y 1 x false k2"
+
+        cleanup:
+        context.close()
+    }
+
+    void "what an async function fails with after its first await is reported where Java takes nothing from it"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { Singleton } from "java:jakarta.inject";
+import { Callbacks } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
+
+@Singleton
+export class Handlers {
+    onTheLoop(): void {
+        // Runnable.run returns nothing, and is called on this loop
+        Callbacks.now(async () => {
+            await null;
+            throw new Error("late first");
+        });
+    }
+
+    elsewhere(): void {
+        // Runnable.run returns nothing, and is called by another thread
+        Callbacks.elsewhere(async () => {
+            await null;
+            throw new Error("late elsewhere");
+        });
+    }
+}
+''')
+        List<Throwable> reported = new java.util.concurrent.CopyOnWriteArrayList<>()
+        eventLoops(context).loops().each { loop -> loop.onUncaughtError { reported << it } }
+        def handlers = getBean(context, "app.Handlers")
+
+        when:
+        handlers.onTheLoop()
+        handlers.elsewhere()
+
+        then: "each failure reaches the handler of uncaught errors of the loop"
+        new spock.util.concurrent.PollingConditions(timeout: 5).eventually {
+            assert reported*.message.findAll { it?.contains("late") }.sort() == ["Error: late elsewhere", "Error: late first"]
+        }
+
+        cleanup:
+        context?.close()
+    }
+
+    void "an array, a Set and a Map of JavaScript are what a Java method takes as a collection"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { Singleton } from "java:jakarta.inject";
+import { Collected } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
+
+@Singleton
+export class Collections {
+    all(): string[] {
+        return [
+            Collected.list(["a", "b"]),
+            Collected.collection(["c", "d"]),
+            Collected.iterable(["e", "f"]),
+            Collected.set(new Set(["h", "g"])),
+            Collected.map(new Map([["y", 2], ["x", 1]])),
+            Collected.map({ z: 3, w: 4 })
+        ];
+    }
+}
+''')
+
+        expect: "they type-check where the declarations name the collection, and Java is given them as copies"
+        getBean(context, "app.Collections").all() == ["a,b ArrayList", "c,d", "e,f", "g,h", "{x=1, y=2}", "{w=4, z=3}"]
+
+        cleanup:
+        context?.close()
+    }
+
+    void "an await of a publisher of one result, of a Java object no class is injected with, gives the result"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { Singleton } from "java:jakarta.inject";
+import { Lookups } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
+
+@Singleton
+export class Finder {
+    async found(): Promise<string> {
+        const lookups = Lookups.create("found ");
+        const one = await lookups.find("one");
+        const both = `${one}, ${await lookups.find("two")}`;
+        return `${both}, ${(await lookups.find((await lookups.find("nested")) ?? ""))}`;
+    }
+
+    async failed(): Promise<string> {
+        try {
+            await Lookups.create("").fail("thing");
+            return "not failed";
+        } catch (e) {
+            return "failed";
+        }
+    }
+
+    async several(): Promise<string> {
+        const items: string[] = [];
+        for await (const item of Lookups.create("").all()) {
+            items.push(item);
+        }
+        return items.join(",");
+    }
+}
+''')
+        def finder = getBean(context, "app.Finder")
+
+        expect: "each await is of the result, nested ones too, and a publisher of several is iterated as before"
+        finder.found().toCompletableFuture().get(5, TimeUnit.SECONDS) == "found one, found two, found found nested"
+        finder.failed().toCompletableFuture().get(5, TimeUnit.SECONDS) == "failed"
+        finder.several().toCompletableFuture().get(5, TimeUnit.SECONDS) == "a,b"
+
+        cleanup:
+        context?.close()
+    }
+
+    void "an object or a Map of JavaScript goes to the method of a name that takes a map, where another takes an Object"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { Singleton } from "java:jakarta.inject";
+import { Expander } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
+
+@Singleton
+export class Expansions {
+    all(): string[] {
+        return [Expander.expand({ name: "Fred" }), Expander.expand(new Map<string, unknown>([["age", 45]])), Expander.expand("a string")];
+    }
+}
+''')
+
+        expect:
+        getBean(context, "app.Expansions").all() == ["map {name=Fred}", "map {age=45}", "object String"]
+
+        cleanup:
+        context?.close()
+    }
+
+    void "a function goes to the overload whose interface takes as many parameters as it declares, where both return nothing"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { Singleton } from "java:jakarta.inject";
+import { Callbacks } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
+
+@Singleton
+export class Either {
+    both(): string[] {
+        let ran = 0;
+        const none = Callbacks.voids(() => { ran++; });
+        const one = Callbacks.voids((given: string) => { ran++; });
+        return [none, one, `ran ${ran}`];
+    }
+}
+''')
+
+        expect:
+        getBean(context, "app.Either").both() == ["runnable", "consumer", "ran 2"]
+
+        cleanup:
+        context?.close()
+    }
+
+    void "a method that implements a Java method returning a collection returns an array, a Set or a Map of TypeScript"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { Singleton } from "java:jakarta.inject";
+import { Listing } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
+
+@Singleton
+export class Mine implements Listing.Required {
+    names(): string[] {
+        return ["a", "b"];
+    }
+
+    tags(): Set<string> {
+        return new Set(["x"]);
+    }
+
+    counts(): Map<string, number> {
+        return new Map([["a", 1]]);
+    }
+}
+''')
+        def mine = getBean(context, "app.Mine")
+
+        expect: "Java is given the collections of Java"
+        mine.names() == ["a", "b"]
+        mine.names() instanceof List
+        mine.tags() == ["x"] as Set
+        mine.counts() == [a: 1]
+
+        cleanup:
+        context?.close()
+    }
+
+    void "a method that implements a Java method returning an interface returns what implements its Required type"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { Singleton } from "java:jakarta.inject";
+import { Shape, Shapes } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
+
+class Polygon implements Shape.Required {
+    constructor(private readonly count: number) {
+    }
+
+    sides(): number {
+        return this.count;
+    }
+}
+
+@Singleton
+export class Workshop implements Shapes.Required {
+    create(sides: number): Polygon {
+        return new Polygon(sides);
+    }
+}
+''')
+        def workshop = getBean(context, "app.Workshop")
+
+        when:
+        def shape = workshop.create(5)
+
+        then: "Java is given a Shape, whose default method calls the method TypeScript wrote"
+        shape instanceof io.micronaut.typescript.annotation.processing.test.fixture.Shape
+        shape.sides() == 5
+        shape.describe() == "5 sides"
+
+        cleanup:
+        context?.close()
+    }
+
+    void "a Java method that takes an interface takes what implements its Required type"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { Singleton } from "java:jakarta.inject";
+import { Shape, ShapeReader } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
+
+class Square implements Shape.Required {
+    sides(): number {
+        return 4;
+    }
+}
+
+@Singleton
+export class Reader {
+    read(): string {
+        return ShapeReader.read(new Square());
+    }
+}
+''')
+        def reader = getBean(context, "app.Reader")
+
+        expect: "Java calls the default method on the object TypeScript made"
+        reader.read() == "4 sides"
+
+        cleanup:
+        context?.close()
+    }
+
+    void "a method that returns a promise or an async generator of a type variable of its class"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { Singleton } from "java:jakarta.inject";
+
+export class Box<T> {
+    constructor(private readonly content: T) {
+    }
+
+    async value(): Promise<T> {
+        return this.content;
+    }
+
+    async *values(): AsyncGenerator<T> {
+        yield this.content;
+        yield this.content;
+    }
+}
+
+@Singleton
+export class Names extends Box<string> {
+    constructor() {
+        super("Ada");
+    }
+}
+''')
+        def names = getBean(context, "app.Names")
+
+        expect: "Java is given the promise and the publisher of what the subclass binds the variable to"
+        names.value().get(10, java.util.concurrent.TimeUnit.SECONDS) == "Ada"
+        reactor.core.publisher.Flux.from(names.values()).collectList().block(java.time.Duration.ofSeconds(10)) == ["Ada", "Ada"]
+
+        cleanup:
+        context?.close()
+    }
+
+    void "of two overloads, a map and a function go each to its own"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { Singleton } from "java:jakarta.inject";
+import { Options } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
+
+@Singleton
+export class Reader {
+    read(): string[] {
+        return [
+            Options.read({ size: 3 }),
+            Options.read(new Map([["size", 4]])),
+            Options.read((name) => name + "!"),
+            Options.accept({ a: 1, b: 2 }),
+            Options.accept((value) => value.length === 3)
+        ];
+    }
+}
+''')
+        def reader = getBean(context, "app.Reader")
+
+        expect: "an object and a Map are copied to the map, and a function is the functional interface"
+        reader.read() as List == ["map {size=3}", "map {size=4}", "function size!", "map 2", "check true"]
+
+        cleanup:
+        context?.close()
+    }
+
+    void "a method that implements a Java method returning a functional interface returns a function"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { Singleton } from "java:jakarta.inject";
+import { Parsing } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
+
+@Singleton
+export class Lengths implements Parsing.Required {
+    parser(): (text: string) => number {
+        return (text) => text.length;
+    }
+
+    check(minimum: number): (value: string) => boolean {
+        return (value) => value.length >= minimum;
+    }
+}
+''')
+        def lengths = getBean(context, "app.Lengths")
+
+        expect: "Java is given the functional interfaces, which call the functions"
+        lengths.parser().apply("three") == 5
+        lengths.check(3).accepts("abc")
+        !lengths.check(4).accepts("abc")
+
+        cleanup:
+        context?.close()
+    }
+}

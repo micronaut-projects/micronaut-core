@@ -50,4 +50,9 @@ snippet::io.micronaut.docs.ioc.beans.ArgumentStructureSpec[tags="structure", ind
 
 NOTE: Python type hints have neither a wildcard nor an array type, so the Python example asks the same questions of a `list[float]` and builds the array from the variable.
 
+[.lang-typescript]
+--
+NOTE: TypeScript has no wildcard, and an array `T[]` is a `List` to Java (<<tsTypes, Type Mapping>>), so the TypeScript example asks the same questions of the type arguments of two lists and builds the array from the variable.
+--
+
 NOTE: Type arguments are read by position from `getTypeParameters()`. None of the above depends on the type arguments being named after the type parameters they are given for, as `getTypeVariables()` does, so it works for an argument built with `Argument.of(Class, String, Argument...)` from unnamed arguments.

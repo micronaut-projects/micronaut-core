@@ -53,3 +53,8 @@ public class Application {
 ----
 
 <1> Setting eager init to true initializes all configuration reader beans.
+
+[.lang-typescript]
+--
+A singleton written in TypeScript is one bean to Java, and eager initialization creates that bean when the application starts, as does ann:context.annotation.Context[] on the class. Each event loop still creates the JavaScript object of the bean the first time it calls the bean (<<tsEventLoops, Event Loops and State>>). There are two exceptions. Every loop creates its object as the bean is created when the bean has a `@PostConstruct` method or an injected method (<<tsDecorators, Annotations as Decorators>>), and a bean marked `@OneObject` has its one object created with the bean. To have every loop create the object of every bean when the application starts, set `micronaut.typescript.warm-up` to `true` (<<tsRuntime, Runtime Requirements>>).
+--
