@@ -18,26 +18,49 @@ package io.micronaut.http.client;
 import io.micronaut.http.HttpVersion;
 import io.micronaut.http.ssl.ClientSslConfiguration;
 import io.micronaut.http.ssl.SslConfiguration;
+import io.micronaut.logging.LogLevel;
 import org.junit.jupiter.api.Test;
 
 import javax.net.ssl.SSLContext;
+import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.net.InetSocketAddress;
+import java.net.Proxy;
 import java.net.ProxySelector;
 import java.net.SocketAddress;
+import java.nio.charset.Charset;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalInt;
+import java.util.Set;
+import java.util.TreeSet;
 import java.util.concurrent.ThreadFactory;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class HttpClientConfigurationCopyTest {
+    /**
+     * Credentials are copied from the explicit fields only, and the nested configurations are copied by type and
+     * checked by the other tests.
+     */
+    private static final Set<String> NOT_COPIED_THROUGH_GETTER = Set.of(
+        "getProxyUsername",
+        "getProxyPassword",
+        "getSslConfiguration",
+        "getProxySslConfiguration",
+        "getConnectionPoolConfiguration",
+        "getHttp2Configuration",
+        "getWebSocketCompressionConfiguration"
+    );
+
     @Test
     void copyingDoesNotResolveProxyCredentials() {
         var original = new DefaultHttpClientConfiguration() {
@@ -145,6 +168,252 @@ class HttpClientConfigurationCopyTest {
         var original = new DefaultHttpClientConfiguration();
         original.setHttpVersion(HttpVersion.HTTP_2_0);
         assertEquals(HttpVersion.HTTP_2_0, original.copy().getHttpVersion());
+    }
+
+    /**
+     * Every common getter is overridden with a non-default value, so the copy only matches when it reads each
+     * setting through its getter into the right setter. A getter added to {@link HttpClientConfiguration} fails
+     * this test until it is overridden here and copied by {@link HttpClientConfigurationCopy}, or excluded.
+     */
+    @Test
+    @SuppressWarnings("deprecation")
+    void copiesEveryCommonSettingThroughItsGetter() throws ReflectiveOperationException {
+        SocketAddress proxyAddress = InetSocketAddress.createUnresolved("proxy.example", 8080);
+        ProxySelector proxySelector = ProxySelector.of(null);
+        var original = new DefaultHttpClientConfiguration() {
+            @Override
+            public HttpVersion getHttpVersion() {
+                return HttpVersion.HTTP_2_0;
+            }
+
+            @Override
+            public Optional<LogLevel> getLogLevel() {
+                return Optional.of(LogLevel.TRACE);
+            }
+
+            @Override
+            public String getEventLoopGroup() {
+                return "copied-loop";
+            }
+
+            @Override
+            public boolean isBufferErrorBodyForStreaming() {
+                return !DEFAULT_BUFFER_ERROR_BODY_FOR_STREAMING;
+            }
+
+            @Override
+            public boolean isFollowRedirects() {
+                return !DEFAULT_FOLLOW_REDIRECTS;
+            }
+
+            @Override
+            public boolean isExceptionOnErrorStatus() {
+                return !DEFAULT_EXCEPTION_ON_ERROR_STATUS;
+            }
+
+            @Override
+            public boolean isDecompressionEnabled() {
+                return false;
+            }
+
+            @Override
+            public boolean isFollowAltSvc() {
+                return !DEFAULT_FOLLOW_ALT_SVC;
+            }
+
+            @Override
+            public boolean isFollowAltSvcOtherHosts() {
+                return !DEFAULT_FOLLOW_ALT_SVC_OTHER_HOSTS;
+            }
+
+            @Override
+            public Optional<String> getLoggerName() {
+                return Optional.of("copied-logger");
+            }
+
+            @Override
+            public Set<String> getRedirectAlwaysFilteredHeaders() {
+                return Set.of("X-Always");
+            }
+
+            @Override
+            public Set<String> getRedirectAdditionalNonPreserveBodyFilteredHeaders() {
+                return Set.of("X-Body");
+            }
+
+            @Override
+            public Set<String> getRedirectCrossOriginFilteredHeaders() {
+                return Set.of("X-Cross-Origin");
+            }
+
+            @Override
+            public int getMaxRedirects() {
+                return 11;
+            }
+
+            @Override
+            public Charset getDefaultCharset() {
+                return StandardCharsets.ISO_8859_1;
+            }
+
+            @Override
+            public Map<String, Object> getChannelOptions() {
+                return Map.of("SO_KEEPALIVE", true);
+            }
+
+            @Override
+            public Optional<Duration> getReadTimeout() {
+                return Optional.of(Duration.ofSeconds(1));
+            }
+
+            @Override
+            public Optional<Duration> getExpectContinueTimeout() {
+                return Optional.of(Duration.ofSeconds(2));
+            }
+
+            @Override
+            public Duration getRequestTimeout() {
+                return Duration.ofSeconds(3);
+            }
+
+            @Override
+            public Optional<Duration> getReadIdleTimeout() {
+                return Optional.of(Duration.ofSeconds(4));
+            }
+
+            @Override
+            public Optional<Duration> getConnectionPoolIdleTimeout() {
+                return Optional.of(Duration.ofSeconds(5));
+            }
+
+            @Override
+            public Optional<Duration> getConnectTimeout() {
+                return Optional.of(Duration.ofSeconds(6));
+            }
+
+            @Override
+            public Optional<Duration> getConnectTtl() {
+                return Optional.of(Duration.ofSeconds(7));
+            }
+
+            @Override
+            public Optional<Duration> getShutdownQuietPeriod() {
+                return Optional.of(Duration.ofSeconds(8));
+            }
+
+            @Override
+            public Optional<Duration> getShutdownTimeout() {
+                return Optional.of(Duration.ofSeconds(9));
+            }
+
+            @Override
+            public Optional<Duration> getHandshakeTimeout() {
+                return Optional.of(Duration.ofSeconds(10));
+            }
+
+            @Override
+            public OptionalInt getNumOfThreads() {
+                return OptionalInt.of(3);
+            }
+
+            @Override
+            public Optional<Class<? extends ThreadFactory>> getThreadFactory() {
+                return Optional.of(TestThreadFactory.class);
+            }
+
+            @Override
+            public int getMaxContentLength() {
+                return 12;
+            }
+
+            @Override
+            public int getMaxHeaderSize() {
+                return 13;
+            }
+
+            @Override
+            public int getMaxInitialLineLength() {
+                return 14;
+            }
+
+            @Override
+            public int getMaxChunkSize() {
+                return 15;
+            }
+
+            @Override
+            public Proxy.Type getProxyType() {
+                return Proxy.Type.HTTP;
+            }
+
+            @Override
+            public Optional<SocketAddress> getProxyAddress() {
+                return Optional.of(proxyAddress);
+            }
+
+            @Override
+            public Optional<ProxySelector> getProxySelector() {
+                return Optional.of(proxySelector);
+            }
+
+            @Override
+            public HttpVersionSelection.PlaintextMode getPlaintextMode() {
+                return HttpVersionSelection.PlaintextMode.H2C;
+            }
+
+            @Override
+            public List<String> getAlpnModes() {
+                return List.of(HttpVersionSelection.ALPN_HTTP_1);
+            }
+
+            @Override
+            public boolean isAllowBlockEventLoop() {
+                return !DEFAULT_ALLOW_BLOCK_EVENT_LOOP;
+            }
+
+            @Override
+            public boolean isBlockingCallerStackTrace() {
+                return !DEFAULT_BLOCKING_CALLER_STACK_TRACE;
+            }
+
+            @Override
+            public DnsResolutionMode getDnsResolutionMode() {
+                return DnsResolutionMode.NOOP;
+            }
+
+            @Override
+            public String getAddressResolverGroupName() {
+                return "copied-resolver";
+            }
+
+            @Override
+            public String getPcapLoggingPathPattern() {
+                return "copied.pcap";
+            }
+        };
+        var copy = original.copy();
+
+        Set<String> overridden = new TreeSet<>();
+        for (Method method : original.getClass().getDeclaredMethods()) {
+            overridden.add(method.getName());
+        }
+        Set<String> notOverridden = new TreeSet<>();
+        for (Method getter : HttpClientConfiguration.class.getDeclaredMethods()) {
+            String name = getter.getName();
+            boolean isGetter = (name.startsWith("get") || name.startsWith("is")) && getter.getParameterCount() == 0
+                && Modifier.isPublic(getter.getModifiers()) && !Modifier.isStatic(getter.getModifiers());
+            if (!isGetter || NOT_COPIED_THROUGH_GETTER.contains(name)) {
+                continue;
+            }
+            if (!overridden.contains(name)) {
+                notOverridden.add(name);
+                continue;
+            }
+            Object expected = getter.invoke(original);
+            assertNotEquals(getter.invoke(new DefaultHttpClientConfiguration()), expected, name + " needs a non-default value");
+            assertEquals(expected, getter.invoke(copy), name);
+        }
+        assertEquals(Set.of(), notOverridden, "override these getters here and copy them in HttpClientConfigurationCopy");
     }
 
     @Test
