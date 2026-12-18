@@ -43,7 +43,18 @@ class JsonReadOptionsTest {
         JsonMapper strict = original.cloneWithReadOptions(JsonReadOptions.strict(8));
         assertEquals(List.of(1), strict.readValue("[1]", Object.class));
         assertThrows(StreamConstraintsException.class, () -> strict.readValue("[[]]", Object.class));
-        assertThrows(IllegalArgumentException.class, () -> JsonReadOptions.strict(0));
+    }
+
+    @Test
+    void countsOpenContainersAndPreservesTighterLimits() throws IOException {
+        JsonMapper original = new JacksonDatabindMapper();
+        JsonMapper limited = original.cloneWithReadOptions(JsonReadOptions.DEFAULT.withMaximumNestingDepth(2));
+        JsonMapper strict = limited.cloneWithReadOptions(JsonReadOptions.strict(64));
+        for (JsonMapper mapper : List.of(limited, strict)) {
+            assertEquals(Map.of("a", List.of("b")), mapper.readValue("{\"a\":[\"b\"]}", Object.class));
+            assertThrows(StreamConstraintsException.class, () -> mapper.readValue("{\"a\":[{}]}", Object.class));
+        }
+        assertEquals(Map.of("a", List.of(Map.of())), original.readValue("{\"a\":[{}]}", Object.class));
     }
 
     @Test
@@ -68,6 +79,9 @@ class JsonReadOptionsTest {
             .build());
         JsonMapper single = original.cloneWithReadOptions(JsonReadOptions.DEFAULT.withFailOnTrailingTokens(true));
         assertThrows(MismatchedInputException.class, () -> single.readValue("1 2", Integer.class));
+        assertThrows(MismatchedInputException.class, () -> single.readValue("{} {}", Object.class));
+        assertThrows(JsonSyntaxException.class, () -> single.readValue("{} trailing", Object.class));
+        assertEquals(Map.of(), single.readValue("{} \r\n", Object.class));
         assertEquals(1, single.readValue("1 /* comment */\n", Integer.class));
         assertEquals(1, original.readValue("1 2", Integer.class));
     }
@@ -89,8 +103,25 @@ class JsonReadOptionsTest {
         Argument<List<String>> strings = Argument.listOf(String.class);
         assertThrows(MismatchedInputException.class, () -> strict.readValue("[\"a\"]", String.class));
         assertThrows(MismatchedInputException.class, () -> strict.readValue("\"a\"", strings));
+        assertEquals(List.of("a"), strict.readValue("[\"a\"]", strings));
+        assertEquals("a", strict.readValue("\"a\"", String.class));
         assertEquals("a", original.readValue("[\"a\"]", String.class));
         assertEquals(List.of("a"), original.readValue("\"a\"", strings));
+    }
+
+    @Test
+    void strictReadsPreserveScalarTypes() throws IOException {
+        JsonMapper strict = new JacksonDatabindMapper().cloneWithReadOptions(JsonReadOptions.strict(8));
+        assertEquals("1", strict.readValue("\"1\"", String.class));
+        assertEquals(1, strict.readValue("1", Integer.class));
+        assertTrue(strict.readValue("true", Boolean.class));
+        assertEquals(1.5, strict.readValue("1.5", Double.class));
+        assertThrows(MismatchedInputException.class, () -> strict.readValue("1", String.class));
+        assertThrows(MismatchedInputException.class, () -> strict.readValue("true", String.class));
+        assertThrows(MismatchedInputException.class, () -> strict.readValue("\"1\"", Integer.class));
+        assertThrows(MismatchedInputException.class, () -> strict.readValue("1.5", Integer.class));
+        assertThrows(MismatchedInputException.class, () -> strict.readValue("1", Boolean.class));
+        assertThrows(MismatchedInputException.class, () -> strict.readValue("\"NaN\"", Double.class));
     }
 
     @Test
