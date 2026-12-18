@@ -18,9 +18,11 @@ package io.micronaut.http.client.jdk;
 import com.sun.net.httpserver.HttpServer;
 import io.micronaut.context.ApplicationContext;
 import io.micronaut.http.client.DefaultHttpClientConfiguration;
+import io.micronaut.http.client.HttpClientConfiguration;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceLock;
 
 import java.io.IOException;
 import java.net.InetAddress;
@@ -31,6 +33,7 @@ import java.time.Duration;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class IsolatedJdkClientTest {
@@ -57,6 +60,7 @@ class IsolatedJdkClientTest {
     }
 
     @Test
+    @ResourceLock("java.net.ProxySelector")
     void ignoresTheJvmDefaultProxySelector() {
         ProxySelector previous = ProxySelector.getDefault();
         // a proxy nothing listens on: a client that used it would fail to connect
@@ -80,6 +84,31 @@ class IsolatedJdkClientTest {
             assertTrue(isolated.transport().client.awaitTermination(Duration.ofSeconds(5)), "transport terminated");
             assertFalse(blocking.isRunning(), "blocking view running after close");
             assertFalse(isolated.isRunning(), "client running after closing its blocking view");
+        }
+    }
+
+    @Test
+    void closingTwiceAndClosingTheClientBehindABlockingViewIsHarmless() throws InterruptedException {
+        try (ApplicationContext context = ApplicationContext.run()) {
+            var isolated = context.getBean(DefaultJdkHttpClientRegistry.class).createIsolatedClient(new DefaultHttpClientConfiguration());
+            var blocking = isolated.toBlocking();
+            isolated.close();
+            assertDoesNotThrow(isolated::close, "second close");
+            assertTrue(isolated.transport().client.awaitTermination(Duration.ofSeconds(5)), "transport terminated");
+            assertFalse(blocking.isRunning(), "blocking view of a closed client");
+            assertDoesNotThrow(blocking::close, "closing the blocking view of a closed client");
+        }
+    }
+
+    @Test
+    void ignoresTheNettyTransportSettings() {
+        var configuration = new DefaultHttpClientConfiguration();
+        configuration.setEventLoopGroup("missing-event-loop-group");
+        configuration.setAddressResolverGroupName("missing-resolver-group");
+        configuration.setDnsResolutionMode(HttpClientConfiguration.DnsResolutionMode.NOOP);
+        try (ApplicationContext context = ApplicationContext.run();
+             var isolated = context.getBean(DefaultJdkHttpClientRegistry.class).createIsolatedClient(configuration)) {
+            assertEquals("direct", isolated.toBlocking().retrieve(url));
         }
     }
 

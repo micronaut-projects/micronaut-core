@@ -378,6 +378,14 @@ class DefaultNettyHttpClientRegistry implements AutoCloseable,
     }
 
     /**
+     * @param client A client this registry created
+     * @return Whether this registry still refreshes and closes the client, for tests
+     */
+    boolean tracks(NettyHttpClient client) {
+        return balancedClients.contains(client);
+    }
+
+    /**
      * @return The connection managers of the clients this registry created and that still run
      */
     private Collection<ConnectionManager> runningClients() {

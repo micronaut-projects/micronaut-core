@@ -18,6 +18,7 @@ package io.micronaut.http.client.tck.tests;
 import io.micronaut.context.ApplicationContext;
 import io.micronaut.context.annotation.Requires;
 import io.micronaut.core.io.Writable;
+import io.micronaut.core.type.Headers;
 import io.micronaut.core.type.Argument;
 import io.micronaut.core.type.MutableHeaders;
 import io.micronaut.http.HttpHeaders;
@@ -34,11 +35,13 @@ import io.micronaut.http.annotation.Get;
 import io.micronaut.http.annotation.Post;
 import io.micronaut.http.annotation.Produces;
 import io.micronaut.http.annotation.RequestFilter;
+import io.micronaut.http.body.MessageBodyReader;
 import io.micronaut.http.body.MessageBodyWriter;
 import io.micronaut.http.client.DefaultHttpClientConfiguration;
 import io.micronaut.http.client.HttpClient;
 import io.micronaut.http.client.HttpClientRegistry;
 import io.micronaut.http.client.exceptions.HttpClientException;
+import io.micronaut.http.client.exceptions.HttpClientResponseException;
 import io.micronaut.http.ssl.ClientSslConfiguration;
 import io.micronaut.http.tck.ServerUnderTest;
 import io.micronaut.http.tck.ServerUnderTestProviderUtils;
@@ -47,6 +50,7 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.UncheckedIOException;
 import java.io.Writer;
@@ -107,6 +111,21 @@ class IsolatedHttpClientTest {
         }
     }
 
+    @Test
+    void isolatedClientsSkipTheApplicationBodyReaders() throws Exception {
+        try (ServerUnderTest server = ServerUnderTestProviderUtils.getServerUnderTestProvider().getServer(SPEC);
+             ApplicationContext context = ApplicationContext.run(Map.of("spec.name", SPEC + "-client"))) {
+            HttpClientRegistry<?> registry = context.getBean(HttpClientRegistry.class);
+            String url = server.getURL().orElseThrow() + "/isolated/payload";
+            Assertions.assertEquals(new Payload("read doc"), registry.getDefaultClient().toBlocking().retrieve(url, Payload.class));
+            try (HttpClient isolated = registry.createIsolatedClient(new DefaultHttpClientConfiguration())) {
+                var e = Assertions.assertThrows(HttpClientResponseException.class, () -> isolated.toBlocking().retrieve(url, Payload.class));
+                Assertions.assertTrue(e.getMessage().contains(PAYLOAD_TYPE), e.getMessage());
+                Assertions.assertEquals("doc", isolated.toBlocking().retrieve(url), "the body is readable as text");
+            }
+        }
+    }
+
     private static HttpRequest<Payload> payloadRequest(String url) {
         return HttpRequest.POST(url, new Payload("doc")).contentType(PAYLOAD_TYPE);
     }
@@ -163,6 +182,20 @@ class IsolatedHttpClientTest {
         }
     }
 
+    @Singleton
+    @Consumes(PAYLOAD_TYPE)
+    @Requires(property = "spec.name", value = SPEC + "-client")
+    static class PayloadReader implements MessageBodyReader<Payload> {
+        @Override
+        public Payload read(Argument<Payload> type, MediaType mediaType, Headers httpHeaders, InputStream inputStream) {
+            try {
+                return new Payload("read " + new String(inputStream.readAllBytes(), StandardCharsets.UTF_8));
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
+        }
+    }
+
     @Controller
     @Requires(property = "spec.name", value = SPEC)
     static class Destination {
@@ -176,6 +209,11 @@ class IsolatedHttpClientTest {
         @Consumes(PAYLOAD_TYPE)
         String body(HttpRequest<?> request, @Body String body) {
             return request.getHeaders().contains(SIGNATURE) ? "signed" : "unsigned " + body;
+        }
+
+        @Get(value = "/isolated/payload", produces = PAYLOAD_TYPE)
+        String payload() {
+            return "doc";
         }
 
         @Get("/isolated/json")

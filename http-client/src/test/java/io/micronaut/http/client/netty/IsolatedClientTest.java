@@ -15,12 +15,15 @@
  */
 package io.micronaut.http.client.netty;
 
+import com.sun.net.httpserver.HttpServer;
 import io.micronaut.context.ApplicationContext;
 import io.micronaut.context.exceptions.ConfigurationException;
 import io.micronaut.http.client.DefaultHttpClientConfiguration;
+import io.micronaut.http.client.HttpClient;
 import io.micronaut.http.client.HttpClientRegistry;
 import io.micronaut.http.client.exceptions.HttpClientResponseException;
 import io.micronaut.inject.qualifiers.Qualifiers;
+import io.micronaut.runtime.context.scope.refresh.RefreshEvent;
 import io.micronaut.runtime.server.EmbeddedServer;
 import io.netty.channel.EventLoopGroup;
 import io.netty.resolver.AddressResolver;
@@ -29,8 +32,14 @@ import io.netty.resolver.DefaultNameResolver;
 import io.netty.util.concurrent.EventExecutor;
 import org.junit.jupiter.api.Test;
 
+import java.io.IOException;
+import java.io.OutputStream;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -101,6 +110,56 @@ class IsolatedClientTest {
             }
             assertTrue(resolvers.get() > 0, "resolvers created by the configured group");
         }
+    }
+
+    @Test
+    void closingAClientStopsTrackingIt() {
+        try (ApplicationContext context = ApplicationContext.run()) {
+            var registry = context.getBean(DefaultNettyHttpClientRegistry.class);
+            var isolated = registry.createIsolatedClient(new DefaultHttpClientConfiguration());
+            assertTrue(registry.tracks(isolated.getNettyHttpClient()), "tracked while open");
+            isolated.close();
+            assertFalse(registry.tracks(isolated.getNettyHttpClient()), "tracked after close");
+        }
+    }
+
+    @Test
+    void keepsItsConnectionsOnARefresh() throws IOException {
+        List<Integer> clientPorts = new CopyOnWriteArrayList<>();
+        HttpServer server = HttpServer.create(new InetSocketAddress(InetAddress.ofLiteral("127.0.0.1"), 0), 0);
+        server.createContext("/", exchange -> {
+            clientPorts.add(exchange.getRemoteAddress().getPort());
+            byte[] body = "ok".getBytes(StandardCharsets.UTF_8);
+            try (exchange; OutputStream out = exchange.getResponseBody()) {
+                exchange.sendResponseHeaders(200, body.length);
+                out.write(body);
+            }
+        });
+        server.start();
+        String url = "http://127.0.0.1:" + server.getAddress().getPort() + "/";
+        try (ApplicationContext context = ApplicationContext.run()) {
+            var registry = context.getBean(HttpClientRegistry.class);
+            try (var isolated = registry.createIsolatedClient(new DefaultHttpClientConfiguration())) {
+                assertEquals(List.of(true, true), fetchAroundARefresh(context, isolated, url, clientPorts), "the isolated client reuses its connection");
+            }
+            try (var regular = context.createBean(HttpClient.class, url)) {
+                assertEquals(List.of(true, false), fetchAroundARefresh(context, regular, url, clientPorts), "a regular client opens a new connection");
+            }
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    /**
+     * @return Whether the second request reused the connection of the first, before and after a refresh
+     */
+    private static List<Boolean> fetchAroundARefresh(ApplicationContext context, HttpClient client, String url, List<Integer> clientPorts) {
+        clientPorts.clear();
+        client.toBlocking().retrieve(url);
+        client.toBlocking().retrieve(url);
+        context.publishEvent(new RefreshEvent());
+        client.toBlocking().retrieve(url);
+        return List.of(clientPorts.get(0).equals(clientPorts.get(1)), clientPorts.get(1).equals(clientPorts.get(2)));
     }
 
     @Test
