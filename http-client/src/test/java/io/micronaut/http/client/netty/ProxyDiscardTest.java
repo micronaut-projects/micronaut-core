@@ -51,6 +51,7 @@ class ProxyDiscardTest {
     private static final int CHUNKS = 64;
     private static final int CHUNK_SIZE = 64 * 1024;
 
+    private static final String PORT_HEADER = "X-Client-Port";
     private static final String LOGGER_NAME = "io.micronaut.http.client.netty.ProxyDiscardTest.client";
 
     private static EmbeddedServer server;
@@ -117,6 +118,18 @@ class ProxyDiscardTest {
         Assertions.assertThrows(IllegalStateException.class, () -> ((ByteBodyHttpResponse<?>) response).byteBody().buffer());
         // the single pooled connection is free again
         Assertions.assertEquals("ok", httpClient.toBlocking().retrieve("/proxy-discard/ok"));
+    }
+
+    @Test
+    void aDiscardedSmallResponseKeepsTheConnectionForTheNextRequest() {
+        MutableHttpResponse<?> response = proxy("/proxy-discard/small");
+        Assertions.assertEquals(HttpStatus.NOT_FOUND.getCode(), response.code());
+        String port = response.getHeaders().get(PORT_HEADER);
+
+        proxyClient.discard(response);
+
+        // the single pooled connection was reused, not replaced
+        Assertions.assertEquals(port, httpClient.toBlocking().retrieve("/proxy-discard/port"));
     }
 
     @Test
@@ -206,6 +219,18 @@ class ProxyDiscardTest {
         @Get("/ok")
         String ok() {
             return "ok";
+        }
+
+        @Get("/small")
+        HttpResponse<String> small(HttpRequest<?> request) {
+            // an error page that is small enough to be drained
+            return HttpResponse.<String>notFound("x".repeat(1024))
+                .header(PORT_HEADER, String.valueOf(request.getRemoteAddress().getPort()));
+        }
+
+        @Get("/port")
+        String port(HttpRequest<?> request) {
+            return String.valueOf(request.getRemoteAddress().getPort());
         }
 
         @Get("/full")

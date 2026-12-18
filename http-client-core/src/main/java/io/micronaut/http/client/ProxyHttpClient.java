@@ -99,6 +99,11 @@ public interface ProxyHttpClient {
      * body of the response. It never throws, since the response is dropped anyway: a failure to
      * release is logged at debug level by the logger of the client.</p>
      *
+     * <p>What happens to the connection depends on the client: the Netty client drains the rest
+     * of a body that is still arriving, up to a limit, so that the connection can be reused, and
+     * closes the connection beyond that limit; the JDK client closes the connection of a response
+     * whose body was not fully read.</p>
+     *
      * <p>This method is experimental and may change in a future release.</p>
      *
      * @param response The response that will not be relayed
