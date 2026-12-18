@@ -855,21 +855,24 @@ public class NettyHttpServer implements NettyEmbeddedServer {
         }
         Set<SocketAddress> addresses = new LinkedHashSet<>();
         for (Listener listener : listeners) {
-            // Only a listening channel (a server socket, or the datagram channel of a QUIC
-            // listener, which is bound whatever the server-socket flag says) has the address
-            // the listener was bound to. With accepted-fd alone the channel is a connection,
-            // whose address cannot tell whether the listening socket was bound to a wildcard.
-            Channel channel = listener.serverChannel;
-            if (!(channel instanceof ServerChannel || channel instanceof DatagramChannel) || !channel.isActive()) {
-                return Set.of();
-            }
-            SocketAddress address = channel.localAddress();
+            SocketAddress address = listeningAddress(listener.serverChannel);
             if (address == null) {
                 return Set.of();
             }
             addresses.add(address);
         }
         return Collections.unmodifiableSet(addresses);
+    }
+
+    // Only a listening channel has the address its listener was bound to: a server socket, or the
+    // datagram channel of a QUIC listener, which is bound whatever the server-socket flag says.
+    // With accepted-fd alone the channel is a connection, whose address cannot tell whether the
+    // listening socket was bound to a wildcard.
+    private static @Nullable SocketAddress listeningAddress(@Nullable Channel channel) {
+        if ((channel instanceof ServerChannel || channel instanceof DatagramChannel) && channel.isActive()) {
+            return channel.localAddress();
+        }
+        return null;
     }
 
     @Override
