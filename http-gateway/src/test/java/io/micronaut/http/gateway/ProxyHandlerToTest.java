@@ -28,6 +28,7 @@ import java.net.URI;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * The handler of {@link ProxyHandlerFactory#to(String)}: its route id is the URI without the user
@@ -66,6 +67,16 @@ class ProxyHandlerToTest extends GatewayTestBase {
         assertEquals("my_orders", factory.to("lb://my_orders").getRoute().getServiceId());
         assertEquals("lb://my_orders/base", RelayHeaders.withoutUserInfo(URI.create("lb://user:secret@my_orders/base")));
         assertEquals("lb://***@my_orders/base", RelayHeaders.redact(URI.create("lb://user:secret@my_orders/base")));
+    }
+
+    @Test
+    void anInvalidUriIsShownWithoutItsCredentials() {
+        String[] uris = {"http://user:secret@upstream.example/x?y=1", "ftp://user:secret@upstream.example", "http://user:secret@upstream.example/x#f"};
+        for (String uri : uris) {
+            IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> GatewayRoute.builder("r").uri(uri).build());
+            assertFalse(e.getMessage().contains("secret"), e.getMessage());
+            assertTrue(e.getMessage().contains("upstream.example"), e.getMessage());
+        }
     }
 
     @Test

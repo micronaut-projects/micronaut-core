@@ -833,7 +833,7 @@ final class BuiltInGatewayFactories {
                 try {
                     // a URI the failover cannot use fails at startup or at the refresh, not at
                     // the first outage
-                    io.micronaut.http.gateway.GatewayRoute.builder(uri).uri(uri).build();
+                    io.micronaut.http.gateway.GatewayRoute.builder("fallback-uri").uri(uri).build();
                 } catch (RuntimeException e) {
                     throw new ConfigurationException("Invalid fallback-uri of the circuit breaker " + bound.name() + ": " + e.getMessage(), e);
                 }

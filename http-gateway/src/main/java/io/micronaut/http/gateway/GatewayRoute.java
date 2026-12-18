@@ -121,12 +121,12 @@ public final class GatewayRoute {
     private static URI validate(URI uri) {
         String scheme = uri.getScheme();
         if (scheme == null) {
-            throw new IllegalArgumentException("The URI of a gateway route must be absolute, http://, https:// or lb://: " + uri);
+            throw new IllegalArgumentException("The URI of a gateway route must be absolute, http://, https:// or lb://: " + RelayHeaders.redact(uri));
         }
         String lower = scheme.toLowerCase(Locale.ROOT);
         if (lower.equals(LOAD_BALANCED_SCHEME)) {
             if (uri.getHost() == null && uri.getAuthority() == null) {
-                throw new IllegalArgumentException("The URI of a service is lb://service-id: " + uri);
+                throw new IllegalArgumentException("The URI of a service is lb://service-id: " + RelayHeaders.redact(uri));
             }
             if (RelayHeaders.userInfo(uri) != null) {
                 // the client of the service has the credentials: none in the service id, which
@@ -134,12 +134,12 @@ public final class GatewayRoute {
                 throw new IllegalArgumentException("The URI of a service is lb://service-id, without user info: " + RelayHeaders.redact(uri));
             }
         } else if (!lower.equals("http") && !lower.equals("https") && !lower.equals("ws") && !lower.equals("wss")) {
-            throw new IllegalArgumentException("The URI of a gateway route must be http://, https://, ws://, wss:// or lb://: " + uri);
+            throw new IllegalArgumentException("The URI of a gateway route must be http://, https://, ws://, wss:// or lb://: " + RelayHeaders.redact(uri));
         } else if (uri.getHost() == null) {
-            throw new IllegalArgumentException("The URI of a gateway route has no host: " + uri);
+            throw new IllegalArgumentException("The URI of a gateway route has no host: " + RelayHeaders.redact(uri));
         }
         if (uri.getRawQuery() != null || uri.getRawFragment() != null) {
-            throw new IllegalArgumentException("The URI of a gateway route has no query or fragment: " + uri);
+            throw new IllegalArgumentException("The URI of a gateway route has no query or fragment: " + RelayHeaders.redact(uri));
         }
         return uri;
     }

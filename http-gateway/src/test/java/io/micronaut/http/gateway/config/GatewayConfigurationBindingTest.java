@@ -96,6 +96,12 @@ class GatewayConfigurationBindingTest {
             "micronaut.gateway.routes.r.filters[0].args.name", "r",
             "micronaut.gateway.routes.r.filters[0].args.fallback-uri", "ftp://nope")));
         assertTrue(invalid.getMessage().contains("fallback-uri"), invalid.getMessage());
+        ConfigurationException credentials = assertThrows(ConfigurationException.class, () -> bind(Map.of(
+            "micronaut.gateway.routes.r.uri", "http://x",
+            "micronaut.gateway.routes.r.filters[0].name", "CircuitBreaker",
+            "micronaut.gateway.routes.r.filters[0].args.name", "r",
+            "micronaut.gateway.routes.r.filters[0].args.fallback-uri", "ftp://user:secret@nope")));
+        assertFalse(credentials.getMessage().contains("secret"), credentials.getMessage());
     }
 
     @Test
