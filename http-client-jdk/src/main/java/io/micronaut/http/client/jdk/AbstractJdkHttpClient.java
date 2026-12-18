@@ -271,10 +271,29 @@ abstract class AbstractJdkHttpClient {
         // redirect header settings of the configuration apply
         this.client = buildClient();
         // The isolated client owns one transport and shuts it down on close.
-        Supplier<HttpClient> raw = configuration instanceof IsolatedHttpClientConfiguration
-            ? () -> client : SupplierUtil.memoized(this::buildClient);
+        Supplier<HttpClient> raw = isIsolated() ? () -> client : SupplierUtil.memoized(this::buildClient);
         this.rawClient = raw;
         this.rawNoRedirectClient = raw;
+    }
+
+    /**
+     * Connect directly and verify the server with the platform trust store and hostname checks,
+     * presenting no client certificate: the JDK otherwise falls back to the JVM proxy selector
+     * and default SSL context.
+     */
+    private static HttpClient.Builder configureIsolated(HttpClient.Builder builder) {
+        builder.proxy(HttpClient.Builder.NO_PROXY);
+        try {
+            SSLContext context = SSLContext.getInstance("TLS");
+            // no key managers: no client certificate; null trust managers: the platform defaults
+            context.init(new KeyManager[0], null, null);
+            builder.sslContext(context);
+        } catch (GeneralSecurityException e) {
+            throw new SslConfigurationException(e);
+        }
+        SSLParameters parameters = new SSLParameters();
+        parameters.setEndpointIdentificationAlgorithm("HTTPS");
+        return builder.sslParameters(parameters);
     }
 
     private static JdkHttpClientConfiguration.JdkConfiguration jdkConfiguration(HttpClientConfiguration configuration,
@@ -283,6 +302,15 @@ abstract class AbstractJdkHttpClient {
             return jdkClientConfiguration.getJdk();
         }
         return defaultJdkConfiguration != null ? defaultJdkConfiguration : new JdkHttpClientConfiguration.JdkConfiguration();
+    }
+
+    /**
+     * @return Whether this transport belongs to a client from
+     * {@code HttpClientRegistry#createIsolatedClient}, which owns and
+     * closes its JDK client and ignores the proxy and SSL settings
+     */
+    final boolean isIsolated() {
+        return configuration instanceof IsolatedHttpClientConfiguration;
     }
 
     private HttpClient buildClient() {
@@ -320,19 +348,8 @@ abstract class AbstractJdkHttpClient {
 
         builder.followRedirects(HttpClient.Redirect.NEVER);
 
-        if (configuration instanceof IsolatedHttpClientConfiguration) {
-            // The JDK otherwise falls back to the JVM proxy selector and default SSL context.
-            builder.proxy(HttpClient.Builder.NO_PROXY);
-            try {
-                SSLContext context = SSLContext.getInstance("TLS");
-                context.init(new KeyManager[0], null, null);
-                builder.sslContext(context);
-            } catch (GeneralSecurityException e) {
-                throw new SslConfigurationException(e);
-            }
-            SSLParameters parameters = new SSLParameters();
-            parameters.setEndpointIdentificationAlgorithm("HTTPS");
-            return builder.sslParameters(parameters).build();
+        if (isIsolated()) {
+            return configureIsolated(builder).build();
         }
 
         Optional<SocketAddress> proxyAddress = configuration.getProxyAddress();
