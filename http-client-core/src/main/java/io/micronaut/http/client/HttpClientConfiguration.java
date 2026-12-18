@@ -1007,8 +1007,8 @@ public abstract class HttpClientConfiguration {
     }
 
     /**
-     * Set the limit before creating clients: it cannot change once the
-     * {@link #getConcurrencyLimiter() limiter} was looked up.
+     * Sets the maximum number of exchanges in flight across all clients using this configuration.
+     * Default value (0, no limit). The limit cannot change once a client uses the configuration.
      *
      * @param maxConcurrentRequests The maximum number of exchanges in flight, or {@code 0} for no limit
      * @throws IllegalArgumentException If the limit is negative

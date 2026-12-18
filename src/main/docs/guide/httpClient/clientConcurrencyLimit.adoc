@@ -15,6 +15,8 @@ Clients of the same service share a limit.
 Set `micronaut.http.client.max-concurrent-requests` to provide a default for all services.
 Each service inherits the value and has its own permits.
 A service can override the default or set its limit to `0` to disable it.
+The default also limits the clients that use the default configuration, such as an injected `HttpClient` or a client declared with `@Client("https://...")`.
+These clients share one set of permits, named `default`.
 By default there is no limit.
 
 When creating a client programmatically, set the limit on its configuration first.

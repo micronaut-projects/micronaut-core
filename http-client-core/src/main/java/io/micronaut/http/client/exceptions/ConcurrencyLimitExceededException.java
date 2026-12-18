@@ -29,7 +29,7 @@ public final class ConcurrencyLimitExceededException extends HttpClientException
     private final String limiterName;
 
     /**
-     * @param limiterName The service id or {@code default} for an unnamed client
+     * @param limiterName The service id, or {@code default} if the configuration is not a service configuration
      * @param message     The message
      */
     public ConcurrencyLimitExceededException(String limiterName, String message) {
@@ -38,7 +38,7 @@ public final class ConcurrencyLimitExceededException extends HttpClientException
     }
 
     /**
-     * @return The service id or {@code default} for an unnamed client
+     * @return The service id, or {@code default} if the configuration is not a service configuration
      */
     public String getLimiterName() {
         return limiterName;
