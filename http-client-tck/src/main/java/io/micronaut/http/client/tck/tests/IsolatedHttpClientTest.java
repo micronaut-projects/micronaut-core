@@ -60,6 +60,7 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.Proxy;
 import java.net.URI;
+import java.net.URISyntaxException;
 import java.nio.charset.StandardCharsets;
 import java.security.cert.CertificateException;
 import java.time.Duration;
@@ -177,7 +178,7 @@ class IsolatedHttpClientTest {
             settings.setRequestTimeout(Duration.ofSeconds(1));
             // beyond the assertion window, so that only the request timeout can end the request in time
             settings.setReadTimeout(Duration.ofSeconds(30));
-            String url = "http://" + InetAddress.getLoopbackAddress().getHostAddress() + ":" + server.getAddress().getPort() + "/";
+            String url = urlOf(server);
             try (HttpClient isolated = context.getBean(HttpClientRegistry.class).createIsolatedClient(settings)) {
                 long start = System.nanoTime();
                 ReadTimeoutException timeout = Assertions.assertThrows(ReadTimeoutException.class, () -> isolated.toBlocking().retrieve(url, byte[].class));
@@ -264,6 +265,19 @@ class IsolatedHttpClientTest {
         @Get("/isolated/redirect")
         HttpResponse<?> redirect() {
             return HttpResponse.seeOther(URI.create(PATH));
+        }
+    }
+
+    /**
+     * @param server A server bound to the loopback address
+     * @return Its root URL, with an IPv6 address in brackets when the JVM prefers IPv6
+     */
+    private static String urlOf(HttpServer server) {
+        InetSocketAddress address = server.getAddress();
+        try {
+            return new URI("http", null, address.getAddress().getHostAddress(), address.getPort(), "/", null, null).toString();
+        } catch (URISyntaxException e) {
+            throw new IllegalStateException(e);
         }
     }
 }

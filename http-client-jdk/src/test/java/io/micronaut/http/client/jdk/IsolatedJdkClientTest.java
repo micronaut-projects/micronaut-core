@@ -28,6 +28,8 @@ import org.junit.jupiter.api.parallel.ResourceLock;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.URISyntaxException;
+import java.net.URI;
 import java.net.ProxySelector;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -54,7 +56,7 @@ class IsolatedJdkClientTest {
             }
         });
         server.start();
-        url = "http://" + InetAddress.getLoopbackAddress().getHostAddress() + ":" + server.getAddress().getPort() + "/";
+        url = urlOf(server);
     }
 
     @AfterEach
@@ -139,6 +141,19 @@ class IsolatedJdkClientTest {
             blocking.close();
             assertTrue(blocking.isRunning(), "blocking view of a regular client");
             assertEquals("direct", regular.toBlocking().retrieve(url));
+        }
+    }
+
+    /**
+     * @param server A server bound to the loopback address
+     * @return Its root URL, with an IPv6 address in brackets when the JVM prefers IPv6
+     */
+    private static String urlOf(HttpServer server) {
+        InetSocketAddress address = server.getAddress();
+        try {
+            return new URI("http", null, address.getAddress().getHostAddress(), address.getPort(), "/", null, null).toString();
+        } catch (URISyntaxException e) {
+            throw new IllegalStateException(e);
         }
     }
 }

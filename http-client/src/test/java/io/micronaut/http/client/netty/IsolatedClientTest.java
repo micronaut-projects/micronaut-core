@@ -40,6 +40,8 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.URISyntaxException;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
@@ -138,7 +140,7 @@ class IsolatedClientTest {
             var roundRobinGroup = assertInstanceOf(OffloadedAddressResolverGroup.class, thirdRoundRobin.connectionManager().getResolverGroup(), "round-robin mode");
             assertNotSame(shared, roundRobinGroup, "a group per mode");
             assertSame(NoopAddressResolverGroup.INSTANCE, fourthNoop.connectionManager().getResolverGroup(), "NOOP mode");
-            assertEquals("ok", first.toBlocking().retrieve("http://" + InetAddress.getLoopbackAddress().getHostAddress() + ":" + server.getAddress().getPort() + "/"), "a fetch through the group");
+            assertEquals("ok", first.toBlocking().retrieve(urlOf(server)), "a fetch through the group");
             var resolver = shared.getResolver(eventLoop);
             context.close();
             var resolution = resolver.resolve(InetSocketAddress.createUnresolved("localhost", 80));
@@ -266,6 +268,19 @@ class IsolatedClientTest {
             }
             assertEquals(404, assertThrows(HttpClientResponseException.class, () -> regular.toBlocking().exchange(url)).code());
             assertTrue(calls.get() > 0, "customizer calls for the regular client");
+        }
+    }
+
+    /**
+     * @param server A server bound to the loopback address
+     * @return Its root URL, with an IPv6 address in brackets when the JVM prefers IPv6
+     */
+    private static String urlOf(HttpServer server) {
+        InetSocketAddress address = server.getAddress();
+        try {
+            return new URI("http", null, address.getAddress().getHostAddress(), address.getPort(), "/", null, null).toString();
+        } catch (URISyntaxException e) {
+            throw new IllegalStateException(e);
         }
     }
 }
