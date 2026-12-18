@@ -44,10 +44,12 @@ final class StrictScalarDeserializerModifier extends ValueDeserializerModifier {
                                                     BeanDescription.Supplier bean,
                                                     ValueDeserializer<?> deserializer) {
         Class<?> type = bean.getBeanClass();
-        if ((deserializer instanceof JDKFromStringDeserializer && (type == StringBuilder.class || type == StringBuffer.class))
-            || deserializer instanceof NumberDeserializers.FloatDeserializer
+        if (deserializer instanceof JDKFromStringDeserializer && (type == StringBuilder.class || type == StringBuffer.class)) {
+            return new StrictDeserializer(deserializer, Expected.STRING);
+        }
+        if (deserializer instanceof NumberDeserializers.FloatDeserializer
             || deserializer instanceof NumberDeserializers.DoubleDeserializer) {
-            return new StrictDeserializer(deserializer);
+            return new StrictDeserializer(deserializer, Expected.NUMBER);
         }
         return deserializer;
     }
@@ -58,19 +60,37 @@ final class StrictScalarDeserializerModifier extends ValueDeserializerModifier {
                                                         BeanDescription.Supplier bean,
                                                         ValueDeserializer<?> deserializer) {
         if (deserializer instanceof PrimitiveArrayDeserializers<?> && (type.hasRawClass(float[].class) || type.hasRawClass(double[].class))) {
-            return new StrictDeserializer(deserializer);
+            return new StrictDeserializer(deserializer, Expected.NUMBER_ELEMENTS);
         }
         return deserializer;
     }
 
+    /**
+     * The JSON tokens a wrapped deserializer may read.
+     */
+    private enum Expected {
+        /** Mutable text deserializers call getValueAsString even for numbers and booleans. */
+        STRING,
+        /** Jackson recognizes quoted NaN and infinities before checking string coercion. */
+        NUMBER,
+        /**
+         * Numbers inside a JSON array. A whole vector can be a Base64 string
+         * ({@code @JsonFormat(shape = BINARY)}), so only tokens inside an array are checked.
+         */
+        NUMBER_ELEMENTS
+    }
+
     private static final class StrictDeserializer extends DelegatingDeserializer {
-        StrictDeserializer(ValueDeserializer<?> delegate) {
+        private final Expected expected;
+
+        StrictDeserializer(ValueDeserializer<?> delegate, Expected expected) {
             super(delegate);
+            this.expected = expected;
         }
 
         @Override
         protected ValueDeserializer<?> newDelegatingInstance(ValueDeserializer<?> delegate) {
-            return new StrictDeserializer(delegate);
+            return new StrictDeserializer(delegate, expected);
         }
 
         @Override
@@ -94,32 +114,28 @@ final class StrictScalarDeserializerModifier extends ValueDeserializerModifier {
         }
 
         private JsonParser checkTokens(JsonParser parser, DeserializationContext context) {
-            if (_delegatee instanceof JDKFromStringDeserializer) {
-                // Mutable text deserializers call getValueAsString even for numbers and booleans.
-                if (!parser.hasToken(JsonToken.VALUE_STRING)) {
-                    return context.reportInputMismatch(this, "Expected a JSON string for %s", handledType().getName());
-                }
-            } else if (_delegatee instanceof PrimitiveArrayDeserializers<?>) {
-                // A whole vector can be a Base64 string (@JsonFormat(shape = BINARY)).
-                // Only check individual tokens inside a JSON array.
-                if (!parser.isExpectedStartArrayToken()) {
-                    return parser;
-                }
-                return new JsonParserDelegate(parser) {
-                    @Override
-                    public JsonToken nextToken() {
-                        JsonToken token = super.nextToken();
-                        if (token == JsonToken.VALUE_STRING) {
-                            return context.reportInputMismatch(StrictDeserializer.this, "Expected a JSON number in %s", handledType().getName());
-                        }
-                        return token;
+            return switch (expected) {
+                case STRING -> parser.hasToken(JsonToken.VALUE_STRING)
+                    ? parser
+                    : context.reportInputMismatch(this, "Expected a JSON string for %s", handledType().getName());
+                case NUMBER -> parser.hasToken(JsonToken.VALUE_STRING)
+                    ? context.reportInputMismatch(this, "Expected a JSON number for %s", handledType().getName())
+                    : parser;
+                case NUMBER_ELEMENTS -> parser.isExpectedStartArrayToken() ? numberElements(parser, context) : parser;
+            };
+        }
+
+        private JsonParser numberElements(JsonParser parser, DeserializationContext context) {
+            return new JsonParserDelegate(parser) {
+                @Override
+                public JsonToken nextToken() {
+                    JsonToken token = super.nextToken();
+                    if (token == JsonToken.VALUE_STRING) {
+                        return context.reportInputMismatch(StrictDeserializer.this, "Expected a JSON number in %s", handledType().getName());
                     }
-                };
-            } else if (parser.hasToken(JsonToken.VALUE_STRING)) {
-                // Jackson recognizes quoted NaN and infinities before checking string coercion.
-                return context.reportInputMismatch(this, "Expected a JSON number for %s", handledType().getName());
-            }
-            return parser;
+                    return token;
+                }
+            };
         }
     }
 }
