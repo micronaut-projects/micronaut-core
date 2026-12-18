@@ -50,6 +50,8 @@ import java.security.SecureRandom
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 class ListenerConfigurationSpec extends Specification {
     def 'custom port'() {
@@ -430,24 +432,42 @@ class ListenerConfigurationSpec extends Specification {
         ])
         def server = context.getBean(NettyEmbeddedServer)
         Set<Integer> seenSizes = ConcurrentHashMap.newKeySet()
+        def fullReads = new AtomicInteger()
+        def readerFailure = new AtomicReference<Throwable>()
         def reading = new AtomicBoolean(true)
         def reader = Thread.start {
-            while (reading.get()) {
-                seenSizes.add(server.boundAddresses.size())
-                Thread.onSpinWait()
+            try {
+                while (reading.get()) {
+                    int size = server.boundAddresses.size()
+                    seenSizes.add(size)
+                    if (size == 3) {
+                        fullReads.incrementAndGet()
+                    }
+                    Thread.onSpinWait()
+                }
+            } catch (Throwable t) {
+                readerFailure.set(t)
             }
         }
+        def conditions = new PollingConditions(timeout: 10)
 
         when:
         5.times {
+            int before = fullReads.get()
             server.start()
+            // the reader must see the bound set at least once before the server stops
+            conditions.eventually { assert fullReads.get() > before }
             server.stopServerOnly()
         }
+        // and the empty set once the server has stopped
+        seenSizes.remove(0)
+        conditions.eventually { assert seenSizes.contains(0) }
         reading.set(false)
         reader.join()
 
         then:
-        seenSizes.every { it == 0 || it == 3 }
+        readerFailure.get() == null
+        seenSizes == [0, 3] as Set
 
         cleanup:
         reading.set(false)
