@@ -849,7 +849,8 @@ public class NettyHttpServer implements NettyEmbeddedServer {
     @Override
     public final Set<SocketAddress> getBoundAddresses() {
         List<Listener> listeners = activeListeners;
-        // A server can be partway through binding or closing its listeners.
+        // startInternal creates one Listener per configuration and publishes the list after each
+        // bind, so a shorter list means binding is still in progress.
         if (listeners == null || listeners.size() != listenerConfigurations.size()) {
             return Set.of();
         }
