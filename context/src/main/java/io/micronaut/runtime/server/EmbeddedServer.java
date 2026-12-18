@@ -38,13 +38,27 @@ public interface EmbeddedServer extends EmbeddedApplication<EmbeddedServer> {
     int getPort();
 
     /**
-     * The local socket addresses of all bound listeners of this server, including wildcard
-     * addresses, assigned ephemeral ports and non-IP sockets. Multiple listeners can share an
-     * address, so the size of the set is not the number of listeners. Other servers of the same
-     * application, such as ones built with a server factory, are not included.
-     * Implementations that cannot report the complete set return an empty set.
+     * Returns the local socket address of every listener of this server, or an empty set if any
+     * listener is not bound or its address cannot be determined. Addresses are reported as
+     * bound: wildcard addresses, assigned ephemeral ports and non-IP sockets (Unix domain
+     * sockets, QUIC) included. The elements are typically {@link java.net.InetSocketAddress}
+     * for TCP and QUIC listeners, and a Unix domain address for Unix listeners, such as
+     * {@link java.net.UnixDomainSocketAddress} or Netty's {@code DomainSocketAddress},
+     * depending on the transport.
      *
-     * @return An immutable snapshot, empty when the server is unbound or the addresses are unknown
+     * <p>Multiple listeners can share an address, so the size of the set is not the number of
+     * listeners. Other servers of the same application, such as ones built with a server
+     * factory, are not included. The set is complete by the time a
+     * {@link io.micronaut.runtime.server.event.ServerStartupEvent} is published.</p>
+     *
+     * <p>The default implementation returns an empty set. The Netty HTTP server implements this
+     * method.</p>
+     *
+     * <p>This method is {@link Experimental experimental}: its contract or return type may
+     * change in a future release.</p>
+     *
+     * @return An immutable snapshot, empty before the listeners are bound, while they are being
+     * bound or closed, after the server stops, or when any address is unknown
      * @since 5.3.3
      */
     @Experimental
