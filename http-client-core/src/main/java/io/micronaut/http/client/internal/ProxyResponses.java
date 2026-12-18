@@ -25,6 +25,9 @@ import io.micronaut.http.client.ProxyHttpClient;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.ArrayList;
+import java.util.List;
+
 /**
  * The runtime-neutral {@link ProxyHttpClient#discard discard} of a proxied response that is not
  * relayed: a reference-counted body is released, another closeable body is closed, and the
@@ -45,18 +48,21 @@ public final class ProxyResponses {
     }
 
     /**
-     * Unwrap the {@link HttpResponseWrapper}s around the given response, stopping at the first
-     * response that {@link ByteBodyHttpResponse carries bytes}.
+     * The given response and the {@link HttpResponseWrapper}s it wraps, outermost first, stopping
+     * at the first response that {@link ByteBodyHttpResponse carries bytes}.
      *
      * @param response The response
-     * @return The response that carries bytes, or the innermost response
+     * @return The layers of the response; the last one carries the bytes, or is the innermost
      */
-    private static HttpResponse<?> unwrap(HttpResponse<?> response) {
+    private static List<HttpResponse<?>> layers(HttpResponse<?> response) {
+        List<HttpResponse<?>> layers = new ArrayList<>(2);
         HttpResponse<?> current = response;
+        layers.add(current);
         while (!(current instanceof ByteBodyHttpResponse<?>) && current instanceof HttpResponseWrapper<?> wrapper) {
             current = wrapper.getDelegate();
+            layers.add(current);
         }
-        return current;
+        return layers;
     }
 
     /**
@@ -93,25 +99,33 @@ public final class ProxyResponses {
         if (response == null) {
             return;
         }
-        HttpResponse<?> current;
+        List<HttpResponse<?>> layers;
         try {
-            current = unwrap(response);
+            layers = layers(response);
         } catch (RuntimeException e) {
             logFailure(log, response, e);
             return;
         }
+        HttpResponse<?> current = layers.get(layers.size() - 1);
         if (!markDiscarded(current, response, log)) {
             return;
         }
-        // the object body first, so that it is not read from a response that is already closed
-        try {
-            Object body = current.getBody().orElse(null);
-            if (body != null) {
-                release(body, bodyReleaser, response, log);
+        // the object bodies first, so that they are not read from a response that is already
+        // closed. A wrapper, e.g. of a filter, may expose a body of its own instead of the body of
+        // its delegate: the body of every layer is released, each object once
+        List<Object> released = new ArrayList<>(2);
+        for (HttpResponse<?> layer : layers) {
+            try {
+                Object body = layer.getBody().orElse(null);
+                if (body != null && released.stream().noneMatch(other -> other == body)) {
+                    released.add(body);
+                    release(body, bodyReleaser, response, log);
+                }
+            } catch (RuntimeException e) {
+                // a body that cannot be read does not keep the other bodies or the bytes from
+                // being released
+                logFailure(log, response, e);
             }
-        } catch (RuntimeException e) {
-            // a body that cannot be read does not keep the bytes from being closed
-            logFailure(log, response, e);
         }
         if (current instanceof ByteBodyHttpResponse<?> byteBodyResponse) {
             close(byteBodyResponse, response, log);

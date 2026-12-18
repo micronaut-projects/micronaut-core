@@ -222,6 +222,41 @@ class ProxyHttpClientDiscardSpec extends Specification {
         1 * closeable.close()
     }
 
+    void "a wrapper that exposes a body of its own has that body closed as well as the bytes it wraps"() {
+        given: 'a filter wraps a response that carries bytes and has no object body'
+        AutoCloseable wrapperBody = Mock()
+        CloseableByteBody bytes = Mock()
+        HttpResponse<?> response = new HttpResponseWrapper<Object>(MutableByteBodyHttpResponse.of(HttpResponse.ok(), bytes)) {
+            @Override
+            Optional<Object> getBody() {
+                return Optional.of(wrapperBody)
+            }
+        }
+
+        when:
+        new ReactiveClient().discard(response)
+
+        then:
+        1 * wrapperBody.close()
+
+        then:
+        1 * bytes.close()
+    }
+
+    void "a body that a wrapper shares with its delegate is closed once"() {
+        given:
+        AutoCloseable closeable = Mock()
+        CloseableByteBody bytes = Mock()
+        HttpResponse<?> response = new HttpResponseWrapper<>(ByteBodyHttpResponseWrapper.wrap(HttpResponse.ok(closeable), bytes))
+
+        when:
+        new ReactiveClient().discard(response)
+
+        then:
+        1 * closeable.close()
+        1 * bytes.close()
+    }
+
     void "a closeable body is closed before the response bytes"() {
         given:
         AutoCloseable closeable = Mock()
