@@ -198,12 +198,12 @@ public class ConnectionManager {
      * The maximum number of policy and HTTP/3 alternative lookups that run at once: a lookup blocks on the JDK
      * resolver, so one that is slow must not hold up the lookups of other origins, which a single thread would.
      */
-    private static final int MAX_RESOLUTION_THREADS = 8;
+    static final int MAX_RESOLUTION_THREADS = 8;
     /**
      * The maximum number of address policy lookups that wait for a worker. A connection beyond it fails
      * at once, so that a burst of slow lookups cannot queue connections without limit.
      */
-    private static final int MAX_PENDING_RESOLUTIONS = 64;
+    static final int MAX_PENDING_RESOLUTIONS = 64;
     private static final String HANDLER_CONNECTION_CLEANER = "connection-cleaner";
     private static final String HANDLER_UNSOLICITED_BYTES = "unsolicited-bytes";
     private static final String HANDLER_UNSOLICITED_MESSAGES = "unsolicited-messages";
@@ -352,7 +352,7 @@ public class ConnectionManager {
         this.addressPolicy = from.addressPolicy;
         // the policy group of the copy runs its lookups on the executor of the copy
         this.resolverGroup = from.resolverGroup instanceof PolicyAddressResolverGroup guarded
-            ? new PolicyAddressResolverGroup(guarded.delegate(), guarded.policy(), task -> lookupExecutor().execute(task))
+            ? new PolicyAddressResolverGroup(guarded.delegate(), guarded.policy(), this::lookupExecutor)
             : from.resolverGroup;
         this.resolutionExecutor.set(newResolutionExecutor());
         this.resolverGroupMode = from.resolverGroupMode;
@@ -433,7 +433,7 @@ public class ConnectionManager {
         AddressResolverGroup<?> resolver = builder.resolverGroup == null ? getResolver(configuration.getDnsResolutionMode()) : builder.resolverGroup;
         this.addressPolicy = policy != null;
         this.resolverGroup = policy == null ? resolver : new PolicyAddressResolverGroup(
-            resolver, policy, task -> lookupExecutor().execute(task));
+            resolver, policy, this::lookupExecutor);
         resolutionExecutor.set(newResolutionExecutor());
         this.resolverGroupMode = builder.resolverGroup == null ? configuration.getDnsResolutionMode() : null;
         // A retained connection could have been opened without this policy.

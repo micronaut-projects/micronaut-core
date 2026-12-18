@@ -15,6 +15,10 @@
  */
 package io.micronaut.http.client.netty;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import io.micronaut.http.client.HttpClientAddressPolicy;
 import io.micronaut.http.client.exceptions.HttpClientException;
 import io.netty.resolver.AbstractAddressResolver;
@@ -29,6 +33,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.net.InetAddress;
@@ -63,7 +68,7 @@ class PolicyAddressResolverGroupTest {
     void closingTheClientFailsAQueuedLookup() throws InterruptedException {
         occupyAllWorkers();
         EventExecutor eventExecutor = new DefaultEventExecutor();
-        var group = new PolicyAddressResolverGroup(new FixedAnswerResolverGroup(target -> List.of(loopback(target.getPort()))), (host, port, addresses) -> { }, executor::execute);
+        var group = new PolicyAddressResolverGroup(new FixedAnswerResolverGroup(target -> List.of(loopback(target.getPort()))), (host, port, addresses) -> { }, () -> executor);
         try {
             Future<List<InetSocketAddress>> lookup = group.getResolver(eventExecutor)
                 .resolveAll(InetSocketAddress.createUnresolved("example.com", 80));
@@ -107,16 +112,29 @@ class PolicyAddressResolverGroupTest {
     }
 
     @Test
-    void theRefusalOfThePolicyFailsTheLookup() throws InterruptedException {
+    void theRefusalOfThePolicyFailsTheLookupAndLogsTheCandidates() throws InterruptedException {
         var refusal = new HttpClientException("refused");
+        var logger = (Logger) LoggerFactory.getLogger(PolicyAddressResolverGroup.class);
+        Level previous = logger.getLevel();
+        var events = new ListAppender<ILoggingEvent>();
+        events.start();
+        logger.addAppender(events);
+        logger.setLevel(Level.DEBUG);
+        try {
+            Future<List<InetSocketAddress>> lookup = withResolver(target -> List.of(loopback(target.getPort())),
+                (host, port, addresses) -> {
+                    throw refusal;
+                },
+                resolver -> resolver.resolveAll(InetSocketAddress.createUnresolved("example.com", 80)));
 
-        Future<List<InetSocketAddress>> lookup = withResolver(target -> List.of(loopback(target.getPort())),
-            (host, port, addresses) -> {
-                throw refusal;
-            },
-            resolver -> resolver.resolveAll(InetSocketAddress.createUnresolved("example.com", 80)));
-
-        assertSame(refusal, lookup.cause());
+            assertSame(refusal, lookup.cause());
+            assertEquals(List.of("The HTTP client address policy refused example.com:80 with the addresses "
+                + List.of(InetAddress.getLoopbackAddress()) + ": " + refusal),
+                events.list.stream().map(ILoggingEvent::getFormattedMessage).toList());
+        } finally {
+            logger.detachAppender(events);
+            logger.setLevel(previous);
+        }
     }
 
     @Test
@@ -192,7 +210,19 @@ class PolicyAddressResolverGroupTest {
 
         var failure = assertInstanceOf(HttpClientException.class, lookup.cause());
         assertInstanceOf(RejectedExecutionException.class, failure.getCause());
-        assertTrue(failure.getMessage().contains("example.com"), failure.getMessage());
+        assertTrue(failure.getMessage().contains("example.com") && failure.getMessage().contains("address-resolver-group-name"), failure.getMessage());
+    }
+
+    @Test
+    void aLookupAfterTheClientClosedSaysSo() throws InterruptedException {
+        executor.shutdown();
+
+        Future<List<InetSocketAddress>> lookup = withResolver(target -> List.of(loopback(target.getPort())),
+            (host, port, addresses) -> { },
+            resolver -> resolver.resolveAll(InetSocketAddress.createUnresolved("example.com", 80)));
+
+        var failure = assertInstanceOf(HttpClientException.class, lookup.cause());
+        assertEquals("The HTTP client is closed", failure.getMessage());
     }
 
     @SuppressWarnings("unchecked")
@@ -204,7 +234,7 @@ class PolicyAddressResolverGroupTest {
                                        HttpClientAddressPolicy policy,
                                        Function<AddressResolver<InetSocketAddress>, Future<T>> lookup) throws InterruptedException {
         EventExecutor eventExecutor = new DefaultEventExecutor();
-        var group = new PolicyAddressResolverGroup(new FixedAnswerResolverGroup(answers), policy, executor::execute);
+        var group = new PolicyAddressResolverGroup(new FixedAnswerResolverGroup(answers), policy, () -> executor);
         try {
             Future<T> result = lookup.apply(group.getResolver(eventExecutor));
             assertTrue(result.await(10, TimeUnit.SECONDS));

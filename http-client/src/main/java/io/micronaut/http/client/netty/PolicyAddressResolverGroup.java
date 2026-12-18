@@ -22,25 +22,29 @@ import io.netty.resolver.AddressResolver;
 import io.netty.resolver.AddressResolverGroup;
 import io.netty.util.concurrent.EventExecutor;
 import io.netty.util.concurrent.Promise;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.SocketAddress;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.function.Supplier;
 
 /**
  * Resolve all candidates once, then give Netty only the validated socket addresses.
  * The delegate and its resolvers remain owned by the connection manager or the application.
  */
 final class PolicyAddressResolverGroup extends AddressResolverGroup<InetSocketAddress> {
+    private static final Logger LOG = LoggerFactory.getLogger(PolicyAddressResolverGroup.class);
+
     private final AddressResolverGroup<?> delegate;
     private final HttpClientAddressPolicy policy;
-    private final Executor lookupExecutor;
+    private final Supplier<ConnectionManager.ResolutionExecutor> lookupExecutor;
 
-    PolicyAddressResolverGroup(AddressResolverGroup<?> delegate, HttpClientAddressPolicy policy, Executor lookupExecutor) {
+    PolicyAddressResolverGroup(AddressResolverGroup<?> delegate, HttpClientAddressPolicy policy, Supplier<ConnectionManager.ResolutionExecutor> lookupExecutor) {
         this.delegate = delegate;
         this.policy = policy;
         this.lookupExecutor = lookupExecutor;
@@ -101,11 +105,15 @@ final class PolicyAddressResolverGroup extends AddressResolverGroup<InetSocketAd
                         promise.tryFailure(e);
                     }
                 });
+                ConnectionManager.ResolutionExecutor workers = lookupExecutor.get();
                 try {
-                    lookupExecutor.execute(pending);
+                    workers.execute(pending);
                 } catch (RejectedExecutionException e) {
-                    promise.tryFailure(new HttpClientException(
-                        "The address lookup for " + address.getHostString() + " was refused: too many lookups are pending or the HTTP client is closed", e));
+                    promise.tryFailure(workers.isShutdown()
+                        ? new HttpClientException("The HTTP client is closed", e)
+                        : new HttpClientException("The address lookup for " + address.getHostString() + " was refused: all "
+                            + ConnectionManager.MAX_RESOLUTION_THREADS + " lookup workers are busy and " + ConnectionManager.MAX_PENDING_RESOLUTIONS
+                            + " lookups are waiting. A resolver that does not block, selected with address-resolver-group-name, avoids this limit", e));
                 }
             }
         };
@@ -122,7 +130,15 @@ final class PolicyAddressResolverGroup extends AddressResolverGroup<InetSocketAd
             }
             addresses.add(socket.getAddress());
         }
-        policy.validate(target.getHostString(), target.getPort(), List.copyOf(addresses));
+        List<InetAddress> checked = List.copyOf(addresses);
+        try {
+            policy.validate(target.getHostString(), target.getPort(), checked);
+        } catch (Throwable e) {
+            // the refusal often reaches end users, so the candidates are only logged
+            LOG.debug("The HTTP client address policy refused {}:{} with the addresses {}: {}",
+                target.getHostString(), target.getPort(), checked, e.toString());
+            throw e;
+        }
         return addresses.stream().map(address -> new InetSocketAddress(address, target.getPort())).toList();
     }
 

@@ -282,7 +282,8 @@ abstract class AbstractJdkHttpClient {
 
     private HttpClient buildClient() {
         if (configuration.getAddressPolicy() != null) {
-            throw new ConfigurationException("The JDK HTTP client cannot enforce an HTTP client address policy");
+            throw new ConfigurationException("The JDK HTTP client cannot enforce an HTTP client address policy because it cannot pin the checked address. "
+                + "Use the Netty HTTP client (io.micronaut:micronaut-http-client) or remove the policy");
         }
         HttpClient.Builder builder = HttpClient.newBuilder();
         configuration.getConnectTimeout().ifPresent(builder::connectTimeout);

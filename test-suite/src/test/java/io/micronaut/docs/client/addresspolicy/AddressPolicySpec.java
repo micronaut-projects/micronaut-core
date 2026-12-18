@@ -1,0 +1,84 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.docs.client.addresspolicy;
+
+import io.micronaut.context.ApplicationContext;
+import io.micronaut.http.client.DefaultHttpClientConfiguration;
+import io.micronaut.http.client.HttpClient;
+import io.micronaut.http.client.HttpClientAddressPolicy;
+import io.micronaut.http.client.exceptions.HttpClientException;
+import org.junit.jupiter.api.Test;
+
+import java.net.InetAddress;
+import java.net.MalformedURLException;
+import java.net.URI;
+import java.net.URL;
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class AddressPolicySpec {
+    private static final String LOOPBACK = "http://127.0.0.1:1/";
+
+    @Test
+    void aProgrammaticClientRefusesALoopbackAddress() throws MalformedURLException {
+        try (HttpClient client = client(URI.create(LOOPBACK).toURL())) {
+            HttpClientException e = assertThrows(HttpClientException.class, () -> client.toBlocking().retrieve("/"));
+            assertTrue(e.getMessage().endsWith("The HTTP client address policy rejected the destination 127.0.0.1:1"), e.getMessage());
+        }
+    }
+
+    @Test
+    void anInjectedClientKeepsTheDefaultSettingsAndRefusesALoopbackAddress() {
+        try (ApplicationContext context = ApplicationContext.run(Map.of(
+            "spec.name", "AddressPolicySpec",
+            "micronaut.http.client.read-timeout", "42s"))) {
+            ExternalHttpClientConfiguration configuration = context.getBean(ExternalHttpClientConfiguration.class);
+            assertEquals(Duration.ofSeconds(42), configuration.getReadTimeout().orElseThrow());
+            ExternalFetcher fetcher = context.getBean(ExternalFetcher.class);
+            assertThrows(HttpClientException.class, () -> fetcher.fetch(LOOPBACK));
+        }
+    }
+
+    @Test
+    void aPolicyCanAddRestrictionsToThePublicPreset() {
+        // tag::combined[]
+        HttpClientAddressPolicy httpsOnly = (host, port, addresses) -> {
+            if (port != 443) {
+                throw new HttpClientException("Only HTTPS is allowed"); // <1>
+            }
+            HttpClientAddressPolicy.publicAddresses().validate(host, port, addresses); // <2>
+        };
+        // end::combined[]
+        List<InetAddress> publicAddress = List.of(InetAddress.ofLiteral("8.8.8.8"));
+        httpsOnly.validate("example.com", 443, publicAddress);
+        assertThrows(HttpClientException.class, () -> httpsOnly.validate("example.com", 80, publicAddress));
+        assertThrows(HttpClientException.class, () -> httpsOnly.validate("example.com", 443, List.of(InetAddress.ofLiteral("10.0.0.1"))));
+    }
+
+    private static HttpClient client(URL url) {
+        // tag::programmatic[]
+        DefaultHttpClientConfiguration configuration = new DefaultHttpClientConfiguration();
+        configuration.setAddressPolicy(HttpClientAddressPolicy.publicAddresses()); // <1>
+        HttpClient client = HttpClient.create(url, configuration);
+        // end::programmatic[]
+        return client;
+    }
+}

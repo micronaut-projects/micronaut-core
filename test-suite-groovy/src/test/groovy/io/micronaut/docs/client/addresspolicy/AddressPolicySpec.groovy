@@ -1,0 +1,104 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.docs.client.addresspolicy
+
+import io.micronaut.context.ApplicationContext
+import io.micronaut.http.client.DefaultHttpClientConfiguration
+import io.micronaut.http.client.HttpClient
+import io.micronaut.http.client.HttpClientAddressPolicy
+import io.micronaut.http.client.exceptions.HttpClientException
+import spock.lang.Specification
+
+import java.time.Duration
+
+class AddressPolicySpec extends Specification {
+    private static final String LOOPBACK = 'http://127.0.0.1:1/'
+
+    void 'a programmatic client refuses a loopback address'() {
+        given:
+        HttpClient client = client(new URL(LOOPBACK))
+
+        when:
+        client.toBlocking().retrieve('/')
+
+        then:
+        HttpClientException e = thrown()
+        e.message.endsWith('The HTTP client address policy rejected the destination 127.0.0.1:1')
+
+        cleanup:
+        client.close()
+    }
+
+    void 'an injected client keeps the default settings and refuses a loopback address'() {
+        given:
+        ApplicationContext context = ApplicationContext.run([
+                'spec.name'                         : 'AddressPolicySpec',
+                'micronaut.http.client.read-timeout': '42s',
+        ])
+
+        expect:
+        context.getBean(ExternalHttpClientConfiguration).readTimeout.get() == Duration.ofSeconds(42)
+
+        when:
+        context.getBean(ExternalFetcher).fetch(LOOPBACK)
+
+        then:
+        thrown(HttpClientException)
+
+        cleanup:
+        context.close()
+    }
+
+    void 'a policy can add restrictions to the public preset'() {
+        given:
+        // tag::combined[]
+        HttpClientAddressPolicy httpsOnly = { String host, int port, List<InetAddress> addresses ->
+            if (port != 443) {
+                throw new HttpClientException('Only HTTPS is allowed') // <1>
+            }
+            HttpClientAddressPolicy.publicAddresses().validate(host, port, addresses) // <2>
+        } as HttpClientAddressPolicy
+        // end::combined[]
+        List<InetAddress> publicAddress = [InetAddress.ofLiteral('8.8.8.8')]
+
+        when:
+        httpsOnly.validate('example.com', 443, publicAddress)
+
+        then:
+        noExceptionThrown()
+
+        when:
+        httpsOnly.validate('example.com', 80, publicAddress)
+
+        then:
+        thrown(HttpClientException)
+
+        when:
+        httpsOnly.validate('example.com', 443, [InetAddress.ofLiteral('10.0.0.1')])
+
+        then:
+        thrown(HttpClientException)
+    }
+
+    private static HttpClient client(URL url) {
+        // tag::programmatic[]
+        DefaultHttpClientConfiguration configuration = new DefaultHttpClientConfiguration()
+        configuration.addressPolicy = HttpClientAddressPolicy.publicAddresses() // <1>
+        HttpClient client = HttpClient.create(url, configuration)
+        // end::programmatic[]
+        return client
+    }
+}

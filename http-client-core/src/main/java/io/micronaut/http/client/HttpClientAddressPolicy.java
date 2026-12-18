@@ -31,6 +31,16 @@ import java.util.List;
  * The policy cannot be set through configuration properties: a value for
  * {@code micronaut.http.client.address-policy} is ignored.</p>
  *
+ * <p>To add restrictions to the public preset, delegate to it:</p>
+ * <pre>{@code
+ * HttpClientAddressPolicy policy = (host, port, addresses) -> {
+ *     if (port != 443) {
+ *         throw new HttpClientException("Only HTTPS is allowed");
+ *     }
+ *     HttpClientAddressPolicy.publicAddresses().validate(host, port, addresses);
+ * };
+ * }</pre>
+ *
  * @since 5.3.3
  */
 @Experimental
@@ -52,8 +62,9 @@ public interface HttpClientAddressPolicy {
     void validate(String host, int port, List<InetAddress> addresses);
 
     /**
-     * Reject the entire destination for private, shared, loopback, link-local, multicast,
-     * reserved, benchmarking and documentation ranges. IPv6 is restricted to global unicast
+     * Refuses a destination if any of its resolved addresses is private, shared, loopback,
+     * link-local, multicast, reserved, benchmarking or documentation space: a host with one
+     * public and one private address is refused entirely. IPv6 is restricted to global unicast
      * and excludes transition and IETF protocol assignment prefixes. Also excludes the Azure
      * platform address 168.63.129.16. Some globally reachable special-purpose addresses such
      * as AS112 remain allowed.

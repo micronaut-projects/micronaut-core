@@ -97,39 +97,44 @@ ReactorHttpClient httpClient;
 
 === Restricting destination addresses
 
-For clients fetching external resources, call `configuration.setAddressPolicy(HttpClientAddressPolicy.publicAddresses())` before creating the client.
+Clients that fetch user-supplied URLs can restrict the addresses they connect to with an api:http.client.HttpClientAddressPolicy[].
+Set it on the client configuration before creating the client:
+
+snippet::io.micronaut.docs.client.addresspolicy.AddressPolicySpec[tags="programmatic", indent=0, title="A client restricted to public addresses"]
+
+<1> `HttpClientAddressPolicy.publicAddresses()` refuses a destination if any of its addresses is private, loopback, link-local or otherwise not public.
+
 The Netty client checks every address returned by the resolver and refuses the entire destination if any address is forbidden.
 It connects to the first checked address of that lookup and keeps the original host for TLS verification and the HTTP authority.
-The check runs for every new connection, including IP literals and new redirect targets.
+The check runs for every new connection, including IP literals, new redirect targets and WebSocket connections.
 A request that reuses a connection does not repeat the lookup.
+The client reads the policy once when it is created, so changing it afterwards does not affect existing clients.
 
 The policy can only be set in code: a value for `micronaut.http.client.address-policy` in the configuration is ignored.
 Do not set it on the default client configuration bean, because every client that uses that configuration would then be restricted, including clients that call internal services.
 Give the clients that fetch external resources a configuration of their own instead:
 
-.A client configuration restricted to public addresses
-[source,java]
-----
-@Named("external")
-@Singleton
-class ExternalHttpClientConfiguration extends HttpClientConfiguration {
-    public ExternalHttpClientConfiguration(ApplicationConfiguration configuration) {
-        super(configuration);
-        setAddressPolicy(HttpClientAddressPolicy.publicAddresses());
-    }
-}
-----
+snippet::io.micronaut.docs.client.addresspolicy.ExternalHttpClientConfiguration[tags="clazz", indent=0, title="A client configuration restricted to public addresses"]
 
-.Injecting a restricted HTTP client
-[source,java]
-----
-@Client(configuration = ExternalHttpClientConfiguration.class)
-@Inject
-HttpClient httpClient;
-----
+<1> Copy the settings of the default client, such as `micronaut.http.client.read-timeout`, so that only the policy differs.
+<2> Restrict the destinations of the clients that use this configuration.
 
-You can supply your own api:http.client.HttpClientAddressPolicy[] to enforce additional restrictions on hosts, ports and IP ranges.
-The client calls it on an event loop thread, so it must not block.
+snippet::io.micronaut.docs.client.addresspolicy.ExternalFetcher[tags="clazz", indent=0, title="Injecting a restricted HTTP client"]
+
+<1> The `configuration` member selects the restricted configuration. It works the same way for a declarative client interface annotated with `@Client`.
+
+You can supply your own policy to enforce additional restrictions on hosts, ports and IP ranges.
+To keep the public preset, delegate to it:
+
+snippet::io.micronaut.docs.client.addresspolicy.AddressPolicySpec[tags="combined", indent=0, title="Adding restrictions to the public preset"]
+
+<1> Any exception refuses the connection and fails the request with it.
+<2> Apply the public preset to the remaining destinations.
+
+The client calls the policy on an event loop thread, so it must not block.
+It passes the host as it appears in the URI, so an IPv6 literal keeps its brackets.
+The Netty client logs each refusal at `DEBUG` level in the `io.micronaut.http.client.netty` package, with the addresses of the lookup. The exception does not name them, because its message can reach end users.
+
 The built-in policy cannot detect addresses routed internally by your network.
 It also rejects the NAT64 prefixes, so on an IPv6-only network that uses DNS64 it refuses every destination that only has an IPv4 address.
 Validate URLs separately and restrict outbound network access as appropriate.
@@ -142,6 +147,7 @@ For clients that fetch user-supplied URLs, consider an asynchronous Netty `DnsAd
 
 The policy requires direct TCP connections with DNS resolution.
 Netty rejects proxies, HTTP/3, following Alt-Svc and disabled resolution when a policy is set.
+A `NettyClientCustomizer` cannot change the resolver or the remote address of a connection while a policy is set.
 The JDK HTTP client rejects a configured policy because it cannot pin the validated destination address.
 
 === Connection Pooling and HTTP/2
