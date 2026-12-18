@@ -410,10 +410,14 @@ class HttpClientConfigurationCopyTest {
                 continue;
             }
             Object expected = getter.invoke(original);
-            assertNotEquals(getter.invoke(new DefaultHttpClientConfiguration()), expected, name + " needs a non-default value");
-            assertEquals(expected, getter.invoke(copy), name);
+            assertNotEquals(getter.invoke(new DefaultHttpClientConfiguration()), expected,
+                "Return a non-default value from " + name + " in the fixture of copiesEveryCommonSettingThroughItsGetter");
+            assertEquals(expected, getter.invoke(copy), "HttpClientConfigurationCopy does not copy " + name + " through its getter");
         }
-        assertEquals(Set.of(), notOverridden, "override these getters here and copy them in HttpClientConfigurationCopy");
+        assertEquals(Set.of(), notOverridden, "New HttpClientConfiguration getters: " + notOverridden
+            + ". Copy each one in HttpClientConfigurationCopy and override it in the fixture of"
+            + " copiesEveryCommonSettingThroughItsGetter, or, if it must not be copied through its getter, add it to"
+            + " NOT_COPIED_THROUGH_GETTER and copy it another way.");
     }
 
     /**
@@ -546,10 +550,12 @@ class HttpClientConfigurationCopyTest {
                 continue;
             }
             String name = type.getSimpleName() + "." + getter.getName();
-            assertTrue(overridden.contains(getter.getName()), "override " + name + " here and copy it through its getter");
+            assertTrue(overridden.contains(getter.getName()), "New getter " + name + ": copy it through its getter in the"
+                + " copy constructor of " + type.getSimpleName() + " and override it in the fixture of copiesEveryNestedSettingThroughItsGetter");
             Object expected = getter.invoke(source);
-            assertNotEquals(getter.invoke(defaults), expected, name + " needs a non-default value");
-            assertEquals(expected, getter.invoke(copy), name);
+            assertNotEquals(getter.invoke(defaults), expected,
+                "Return a non-default value from " + name + " in the fixture of copiesEveryNestedSettingThroughItsGetter");
+            assertEquals(expected, getter.invoke(copy), "The copy constructor of " + type.getSimpleName() + " does not copy " + name);
         }
     }
 

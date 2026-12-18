@@ -117,8 +117,9 @@ class SslConfigurationCopyTest {
             }
             String name = type.getSimpleName() + "." + getter.getName();
             Object expected = comparable(getter.invoke(source));
-            assertNotEquals(comparable(getter.invoke(defaults)), expected, name + " needs a non-default value in the fixture");
-            assertEquals(expected, comparable(getter.invoke(copy)), name);
+            assertNotEquals(comparable(getter.invoke(defaults)), expected, "Set a non-default value for " + name
+                + " in configureCommonSettings or copiesEverySettingThatHasAGetter, and copy it in SslConfiguration.copyOf");
+            assertEquals(expected, comparable(getter.invoke(copy)), "SslConfiguration.copyOf does not copy " + name);
         }
     }
 
