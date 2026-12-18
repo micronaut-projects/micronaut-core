@@ -61,7 +61,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public final class TscApiClient implements AutoCloseable {
 
     /**
-     * The compiler release this client speaks the protocol of, such as {@code 7.1.1-rc}: the one the build of this
+     * The compiler release this client speaks the protocol of, such as {@code 7.1.2}: the one the build of this
      * module pins, which it writes to the resource {@code compiler.version} beside this class.
      */
     public static final String COMPILER_VERSION = compilerVersion();
@@ -174,7 +174,7 @@ public final class TscApiClient implements AutoCloseable {
      * Asks a compiler executable which release it is, by running it with {@code --version}.
      *
      * @param executable The {@code tsc} executable
-     * @return The version, such as {@code 7.1.1-rc}
+     * @return The version, such as {@code 7.1.2}
      * @throws TscApiException If the executable cannot be run or does not say
      */
     public static String version(Path executable) {
@@ -213,7 +213,7 @@ public final class TscApiClient implements AutoCloseable {
                 throw new TscApiException(null, "The TypeScript compiler at " + executable + " failed with exit code " + process.exitValue()
                     + " when asked for its version: " + text, null);
             }
-            // "Version 7.1.1-rc"
+            // "Version 7.1.2"
             String version = text.substring(text.lastIndexOf(' ') + 1);
             if (version.isEmpty() || !Character.isDigit(version.charAt(0))) {
                 throw new TscApiException(null, "The executable at " + executable + " does not say which version of the TypeScript compiler it is: " + text, null);

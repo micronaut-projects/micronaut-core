@@ -63,7 +63,7 @@ public final class TscSyntax {
     }
 
     /**
-     * @param version The compiler release, for example {@code 7.1.1-rc}
+     * @param version The compiler release, for example {@code 7.1.2}
      * @return The syntax tables of that release
      */
     public static TscSyntax forVersion(String version) {

@@ -38,9 +38,10 @@ import java.util.List;
 public final class TscSourceFile {
 
     /**
-     * The version of the binary format this class reads.
+     * The version of the binary format this class reads: 10 from TypeScript 7.1.2 on, which adds the node
+     * of the {@code commonJsModuleIndicator} of a source file after the fields read here.
      */
-    public static final int PROTOCOL_VERSION = 9;
+    public static final int PROTOCOL_VERSION = 10;
 
     /**
      * The kind of the node that stands for a list of nodes.
