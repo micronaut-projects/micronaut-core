@@ -289,7 +289,8 @@ public final class StringUtils {
     }
 
     /**
-     * Makes untrusted text safe to include in a log message or an exception message.
+     * Makes untrusted text safe to include in a log message or an exception message: the text cannot break the log
+     * line, forge a new entry or change how the entry displays, and it cannot flood the log.
      *
      * <p>Use it for text that the application does not control, such as a header, a request parameter, a file name or
      * an error message returned by a remote service, before you log it or put it in an exception message. It does two
@@ -310,8 +311,12 @@ public final class StringUtils {
      * </ul>
      *
      * <p>Lengths count UTF-16 {@code char} values, like {@link String#length()}. A truncated result is therefore at
-     * most {@code maxChars + 3} characters long. When the text needs no change, the method returns the same
-     * instance.</p>
+     * most {@code maxChars + 3} characters long. The appended {@code ...} cannot be told apart from text that already
+     * ends with {@code ...}. When the text needs no change, the method returns the same instance.</p>
+     *
+     * <p>Pick the shortest {@code maxChars} that still lets an operator recognise the value, for example 100 to 200
+     * for a header or a file name, and up to 1000 for an error message from a remote service. A very large value,
+     * such as {@link Integer#MAX_VALUE}, turns off the protection against flooding the log.</p>
      *
      * <pre>{@code
      * StringUtils.sanitizeForLog("Invalid name\nINFO Login succeeded", 100); // "Invalid name INFO Login succeeded"
@@ -323,14 +328,19 @@ public final class StringUtils {
      * {@code LOG.warn("Invalid name {}", StringUtils.sanitizeForLog(name, 100))}: the method does not remove
      * placeholders such as {@code {}}.</p>
      *
+     * <p>Invisible characters that do not break or reorder a line, such as zero-width spaces and joiners, are kept, so
+     * two values that look the same in a log viewer can still differ.</p>
+     *
      * <p>This method does not escape text for HTML, JSON, SQL or any other output format. Use an encoder meant for
-     * that format instead.</p>
+     * that format instead, such as {@code io.micronaut.http.util.HtmlSanitizer} in {@code micronaut-http} for
+     * HTML.</p>
      *
      * @param str      The text to sanitize, can be {@code null}
      * @param maxChars The maximum number of characters to keep from {@code str}, not counting the appended
      *                 {@code ...}. Zero keeps no characters.
-     * @return The text with the characters listed above replaced by spaces, truncated to {@code maxChars}
-     * characters, or {@code null} when {@code str} is {@code null}
+     * @return The text with the characters listed above replaced by spaces, cut after at most {@code maxChars}
+     * characters and followed by {@code ...} when cut; {@code null} when {@code str} is {@code null}, and never
+     * {@code null} otherwise
      * @throws IllegalArgumentException if {@code maxChars} is negative
      * @since 5.3.3
      */

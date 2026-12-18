@@ -84,7 +84,7 @@ class StringUtilsTest {
     }
 
     @Test
-    void sanitizeForLogRejectsNegativeMaxLength() {
+    void sanitizeForLogRejectsNegativeMaxChars() {
         assertThrows(IllegalArgumentException.class, () -> StringUtils.sanitizeForLog("abc", -1));
         assertThrows(IllegalArgumentException.class, () -> StringUtils.sanitizeForLog(null, -1));
     }
