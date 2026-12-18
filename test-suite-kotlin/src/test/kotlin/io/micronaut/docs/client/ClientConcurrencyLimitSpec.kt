@@ -17,9 +17,13 @@ class ClientConcurrencyLimitSpec : StringSpec({
                 val inventoryUrl = "${server.url}/inventory"
                 fetcher.fetch(inventoryUrl) shouldBe "available"
                 fetcher.fetch(inventoryUrl) shouldBe "available"
+                // another client of the same configuration shares its permits
+                HttpClient.create(null, fetcher.configuration).use { other ->
+                    other.toBlocking().retrieve(inventoryUrl) shouldBe "available"
+                }
                 val limiter = requireNotNull(fetcher.configuration.concurrencyLimiter)
                 limiter.maxConcurrent shouldBe 64
-                limiter.acquiredCount shouldBe 2L
+                limiter.acquiredCount shouldBe 3L
             }
         }
     }

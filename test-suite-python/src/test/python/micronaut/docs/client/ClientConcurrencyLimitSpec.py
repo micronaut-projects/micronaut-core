@@ -45,8 +45,14 @@ class ClientConcurrencyLimitSpec:
         try:
             assert fetcher.fetch(inventory_url) == "available"
             assert fetcher.fetch(inventory_url) == "available"
+            # another client of the same configuration shares its permits
+            other = HttpClient.create(None, fetcher.configuration)
+            try:
+                assert other.toBlocking().retrieve(inventory_url) == "available"
+            finally:
+                other.close()
         finally:
             fetcher.close()
         limiter = fetcher.configuration.getConcurrencyLimiter()
         assert limiter.getMaxConcurrent() == 64
-        assert limiter.getAcquiredCount() == 2
+        assert limiter.getAcquiredCount() == 3

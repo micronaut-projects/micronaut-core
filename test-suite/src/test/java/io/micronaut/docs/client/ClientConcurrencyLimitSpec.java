@@ -38,10 +38,14 @@ class ClientConcurrencyLimitSpec {
             String inventoryUrl = server.getURL() + "/inventory";
             assertEquals("available", fetcher.fetch(inventoryUrl));
             assertEquals("available", fetcher.fetch(inventoryUrl));
+            // another client of the same configuration shares its permits
+            try (HttpClient other = HttpClient.create(null, fetcher.configuration)) {
+                assertEquals("available", other.toBlocking().retrieve(inventoryUrl));
+            }
             var limiter = fetcher.configuration.getConcurrencyLimiter();
             assertNotNull(limiter);
             assertEquals(64, limiter.getMaxConcurrent());
-            assertEquals(2, limiter.getAcquiredCount());
+            assertEquals(3, limiter.getAcquiredCount());
         }
     }
 

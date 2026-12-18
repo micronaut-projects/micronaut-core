@@ -35,8 +35,10 @@ class ClientConcurrencyLimitSpec extends Specification {
         expect:
         fetcher.fetch(inventoryUrl) == 'available'
         fetcher.fetch(inventoryUrl) == 'available'
+        // another client of the same configuration shares its permits
+        HttpClient.create(null, fetcher.configuration).withCloseable { it.toBlocking().retrieve(inventoryUrl) } == 'available'
         fetcher.configuration.concurrencyLimiter.maxConcurrent == 64
-        fetcher.configuration.concurrencyLimiter.acquiredCount == 2
+        fetcher.configuration.concurrencyLimiter.acquiredCount == 3
 
         cleanup:
         fetcher?.close()
