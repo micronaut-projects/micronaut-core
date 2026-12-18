@@ -17,9 +17,11 @@ The above example sets the `readTimeout` property of the api:http.client.HttpCli
 
 === Copying client settings
 
-To customize one programmatic client while keeping the application defaults intact, call `copy()` on the injected api:http.client.HttpClientConfiguration[], change the copy, and pass it to `HttpClient.create(URL, HttpClientConfiguration)`:
+To customize one programmatic client while keeping the application defaults intact, call `copy()` on the injected api:http.client.HttpClientConfiguration[], change the copy, and create a client from it. Inside an application, create the client with `BeanContext.createBean(HttpClient.class, LoadBalancer.fixed(url), configuration)`, so that it uses the application's event loop group:
 
 snippet::io.micronaut.docs.client.CopyClientConfigurationTest[tags="copy", indent=0, languages="java"]
+
+The load balancer argument is required: `createBean` cannot create a client from a configuration alone. Outside an application, use `HttpClient.create(URL, HttpClientConfiguration)`, which starts an event loop group of its own and waits for it to shut down when the client is closed. Either way, create the client once and reuse it, rather than creating one for each request, which repeats the connection handshakes every time.
 
 To connect without a proxy, as in the example, set the proxy type to `DIRECT` and clear both the proxy address and the proxy selector: a `DIRECT` proxy type with an address fails to connect.
 
@@ -29,7 +31,7 @@ The copy has its own pool, HTTP/2, WebSocket compression and TLS settings. The T
 
 Proxy credentials you set explicitly are copied. Credentials that come from system properties are not copied: the copy reads them itself, using its own proxy type, so `http.proxyUser` and `http.proxyPassword` for an HTTP proxy, and `socks.proxyUser` and `socks.proxyPassword` for SOCKS. If you change the proxy type of the copy, different system properties apply.
 
-The copy is a plain api:http.client.HttpClientConfiguration[]. It does not include service settings such as URLs, the context path and health checks, nor implementation-specific settings such as `micronaut.http.client.jdk.*`. A JDK client that the application context creates from the copy uses the application's `micronaut.http.client.jdk.*` settings; one created with `HttpClient.create` uses their built-in defaults. These settings decide, for example, whether Micronaut or the JDK follows redirects.
+The copy is a plain api:http.client.HttpClientConfiguration[]. It does not include service settings such as URLs, the context path and health checks, nor implementation-specific settings such as `micronaut.http.client.jdk.*`. A JDK client that the application context creates from the copy, as in the example, uses the application's `micronaut.http.client.jdk.*` settings; one created with `HttpClient.create` uses their built-in defaults. These settings decide, for example, whether Micronaut or the JDK follows redirects.
 
 === Client Specific Configuration
 

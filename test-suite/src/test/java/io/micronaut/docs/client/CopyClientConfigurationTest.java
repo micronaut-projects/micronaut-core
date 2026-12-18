@@ -16,6 +16,7 @@
 package io.micronaut.docs.client;
 
 import io.micronaut.context.ApplicationContext;
+import io.micronaut.context.BeanContext;
 import io.micronaut.context.annotation.Requires;
 import io.micronaut.http.HttpRequest;
 import io.micronaut.http.HttpResponse;
@@ -24,6 +25,7 @@ import io.micronaut.http.annotation.Controller;
 import io.micronaut.http.annotation.Get;
 import io.micronaut.http.client.HttpClient;
 import io.micronaut.http.client.HttpClientConfiguration;
+import io.micronaut.http.client.LoadBalancer;
 import io.micronaut.runtime.server.EmbeddedServer;
 import org.junit.jupiter.api.Test;
 
@@ -41,7 +43,8 @@ class CopyClientConfigurationTest {
     @Test
     void overridesRedirectsPoolingAndProxiesForOneClient() {
         try (EmbeddedServer server = ApplicationContext.run(EmbeddedServer.class, Map.of("spec.name", SPEC))) {
-            HttpClientConfiguration defaults = server.getApplicationContext().getBean(HttpClientConfiguration.class);
+            BeanContext beanContext = server.getApplicationContext();
+            HttpClientConfiguration defaults = beanContext.getBean(HttpClientConfiguration.class);
             URL url = server.getURL();
 
             // tag::copy[]
@@ -51,7 +54,8 @@ class CopyClientConfigurationTest {
             configuration.setProxyType(Proxy.Type.DIRECT);
             configuration.setProxyAddress(null);
             configuration.setProxySelector(null);
-            try (HttpClient client = HttpClient.create(url, configuration)) {
+            // create the client once and reuse it; beanContext: the injected BeanContext
+            try (HttpClient client = beanContext.createBean(HttpClient.class, LoadBalancer.fixed(url), configuration)) {
                 HttpResponse<String> response = client.toBlocking().exchange(HttpRequest.GET("/copy/redirect"), String.class);
                 assertEquals(HttpStatus.SEE_OTHER, response.getStatus());
             }
