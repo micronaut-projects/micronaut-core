@@ -63,6 +63,11 @@ public final class StringUtils {
      */
     public static final char SPACE = 0x20;
 
+    /**
+     * Appended by {@link #sanitizeForLog(String, int)} to text it truncates.
+     */
+    private static final String LOG_ELLIPSIS = "...";
+
     private static final Pattern DIGIT_PATTERN = Pattern.compile("\\d+");
 
     /**
@@ -345,7 +350,7 @@ public final class StringUtils {
         for (int i = 0; i < end; i++) {
             if (isUnsafeForLog(str.charAt(i))) {
                 if (sb == null) {
-                    sb = new StringBuilder(end + 3).append(str, 0, i);
+                    sb = new StringBuilder(end + LOG_ELLIPSIS.length()).append(str, 0, i);
                 }
                 sb.append(SPACE);
             } else if (sb != null) {
@@ -353,13 +358,10 @@ public final class StringUtils {
             }
         }
         if (sb == null) {
-            if (!truncated) {
-                return str;
-            }
-            sb = new StringBuilder(end + 3).append(str, 0, end);
+            return truncated ? str.substring(0, end) + LOG_ELLIPSIS : str;
         }
         if (truncated) {
-            sb.append("...");
+            sb.append(LOG_ELLIPSIS);
         }
         return sb.toString();
     }
