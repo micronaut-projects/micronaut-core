@@ -1,44 +1,69 @@
-Use `max-concurrent-requests` to limit the number of HTTP exchanges in flight across connections and HTTP/2 streams.
-For example, the following configuration allows up to 50 concurrent requests to the inventory service.
+Use `max-concurrent-requests` to limit the number of requests an HTTP client has in flight across connections and HTTP/2 streams.
+Each request in flight holds a _permit_. A request that finds no free permit fails immediately, without being sent.
+
+For example, the following configuration allows up to 50 concurrent requests to the inventory service and up to 100 to each other service:
 
 [configuration]
 ----
 micronaut:
   http:
+    client:
+      max-concurrent-requests: 100
     services:
       inventory:
         url: https://inventory.example.com
         max-concurrent-requests: 50
 ----
 
-Clients of the same service share a limit.
-Set `micronaut.http.client.max-concurrent-requests` to provide a default for all services.
-Each service with a `micronaut.http.services.<id>` entry inherits the value and has its own permits.
-A service can override the default or set its limit to `0` to disable it.
-The default also limits the clients that use the default configuration, such as an injected `HttpClient` or a client declared with `@Client("https://...")`.
-These clients share one set of permits, named `default`.
-A service without a `micronaut.http.services.<id>` entry, such as one found only through service discovery, uses the default configuration too, so it shares the `default` permits.
-Add an entry for the service to give it permits of its own.
-The Netty and JDK clients each have their own default configuration, so when both are present each has its own `default` permits.
-By default there is no limit.
+By default there is no limit. `0` disables it.
 
-When creating a client programmatically, set the limit on its configuration first.
-This example allows up to 64 concurrent requests and uses an absolute URL for the inventory endpoint.
+=== Which Permits a Client Uses
+
+Clients that use the same configuration share its permits, even for requests to different hosts.
+
+[cols="1,1"]
+|===
+|Client |Permits
+
+|`@Client(id = "...")` with a `micronaut.http.services.<id>` entry
+|The permits of that service. The service inherits `micronaut.http.client.max-concurrent-requests` and counts its requests separately. It can override the limit or set it to `0`.
+
+|An injected `HttpClient`, `@Client("https://...")`, or a service found only through service discovery, without a `micronaut.http.services.<id>` entry
+|The `default` permits of the default configuration. The Netty and JDK clients each have their own default configuration, so when both are present each has its own `default` permits.
+
+|`HttpClient.create(url, configuration)`
+|The permits of `configuration`.
+|===
+
+WARNING: `micronaut.http.client.max-concurrent-requests` is not a total for the application: each service with a `micronaut.http.services.<id>` entry counts its requests separately. Clients of other modules that use the default configuration share the `default` permits with your injected clients, and their requests fail too when the permits are used up. Prefer setting the limit per service.
+
+=== Programmatic Clients
+
+When creating a client programmatically, set the limit on its configuration before creating the client, and keep that configuration: a new configuration starts with permits of its own.
+This example keeps one configuration and one client, and allows up to 64 concurrent requests to absolute URLs:
 
 snippet::io.micronaut.docs.client.ClientConcurrencyLimitSpec[tags="limit", indent=0]
 
-Clients created with the same configuration instance share its permits, even across different hosts.
-A copy of the configuration inherits the limit and starts with its own permits.
+`new DefaultHttpClientConfiguration()` does not read the `micronaut.http.client` settings, such as timeouts, SSL and proxy.
+To keep the application's settings, configure a service under `micronaut.http.services.<id>` instead: it inherits the `micronaut.http.client` settings, has permits of its own, and counts requests with an absolute URI too.
 
-An exchange over the limit fails immediately with a api:http.client.exceptions.ConcurrencyLimitExceededException[] before the request is sent.
-There is no wait queue.
+The limit of a configuration cannot change once a client was created with it, or once its limiter was read.
+
+=== Requests Over the Limit
+
+A request over the limit fails immediately with a api:http.client.exceptions.ConcurrencyLimitExceededException[] before it is sent.
+There is no wait queue: a caller that wants to wait or retry decides how, for example with <<clientRetry, @Retryable>>.
 Connection pool settings such as `max-concurrent-http1-connections`, `max-concurrent-requests-per-http2-connection` and `max-pending-acquires` still apply.
 They limit connections and the requests waiting for one, but they do not bound the total number of requests in flight over many HTTP/2 streams.
 
-An exchange holds its permit across redirects until the response body has been consumed, the exchange fails or the caller cancels it.
+A request holds its permit across redirects until the response body has been consumed, the request fails or the caller cancels it.
 Both relative and absolute request URIs count towards the limit.
 A WebSocket connection takes a permit when its publisher is subscribed to and releases it when the handshake ends.
-
 Both the Netty and JDK clients apply the limit before acquiring a connection.
-Use `HttpClientConfiguration.getConcurrencyLimiter()` on the configuration the client uses to read the number of exchanges in flight and the counts of granted and rejected permits through api:http.limit.LimiterState[].
+
+=== Metrics
+
+`HttpClientConfiguration.getConcurrencyLimiter()` returns the limiter of a configuration, an api:http.limit.LimiterState[] with the number of requests in flight and the counts of granted and rejected permits.
 It returns `null` when the limit is disabled.
+Call it on the configuration the client uses: for an injected client, inject `DefaultHttpClientConfiguration` for the Netty client, or `DefaultJdkHttpClientConfiguration` for the JDK client.
+Reading the limiter fixes the limit of the configuration, so set the limit first.
