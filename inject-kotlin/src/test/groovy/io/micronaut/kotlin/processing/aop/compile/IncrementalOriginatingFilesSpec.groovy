@@ -12,6 +12,8 @@ import com.tschuchort.compiletesting.Ksp2PrecursorTool
 import com.tschuchort.compiletesting.SourceFile
 import io.micronaut.core.type.TypeHierarchy
 import io.micronaut.inject.ast.ClassElement
+import io.micronaut.inject.ast.Element
+import io.micronaut.inject.ast.MethodElement
 import io.micronaut.inject.visitor.TypeElementVisitor
 import io.micronaut.inject.visitor.VisitorContext
 import io.micronaut.kotlin.processing.beans.BeanDefinitionProcessor
@@ -22,9 +24,19 @@ import spock.lang.TempDir
 
 /**
  * KSP only keeps an output across incremental runs while one of its originating files is unchanged, so every output
- * of a bean must name the file that declares it.
+ * of a bean must name the file that declares it. KSP deletes an aggregating output after any change, and processes
+ * again only the changed files and the files associated with the output, so an aggregating output must name the files
+ * of its originating elements too, or its visitor never sees them again to write it anew.
  */
 class IncrementalOriginatingFilesSpec extends Specification {
+
+    private static final Map<String, String> API_SOURCES = [
+        'ApiA.kt': 'package names\n\nclass ApiA {\n    fun apiMethod() = 1\n}\n',
+        'ApiB.kt': 'package names\n\nclass ApiB\n',
+        'Other.kt': 'package names\n\nclass Other\n'
+    ]
+
+    private static final Map<String, String> METHOD_SOURCES = API_SOURCES + ['Gen.kt': 'package names\n\nclass Gen\n']
 
     @TempDir
     File workingDir
@@ -119,6 +131,52 @@ class Shared : java.util.function.Supplier<String> {
         new File(workingDir, 'ksp/sources/resources/names.txt').text == 'A,C'
     }
 
+    void "an aggregating output written once every round is over names the files of its originating classes"() {
+        when:
+        def outputs = compileVisitor(API_SOURCES, new ApiNamesVisitor())
+
+        then:
+        outputs['.api-names.txt'].aggregating
+        outputs['.api-names.txt'].originatingFiles.sort(false) == ['ApiA.kt', 'ApiB.kt']
+    }
+
+    void "an aggregating output is written again from its unchanged originating files when another file changes"() {
+        when:
+        compileIncrementally(API_SOURCES, [], new ApiNamesVisitor())
+        compileIncrementally(API_SOURCES + ['Other.kt': 'package names\n\nclass Other {\n    fun changed() = 1\n}\n'], ['Other.kt'], new ApiNamesVisitor())
+
+        then:
+        new File(workingDir, 'ksp/sources/resources/api-names.txt').text == 'ApiA,ApiB'
+    }
+
+    void "an aggregating output is written again from its unchanged originating files when only the classpath changes"() {
+        when:
+        compileIncrementally(API_SOURCES, [], new ApiNamesVisitor())
+        compileIncrementally(API_SOURCES, [], new ApiNamesVisitor(), ['java.util.ArrayList'])
+
+        then:
+        new File(workingDir, 'ksp/sources/resources/api-names.txt').text == 'ApiA,ApiB'
+    }
+
+    void "an aggregating output written once every round is over names the file of a method kept from an earlier round"() {
+        when:"the visitor generates a Kotlin source in the first round, so that KSP runs a second one before finish()"
+        def outputs = compileVisitor(METHOD_SOURCES, new ApiMethodsVisitor())
+
+        then:
+        outputs['names.ApiGenerated.kt'] != null
+        outputs['.api-methods.txt'].aggregating
+        outputs['.api-methods.txt'].originatingFiles == ['ApiA.kt']
+    }
+
+    void "an aggregating output from a method kept from an earlier round is written again when another file changes"() {
+        when:
+        compileIncrementally(METHOD_SOURCES, [], new ApiMethodsVisitor())
+        compileIncrementally(METHOD_SOURCES + ['Other.kt': 'package names\n\nclass Other {\n    fun changed() = 1\n}\n'], ['Other.kt'], new ApiMethodsVisitor())
+
+        then:
+        new File(workingDir, 'ksp/sources/resources/api-methods.txt').text == 'apiMethod'
+    }
+
     void "a file visited by two paths to the same package and name is created once"() {
         when:
         def outputs = compileVisitor(['Test.kt': 'package names\n\nclass Test\n'], new NamesVisitor(['foo.bar/names.txt', 'foo/bar/names.txt']))
@@ -135,14 +193,17 @@ class Shared : java.util.function.Supplier<String> {
         return compile(sources) { SymbolProcessorEnvironment environment -> new TypeElementSymbolProcessor(environment) }
     }
 
-    private void compileIncrementally(Map<String, String> sources, List<String> modifiedSources) {
-        compileVisitor(sources, new NamesVisitor(['names.txt'])) { KotlinCompilation compilation ->
+    private Map<String, Output> compileIncrementally(Map<String, String> sources, List<String> modifiedSources,
+                                                     TypeElementVisitor<?, ?> visitor = new NamesVisitor(['names.txt']),
+                                                     List<String> changedClasses = []) {
+        return compileVisitor(sources, visitor) { KotlinCompilation compilation ->
             compilation.workingDir = workingDir
             KspKt.setKspIncremental(compilation, true)
             // the compilation clears the caches of KSP before every run
             (compilation.precursorTools['ksp2'] as Ksp2PrecursorTool).onBuilder = { builder ->
                 builder.cachesDir = new File(workingDir, 'caches')
                 builder.modifiedSources = modifiedSources.collect { new File(workingDir, "sources/$it") }
+                builder.changedClasses = changedClasses
             }
         }
     }
@@ -234,6 +295,80 @@ class Shared : java.util.function.Supplier<String> {
         OutputStream createNewFileByPath(Dependencies dependencies, String path, String extensionName) {
             outputs["$path.$extensionName".toString()] = Output.of(dependencies)
             return delegate.createNewFileByPath(dependencies, path, extensionName)
+        }
+    }
+
+    /**
+     * An aggregating visitor writing, once every round is over, the names of the classes whose names start with
+     * {@code Api}, from those classes.
+     */
+    private static class ApiNamesVisitor implements TypeElementVisitor<Object, Object> {
+        private final List<ClassElement> apis = []
+
+        @Override
+        void visitClass(ClassElement element, VisitorContext context) {
+            if (element.simpleName.startsWith('Api')) {
+                apis << element
+            }
+        }
+
+        @Override
+        void finish(VisitorContext context) {
+            if (apis.isEmpty()) {
+                return
+            }
+            context.visitGeneratedFile('api-names.txt', apis as Element[]).orElseThrow().openWriter().withWriter {
+                it.write(apis*.simpleName.sort().join(','))
+            }
+        }
+
+        @Override
+        TypeElementVisitor.VisitorKind getVisitorKind() {
+            return TypeElementVisitor.VisitorKind.AGGREGATING
+        }
+    }
+
+    /**
+     * An aggregating visitor writing, once every round is over, the names of the methods whose names start with
+     * {@code api}, from those methods only. It generates a Kotlin source from {@code Gen} in the first round, so that
+     * the methods it keeps come from an earlier round than the one before {@code finish()}.
+     */
+    private static class ApiMethodsVisitor implements TypeElementVisitor<Object, Object> {
+        private final List<MethodElement> methods = []
+        private final Set<String> names = new TreeSet<>()
+        private boolean generated
+
+        @Override
+        void visitClass(ClassElement element, VisitorContext context) {
+            if (!generated && element.simpleName == 'Gen') {
+                generated = true
+                context.visitGeneratedSourceFile('names', 'ApiGenerated', element).orElseThrow().openWriter().withWriter {
+                    it.write('package names\n\nclass ApiGenerated\n')
+                }
+            }
+        }
+
+        @Override
+        void visitMethod(MethodElement element, VisitorContext context) {
+            if (element.name.startsWith('api')) {
+                methods << element
+                names << element.name
+            }
+        }
+
+        @Override
+        void finish(VisitorContext context) {
+            if (methods.isEmpty()) {
+                return
+            }
+            context.visitGeneratedFile('api-methods.txt', methods as Element[]).orElseThrow().openWriter().withWriter {
+                it.write(names.join(','))
+            }
+        }
+
+        @Override
+        TypeElementVisitor.VisitorKind getVisitorKind() {
+            return TypeElementVisitor.VisitorKind.AGGREGATING
         }
     }
 
