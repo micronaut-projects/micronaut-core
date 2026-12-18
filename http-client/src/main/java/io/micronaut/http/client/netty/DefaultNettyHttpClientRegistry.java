@@ -27,6 +27,7 @@ import io.micronaut.context.annotation.Factory;
 import io.micronaut.context.annotation.Parameter;
 import io.micronaut.context.annotation.Primary;
 import io.micronaut.context.env.PropertySourcePropertyResolver;
+import io.micronaut.context.exceptions.ConfigurationException;
 import io.micronaut.core.annotation.AnnotationMetadata;
 import io.micronaut.core.annotation.Internal;
 import org.jspecify.annotations.Nullable;
@@ -259,7 +260,6 @@ class DefaultNettyHttpClientRegistry implements AutoCloseable,
     @Override
     public DefaultHttpClient createIsolatedClient(HttpClientConfiguration configuration) {
         var isolated = new IsolatedHttpClientConfiguration(configuration);
-        String addressResolverGroupName = isolated.getAddressResolverGroupName();
         // Share the transport infrastructure only. The regular builder installs application
         // filters, customizers, certificate providers, body handler and codec beans, and
         // connections retained across restarts.
@@ -269,12 +269,21 @@ class DefaultNettyHttpClientRegistry implements AutoCloseable,
             .handlerRegistry(NettyHttpClient.createDefaultMessageBodyHandlerRegistry(jsonMapper))
             .eventLoopGroup(resolveEventLoopGroup(isolated, beanContext))
             .socketChannelFactory(resolveSocketChannelFactory(NettyChannelType.CLIENT_SOCKET, isolated, beanContext))
-            .resolverGroup(addressResolverGroupName == null ? null : beanContext.getBean(AddressResolverGroup.class, Qualifiers.byName(addressResolverGroupName)))
+            .resolverGroup(isolatedResolverGroup(isolated.getAddressResolverGroupName()))
             .blockingExecutor(blockingExecutor)
             .lifecycleListener(balancedClientTracker)
             .build();
         balancedClients.add(client.getNettyHttpClient());
         return client;
+    }
+
+    private @Nullable AddressResolverGroup<?> isolatedResolverGroup(@Nullable String name) {
+        if (name == null) {
+            return null;
+        }
+        return beanContext.findBean(AddressResolverGroup.class, Qualifiers.byName(name))
+            .orElseThrow(() -> new ConfigurationException("No AddressResolverGroup bean named '" + name
+                + "' for the address-resolver-group-name setting of an isolated HTTP client"));
     }
 
     @Override

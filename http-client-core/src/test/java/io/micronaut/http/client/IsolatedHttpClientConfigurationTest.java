@@ -56,6 +56,8 @@ class IsolatedHttpClientConfigurationTest {
         source.setDecompressionEnabled(false);
         source.setDnsResolutionMode(HttpClientConfiguration.DnsResolutionMode.ROUND_ROBIN);
         source.setAddressResolverGroupName("checked");
+        source.setEventLoopGroup("isolated");
+        source.setLoggerName("application.client");
 
         var copy = new IsolatedHttpClientConfiguration(source);
 
@@ -74,6 +76,8 @@ class IsolatedHttpClientConfigurationTest {
         assertFalse(copy.isDecompressionEnabled(), "decompression");
         assertEquals(HttpClientConfiguration.DnsResolutionMode.ROUND_ROBIN, copy.getDnsResolutionMode(), "DNS resolution mode");
         assertEquals("checked", copy.getAddressResolverGroupName(), "address resolver group");
+        assertEquals("isolated", copy.getEventLoopGroup(), "event loop group");
+        assertEquals(Optional.of("application.client"), copy.getLoggerName(), "logger name");
     }
 
     @Test
@@ -115,14 +119,12 @@ class IsolatedHttpClientConfigurationTest {
     }
 
     @Test
-    void ignoresRedirectProxySslAndOtherApplicationSettings() {
+    void ignoresRedirectProxyAndSslSettings() {
         var source = new DefaultHttpClientConfiguration();
         source.setFollowRedirects(true);
         source.setProxyType(Proxy.Type.HTTP);
         source.setProxyAddress(new InetSocketAddress("localhost", 1));
         source.setProxySelector(ProxySelector.of(new InetSocketAddress("localhost", 2)));
-        source.setEventLoopGroup("other");
-        source.setLoggerName("application.client");
         var ssl = new ClientSslConfiguration();
         ssl.setInsecureTrustAllCertificates(true);
         ssl.setEndpointIdentification(false);
@@ -135,8 +137,6 @@ class IsolatedHttpClientConfigurationTest {
         assertEquals(Proxy.Type.DIRECT, copy.getProxyType(), "proxy type");
         assertTrue(copy.getProxyAddress().isEmpty(), "proxy address");
         assertTrue(copy.getProxySelector().isEmpty(), "proxy selector");
-        assertEquals("default", copy.getEventLoopGroup(), "event loop group");
-        assertTrue(copy.getLoggerName().isEmpty(), "logger name");
         var copySsl = (ClientSslConfiguration) copy.getSslConfiguration();
         assertNotSame(ssl, copySsl, "SSL configuration");
         assertFalse(copySsl.isInsecureTrustAllCertificates(), "trust all certificates");
@@ -172,6 +172,45 @@ class IsolatedHttpClientConfigurationTest {
     }
 
     @Test
+    void namesTheIgnoredSettingsThatDifferFromTheDefaults() {
+        assertEquals(List.of(), IsolatedHttpClientConfiguration.ignoredSettings(new DefaultHttpClientConfiguration()), "defaults");
+
+        var trustAll = new DefaultHttpClientConfiguration();
+        var trustAllSsl = new ClientSslConfiguration();
+        trustAllSsl.setInsecureTrustAllCertificates(true);
+        trustAll.setSslConfiguration(trustAllSsl);
+        assertEquals(List.of("SSL"), IsolatedHttpClientConfiguration.ignoredSettings(trustAll), "trust all");
+
+        var noHostnameCheck = new DefaultHttpClientConfiguration();
+        var noHostnameCheckSsl = new ClientSslConfiguration();
+        noHostnameCheckSsl.setEndpointIdentification(false);
+        noHostnameCheck.setSslConfiguration(noHostnameCheckSsl);
+        assertEquals(List.of("SSL"), IsolatedHttpClientConfiguration.ignoredSettings(noHostnameCheck), "no hostname check");
+
+        var keyStore = new DefaultHttpClientConfiguration();
+        keyStore.getSslConfiguration().getKeyStore().setPath("classpath:client.p12");
+        assertEquals(List.of("SSL"), IsolatedHttpClientConfiguration.ignoredSettings(keyStore), "key store");
+
+        var trustStore = new DefaultHttpClientConfiguration();
+        trustStore.getSslConfiguration().getTrustStore().setPath("classpath:trust.p12");
+        assertEquals(List.of("SSL"), IsolatedHttpClientConfiguration.ignoredSettings(trustStore), "trust store");
+
+        var proxyType = new DefaultHttpClientConfiguration();
+        proxyType.setProxyType(Proxy.Type.HTTP);
+        assertEquals(List.of("proxy"), IsolatedHttpClientConfiguration.ignoredSettings(proxyType), "proxy type");
+
+        var proxyAddress = new DefaultHttpClientConfiguration();
+        proxyAddress.setProxyAddress(new InetSocketAddress("localhost", 1));
+        assertEquals(List.of("proxy"), IsolatedHttpClientConfiguration.ignoredSettings(proxyAddress), "proxy address");
+
+        var proxySelector = new DefaultHttpClientConfiguration();
+        proxySelector.setProxySelector(ProxySelector.of(new InetSocketAddress("localhost", 1)));
+        trustAll.setProxySelector(ProxySelector.of(new InetSocketAddress("localhost", 1)));
+        assertEquals(List.of("proxy"), IsolatedHttpClientConfiguration.ignoredSettings(proxySelector), "proxy selector");
+        assertEquals(List.of("SSL", "proxy"), IsolatedHttpClientConfiguration.ignoredSettings(trustAll), "both");
+    }
+
+    @Test
     void registriesRejectIsolatedClientsUnlessTheyImplementThem() {
         HttpClientRegistry<HttpClient> registry = new HttpClientRegistry<>() {
             @Override
@@ -197,6 +236,6 @@ class IsolatedHttpClientConfigurationTest {
         var configuration = new DefaultHttpClientConfiguration();
 
         var e = assertThrows(UnsupportedOperationException.class, () -> registry.createIsolatedClient(configuration));
-        assertEquals("This HTTP client does not support isolated clients", e.getMessage());
+        assertTrue(e.getMessage().startsWith(registry.getClass().getName() + " does not support isolated clients."), e.getMessage());
     }
 }

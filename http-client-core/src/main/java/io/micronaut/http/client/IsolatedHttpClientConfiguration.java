@@ -16,12 +16,17 @@
 package io.micronaut.http.client;
 
 import io.micronaut.core.annotation.Internal;
+import io.micronaut.http.ssl.AbstractClientSslConfiguration;
 import io.micronaut.http.ssl.SslConfiguration;
 import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.net.Proxy;
 import java.net.ProxySelector;
 import java.net.SocketAddress;
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * Settings for a client that sends requests outside the application's trust boundary.
@@ -33,6 +38,7 @@ import java.net.SocketAddress;
  */
 @Internal
 public final class IsolatedHttpClientConfiguration extends HttpClientConfiguration {
+    private static final Logger LOG = LoggerFactory.getLogger(IsolatedHttpClientConfiguration.class);
     private final ConnectionPoolConfiguration pool;
     private final boolean frozen;
 
@@ -59,7 +65,37 @@ public final class IsolatedHttpClientConfiguration extends HttpClientConfigurati
         // loop and check the addresses before the client connects
         setDnsResolutionMode(source.getDnsResolutionMode());
         setAddressResolverGroupName(source.getAddressResolverGroupName());
+        setEventLoopGroup(source.getEventLoopGroup());
+        // diagnostics only: the logger the client logs its requests with
+        setLoggerName(source.getLoggerName().orElse(null));
         frozen = true;
+        if (LOG.isDebugEnabled()) {
+            List<String> ignored = ignoredSettings(source);
+            if (!ignored.isEmpty()) {
+                LOG.debug("The isolated HTTP client ignores the {} settings of the supplied configuration", String.join(" and ", ignored));
+            }
+        }
+    }
+
+    /**
+     * @param source The configuration an isolated client is created from
+     * @return The groups of settings, changed from their defaults, that an isolated client ignores
+     */
+    static List<String> ignoredSettings(HttpClientConfiguration source) {
+        var ignored = new ArrayList<String>(2);
+        SslConfiguration ssl = source.getSslConfiguration();
+        if (ssl.getKeyStore().getPath().isPresent()
+            || ssl.getTrustStore().getPath().isPresent()
+            || ssl instanceof AbstractClientSslConfiguration clientSsl
+                && (clientSsl.isInsecureTrustAllCertificates() || !clientSsl.isEndpointIdentification())) {
+            ignored.add("SSL");
+        }
+        if (source.getProxyType() != Proxy.Type.DIRECT
+            || source.getProxyAddress().isPresent()
+            || source.getProxySelector().isPresent()) {
+            ignored.add("proxy");
+        }
+        return ignored;
     }
 
     private void checkNotFrozen() {

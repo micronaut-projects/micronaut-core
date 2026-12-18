@@ -16,11 +16,13 @@
 package io.micronaut.http.client.netty;
 
 import io.micronaut.context.ApplicationContext;
+import io.micronaut.context.exceptions.ConfigurationException;
 import io.micronaut.http.client.DefaultHttpClientConfiguration;
 import io.micronaut.http.client.HttpClientRegistry;
 import io.micronaut.http.client.exceptions.HttpClientResponseException;
 import io.micronaut.inject.qualifiers.Qualifiers;
 import io.micronaut.runtime.server.EmbeddedServer;
+import io.netty.channel.EventLoopGroup;
 import io.netty.resolver.AddressResolver;
 import io.netty.resolver.AddressResolverGroup;
 import io.netty.resolver.DefaultNameResolver;
@@ -28,6 +30,7 @@ import io.netty.util.concurrent.EventExecutor;
 import org.junit.jupiter.api.Test;
 
 import java.net.InetSocketAddress;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -52,6 +55,29 @@ class IsolatedClientTest {
                 assertFalse(isolated.isRunning(), "running after close");
                 assertTrue(regular.isRunning(), "regular client still running");
             }
+        }
+    }
+
+    @Test
+    void usesTheConfiguredEventLoopGroup() {
+        try (ApplicationContext context = ApplicationContext.run(Map.of("micronaut.netty.event-loops.isolated.num-threads", 1))) {
+            var configuration = new DefaultHttpClientConfiguration();
+            configuration.setEventLoopGroup("isolated");
+            try (var isolated = (DefaultHttpClient) context.getBean(HttpClientRegistry.class).createIsolatedClient(configuration)) {
+                assertSame(context.getBean(EventLoopGroup.class, Qualifiers.byName("isolated")), isolated.connectionManager().getGroup(), "event loop group");
+            }
+        }
+    }
+
+    @Test
+    void namesAMissingAddressResolverGroup() {
+        try (ApplicationContext context = ApplicationContext.run()) {
+            var configuration = new DefaultHttpClientConfiguration();
+            configuration.setAddressResolverGroupName("missing-group");
+            var registry = context.getBean(HttpClientRegistry.class);
+            var e = assertThrows(ConfigurationException.class, () -> registry.createIsolatedClient(configuration));
+            assertTrue(e.getMessage().contains("'missing-group'"), e.getMessage());
+            assertTrue(e.getMessage().contains("address-resolver-group-name"), e.getMessage());
         }
     }
 
