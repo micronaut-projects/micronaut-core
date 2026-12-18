@@ -63,12 +63,40 @@ class WeightContextPathTest extends GatewayTestBase {
     }
 
     @Test
+    void theLocatedWeightedRoutesAreRoutedUnderTheContextPath() throws Exception {
+        gateway.getApplicationContext().getBean(GatewayRouteRegistry.class).refresh().toCompletableFuture().get(10, java.util.concurrent.TimeUnit.SECONDS);
+        // a path whose first segment is the context path
+        for (int i = 0; i < 10; i++) {
+            RawHttp.Response response = get("/app/app/inspect/x");
+            assertEquals(200, response.status(), response.toString());
+            assertEquals("/inspect/x", response.inspected("path"));
+        }
+    }
+
+    @Test
     void aGroupMatchesThePathUnderTheContextPath() {
         GatewayRoute a = GatewayRoute.builder("a").uri("http://a").path("/orders/**").weight("g", 1).build();
         GatewayRoute b = GatewayRoute.builder("b").uri("http://b").path("/orders/**").weight("g", 0).build();
         WeightGroup group = WeightGroup.of(List.of(a, b), Map.of(), RouteConditionContext.fallback(), "/app/").get("g");
         assertEquals("a", group.chosen(HttpRequest.GET("/app/orders/1")));
         assertNull(group.chosen(HttpRequest.GET("/other/orders/1")), "not under the context path");
+    }
+
+    @Singleton
+    @Requires(property = "spec.name", value = SPEC)
+    static class Located implements GatewayRouteLocator {
+        private final String upstream;
+
+        Located(@Value("${test.upstream}") String upstream) {
+            this.upstream = upstream;
+        }
+
+        @Override
+        public java.util.concurrent.CompletionStage<List<GatewayRoute>> getRoutes() {
+            return java.util.concurrent.CompletableFuture.completedFuture(List.of(
+                GatewayRoute.builder("located-blue").path("/app/**").weight("located", 1).filters(GatewayFilters.stripPrefix(2)).uri(upstream).build(),
+                GatewayRoute.builder("located-green").path("/app/**").weight("located", 1).filters(GatewayFilters.stripPrefix(2)).uri(upstream).build()));
+        }
     }
 
     @Singleton
