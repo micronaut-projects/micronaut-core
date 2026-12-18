@@ -387,9 +387,9 @@ public abstract class HttpClientConfiguration {
     }
 
     /**
-     * Copy common settings, including independent pool, HTTP/2, WebSocket compression and TLS
-     * configurations. The proxy selector, SSL context, hostname verifier and channel option values
-     * stay shared. Service discovery and implementation-specific settings are excluded.
+     * Copy the common settings, including independent pool, HTTP/2, WebSocket compression and TLS
+     * settings. Service and implementation-specific settings, such as {@code micronaut.http.client.jdk.*},
+     * are not copied. The user guide describes what the copy shares and how it treats credentials.
      * @return A mutable copy of the HTTP client settings
      * @since 5.3.3
      */
@@ -423,6 +423,11 @@ public abstract class HttpClientConfiguration {
         if (httpVersion != null) {
             this.httpVersion = httpVersion;
         }
+    }
+
+    // For copies: unlike setHttpVersion, this also clears the version
+    final void copyHttpVersion(@Nullable HttpVersion httpVersion) {
+        this.httpVersion = httpVersion;
     }
 
     /**
@@ -1461,14 +1466,8 @@ public abstract class HttpClientConfiguration {
                 this.maxPendingAcquires = copy.getMaxPendingAcquires();
                 this.acquireTimeout = copy.getAcquireTimeout().orElse(null);
                 this.enabled = copy.isEnabled();
-                ConnectionLocality locality = copy.getConnectionLocality();
-                if (locality != null) {
-                    this.connectionLocality = locality;
-                }
-                PoolVersion poolVersion = copy.getVersion();
-                if (poolVersion != null) {
-                    this.version = poolVersion;
-                }
+                this.connectionLocality = Objects.requireNonNullElse(copy.getConnectionLocality(), this.connectionLocality);
+                this.version = Objects.requireNonNullElse(copy.getVersion(), this.version);
             }
         }
 

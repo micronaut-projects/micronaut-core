@@ -15,7 +15,6 @@
  */
 package io.micronaut.http.client;
 
-import io.micronaut.http.HttpVersion;
 import io.micronaut.http.ssl.SslConfiguration;
 import org.jspecify.annotations.Nullable;
 
@@ -30,13 +29,12 @@ final class HttpClientConfigurationCopy extends HttpClientConfiguration {
     private final ConnectionPoolConfiguration pool;
     private final @Nullable Http2ClientConfiguration http2;
     private final @Nullable WebSocketCompressionConfiguration compression;
-    // The inherited setter ignores null, so it cannot copy a version that a getter override hides.
-    private @Nullable HttpVersion httpVersion;
 
     @SuppressWarnings("deprecation")
     HttpClientConfigurationCopy(HttpClientConfiguration source) {
-        // Preserve the explicit proxy credentials and the legacy copy constructor's defaults.
-        // Never promote credentials resolved from system properties to explicit settings.
+        // super(source) is only kept for proxyUsername and proxyPassword: their getters fall back to
+        // system properties, which must not become explicit settings. Every other setting is read
+        // again through its getter below.
         super(source);
         setChannelOptions(new LinkedHashMap<>(source.getChannelOptions()));
         OptionalInt numOfThreads = source.getNumOfThreads();
@@ -72,7 +70,7 @@ final class HttpClientConfigurationCopy extends HttpClientConfiguration {
         setBlockingCallerStackTrace(source.isBlockingCallerStackTrace());
         setLoggerName(source.getLoggerName().orElse(null));
         setLogLevel(source.getLogLevel().orElse(null));
-        httpVersion = source.getHttpVersion();
+        copyHttpVersion(source.getHttpVersion());
         setPlaintextMode(source.getPlaintextMode());
         setAlpnModes(new ArrayList<>(source.getAlpnModes()));
         setDnsResolutionMode(source.getDnsResolutionMode());
@@ -92,20 +90,6 @@ final class HttpClientConfigurationCopy extends HttpClientConfiguration {
         } else {
             compression = new WebSocketCompressionConfiguration();
             compression.setEnabled(compressionSource.isEnabled());
-        }
-    }
-
-    @Override
-    @Deprecated
-    public @Nullable HttpVersion getHttpVersion() {
-        return httpVersion;
-    }
-
-    @Override
-    @Deprecated
-    public void setHttpVersion(HttpVersion httpVersion) {
-        if (httpVersion != null) {
-            this.httpVersion = httpVersion;
         }
     }
 

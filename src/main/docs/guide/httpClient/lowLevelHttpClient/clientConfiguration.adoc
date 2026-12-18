@@ -21,9 +21,11 @@ To customize one programmatic client while keeping the application defaults inta
 
 snippet::io.micronaut.docs.client.CopyClientConfigurationTest[tags="copy", indent=0, languages="java"]
 
-This copies common client settings, including the pool and TLS configurations.
-The copy retains credentials and shares external objects such as the SSL context and proxy selector.
-Service discovery and implementation-specific settings are excluded.
+The copy has its own pool, HTTP/2, WebSocket compression and TLS settings, including TLS key and store passwords. It shares external objects such as the SSL context, hostname verifier and proxy selector.
+
+Proxy credentials are copied only when they are configured explicitly. Credentials from the `<type>.proxyUser` and `<type>.proxyPassword` system properties are still read for the proxy type of the copy, so changing its proxy type changes which of them apply.
+
+The copy is a plain api:http.client.HttpClientConfiguration[]. It does not include service settings such as URLs, the context path and health checks, nor implementation-specific settings such as `micronaut.http.client.jdk.*`. A JDK client built from the copy uses the default JDK client settings, which decide for example whether Micronaut or the JDK follows redirects.
 
 === Client Specific Configuration
 
