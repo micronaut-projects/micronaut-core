@@ -260,11 +260,12 @@ class DefaultNettyHttpClientRegistry implements AutoCloseable,
     public DefaultHttpClient createIsolatedClient(HttpClientConfiguration configuration) {
         var isolated = new IsolatedHttpClientConfiguration(configuration);
         // Share the transport infrastructure only. The regular builder installs application
-        // filters, customizers, certificate providers and connections retained across restarts.
+        // filters, customizers, certificate providers, body handler and codec beans, and
+        // connections retained across restarts.
         DefaultHttpClient client = DefaultHttpClient.builder()
             .configuration(isolated)
-            .codecRegistry(codecRegistry)
-            .handlerRegistry(handlerRegistry)
+            .codecRegistry(MediaTypeCodecRegistry.of())
+            .handlerRegistry(NettyHttpClient.createDefaultMessageBodyHandlerRegistry(jsonMapper))
             .eventLoopGroup(resolveEventLoopGroup(isolated, beanContext))
             .socketChannelFactory(resolveSocketChannelFactory(NettyChannelType.CLIENT_SOCKET, isolated, beanContext))
             .blockingExecutor(blockingExecutor)

@@ -35,7 +35,10 @@ public interface HttpClientRegistry<T extends HttpClient> {
      * Create a new client for absolute request URIs without application client filters, request
      * customizers, inherited credentials or proxies. The client verifies TLS certificates and
      * hostnames using the platform trust store, presents no client certificate and does not
-     * follow redirects. Headers explicitly supplied by the caller are still sent.
+     * follow redirects. Headers explicitly supplied by the caller are still sent. Bodies are
+     * written and read by the built-in handlers for strings, bytes, buffers and
+     * {@code Writable}, and for JSON when the application has a JSON mapper,
+     * not by application message body handler or codec beans.
      * The caller must validate destinations and close the client after use.
      *
      * @param configuration Source of timeout, response size, decompression and pool settings.

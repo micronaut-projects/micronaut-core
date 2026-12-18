@@ -470,8 +470,10 @@ public final class DefaultJdkHttpClientRegistry implements AutoCloseable, HttpCl
 
     @Override
     public DefaultJdkHttpClient createIsolatedClient(HttpClientConfiguration configuration) {
+        // Use the built-in body handlers, not the application's handler and codec beans.
         return new DefaultJdkHttpClient(null, new IsolatedHttpClientConfiguration(configuration),
-            mediaTypeCodecRegistry, messageBodyHandlerRegistry, ConversionService.SHARED);
+            MediaTypeCodecRegistry.of(), JdkHttpClientFactory.createDefaultMessageBodyHandlerRegistry(jsonMapper),
+            ConversionService.SHARED);
     }
 
     @Override

@@ -17,16 +17,24 @@ package io.micronaut.http.client.tck.tests;
 
 import io.micronaut.context.ApplicationContext;
 import io.micronaut.context.annotation.Requires;
+import io.micronaut.core.io.Writable;
+import io.micronaut.core.type.Argument;
+import io.micronaut.core.type.MutableHeaders;
 import io.micronaut.http.HttpHeaders;
 import io.micronaut.http.HttpRequest;
 import io.micronaut.http.HttpResponse;
 import io.micronaut.http.HttpStatus;
 import io.micronaut.http.MediaType;
 import io.micronaut.http.MutableHttpRequest;
+import io.micronaut.http.annotation.Body;
 import io.micronaut.http.annotation.ClientFilter;
+import io.micronaut.http.annotation.Consumes;
 import io.micronaut.http.annotation.Controller;
 import io.micronaut.http.annotation.Get;
+import io.micronaut.http.annotation.Post;
+import io.micronaut.http.annotation.Produces;
 import io.micronaut.http.annotation.RequestFilter;
+import io.micronaut.http.body.MessageBodyWriter;
 import io.micronaut.http.client.DefaultHttpClientConfiguration;
 import io.micronaut.http.client.HttpClient;
 import io.micronaut.http.client.HttpClientRegistry;
@@ -34,13 +42,19 @@ import io.micronaut.http.client.exceptions.HttpClientException;
 import io.micronaut.http.ssl.ClientSslConfiguration;
 import io.micronaut.http.tck.ServerUnderTest;
 import io.micronaut.http.tck.ServerUnderTestProviderUtils;
+import jakarta.inject.Singleton;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
+import java.io.IOException;
+import java.io.OutputStream;
+import java.io.UncheckedIOException;
+import java.io.Writer;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.Proxy;
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.security.cert.CertificateException;
 import java.util.Map;
 
@@ -48,6 +62,8 @@ import java.util.Map;
 class IsolatedHttpClientTest {
     private static final String SPEC = "IsolatedHttpClientTest";
     private static final String PATH = "/isolated/headers";
+    private static final String SIGNATURE = "X-Isolated-Signature";
+    private static final String PAYLOAD_TYPE = "application/x-isolated-payload";
 
     @Test
     void isolatedClientsBypassFiltersProxiesAndRedirects() throws Exception {
@@ -73,6 +89,26 @@ class IsolatedHttpClientTest {
             Assertions.assertTrue(ssl.isInsecureTrustAllCertificates());
             Assertions.assertEquals("filtered", regular.toBlocking().retrieve(base + PATH));
         }
+    }
+
+    @Test
+    void isolatedClientsUseBuiltInBodyHandlersOnly() throws Exception {
+        try (ServerUnderTest server = ServerUnderTestProviderUtils.getServerUnderTestProvider().getServer(SPEC);
+             ApplicationContext context = ApplicationContext.run(Map.of("spec.name", SPEC + "-client"))) {
+            HttpClientRegistry<?> registry = context.getBean(HttpClientRegistry.class);
+            String url = server.getURL().orElseThrow() + "/isolated/body";
+            // A new request per call: a writer may add headers to the request it is given.
+            Assertions.assertEquals("signed", registry.getDefaultClient().toBlocking().retrieve(payloadRequest(url)));
+            try (HttpClient isolated = registry.createIsolatedClient(new DefaultHttpClientConfiguration())) {
+                Assertions.assertEquals("unsigned built-in doc", isolated.toBlocking().retrieve(payloadRequest(url)));
+                Assertions.assertEquals(Map.of("name", "doc"), isolated.toBlocking().retrieve(
+                    HttpRequest.GET(server.getURL().orElseThrow() + "/isolated/json"), Argument.mapOf(String.class, String.class)));
+            }
+        }
+    }
+
+    private static HttpRequest<Payload> payloadRequest(String url) {
+        return HttpRequest.POST(url, new Payload("doc")).contentType(PAYLOAD_TYPE);
     }
 
     @Test
@@ -105,6 +141,28 @@ class IsolatedHttpClientTest {
         }
     }
 
+    record Payload(String name) implements Writable {
+        @Override
+        public void writeTo(Writer out) throws IOException {
+            out.write("built-in " + name);
+        }
+    }
+
+    @Singleton
+    @Produces(PAYLOAD_TYPE)
+    @Requires(property = "spec.name", value = SPEC + "-client")
+    static class SigningPayloadWriter implements MessageBodyWriter<Payload> {
+        @Override
+        public void writeTo(Argument<Payload> type, MediaType mediaType, Payload object, MutableHeaders outgoingHeaders, OutputStream outputStream) {
+            outgoingHeaders.set(SIGNATURE, "test");
+            try {
+                outputStream.write(object.name().getBytes(StandardCharsets.UTF_8));
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
+        }
+    }
+
     @Controller
     @Requires(property = "spec.name", value = SPEC)
     static class Destination {
@@ -112,6 +170,17 @@ class IsolatedHttpClientTest {
         String headers(HttpRequest<?> request) {
             var headers = request.getHeaders();
             return headers.contains(HttpHeaders.AUTHORIZATION) || headers.contains(HttpHeaders.COOKIE) ? "filtered" : "clean";
+        }
+
+        @Post(value = "/isolated/body", produces = MediaType.TEXT_PLAIN)
+        @Consumes(PAYLOAD_TYPE)
+        String body(HttpRequest<?> request, @Body String body) {
+            return request.getHeaders().contains(SIGNATURE) ? "signed" : "unsigned " + body;
+        }
+
+        @Get("/isolated/json")
+        Map<String, String> json() {
+            return Map.of("name", "doc");
         }
 
         @Get("/isolated/redirect")

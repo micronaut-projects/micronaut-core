@@ -194,5 +194,6 @@ You can reuse it across requests.
 Each client owns its connections and the Netty implementation shares the application's event loops.
 Only timeout, response size, decompression and pool settings are copied.
 The client connects directly, skips redirects, verifies the server certificate and hostname with the platform trust store and sends no client certificate.
+Bodies use the built-in handlers for strings, byte arrays, buffers and `Writable`, and JSON when the application has a JSON mapper. Application `MessageBodyReader`, `MessageBodyWriter` and codec beans are not used.
 
 NOTE: Validate the destination before sending a request. Isolation does not restrict which hosts the client can reach. The client sends headers and credentials you explicitly put on the request.
