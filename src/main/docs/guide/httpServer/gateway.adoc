@@ -385,7 +385,7 @@ micronaut:
 
 == The Gateway Endpoint
 
-With the management module present, the sensitive endpoint `/gateway` lists the gateway routes: their upstream, order, paths, predicates, filters, retries, circuit breaker and its state, weight, and the templates of their routes. The values of the header and parameter filters whose names carry credentials, e.g. `Authorization` or `X-Api-Key`, are masked. `/gateway/{id}` gives one route. `POST /gateway/refresh` refreshes the dynamic routes and `DELETE /gateway/{id}` deletes a route of the route repository; the other routes cannot be changed through the endpoint.
+With the management module present, the sensitive endpoint `/gateway` lists the gateway routes: their upstream, order, paths, predicates, filters, retries, circuit breaker and its state, weight, and the templates of their routes. The values of the header and parameter filters and predicates, and of the metadata, whose names carry credentials, e.g. `Authorization` or `X-Api-Key`, are masked, as are the values of the cookie predicates and the user info of the URIs. `/gateway/{id}` gives one route. `POST /gateway/refresh` refreshes the dynamic routes and `DELETE /gateway/{id}` deletes a route of the route repository; the other routes cannot be changed through the endpoint.
 
 == Limitations
 

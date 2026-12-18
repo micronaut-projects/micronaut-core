@@ -16,6 +16,7 @@
 package io.micronaut.http.gateway;
 
 import io.micronaut.core.annotation.Experimental;
+import io.micronaut.core.annotation.Internal;
 import io.micronaut.http.HttpHeaders;
 import io.micronaut.http.HttpRequest;
 import io.micronaut.http.ByteBodyHttpResponse;
@@ -82,7 +83,8 @@ public final class GatewayFilters {
      * @param value The value
      * @return The value to show
      */
-    static String shown(String name, String value) {
+    @Internal
+    public static String shown(String name, String value) {
         String lower = name.toLowerCase(Locale.ROOT);
         for (String sensitive : SENSITIVE_NAMES) {
             if (lower.contains(sensitive)) {

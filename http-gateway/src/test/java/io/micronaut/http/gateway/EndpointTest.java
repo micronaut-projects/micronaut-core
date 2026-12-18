@@ -24,6 +24,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -48,6 +49,10 @@ class EndpointTest extends GatewayTestBase {
         p.put(r + "orders.predicates", List.of("Path=/api/orders/**", "Header=X-Tenant"));
         p.put(r + "orders.filters", List.of("StripPrefix=2", "AddRequestHeader=X-Gw, mn", "Retry=2", "CircuitBreaker=orders"));
         p.put(r + "orders.metadata.team", "orders");
+        p.put(r + "secret.uri", "${test.upstream}");
+        p.put(r + "secret.predicates", List.of("Path=/secret/**", "Header=X-Internal-Token, s3cret-header", "Cookie=session, s3cret-cookie", "Query=api-key, s3cret-query", "Header=X-Version, v2"));
+        p.put(r + "secret.metadata.api-key", "s3cret-metadata");
+        p.put(r + "secret.metadata.team", "secrets");
         p.put(r + "catch-all.uri", "${test.upstream}");
         p.put(r + "catch-all.order", 100);
         p.put("micronaut.retry.circuit-breakers.orders.request-volume-threshold", 4);
@@ -84,6 +89,17 @@ class EndpointTest extends GatewayTestBase {
         assertEquals(200, one.status(), one.toString());
         assertTrue(one.text().startsWith("{\"id\":\"orders\""), one.text());
         assertEquals(404, management("GET", "/gateway/missing").status());
+    }
+
+    @Test
+    void theEndpointMasksTheValuesOfSensitivePredicatesAndMetadata() throws IOException {
+        RawHttp.Response response = management("GET", "/gateway/secret");
+        assertEquals(200, response.status(), response.toString());
+        String json = response.text();
+        assertFalse(json.contains("s3cret"), json);
+        assertTrue(json.contains("X-Internal-Token"), json);
+        assertTrue(json.contains("v2"), json);
+        assertTrue(json.contains("\"team\":\"secrets\""), json);
     }
 
     @Test

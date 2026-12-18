@@ -19,9 +19,11 @@ import io.micronaut.context.annotation.Requires;
 import io.micronaut.core.annotation.Experimental;
 import io.micronaut.http.gateway.GatewayCircuitBreaker;
 import io.micronaut.http.gateway.GatewayFilter;
+import io.micronaut.http.gateway.GatewayFilters;
 import io.micronaut.http.gateway.GatewayRetry;
 import io.micronaut.http.gateway.GatewayRoute;
 import io.micronaut.http.gateway.GatewayRouteRegistry;
+import io.micronaut.http.HttpHeaders;
 import io.micronaut.http.HttpStatus;
 import io.micronaut.http.exceptions.HttpStatusException;
 import io.micronaut.management.endpoint.annotation.Delete;
@@ -141,6 +143,40 @@ public class GatewayEndpoint {
         return at < 0 ? s : s.substring(0, at) + "***@" + s.substring(at + userInfo.length() + 1);
     }
 
+    /**
+     * A condition as the filters are shown: the value a header or a query parameter must have is
+     * masked for a name that carries credentials, and the value of a cookie always.
+     *
+     * @param condition A condition of a route
+     * @return Its description
+     */
+    private static String describe(RequestCondition condition) {
+        if (condition instanceof RequestCondition.Header header) {
+            return "Header[name=" + header.name() + ", value=" + GatewayFilters.shown(header.name(), header.value().toString()) + "]";
+        } else if (condition instanceof RequestCondition.Query query) {
+            return "Query[name=" + query.name() + ", value=" + GatewayFilters.shown(query.name(), query.value().toString()) + "]";
+        } else if (condition instanceof RequestCondition.Cookie cookie) {
+            return "Cookie[name=" + cookie.name() + ", value=" + GatewayFilters.shown(HttpHeaders.COOKIE, cookie.value().toString()) + "]";
+        } else if (condition instanceof RequestCondition.AllOf all) {
+            return "AllOf" + describe(all.conditions());
+        } else if (condition instanceof RequestCondition.AnyOf any) {
+            return "AnyOf" + describe(any.conditions());
+        } else if (condition instanceof RequestCondition.Not not) {
+            return "Not[" + describe(not.condition()) + "]";
+        } else if (condition instanceof RequestCondition.Custom) {
+            return "Custom";
+        }
+        return condition.toString();
+    }
+
+    private static String describe(List<RequestCondition> conditions) {
+        List<String> described = new ArrayList<>(conditions.size());
+        for (RequestCondition condition : conditions) {
+            described.add(describe(condition));
+        }
+        return described.toString();
+    }
+
     private Map<String, Object> describe(GatewayRoute route) {
         Map<String, Object> description = new LinkedHashMap<>();
         description.put("id", route.getId());
@@ -150,7 +186,7 @@ public class GatewayEndpoint {
         description.put("paths", route.getPaths());
         List<String> conditions = new ArrayList<>(route.getConditions().size());
         for (RequestCondition condition : route.getConditions()) {
-            conditions.add(condition.toString());
+            conditions.add(describe(condition));
         }
         description.put("predicates", conditions);
         List<String> filters = new ArrayList<>(route.getFilters().size());
@@ -198,7 +234,7 @@ public class GatewayEndpoint {
         }
         if (!route.getMetadata().isEmpty()) {
             Map<String, String> metadata = new LinkedHashMap<>();
-            route.getMetadata().forEach((k, v) -> metadata.put(k, String.valueOf(v)));
+            route.getMetadata().forEach((k, v) -> metadata.put(k, GatewayFilters.shown(k, String.valueOf(v))));
             description.put("metadata", metadata);
         }
         description.put("templates", List.copyOf(new TreeSet<>(route.getRouteTemplates())));
