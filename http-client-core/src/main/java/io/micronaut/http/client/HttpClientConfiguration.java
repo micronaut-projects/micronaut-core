@@ -1028,7 +1028,9 @@ public abstract class HttpClientConfiguration {
      * <p>A different limit set after a client was created with this configuration, or after
      * {@link #getConcurrencyLimiter()} was called, does not apply: the clients hold the limiter.
      * It is logged and ignored rather than thrown, so that a configuration refresh that changes
-     * the limit still refreshes the other configuration beans.</p>
+     * the limit still refreshes the other configuration beans. In particular, a limit set on a
+     * configuration whose clients were created without one is ignored: those clients stay
+     * unlimited, and the change is logged as an error.</p>
      *
      * @param maxConcurrentRequests The maximum number of exchanges in flight, or {@code 0} for no limit
      * @throws IllegalArgumentException If the limit is negative
@@ -1044,9 +1046,16 @@ public abstract class HttpClientConfiguration {
                 // clients hold the limiter: a different limit would not apply to all of them. A
                 // refresh binds through this setter too, and an exception would stop it from
                 // refreshing the configuration beans after this one
-                LOG.warn("The change of max-concurrent-requests of [{}] from {} to {} is ignored: clients already use the limit. "
-                    + "Restart the application to apply it, or set the limit before creating clients.",
-                    concurrencyLimiterName(), this.maxConcurrentRequests, maxConcurrentRequests);
+                if (this.maxConcurrentRequests == 0) {
+                    // a limit meant to protect stays off: louder than another change
+                    LOG.error("The limit of {} for max-concurrent-requests of [{}] is ignored and its clients stay unlimited: "
+                        + "they were created before the limit was set. Restart the application to apply it, or set the limit before creating clients.",
+                        maxConcurrentRequests, concurrencyLimiterName());
+                } else {
+                    LOG.warn("The change of max-concurrent-requests of [{}] from {} to {} is ignored: clients already use the limit. "
+                        + "Restart the application to apply it, or set the limit before creating clients.",
+                        concurrencyLimiterName(), this.maxConcurrentRequests, maxConcurrentRequests);
+                }
                 return;
             }
             this.maxConcurrentRequests = maxConcurrentRequests;

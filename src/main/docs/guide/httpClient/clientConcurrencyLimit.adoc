@@ -26,12 +26,12 @@ Clients that use the same configuration share its permits, even for requests to 
 |Client |Permits
 
 |`@Client(id = "...")` with a `micronaut.http.services.<id>` entry
-|The permits of that service. The service inherits `micronaut.http.client.max-concurrent-requests` and counts its requests separately. It can override the limit or set it to `0`.
+|The permits of that service, also when the client names another configuration with `configuration = ...`. The service inherits `micronaut.http.client.max-concurrent-requests` and counts its requests separately. It can override the limit or set it to `0`, which disables it for all its clients.
 
 |An injected `HttpClient`, `@Client("https://...")`, or a service found only through service discovery, without a `micronaut.http.services.<id>` entry
 |The `default` permits of the default configuration. The Netty and JDK clients each have their own default configuration, so when both are present each has its own `default` permits.
 
-|`HttpClient.create(url, configuration)`
+|`HttpClient.create(url, configuration)`, or `@Client(configuration = ...)` without a service entry
 |The permits of `configuration`.
 |===
 
@@ -49,6 +49,7 @@ To keep the application's settings, configure a service under `micronaut.http.se
 
 The limit of a configuration cannot change once a client was created with it, or once its limiter was read.
 A later change, including one made by a configuration refresh, is ignored with a warning until the application restarts.
+A limit set on a configuration whose clients were created without one is ignored too: they stay unlimited, and the change is logged as an error.
 
 === Requests Over the Limit
 
@@ -57,9 +58,14 @@ There is no wait queue: a caller that wants to wait or retry decides how, for ex
 Connection pool settings such as `max-concurrent-http1-connections`, `max-concurrent-requests-per-http2-connection` and `max-pending-acquires` still apply.
 They limit connections and the requests waiting for one, but they do not bound the total number of requests in flight over many HTTP/2 streams.
 
-A request holds its permit across redirects until the response body has been consumed, the request fails or the caller cancels it.
-A slow host therefore keeps its permits until the read timeout at most, and can use up permits that clients of other hosts share with it.
-Give the clients of slow or untrusted hosts a configuration of their own, with a short `read-timeout`.
+A request holds its permit across redirects until the response body has been consumed or the request fails.
+After a timeout or a cancellation the permit is given back once the connection has discarded the rest of the response, up to 5 seconds later.
+`read-timeout` is an idle timeout: a host that keeps sending slowly holds the permit of a buffered request for about `read-timeout` plus 6 seconds, and the permit of a streamed response (`dataStream`, `exchangeStream`, `jsonStream`, `proxy`, server-sent events) for as long as it keeps sending.
+Such a host can use up the permits that clients of other hosts share with it.
+Give the clients of slow or untrusted hosts a configuration of their own, with a short `read-timeout`, and bound streamed responses in the caller, for example with a `timeout` on the publisher.
+
+The permit is taken before the client filters run.
+A filter that calls out through a client of the same configuration needs a second permit; give that client a configuration or service of its own.
 Both relative and absolute request URIs count towards the limit.
 A WebSocket connection takes a permit when its publisher is subscribed to and releases it when the handshake ends.
 Both the Netty and JDK clients apply the limit before acquiring a connection.
