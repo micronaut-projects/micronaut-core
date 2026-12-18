@@ -64,7 +64,7 @@ public final class IsolatedHttpClientConfiguration extends HttpClientConfigurati
      * @param source The configuration supplying the transport limits
      */
     public IsolatedHttpClientConfiguration(HttpClientConfiguration source) {
-        pool = new ConnectionPoolConfiguration(source.getConnectionPoolConfiguration());
+        pool = new FrozenPoolConfiguration(source.getConnectionPoolConfiguration());
         setFollowRedirects(false);
         setConnectTimeout(source.getConnectTimeout().orElse(null));
         setConnectTtl(source.getConnectTtl().orElse(null));
@@ -426,5 +426,80 @@ public final class IsolatedHttpClientConfiguration extends HttpClientConfigurati
     @Override
     public ConnectionPoolConfiguration getConnectionPoolConfiguration() {
         return pool;
+    }
+
+    /**
+     * The pool settings of an isolated client, fixed once copied.
+     */
+    private static final class FrozenPoolConfiguration extends ConnectionPoolConfiguration {
+        private final boolean frozen;
+
+        FrozenPoolConfiguration(ConnectionPoolConfiguration source) {
+            super(source);
+            // the legacy pool keeps the pool of every origin it connected to until the client
+            // closes, and the origins of an isolated client are chosen by untrusted input
+            setVersion(PoolVersion.V4_9);
+            frozen = true;
+        }
+
+        private void checkNotFrozen() {
+            if (frozen) {
+                throw new UnsupportedOperationException("The settings of an isolated HTTP client cannot be changed");
+            }
+        }
+
+        @Override
+        public void setEnabled(boolean enabled) {
+            checkNotFrozen();
+            super.setEnabled(enabled);
+        }
+
+        @Override
+        public void setMaxPendingAcquires(int maxPendingAcquires) {
+            checkNotFrozen();
+            super.setMaxPendingAcquires(maxPendingAcquires);
+        }
+
+        @Override
+        public void setAcquireTimeout(@Nullable Duration acquireTimeout) {
+            checkNotFrozen();
+            super.setAcquireTimeout(acquireTimeout);
+        }
+
+        @Override
+        public void setMaxPendingConnections(int maxPendingConnections) {
+            checkNotFrozen();
+            super.setMaxPendingConnections(maxPendingConnections);
+        }
+
+        @Override
+        public void setMaxConcurrentRequestsPerHttp2Connection(int maxConcurrentRequestsPerHttp2Connection) {
+            checkNotFrozen();
+            super.setMaxConcurrentRequestsPerHttp2Connection(maxConcurrentRequestsPerHttp2Connection);
+        }
+
+        @Override
+        public void setMaxConcurrentHttp1Connections(int maxConcurrentHttp1Connections) {
+            checkNotFrozen();
+            super.setMaxConcurrentHttp1Connections(maxConcurrentHttp1Connections);
+        }
+
+        @Override
+        public void setMaxConcurrentHttp2Connections(int maxConcurrentHttp2Connections) {
+            checkNotFrozen();
+            super.setMaxConcurrentHttp2Connections(maxConcurrentHttp2Connections);
+        }
+
+        @Override
+        public void setConnectionLocality(ConnectionLocality connectionLocality) {
+            checkNotFrozen();
+            super.setConnectionLocality(connectionLocality);
+        }
+
+        @Override
+        public void setVersion(PoolVersion version) {
+            checkNotFrozen();
+            super.setVersion(version);
+        }
     }
 }

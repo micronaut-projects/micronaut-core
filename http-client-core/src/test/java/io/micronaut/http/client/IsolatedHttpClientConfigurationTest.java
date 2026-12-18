@@ -143,7 +143,7 @@ class IsolatedHttpClientConfigurationTest {
         assertEquals(9, pool.getMaxConcurrentRequestsPerHttp2Connection(), "max requests per HTTP/2 connection");
         assertEquals(2, pool.getMaxConcurrentHttp2Connections(), "max HTTP/2 connections");
         assertEquals(HttpClientConfiguration.ConnectionPoolConfiguration.ConnectionLocality.IGNORE, pool.getConnectionLocality(), "connection locality");
-        assertEquals(HttpClientConfiguration.ConnectionPoolConfiguration.PoolVersion.V4_0, pool.getVersion(), "pool version");
+        assertEquals(HttpClientConfiguration.ConnectionPoolConfiguration.PoolVersion.V4_9, pool.getVersion(), "the pool that retires the pools of unused origins");
 
         sourcePool.setMaxPendingAcquires(70);
         assertEquals(7, pool.getMaxPendingAcquires(), "later source changes stay out of the copy");
@@ -196,6 +196,24 @@ class IsolatedHttpClientConfigurationTest {
         Object value = type == boolean.class ? Boolean.TRUE : type == int.class ? Integer.valueOf(1) : null;
 
         var e = assertThrows(InvocationTargetException.class, () -> setter.invoke(copy, value), name);
+        assertInstanceOf(UnsupportedOperationException.class, e.getCause(), name);
+    }
+
+    static Stream<Arguments> poolSetters() {
+        return Arrays.stream(HttpClientConfiguration.ConnectionPoolConfiguration.class.getMethods())
+            .filter(m -> m.getName().startsWith("set") && m.getParameterCount() == 1 && !Modifier.isStatic(m.getModifiers()))
+            .sorted(Comparator.comparing(Method::getName))
+            .map(m -> Arguments.of(m.getName(), m));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("poolSetters")
+    void rejectsChangesToEveryPoolSetting(String name, Method setter) {
+        var pool = new IsolatedHttpClientConfiguration(new DefaultHttpClientConfiguration()).getConnectionPoolConfiguration();
+        Class<?> type = setter.getParameterTypes()[0];
+        Object value = type == boolean.class ? Boolean.FALSE : type == int.class ? Integer.valueOf(1) : null;
+
+        var e = assertThrows(InvocationTargetException.class, () -> setter.invoke(pool, value), name);
         assertInstanceOf(UnsupportedOperationException.class, e.getCause(), name);
     }
 

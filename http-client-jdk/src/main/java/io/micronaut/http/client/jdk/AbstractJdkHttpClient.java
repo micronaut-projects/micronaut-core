@@ -257,7 +257,8 @@ abstract class AbstractJdkHttpClient {
         this.cookieManager = new CookieManager();
         this.sslBuilder = sslBuilder;
 
-        if (System.getProperty("jdk.internal.httpclient.disableHostnameVerification") != null && log.isWarnEnabled()) {
+        // an isolated client checks the host name whatever the property says, see configureIsolated
+        if (!isIsolated() && System.getProperty("jdk.internal.httpclient.disableHostnameVerification") != null && log.isWarnEnabled()) {
             log.warn("The jdk.internal.httpclient.disableHostnameVerification system property is set. This is not recommended for production use as it prevents proper certificate validation and may allow man-in-the-middle attacks.");
         }
 

@@ -15,6 +15,7 @@
  */
 package io.micronaut.http.client.tck.tests;
 
+import com.sun.net.httpserver.HttpServer;
 import io.micronaut.context.ApplicationContext;
 import io.micronaut.context.annotation.Requires;
 import io.micronaut.core.io.Writable;
@@ -60,6 +61,7 @@ import java.net.Proxy;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.security.cert.CertificateException;
+import java.time.Duration;
 import java.util.Map;
 
 @SuppressWarnings("java:S5960")
@@ -147,6 +149,41 @@ class IsolatedHttpClientTest {
                 }
                 Assertions.assertInstanceOf(CertificateException.class, failure);
             }
+        }
+    }
+
+    @Test
+    void isolatedClientsBoundTheTimeOfASlowResponse() throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        server.createContext("/", exchange -> {
+            try (exchange; OutputStream out = exchange.getResponseBody()) {
+                exchange.sendResponseHeaders(200, 40);
+                // one byte at a time, each well within the read timeout
+                for (int i = 0; i < 40; i++) {
+                    out.write('x');
+                    out.flush();
+                    Thread.sleep(250);
+                }
+            } catch (IOException e) {
+                // the client gave up
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        server.start();
+        try (ApplicationContext context = ApplicationContext.run()) {
+            var settings = new DefaultHttpClientConfiguration();
+            settings.setRequestTimeout(Duration.ofSeconds(1));
+            settings.setReadTimeout(Duration.ofSeconds(3));
+            String url = "http://" + InetAddress.getLoopbackAddress().getHostAddress() + ":" + server.getAddress().getPort() + "/";
+            try (HttpClient isolated = context.getBean(HttpClientRegistry.class).createIsolatedClient(settings)) {
+                long start = System.nanoTime();
+                Assertions.assertThrows(HttpClientException.class, () -> isolated.toBlocking().retrieve(url, byte[].class));
+                Duration elapsed = Duration.ofNanos(System.nanoTime() - start);
+                Assertions.assertTrue(elapsed.compareTo(Duration.ofSeconds(5)) < 0, "the request timeout ends the request, not the end of the body: " + elapsed);
+            }
+        } finally {
+            server.stop(0);
         }
     }
 

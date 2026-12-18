@@ -191,27 +191,29 @@ public class DocumentFetcher {
     public DocumentFetcher(HttpClientRegistry<?> registry) {
         var configuration = new DefaultHttpClientConfiguration();
         configuration.setMaxContentLength(64 * 1024);
+        configuration.setRequestTimeout(Duration.ofSeconds(10)); // <1>
         client = registry.createIsolatedClient(configuration);
     }
 
     public byte[] fetch(URI documentUrl) {
-        validate(documentUrl); // <1>
+        validate(documentUrl); // <2>
         HttpResponse<byte[]> response = client.toBlocking().exchange(HttpRequest.GET(documentUrl), byte[].class);
-        if (response.code() != 200) { // <2>
+        if (response.code() != 200) { // <3>
             throw new IllegalStateException("Unexpected status " + response.code() + " for " + documentUrl);
         }
         return response.body();
     }
 
     @PreDestroy
-    public void close() { // <3>
+    public void close() { // <4>
         client.close();
     }
 }
 ----
-<1> Your own check of the scheme, host and port, see the note and warning below.
-<2> The client does not follow redirects and `retrieve` treats a 3xx response as a success, so check the status.
-<3> Micronaut calls the `@PreDestroy` method when it destroys the bean.
+<1> The longest a request may take, the body included, so that a server that sends its response slowly cannot hold a thread.
+<2> Your own check of the scheme, host and port, see the note and warning below.
+<3> The client does not follow redirects and `retrieve` treats a 3xx response as a success, so check the status.
+<4> Micronaut calls the `@PreDestroy` method when it destroys the bean.
 
 Always close isolated clients yourself, or their blocking view. Only the Netty registry closes forgotten ones when the application stops: it keeps a reference to each isolated client until the client is closed. The JDK registry does not track them.
 Create one client and reuse it rather than one per request: a new client has no pooled connections or TLS sessions, so each request pays for a new connection and handshake, and each JDK isolated client owns a selector thread.
@@ -219,9 +221,9 @@ Each client owns its connections and the Netty implementation uses the applicati
 
 The client copies these settings from the configuration you pass:
 
-* timeouts, response size limits, decompression and connection pool settings. Without a `connection-pool-idle-timeout`, the Netty client closes idle connections after 30 seconds, so that the hosts you fetch from cannot keep connections open. The JDK client ignores this setting and closes them after 30 seconds by default (`jdk.httpclient.keepalive.timeout`).
+* timeouts, response size limits, decompression and connection pool settings. Both clients end a request after `request-timeout`, or, when it is not set, after the read timeout plus one second, even while the body still arrives. Without a `connection-pool-idle-timeout`, the Netty client closes idle connections after 30 seconds, so that the hosts you fetch from cannot keep connections open. The JDK client ignores this setting and closes them after 30 seconds by default (`jdk.httpclient.keepalive.timeout`).
 * the logger name
-* `event-loop-group`, `dns-resolution-mode` and `address-resolver-group-name`, which only the Netty client uses. Without an `address-resolver-group-name`, the Netty client looks host names up with the JDK resolver on up to 8 threads that the isolated clients share, not on the event loops, which the server may share, so a slow name server cannot stall them. A lookup that finds the 8 threads busy fails at once.
+* `event-loop-group`, `dns-resolution-mode` and `address-resolver-group-name`, which only the Netty client uses. Without an `address-resolver-group-name`, the Netty client looks host names up with the JDK resolver on up to 8 threads that the isolated clients share, not on the event loops, which the server may share, so a slow name server cannot stall them. A lookup that finds the 8 threads busy fails at once, so a caller that makes the client look up names whose name server never answers can make the other isolated fetches of the application fail until those lookups time out. For hosts chosen by untrusted input, prefer an asynchronous DNS resolver with a query timeout, such as a `DnsAddressResolverGroup` bean from `netty-resolver-dns`, named by `address-resolver-group-name`: that bean is also where you can check the resolved addresses.
 
 It ignores every other setting, including:
 
@@ -230,15 +232,17 @@ It ignores every other setting, including:
 * redirects and Alt-Svc
 * HTTP version, ALPN and plaintext mode settings
 * `allow-block-event-loop`
+* the `v4_0` pool `version`: the client always uses the current pool, which drops the state of the origins it no longer connects to
 
 With debug logging enabled for `io.micronaut.http.client.IsolatedHttpClientConfiguration`, creating a client logs the SSL or proxy settings it ignores.
 The settings of the client cannot be changed after it is created.
 
 The client connects directly, skips redirects, verifies the server certificate and hostname with the JVM's default trust store, which follows `javax.net.ssl.trustStore`, and sends no client certificate.
 A 3xx response is returned to you as is: to follow it, validate the `Location` header and send a new request yourself.
-The JDK client skips the hostname check when the `jdk.internal.httpclient.disableHostnameVerification` system property is set.
+The isolated JDK client checks the hostname even when the `jdk.internal.httpclient.disableHostnameVerification` system property is set.
 Bodies use the built-in handlers for strings, byte arrays, buffers and `Writable`, and JSON when the application has a JSON mapper. Application `MessageBodyReader`, `MessageBodyWriter` and codec beans are not used.
 Because application filters and customizers do not run, tracing, metrics and logging integrations built on them do not see the requests of an isolated client.
+The Netty registry includes its open isolated clients in a <<gracefulShutdown, graceful shutdown>>, which waits for their requests too, so a remote server that keeps a streamed response open delays the shutdown until its timeout.
 
 NOTE: An isolated client cannot use an HTTP proxy. In networks where outbound traffic must go through a proxy, its requests fail to connect.
 
