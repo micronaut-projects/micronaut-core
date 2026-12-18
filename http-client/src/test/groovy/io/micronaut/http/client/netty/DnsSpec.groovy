@@ -22,6 +22,7 @@ import io.netty.util.concurrent.Promise
 import jakarta.inject.Named
 import jakarta.inject.Singleton
 import spock.lang.Specification
+import spock.util.concurrent.PollingConditions
 
 import reactor.core.publisher.Mono
 
@@ -180,6 +181,13 @@ class DnsSpec extends Specification {
 
         when:
         def waiting = fetch(9)
+
+        then: "the ninth lookup reaches the executor while every worker is still busy"
+        new PollingConditions(timeout: 10).eventually {
+            assert client.connectionManager().lookupExecutor().queuedLookups() == 1
+        }
+
+        when:
         resolver.release.countDown()
 
         then:

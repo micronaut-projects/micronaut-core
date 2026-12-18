@@ -1,5 +1,5 @@
 /*
- * Copyright 2017-2022 original authors
+ * Copyright 2017-2026 original authors
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -75,7 +75,7 @@ final class PolicyAddressResolverGroup extends AddressResolverGroup<InetSocketAd
             @Override
             protected void doResolveAll(InetSocketAddress address, Promise<List<InetSocketAddress>> promise) {
                 // The default JDK lookup blocks. Use the same bounded workers as Alt-Svc resolution.
-                lookupExecutor.execute(() -> {
+                lookupExecutor.execute(new PendingLookup(promise, () -> {
                     try {
                         var lookup = resolver.resolveAll(address);
                         lookup.addListener(future -> {
@@ -92,7 +92,7 @@ final class PolicyAddressResolverGroup extends AddressResolverGroup<InetSocketAd
                     } catch (RuntimeException e) {
                         promise.tryFailure(e);
                     }
-                });
+                }));
             }
         };
     }
@@ -110,5 +110,23 @@ final class PolicyAddressResolverGroup extends AddressResolverGroup<InetSocketAd
         }
         policy.validate(target.getHostString(), target.getPort(), List.copyOf(addresses));
         return addresses.stream().map(address -> new InetSocketAddress(address, target.getPort())).toList();
+    }
+
+    /**
+     * A lookup that fails its promise if the client closes before a worker runs it, so that
+     * the connection does not wait forever.
+     *
+     * @param promise The promise of the connection that waits for the lookup
+     * @param task The lookup
+     */
+    record PendingLookup(Promise<?> promise, Runnable task) implements Runnable {
+        @Override
+        public void run() {
+            task.run();
+        }
+
+        void abandon() {
+            promise.tryFailure(new HttpClientException("The HTTP client was closed before the address lookup started"));
+        }
     }
 }

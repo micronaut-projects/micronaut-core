@@ -640,7 +640,7 @@ public class ConnectionManager {
         }
     }
 
-    private ResolutionExecutor lookupExecutor() {
+    final ResolutionExecutor lookupExecutor() {
         return Objects.requireNonNull(resolutionExecutor.get());
     }
 
@@ -3552,9 +3552,10 @@ public class ConnectionManager {
 
     /**
      * Primary connections can wait for a worker in a bounded queue. HTTP/3 alternatives
-     * instead fall back to the origin immediately if all workers are busy.
+     * instead fall back to the origin immediately if all workers are busy. Shutting down fails
+     * the connections whose lookups are still queued.
      */
-    private static final class ResolutionExecutor {
+    static final class ResolutionExecutor {
         private final ThreadPoolExecutor executor;
 
         ResolutionExecutor(boolean primary) {
@@ -3575,8 +3576,16 @@ public class ConnectionManager {
             return executor.isShutdown();
         }
 
+        int queuedLookups() {
+            return executor.getQueue().size();
+        }
+
         void shutdown() {
-            executor.shutdownNow();
+            for (Runnable discarded : executor.shutdownNow()) {
+                if (discarded instanceof PolicyAddressResolverGroup.PendingLookup lookup) {
+                    lookup.abandon();
+                }
+            }
         }
     }
 }
