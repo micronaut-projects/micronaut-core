@@ -15,6 +15,7 @@
  */
 package io.micronaut.http.client.netty;
 
+import io.micronaut.http.client.HttpClientAddressPolicy;
 import io.micronaut.http.client.exceptions.HttpClientException;
 import io.netty.resolver.AbstractAddressResolver;
 import io.netty.resolver.AddressResolver;
@@ -25,21 +26,29 @@ import io.netty.util.concurrent.Future;
 import io.netty.util.concurrent.Promise;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.SocketAddress;
 import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Function;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class PolicyAddressResolverGroupTest {
     private static final int WORKERS = 8;
 
-    private final ConnectionManager.ResolutionExecutor executor = new ConnectionManager.ResolutionExecutor(true);
+    private final ConnectionManager.ResolutionExecutor executor = ConnectionManager.ResolutionExecutor.forConnections();
     private final CountDownLatch release = new CountDownLatch(1);
 
     @AfterEach
@@ -64,7 +73,7 @@ class PolicyAddressResolverGroupTest {
     void closingTheClientFailsAQueuedLookup() throws InterruptedException {
         occupyAllWorkers();
         EventExecutor eventExecutor = new DefaultEventExecutor();
-        var group = new PolicyAddressResolverGroup(new LoopbackResolverGroup(), (host, port, addresses) -> { }, executor::execute);
+        var group = new PolicyAddressResolverGroup(new FixedAnswerResolverGroup(target -> List.of(loopback(target.getPort()))), (host, port, addresses) -> { }, executor::execute);
         try {
             Future<List<InetSocketAddress>> lookup = group.getResolver(eventExecutor)
                 .resolveAll(InetSocketAddress.createUnresolved("example.com", 80));
@@ -78,6 +87,101 @@ class PolicyAddressResolverGroupTest {
             group.close();
             eventExecutor.shutdownGracefully(0, 0, TimeUnit.SECONDS);
         }
+    }
+
+    @Test
+    void theSingleResultIsTheFirstCheckedAddress() throws InterruptedException {
+        InetSocketAddress first = new InetSocketAddress(InetAddress.ofLiteral("192.0.2.1"), 80);
+        InetSocketAddress second = new InetSocketAddress(InetAddress.ofLiteral("192.0.2.2"), 80);
+        List<List<InetAddress>> checked = new CopyOnWriteArrayList<>();
+
+        Future<InetSocketAddress> lookup = withResolver(target -> List.of(first, second),
+            (host, port, addresses) -> checked.add(addresses),
+            resolver -> resolver.resolve(InetSocketAddress.createUnresolved("example.com", 80)));
+
+        assertEquals(first, lookup.getNow());
+        assertEquals(List.of(List.of(first.getAddress(), second.getAddress())), checked);
+    }
+
+    @Test
+    void anAddressResolvedByTheCallerIsStillChecked() throws InterruptedException {
+        InetSocketAddress literal = loopback(8080);
+        List<String> checked = new CopyOnWriteArrayList<>();
+
+        Future<List<InetSocketAddress>> lookup = withResolver(target -> List.of(target),
+            (host, port, addresses) -> checked.add(host + ":" + port + "=" + addresses),
+            resolver -> resolver.resolveAll(literal));
+
+        assertEquals(List.of(literal), lookup.getNow());
+        assertEquals(List.of(literal.getHostString() + ":8080=" + List.of(literal.getAddress())), checked);
+    }
+
+    @Test
+    void theRefusalOfThePolicyFailsTheLookup() throws InterruptedException {
+        var refusal = new HttpClientException("refused");
+
+        Future<List<InetSocketAddress>> lookup = withResolver(target -> List.of(loopback(target.getPort())),
+            (host, port, addresses) -> {
+                throw refusal;
+            },
+            resolver -> resolver.resolveAll(InetSocketAddress.createUnresolved("example.com", 80)));
+
+        assertSame(refusal, lookup.cause());
+    }
+
+    @Test
+    void aFailedLookupIsNotChecked() throws InterruptedException {
+        var failure = new IllegalStateException("no such host");
+        List<InetAddress> checked = new CopyOnWriteArrayList<>();
+
+        Future<List<InetSocketAddress>> lookup = withResolver(target -> {
+                throw failure;
+            },
+            (host, port, addresses) -> checked.addAll(addresses),
+            resolver -> resolver.resolveAll(InetSocketAddress.createUnresolved("example.com", 80)));
+
+        assertSame(failure, lookup.cause());
+        assertTrue(checked.isEmpty());
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("invalidAnswers")
+    void anInvalidAnswerFailsTheLookupWithoutAskingThePolicy(String scenario, List<? extends SocketAddress> answers) throws InterruptedException {
+        List<InetAddress> checked = new CopyOnWriteArrayList<>();
+
+        Future<List<InetSocketAddress>> lookup = withResolver(target -> answers,
+            (host, port, addresses) -> checked.addAll(addresses),
+            resolver -> resolver.resolveAll(InetSocketAddress.createUnresolved("example.com", 80)));
+
+        assertInstanceOf(HttpClientException.class, lookup.cause(), scenario);
+        assertTrue(checked.isEmpty(), scenario);
+    }
+
+    static Stream<Arguments> invalidAnswers() {
+        return Stream.of(
+            Arguments.of("no address", List.of()),
+            Arguments.of("an unresolved address", List.of(InetSocketAddress.createUnresolved("example.com", 80))),
+            Arguments.of("another port", List.of(loopback(80), loopback(81)))
+        );
+    }
+
+    private <T> Future<T> withResolver(Function<InetSocketAddress, List<? extends SocketAddress>> answers,
+                                       HttpClientAddressPolicy policy,
+                                       Function<AddressResolver<InetSocketAddress>, Future<T>> lookup) throws InterruptedException {
+        EventExecutor eventExecutor = new DefaultEventExecutor();
+        var group = new PolicyAddressResolverGroup(new FixedAnswerResolverGroup(answers), policy, executor::execute);
+        try {
+            Future<T> result = lookup.apply(group.getResolver(eventExecutor));
+            assertTrue(result.await(10, TimeUnit.SECONDS));
+            return result;
+        } finally {
+            group.close();
+            eventExecutor.shutdownGracefully(0, 0, TimeUnit.SECONDS);
+        }
+    }
+
+    private static InetSocketAddress loopback(int port) {
+        return new InetSocketAddress(InetAddress.getLoopbackAddress(), port);
     }
 
     private void occupyAllWorkers() throws InterruptedException {
@@ -95,23 +199,34 @@ class PolicyAddressResolverGroupTest {
         assertTrue(started.await(10, TimeUnit.SECONDS));
     }
 
-    private static final class LoopbackResolverGroup extends AddressResolverGroup<InetSocketAddress> {
+    private static final class FixedAnswerResolverGroup extends AddressResolverGroup<InetSocketAddress> {
+        private final Function<InetSocketAddress, List<? extends SocketAddress>> answers;
+
+        FixedAnswerResolverGroup(Function<InetSocketAddress, List<? extends SocketAddress>> answers) {
+            this.answers = answers;
+        }
+
         @Override
         protected AddressResolver<InetSocketAddress> newResolver(EventExecutor executor) {
             return new AbstractAddressResolver<>(executor) {
                 @Override
                 protected boolean doIsResolved(InetSocketAddress address) {
-                    return !address.isUnresolved();
+                    return false;
                 }
 
                 @Override
                 protected void doResolve(InetSocketAddress address, Promise<InetSocketAddress> promise) {
-                    promise.setSuccess(new InetSocketAddress(InetAddress.getLoopbackAddress(), address.getPort()));
+                    promise.setFailure(new UnsupportedOperationException());
                 }
 
                 @Override
+                @SuppressWarnings("unchecked")
                 protected void doResolveAll(InetSocketAddress address, Promise<List<InetSocketAddress>> promise) {
-                    promise.setSuccess(List.of(new InetSocketAddress(InetAddress.getLoopbackAddress(), address.getPort())));
+                    try {
+                        promise.setSuccess((List<InetSocketAddress>) answers.apply(address));
+                    } catch (RuntimeException e) {
+                        promise.setFailure(e);
+                    }
                 }
             };
         }

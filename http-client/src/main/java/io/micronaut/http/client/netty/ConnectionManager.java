@@ -171,6 +171,7 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.SynchronousQueue;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ThreadFactory;
@@ -198,6 +199,10 @@ public class ConnectionManager {
      * resolver, so one that is slow must not hold up the lookups of other origins, which a single thread would.
      */
     private static final int MAX_RESOLUTION_THREADS = 8;
+    /**
+     * The maximum number of address policy lookups that wait for a worker. A connection beyond it fails
+     * at once, so that a burst of slow lookups cannot queue connections without limit.
+     */
     private static final int MAX_PENDING_RESOLUTIONS = 64;
     private static final String HANDLER_CONNECTION_CLEANER = "connection-cleaner";
     private static final String HANDLER_UNSOLICITED_BYTES = "unsolicited-bytes";
@@ -340,7 +345,7 @@ public class ConnectionManager {
         this.group = from.group;
         this.shutdownGroup = from.shutdownGroup;
         this.resolverGroup = from.resolverGroup;
-        this.resolutionExecutor.set(new ResolutionExecutor(resolverGroup instanceof PolicyAddressResolverGroup));
+        this.resolutionExecutor.set(newResolutionExecutor());
         this.resolverGroupMode = from.resolverGroupMode;
         this.threadFactory = from.threadFactory;
         this.socketChannelFactory = from.socketChannelFactory;
@@ -378,11 +383,8 @@ public class ConnectionManager {
         this.httpVersion = builder.explicitHttpVersion == null ? HttpVersionSelection.forClientConfiguration(configuration) : builder.explicitHttpVersion;
         this.log = log;
         HttpClientAddressPolicy policy = configuration.getAddressPolicy();
-        if (policy != null && (httpVersion.isHttp3() || configuration.isFollowAltSvc()
-            || configuration.getProxySelector().isPresent() || configuration.getProxyAddress().isPresent()
-            || configuration.getProxyType() != Proxy.Type.DIRECT
-            || builder.resolverGroup == null && configuration.getDnsResolutionMode() == HttpClientConfiguration.DnsResolutionMode.NOOP)) {
-            throw new ConfigurationException("An HTTP client address policy requires direct TCP connections with DNS resolution and no Alt-Svc");
+        if (policy != null) {
+            requireDirectResolvedConnections(configuration, httpVersion, builder.resolverGroup != null);
         }
         this.threadFactory = builder.threadFactory == null ? new DefaultThreadFactory(MultithreadEventLoopGroup.class) : builder.threadFactory;
         this.socketChannelFactory = builder.socketChannelFactory;
@@ -419,10 +421,10 @@ public class ConnectionManager {
             shutdownGroup = true;
         }
 
-        resolutionExecutor.set(new ResolutionExecutor(policy != null));
         AddressResolverGroup<?> resolver = builder.resolverGroup == null ? getResolver(configuration.getDnsResolutionMode()) : builder.resolverGroup;
         this.resolverGroup = policy == null ? resolver : new PolicyAddressResolverGroup(
             resolver, policy, task -> lookupExecutor().execute(task));
+        resolutionExecutor.set(newResolutionExecutor());
         this.resolverGroupMode = builder.resolverGroup == null ? configuration.getDnsResolutionMode() : null;
         // A retained connection could have been opened without this policy.
         this.retainedConnections = policy == null ? builder.retainedConnections : null;
@@ -630,7 +632,7 @@ public class ConnectionManager {
         if (running.compareAndSet(false, true)) {
             drain.set(null);
             if (lookupExecutor().isShutdown()) {
-                resolutionExecutor.set(new ResolutionExecutor(resolverGroup instanceof PolicyAddressResolverGroup));
+                resolutionExecutor.set(newResolutionExecutor());
             }
             // only need to start new group if it's managed by us
             if (shutdownGroup) {
@@ -638,6 +640,28 @@ public class ConnectionManager {
                 initBootstrap(); // rebuild bootstrap with new group
             }
         }
+    }
+
+    /**
+     * Rejects the settings that would let a connection bypass the address policy: a proxy, HTTP/3 or
+     * Alt-Svc alternatives, or a transport that resolves the host itself.
+     */
+    private static void requireDirectResolvedConnections(HttpClientConfiguration configuration, HttpVersionSelection httpVersion, boolean customResolver) {
+        boolean proxied = configuration.getProxySelector().isPresent() || configuration.getProxyAddress().isPresent()
+            || configuration.getProxyType() != Proxy.Type.DIRECT;
+        boolean udp = httpVersion.isHttp3() || configuration.isFollowAltSvc();
+        boolean unresolved = !customResolver && configuration.getDnsResolutionMode() == HttpClientConfiguration.DnsResolutionMode.NOOP;
+        if (proxied || udp || unresolved) {
+            throw new ConfigurationException("An HTTP client address policy requires direct TCP connections with DNS resolution and no Alt-Svc");
+        }
+    }
+
+    private boolean hasAddressPolicy() {
+        return resolverGroup instanceof PolicyAddressResolverGroup;
+    }
+
+    private ResolutionExecutor newResolutionExecutor() {
+        return hasAddressPolicy() ? ResolutionExecutor.forConnections() : ResolutionExecutor.forAlternatives();
     }
 
     final ResolutionExecutor lookupExecutor() {
@@ -965,7 +989,7 @@ public class ConnectionManager {
             .remoteAddress(host, port)
             .group(eventLoop);
         channelInitializer.bootstrappedCustomizer = clientCustomizer.specializeForBootstrap(localBootstrap);
-        if (resolverGroup instanceof PolicyAddressResolverGroup) {
+        if (hasAddressPolicy()) {
             // Validate even literals. A bootstrap customizer cannot substitute a different
             // destination or resolver after the client selects its policy.
             localBootstrap.remoteAddress(InetSocketAddress.createUnresolved(host, port)).resolver(resolverGroup);
@@ -1336,7 +1360,7 @@ public class ConnectionManager {
 
     private Proxy resolveProxy(boolean secure, String host, int port) {
         Proxy proxy = configuration.resolveProxy(secure, host, port);
-        if (resolverGroup instanceof PolicyAddressResolverGroup && proxy.type() != Proxy.Type.DIRECT) {
+        if (hasAddressPolicy() && proxy.type() != Proxy.Type.DIRECT) {
             throw new ConfigurationException("An HTTP client address policy cannot be enforced through a proxy");
         }
         return proxy;
@@ -3558,14 +3582,27 @@ public class ConnectionManager {
     static final class ResolutionExecutor {
         private final ThreadPoolExecutor executor;
 
-        ResolutionExecutor(boolean primary) {
-            executor = new ThreadPoolExecutor(primary ? MAX_RESOLUTION_THREADS : 0, MAX_RESOLUTION_THREADS, 60, TimeUnit.SECONDS,
-                primary ? new ArrayBlockingQueue<>(MAX_PENDING_RESOLUTIONS) : new SynchronousQueue<>(), runnable -> {
-                    Thread thread = new Thread(runnable, "micronaut-http-resolver");
-                    thread.setDaemon(true);
-                    return thread;
-                });
+        private ResolutionExecutor(int coreThreads, BlockingQueue<Runnable> queue) {
+            executor = new ThreadPoolExecutor(coreThreads, MAX_RESOLUTION_THREADS, 60, TimeUnit.SECONDS, queue, runnable -> {
+                Thread thread = new Thread(runnable, "micronaut-http-resolver");
+                thread.setDaemon(true);
+                return thread;
+            });
             executor.allowCoreThreadTimeOut(true);
+        }
+
+        /**
+         * @return An executor for address policy lookups, where a connection waits for a free worker
+         */
+        static ResolutionExecutor forConnections() {
+            return new ResolutionExecutor(MAX_RESOLUTION_THREADS, new ArrayBlockingQueue<>(MAX_PENDING_RESOLUTIONS));
+        }
+
+        /**
+         * @return An executor for HTTP/3 alternative lookups, which rejects a lookup when every worker is busy
+         */
+        static ResolutionExecutor forAlternatives() {
+            return new ResolutionExecutor(0, new SynchronousQueue<>());
         }
 
         void execute(Runnable task) {

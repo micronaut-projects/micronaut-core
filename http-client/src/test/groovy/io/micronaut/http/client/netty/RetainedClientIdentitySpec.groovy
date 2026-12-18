@@ -1,6 +1,7 @@
 package io.micronaut.http.client.netty
 
 import io.micronaut.http.client.DefaultHttpClientConfiguration
+import io.micronaut.http.client.HttpClientAddressPolicy
 import io.micronaut.http.client.HttpClientConfiguration
 import io.micronaut.http.client.LoadBalancer
 import io.micronaut.http.ssl.ClientSslConfiguration
@@ -109,6 +110,7 @@ class RetainedClientIdentitySpec extends Specification {
         'proxy selector'    | { DefaultHttpClientConfiguration c -> c.proxySelector = ProxySelector.getDefault() }
         'proxy address'     | { DefaultHttpClientConfiguration c -> c.proxyType = Proxy.Type.HTTP; c.proxyAddress = new InetSocketAddress('127.0.0.1', 1) }
         'trust store'       | { DefaultHttpClientConfiguration c -> trustStore(c) }
+        'address policy'    | { DefaultHttpClientConfiguration c -> c.addressPolicy = HttpClientAddressPolicy.publicAddresses() }
         'PEM key'           | { DefaultHttpClientConfiguration c -> c.sslConfiguration.keyStore.keyPath = 'file:' + certificate.privateKey().path; c.sslConfiguration.keyStore.certificatePath = 'file:' + certificate.certificate().path }
     }
 

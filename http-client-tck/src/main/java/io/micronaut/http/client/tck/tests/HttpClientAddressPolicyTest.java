@@ -40,6 +40,7 @@ import java.net.URI;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 
 @SuppressWarnings("java:S5960")
 class HttpClientAddressPolicyTest {
@@ -55,19 +56,28 @@ class HttpClientAddressPolicyTest {
 
     @Test
     @ClientDisabledCondition.ClientDisabled(httpClient = ClientDisabledCondition.JDK)
-    void checksLiteralsAndNewConnectionsAfterRedirects() throws Exception {
+    void thePublicPresetRefusesALoopbackLiteral() throws Exception {
         try (ServerUnderTest server = ServerUnderTestProviderUtils.getServerUnderTestProvider().getServer(SPEC)) {
-            int port = server.getPort().orElseThrow();
-            String url = "http://127.0.0.1:" + port + "/address-policy";
+            String url = "http://127.0.0.1:" + server.getPort().orElseThrow() + "/address-policy";
             Destination destination = server.getApplicationContext().getBean(Destination.class);
             var settings = new DefaultHttpClientConfiguration();
             settings.setAddressPolicy(HttpClientAddressPolicy.publicAddresses());
             try (HttpClient client = HttpClient.create(null, settings)) {
                 Assertions.assertThrows(HttpClientException.class, () -> client.toBlocking().retrieve(url));
-                Assertions.assertEquals(0, destination.calls.get());
+                Assertions.assertEquals(0, destination.calls.get(), "the refused request must not reach the server");
             }
+        }
+    }
 
+    @Test
+    @ClientDisabledCondition.ClientDisabled(httpClient = ClientDisabledCondition.JDK)
+    void aRedirectToAnotherHostIsCheckedAgain() throws Exception {
+        try (ServerUnderTest server = ServerUnderTestProviderUtils.getServerUnderTestProvider().getServer(SPEC)) {
+            int port = server.getPort().orElseThrow();
+            String url = "http://127.0.0.1:" + port + "/address-policy";
+            Destination destination = server.getApplicationContext().getBean(Destination.class);
             List<String> checked = new CopyOnWriteArrayList<>();
+            var settings = new DefaultHttpClientConfiguration();
             settings.setAddressPolicy((host, targetPort, addresses) -> {
                 checked.add(host);
                 if (port != targetPort || !"127.0.0.1".equals(host) || !addresses.equals(List.of(InetAddress.ofLiteral(host)))) {
@@ -75,30 +85,45 @@ class HttpClientAddressPolicyTest {
                 }
             });
             try (HttpClient client = HttpClient.create(null, settings)) {
-                Assertions.assertEquals("allowed", client.toBlocking().retrieve(url));
+                Assertions.assertEquals("allowed", client.toBlocking().retrieve(url), "the policy allows the literal");
                 Assertions.assertThrows(HttpClientException.class, () -> client.toBlocking().retrieve(url + "/redirect"));
-                Assertions.assertTrue(checked.contains("localhost"));
-                Assertions.assertEquals(1, destination.calls.get());
+                Assertions.assertTrue(checked.contains("localhost"), "the redirect target is checked: " + checked);
+                Assertions.assertEquals(1, destination.calls.get(), "the refused redirect must not reach the server");
             }
         }
     }
 
     @Test
     @ClientDisabledCondition.ClientDisabled(httpClient = ClientDisabledCondition.JDK)
-    void refusesIndirectConnections() {
+    void refusesDisabledResolution() {
+        assertRefused(settings -> settings.setDnsResolutionMode(HttpClientConfiguration.DnsResolutionMode.NOOP));
+    }
+
+    @Test
+    @ClientDisabledCondition.ClientDisabled(httpClient = ClientDisabledCondition.JDK)
+    void refusesHttp3() {
+        assertRefused(settings -> settings.setAlpnModes(List.of(HttpVersionSelection.ALPN_HTTP_3)));
+    }
+
+    @Test
+    @ClientDisabledCondition.ClientDisabled(httpClient = ClientDisabledCondition.JDK)
+    void refusesAltSvc() {
+        assertRefused(settings -> settings.setFollowAltSvc(true));
+    }
+
+    @Test
+    @ClientDisabledCondition.ClientDisabled(httpClient = ClientDisabledCondition.JDK)
+    void refusesAProxy() {
+        assertRefused(settings -> {
+            settings.setProxyType(Proxy.Type.HTTP);
+            settings.setProxyAddress(new InetSocketAddress(InetAddress.getLoopbackAddress(), 1234));
+        });
+    }
+
+    private static void assertRefused(Consumer<DefaultHttpClientConfiguration> unsupported) {
         var settings = new DefaultHttpClientConfiguration();
         settings.setAddressPolicy(HttpClientAddressPolicy.publicAddresses());
-        settings.setDnsResolutionMode(HttpClientConfiguration.DnsResolutionMode.NOOP);
-        Assertions.assertThrows(ConfigurationException.class, () -> HttpClient.create(null, settings));
-        settings.setDnsResolutionMode(HttpClientConfiguration.DnsResolutionMode.DEFAULT);
-        settings.setAlpnModes(List.of(HttpVersionSelection.ALPN_HTTP_3));
-        Assertions.assertThrows(ConfigurationException.class, () -> HttpClient.create(null, settings));
-        settings.setAlpnModes(List.of(HttpVersionSelection.ALPN_HTTP_1));
-        settings.setFollowAltSvc(true);
-        Assertions.assertThrows(ConfigurationException.class, () -> HttpClient.create(null, settings));
-        settings.setFollowAltSvc(false);
-        settings.setProxyType(Proxy.Type.HTTP);
-        settings.setProxyAddress(new InetSocketAddress(InetAddress.getLoopbackAddress(), 1234));
+        unsupported.accept(settings);
         Assertions.assertThrows(ConfigurationException.class, () -> HttpClient.create(null, settings));
     }
 

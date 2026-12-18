@@ -2,6 +2,7 @@ package io.micronaut.http.client.netty
 
 import io.micronaut.context.ApplicationContext
 import io.micronaut.context.annotation.Requires
+import io.micronaut.context.exceptions.ConfigurationException
 import io.micronaut.http.HttpRequest
 import io.micronaut.http.annotation.Controller
 import io.micronaut.http.annotation.Get
@@ -199,6 +200,41 @@ class DnsSpec extends Specification {
         resolver.release.countDown()
         client?.close()
         server.close()
+    }
+
+    def "a proxy that the configuration picks for one connection is refused"() {
+        given:
+        def server = ApplicationContext.run(EmbeddedServer, ['spec.name': 'DnsSpec', 'micronaut.server.port': -1])
+        def resolver = server.applicationContext.getBean(TestResolverGroup)
+        def config = new DefaultHttpClientConfiguration() {
+            @Override
+            Proxy resolveProxy(boolean isSsl, String host, int port) {
+                return new Proxy(Proxy.Type.HTTP, new InetSocketAddress(InetAddress.loopbackAddress, server.port))
+            }
+        }
+        config.addressResolverGroupName = 'test-resolver'
+        config.addressPolicy = { host, port, addresses -> } as HttpClientAddressPolicy
+        def client = server.applicationContext.createBean(HttpClient, LoadBalancer.empty(), config)
+
+        when:
+        client.toBlocking().retrieve("http://example.com:${server.port}/dns-spec/foo".toString())
+
+        then:
+        def e = thrown(Exception)
+        causes(e).any { it instanceof ConfigurationException && it.message.contains("proxy") }
+        resolver.lookups.get() == 0
+
+        cleanup:
+        client?.close()
+        server.close()
+    }
+
+    private static List<Throwable> causes(Throwable e) {
+        def all = []
+        for (Throwable t = e; t != null && !all.contains(t); t = t.cause) {
+            all << t
+        }
+        return all
     }
 
     @Singleton
