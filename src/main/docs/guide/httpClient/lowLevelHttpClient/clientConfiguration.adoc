@@ -214,13 +214,14 @@ public class DocumentFetcher {
 <3> Micronaut calls the `@PreDestroy` method when it destroys the bean.
 
 Always close isolated clients yourself, or their blocking view. Only the Netty registry closes forgotten ones when the application stops: it keeps a reference to each isolated client until the client is closed. The JDK registry does not track them.
+Create one client and reuse it rather than one per request: a new client has no pooled connections or TLS sessions, so each request pays for a new connection and handshake, and each JDK isolated client owns a selector thread.
 Each client owns its connections and the Netty implementation uses the application's default event loops unless you set `event-loop-group`.
 
 The client copies these settings from the configuration you pass:
 
-* timeouts, response size limits, decompression and connection pool settings
+* timeouts, response size limits, decompression and connection pool settings. Without a `connection-pool-idle-timeout`, the Netty client closes idle connections after 30 seconds, so that the hosts you fetch from cannot keep connections open. The JDK client ignores this setting and closes them after 30 seconds by default (`jdk.httpclient.keepalive.timeout`).
 * the logger name
-* `event-loop-group`, `dns-resolution-mode` and `address-resolver-group-name`, which only the Netty client uses
+* `event-loop-group`, `dns-resolution-mode` and `address-resolver-group-name`, which only the Netty client uses. Without an `address-resolver-group-name`, the Netty client looks host names up with the JDK resolver on up to 8 threads that the isolated clients share, not on the event loops, which the server may share, so a slow name server cannot stall them. A lookup that finds the 8 threads busy fails at once.
 
 It ignores every other setting, including:
 
@@ -243,4 +244,4 @@ NOTE: An isolated client cannot use an HTTP proxy. In networks where outbound tr
 
 NOTE: Validate the destination before sending a request. Isolation does not restrict which hosts the client can reach. The client sends headers and credentials you explicitly put on the request.
 
-WARNING: The client resolves the host name again when it connects, so a name that resolved to a public address during validation can resolve to an internal one by then (DNS rebinding). Rewriting the URL to the validated IP address breaks the hostname check. With the Netty client, set `address-resolver-group-name` to an `AddressResolverGroup` bean that checks the resolved addresses before the client connects. By default the Netty client resolves names with blocking lookups on its event loop, which the server shares, so a slow name server for a host you were given delays other connections on that thread; a resolver group that does not block, such as one from `netty-resolver-dns`, or a separate `event-loop-group` for the client avoids that. The JDK client has no per-client resolver: only a JVM-wide `java.net.spi.InetAddressResolverProvider` can check its addresses.
+WARNING: The client resolves the host name again when it connects, so a name that resolved to a public address during validation can resolve to an internal one by then (DNS rebinding). Rewriting the URL to the validated IP address breaks the hostname check. With the Netty client, set `address-resolver-group-name` to an `AddressResolverGroup` bean that checks the resolved addresses before the client connects. The JDK client has no per-client resolver: only a JVM-wide `java.net.spi.InetAddressResolverProvider` can check its addresses.

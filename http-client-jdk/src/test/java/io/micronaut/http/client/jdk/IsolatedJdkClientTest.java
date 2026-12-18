@@ -33,6 +33,8 @@ import java.time.Duration;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -109,6 +111,19 @@ class IsolatedJdkClientTest {
         try (ApplicationContext context = ApplicationContext.run();
              var isolated = context.getBean(DefaultJdkHttpClientRegistry.class).createIsolatedClient(configuration)) {
             assertEquals("direct", isolated.toBlocking().retrieve(url));
+        }
+    }
+
+    @Test
+    void sharesTheBuiltInBodyHandlers() {
+        try (ApplicationContext context = ApplicationContext.run()) {
+            var registry = context.getBean(DefaultJdkHttpClientRegistry.class);
+            try (var first = registry.createIsolatedClient(new DefaultHttpClientConfiguration());
+                 var second = registry.createIsolatedClient(new DefaultHttpClientConfiguration())) {
+                assertSame(first.getMessageBodyHandlerRegistry(), second.getMessageBodyHandlerRegistry(), "isolated clients");
+                assertNotSame(((DefaultJdkHttpClient) registry.getDefaultClient()).getMessageBodyHandlerRegistry(), first.getMessageBodyHandlerRegistry(), "regular client");
+                assertEquals("direct", second.toBlocking().retrieve(url));
+            }
         }
     }
 

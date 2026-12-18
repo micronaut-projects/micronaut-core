@@ -31,6 +31,7 @@ import io.micronaut.core.convert.ConversionService;
 import io.micronaut.core.io.ResourceResolver;
 import io.micronaut.core.type.Argument;
 import io.micronaut.core.util.StringUtils;
+import io.micronaut.core.util.SupplierUtil;
 import io.micronaut.http.MediaType;
 import io.micronaut.http.annotation.FilterMatcher;
 import io.micronaut.http.bind.DefaultRequestBinderRegistry;
@@ -76,6 +77,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Supplier;
 
 /**
  * Factory to create {@literal java.net.http.*} HTTP Clients.
@@ -98,6 +100,11 @@ public final class DefaultJdkHttpClientRegistry implements AutoCloseable, HttpCl
     private final LoadBalancerResolver loadBalancerResolver;
     private final DefaultJdkHttpClientConfiguration defaultHttpClientConfiguration;
     private final @Nullable JsonMapper jsonMapper;
+    /**
+     * The built-in body handlers of the isolated clients. They hold no application beans, so the
+     * clients share them, and their caches.
+     */
+    private final Supplier<MessageBodyHandlerRegistry> isolatedHandlerRegistry;
     @Nullable
     private final MediaTypeCodecRegistry mediaTypeCodecRegistry;
     private final MessageBodyHandlerRegistry messageBodyHandlerRegistry;
@@ -123,6 +130,7 @@ public final class DefaultJdkHttpClientRegistry implements AutoCloseable, HttpCl
         this.defaultHttpClientConfiguration = defaultHttpClientConfiguration;
         this.clientFilterResolver = httpClientFilterResolver;
         this.jsonMapper = jsonMapper;
+        this.isolatedHandlerRegistry = SupplierUtil.memoized(() -> JdkHttpClientFactory.createDefaultMessageBodyHandlerRegistry(jsonMapper));
         this.mediaTypeCodecRegistry = mediaTypeCodecRegistry;
         this.messageBodyHandlerRegistry = messageBodyHandlerRegistry;
         this.requestBinderRegistryProvider = requestBinderRegistryProvider;
@@ -474,7 +482,7 @@ public final class DefaultJdkHttpClientRegistry implements AutoCloseable, HttpCl
         // builder this constructor creates is never used: AbstractJdkHttpClient#configureIsolated
         // sets the SSL context. The registry does not track the client: the caller closes it.
         return new DefaultJdkHttpClient(null, new IsolatedHttpClientConfiguration(configuration),
-            MediaTypeCodecRegistry.of(), JdkHttpClientFactory.createDefaultMessageBodyHandlerRegistry(jsonMapper),
+            MediaTypeCodecRegistry.of(), isolatedHandlerRegistry.get(),
             ConversionService.SHARED);
     }
 

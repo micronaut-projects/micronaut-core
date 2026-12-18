@@ -46,12 +46,16 @@ public interface HttpClientRegistry<T extends HttpClient> {
      *
      * <p>The caller must validate destinations and close the client, or its blocking view, after
      * use. A destination validated before the request is resolved again when the client
-     * connects.</p>
+     * connects. Create a client once and reuse it, for example in a bean's constructor: a new
+     * client has no pooled connections or TLS sessions.</p>
      *
      * <p>Implementation notes: the Netty registry keeps a reference to each isolated client until
      * it is closed and closes the open ones when the registry closes, and it uses the configured
-     * address resolver group, whose bean can check the resolved addresses. The JDK registry does
-     * not track isolated clients and has no per-client resolver.</p>
+     * address resolver group, whose bean can check the resolved addresses. Without one, it looks
+     * names up on a few threads that its isolated clients share, not on the event loops. Without
+     * a pool idle timeout, its isolated clients close idle connections after 30 seconds. The JDK
+     * registry does not track isolated clients and has no per-client resolver, and each JDK
+     * isolated client owns a selector thread.</p>
      *
      * @param configuration Source of timeout, response size, decompression, pool and logger name
      *                      settings, and of the Netty event loop group and address resolution

@@ -34,8 +34,10 @@ import org.jspecify.annotations.Nullable;
 import io.micronaut.core.convert.ConversionService;
 import io.micronaut.core.type.Argument;
 import io.micronaut.core.util.StringUtils;
+import io.micronaut.core.util.SupplierUtil;
 import io.micronaut.http.MediaType;
 import io.micronaut.http.annotation.FilterMatcher;
+import io.micronaut.http.bind.DefaultRequestBinderRegistry;
 import io.micronaut.http.bind.RequestBinderRegistry;
 import io.micronaut.http.body.MessageBodyHandlerRegistry;
 import io.micronaut.http.body.MessageBodyReader;
@@ -116,6 +118,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.ThreadFactory;
+import java.util.function.Supplier;
 
 /**
  * Factory for the default implementation of the {@link HttpClient} interface based on Netty.
@@ -202,6 +205,18 @@ class DefaultNettyHttpClientRegistry implements AutoCloseable,
     private final CompositeNettyClientCustomizer clientCustomizer = new CompositeNettyClientCustomizer();
     @Nullable
     private final ExecutorService blockingExecutor;
+    /**
+     * The resolver groups of the isolated clients that do not name one, by DNS resolution mode,
+     * created on first use and closed with this registry.
+     */
+    private final Map<HttpClientConfiguration.DnsResolutionMode, OffloadedAddressResolverGroup> isolatedResolverGroups = new ConcurrentHashMap<>(2);
+    /**
+     * The built-in body handlers and request binders of the isolated clients. They hold no
+     * application beans, so the clients share them, and their caches.
+     */
+    private final Supplier<MessageBodyHandlerRegistry> isolatedHandlerRegistry;
+    private final Supplier<RequestBinderRegistry> isolatedBinderRegistry =
+        SupplierUtil.memoized(() -> new DefaultRequestBinderRegistry(ConversionService.SHARED));
 
     /**
      * Default constructor.
@@ -254,6 +269,7 @@ class DefaultNettyHttpClientRegistry implements AutoCloseable,
         this.eventLoopGroupFactory = eventLoopGroupFactory;
         this.eventLoopGroupRegistry = eventLoopGroupRegistry;
         this.jsonMapper = jsonMapper;
+        this.isolatedHandlerRegistry = SupplierUtil.memoized(() -> NettyHttpClient.createDefaultMessageBodyHandlerRegistry(jsonMapper));
         this.blockingExecutor = blockingExecutor;
     }
 
@@ -266,10 +282,11 @@ class DefaultNettyHttpClientRegistry implements AutoCloseable,
         DefaultHttpClient client = DefaultHttpClient.builder()
             .configuration(isolated)
             .codecRegistry(MediaTypeCodecRegistry.of())
-            .handlerRegistry(NettyHttpClient.createDefaultMessageBodyHandlerRegistry(jsonMapper))
+            .handlerRegistry(isolatedHandlerRegistry.get())
+            .requestBinderRegistry(isolatedBinderRegistry.get())
             .eventLoopGroup(resolveEventLoopGroup(isolated, beanContext))
             .socketChannelFactory(resolveSocketChannelFactory(NettyChannelType.CLIENT_SOCKET, isolated, beanContext))
-            .resolverGroup(isolatedResolverGroup(isolated.getAddressResolverGroupName()))
+            .resolverGroup(isolatedResolverGroup(isolated))
             .blockingExecutor(blockingExecutor)
             .lifecycleListener(balancedClientTracker)
             .build();
@@ -277,9 +294,18 @@ class DefaultNettyHttpClientRegistry implements AutoCloseable,
         return client;
     }
 
-    private @Nullable AddressResolverGroup<?> isolatedResolverGroup(@Nullable String name) {
+    /**
+     * @param configuration The configuration of an isolated client
+     * @return The named resolver group bean, else a group that resolves off the event loop, or
+     * {@code null} for the NOOP mode, which leaves the resolution to the transport
+     */
+    private @Nullable AddressResolverGroup<?> isolatedResolverGroup(HttpClientConfiguration configuration) {
+        String name = configuration.getAddressResolverGroupName();
         if (name == null) {
-            return null;
+            // the default resolvers look up a name on the event loop, which the application's server may share
+            HttpClientConfiguration.DnsResolutionMode mode = configuration.getDnsResolutionMode();
+            return mode == HttpClientConfiguration.DnsResolutionMode.NOOP ? null : isolatedResolverGroups.computeIfAbsent(mode,
+                m -> new OffloadedAddressResolverGroup(m == HttpClientConfiguration.DnsResolutionMode.ROUND_ROBIN));
         }
         return beanContext.findBean(AddressResolverGroup.class, Qualifiers.byName(name))
             .orElseThrow(() -> new ConfigurationException("No AddressResolverGroup bean named '" + name
@@ -345,6 +371,9 @@ class DefaultNettyHttpClientRegistry implements AutoCloseable,
             }
             balancedClients.clear();
         }
+        // after the isolated clients, which use them
+        isolatedResolverGroups.values().forEach(OffloadedAddressResolverGroup::close);
+        isolatedResolverGroups.clear();
     }
 
     /**
@@ -378,8 +407,10 @@ class DefaultNettyHttpClientRegistry implements AutoCloseable,
     }
 
     /**
+     * Whether this registry still refreshes and closes a client, for tests.
+     *
      * @param client A client this registry created
-     * @return Whether this registry still refreshes and closes the client, for tests
+     * @return Whether the registry tracks the client
      */
     boolean tracks(NettyHttpClient client) {
         return balancedClients.contains(client);

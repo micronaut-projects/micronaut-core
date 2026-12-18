@@ -20,15 +20,18 @@ import io.micronaut.context.ApplicationContext;
 import io.micronaut.context.exceptions.ConfigurationException;
 import io.micronaut.http.client.DefaultHttpClientConfiguration;
 import io.micronaut.http.client.HttpClient;
+import io.micronaut.http.client.HttpClientConfiguration;
 import io.micronaut.http.client.HttpClientRegistry;
 import io.micronaut.http.client.exceptions.HttpClientResponseException;
 import io.micronaut.inject.qualifiers.Qualifiers;
 import io.micronaut.runtime.context.scope.refresh.RefreshEvent;
 import io.micronaut.runtime.server.EmbeddedServer;
+import io.netty.channel.DefaultEventLoop;
 import io.netty.channel.EventLoopGroup;
 import io.netty.resolver.AddressResolver;
 import io.netty.resolver.AddressResolverGroup;
 import io.netty.resolver.DefaultNameResolver;
+import io.netty.resolver.NoopAddressResolverGroup;
 import io.netty.util.concurrent.EventExecutor;
 import org.junit.jupiter.api.Test;
 
@@ -40,10 +43,12 @@ import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -109,6 +114,63 @@ class IsolatedClientTest {
                 assertEquals(404, assertThrows(HttpClientResponseException.class, () -> isolated.toBlocking().exchange(url)).code());
             }
             assertTrue(resolvers.get() > 0, "resolvers created by the configured group");
+        }
+    }
+
+    @Test
+    void resolvesOffTheEventLoopsUnlessAGroupIsNamed() throws Exception {
+        HttpServer server = okServer();
+        var eventLoop = new DefaultEventLoop();
+        var context = ApplicationContext.run();
+        var registry = context.getBean(HttpClientRegistry.class);
+        var roundRobin = new DefaultHttpClientConfiguration();
+        roundRobin.setDnsResolutionMode(HttpClientConfiguration.DnsResolutionMode.ROUND_ROBIN);
+        var noop = new DefaultHttpClientConfiguration();
+        noop.setDnsResolutionMode(HttpClientConfiguration.DnsResolutionMode.NOOP);
+        OffloadedAddressResolverGroup shared;
+        try (var first = (DefaultHttpClient) registry.createIsolatedClient(new DefaultHttpClientConfiguration());
+             var second = (DefaultHttpClient) registry.createIsolatedClient(new DefaultHttpClientConfiguration());
+             var thirdRoundRobin = (DefaultHttpClient) registry.createIsolatedClient(roundRobin);
+             var fourthNoop = (DefaultHttpClient) registry.createIsolatedClient(noop)) {
+            shared = assertInstanceOf(OffloadedAddressResolverGroup.class, first.connectionManager().getResolverGroup(), "default mode");
+            assertSame(shared, second.connectionManager().getResolverGroup(), "the isolated clients share the group");
+            var roundRobinGroup = assertInstanceOf(OffloadedAddressResolverGroup.class, thirdRoundRobin.connectionManager().getResolverGroup(), "round-robin mode");
+            assertNotSame(shared, roundRobinGroup, "a group per mode");
+            assertSame(NoopAddressResolverGroup.INSTANCE, fourthNoop.connectionManager().getResolverGroup(), "NOOP mode");
+            assertEquals("ok", first.toBlocking().retrieve("http://" + InetAddress.getLoopbackAddress().getHostAddress() + ":" + server.getAddress().getPort() + "/"), "a fetch through the group");
+            var resolver = shared.getResolver(eventLoop);
+            context.close();
+            var resolution = resolver.resolve(InetSocketAddress.createUnresolved("localhost", 80));
+            assertTrue(resolution.await(5, TimeUnit.SECONDS), "completed");
+            assertFalse(resolution.isSuccess(), "the registry closes the group");
+        } finally {
+            server.stop(0);
+            eventLoop.shutdownGracefully(0, 0, TimeUnit.SECONDS);
+        }
+    }
+
+    private static HttpServer okServer() throws IOException {
+        HttpServer server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        server.createContext("/", exchange -> {
+            byte[] body = "ok".getBytes(StandardCharsets.UTF_8);
+            try (exchange; OutputStream out = exchange.getResponseBody()) {
+                exchange.sendResponseHeaders(200, body.length);
+                out.write(body);
+            }
+        });
+        server.start();
+        return server;
+    }
+
+    @Test
+    void sharesTheBuiltInBodyHandlers() {
+        try (ApplicationContext context = ApplicationContext.run()) {
+            var registry = context.getBean(HttpClientRegistry.class);
+            try (var first = (DefaultHttpClient) registry.createIsolatedClient(new DefaultHttpClientConfiguration());
+                 var second = (DefaultHttpClient) registry.createIsolatedClient(new DefaultHttpClientConfiguration())) {
+                assertSame(first.getHandlerRegistry(), second.getHandlerRegistry(), "isolated clients");
+                assertNotSame(((DefaultHttpClient) registry.getDefaultClient()).getHandlerRegistry(), first.getHandlerRegistry(), "regular client");
+            }
         }
     }
 

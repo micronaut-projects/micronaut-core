@@ -49,6 +49,13 @@ import java.util.concurrent.ThreadFactory;
  */
 @Internal
 public final class IsolatedHttpClientConfiguration extends HttpClientConfiguration {
+    /**
+     * How long a pooled connection stays open without a request when the supplied configuration
+     * sets no pool idle timeout: a host the client fetches from once must not keep a connection,
+     * and its file descriptor, open for as long as that host wants. The JDK client closes its
+     * idle connections after the same time by default.
+     */
+    static final Duration DEFAULT_POOL_IDLE_TIMEOUT = Duration.ofSeconds(30);
     private static final Logger LOG = LoggerFactory.getLogger(IsolatedHttpClientConfiguration.class);
     private final ConnectionPoolConfiguration pool;
     private final boolean frozen;
@@ -61,7 +68,7 @@ public final class IsolatedHttpClientConfiguration extends HttpClientConfigurati
         setFollowRedirects(false);
         setConnectTimeout(source.getConnectTimeout().orElse(null));
         setConnectTtl(source.getConnectTtl().orElse(null));
-        setConnectionPoolIdleTimeout(source.getConnectionPoolIdleTimeout().orElse(null));
+        setConnectionPoolIdleTimeout(source.getConnectionPoolIdleTimeout().orElse(DEFAULT_POOL_IDLE_TIMEOUT));
         setReadTimeout(source.getReadTimeout().orElse(null));
         setExpectContinueTimeout(source.getExpectContinueTimeout().orElse(null));
         setReadIdleTimeout(source.getReadIdleTimeout().orElse(null));
