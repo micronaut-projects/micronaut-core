@@ -4977,6 +4977,24 @@ def _guard_of_own_import(scope, guard):
     return lambda test: guard(test) or (isinstance(test, ast.Name) and id(test) in after.get(test.id, ()))
 
 
+def _annotation_targets(statements):
+    """
+    The names the assignment expressions in the annotations of the defs of a scope bind in it, as annotations that
+    are evaluated where a def is defined do.
+    """
+    names = set()
+    for node in _module_scope_nodes(statements):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            arguments = node.args
+            parameters = [*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs, arguments.vararg,
+                          arguments.kwarg]
+            annotations = [parameter.annotation for parameter in parameters if parameter is not None]
+            for annotation in [*annotations, node.returns]:
+                if annotation is not None:
+                    names.update(_assignment_expression_targets(annotation))
+    return names
+
+
 def _nonlocal_reaches(scope, name):
     """
     Whether a function or a class body inside ``scope`` declares ``name`` nonlocal and binds or deletes it, and so
@@ -4990,7 +5008,7 @@ def _nonlocal_reaches(scope, name):
                 declares = any(isinstance(own, ast.Nonlocal) and name in own.names for own in _scope_own_nodes(child.body))
                 if declares and not shadowed:
                     written = _module_scope_names(child.body)
-                    if name in written or "*" in written:
+                    if name in written or "*" in written or name in _annotation_targets(child.body):
                         return True
                 local = not isinstance(child, ast.ClassDef) and name in _scope_locals(child)
                 if visit(child, shadowed or local):
