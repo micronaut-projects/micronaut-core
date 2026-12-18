@@ -432,6 +432,7 @@ class ListenerConfigurationSpec extends Specification {
         def reader = Thread.start {
             while (reading.get()) {
                 seenSizes.add(server.boundAddresses.size())
+                Thread.onSpinWait()
             }
         }
 
