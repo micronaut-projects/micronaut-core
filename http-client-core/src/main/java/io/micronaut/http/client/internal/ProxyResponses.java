@@ -69,17 +69,24 @@ public final class ProxyResponses {
      * @param log      The logger of failures
      */
     public static void discard(HttpResponse<?> response, Logger log) {
+        HttpResponse<?> current;
         try {
-            HttpResponse<?> current = unwrap(response);
-            // the object body first, so that it is not read from a response that is already closed
+            current = unwrap(response);
+        } catch (RuntimeException e) {
+            logFailure(log, response, e);
+            return;
+        }
+        // the object body first, so that it is not read from a response that is already closed
+        try {
             if (current.getBody().orElse(null) instanceof AutoCloseable body) {
                 close(body, response, log);
             }
-            if (current instanceof ByteBodyHttpResponse<?> byteBodyResponse) {
-                close(byteBodyResponse, response, log);
-            }
         } catch (RuntimeException e) {
+            // a body that cannot be read does not keep the bytes from being closed
             logFailure(log, response, e);
+        }
+        if (current instanceof ByteBodyHttpResponse<?> byteBodyResponse) {
+            close(byteBodyResponse, response, log);
         }
     }
 

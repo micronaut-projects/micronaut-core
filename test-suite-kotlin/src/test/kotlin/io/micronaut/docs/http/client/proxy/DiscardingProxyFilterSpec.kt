@@ -16,6 +16,7 @@ import io.micronaut.http.client.HttpClient
 import io.micronaut.http.client.exceptions.HttpClientResponseException
 import io.micronaut.runtime.server.EmbeddedServer
 import reactor.core.publisher.Flux
+import java.time.Duration
 
 /**
  * The guide example of a filter that discards an upstream response it does not relay: it frees
@@ -65,7 +66,7 @@ class DiscardingProxyFilterSpec : StringSpec() {
         @Produces(MediaType.APPLICATION_OCTET_STREAM)
         fun status(code: Int): HttpResponse<Flux<ByteArray>> {
             val chunk = ByteArray(CHUNK_SIZE)
-            return HttpResponse.ok(Flux.range(0, CHUNKS).map { chunk }).status(code, "Upstream Error")
+            return HttpResponse.ok(Flux.range(0, CHUNKS).map { chunk }.delayElements(Duration.ofMillis(5))).status(code, "Upstream Error")
         }
     }
 

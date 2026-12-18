@@ -187,6 +187,70 @@ class ProxyHttpClientDiscardSpec extends Specification {
         0 * log.debug(*_)
     }
 
+    void "a null response is left alone"() {
+        when:
+        new ReactiveClient().discard(null)
+
+        then:
+        noExceptionThrown()
+    }
+
+    void "a body that cannot be read does not keep the response bytes from being closed"() {
+        given:
+        CloseableByteBody body = Mock()
+        HttpResponse<?> unreadable = Stub() {
+            getBody() >> { throw new IllegalStateException('cannot read the body') }
+        }
+
+        when:
+        new ReactiveClient().discard(ByteBodyHttpResponseWrapper.wrap(unreadable, body))
+
+        then:
+        1 * body.close()
+        noExceptionThrown()
+    }
+
+    void "a closeable body of a wrapped response is closed"() {
+        given:
+        AutoCloseable closeable = Mock()
+
+        when:
+        new ReactiveClient().discard(new HttpResponseWrapper<>(HttpResponse.ok(closeable)))
+
+        then:
+        1 * closeable.close()
+    }
+
+    void "a closeable body is closed before the response bytes"() {
+        given:
+        AutoCloseable closeable = Mock()
+        CloseableByteBody body = Mock()
+
+        when:
+        new ReactiveClient().discard(ByteBodyHttpResponseWrapper.wrap(HttpResponse.ok(closeable), body))
+
+        then:
+        1 * closeable.close()
+
+        then:
+        1 * body.close()
+    }
+
+    void "the bytes of a proxied response are closed once when it is discarded twice"() {
+        given: 'the response type the proxy clients return, whose close is idempotent'
+        CloseableByteBody body = Mock()
+        MutableHttpResponse<?> response = MutableByteBodyHttpResponse.of(HttpResponse.ok(), body)
+        ProxyHttpClient client = new ReactiveClient()
+
+        when: 'discard is called twice, which its contract does not allow'
+        client.discard(response)
+        client.discard(response)
+
+        then: 'nothing is released twice, and nothing is thrown'
+        1 * body.close()
+        noExceptionThrown()
+    }
+
     void "the async view of a reactive client discards through the client"() {
         given:
         DiscardingClient client = new DiscardingClient()

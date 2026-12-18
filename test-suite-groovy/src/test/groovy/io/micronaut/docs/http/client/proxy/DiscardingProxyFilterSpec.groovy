@@ -16,6 +16,8 @@ import spock.lang.AutoCleanup
 import spock.lang.Shared
 import spock.lang.Specification
 
+import java.time.Duration
+
 /**
  * The guide example of a filter that discards an upstream response it does not relay: it frees
  * the single pooled upstream connection, also for a status code {@link HttpStatus} does not know.
@@ -72,7 +74,7 @@ class DiscardingProxyFilterSpec extends Specification {
         @Produces(MediaType.APPLICATION_OCTET_STREAM)
         HttpResponse<Flux<byte[]>> status(int code) {
             byte[] chunk = new byte[CHUNK_SIZE]
-            return HttpResponse.ok(Flux.range(0, CHUNKS).map { chunk }).status(code, 'Upstream Error')
+            return HttpResponse.ok(Flux.range(0, CHUNKS).map { chunk }.delayElements(Duration.ofMillis(5))).status(code, 'Upstream Error')
         }
     }
 }

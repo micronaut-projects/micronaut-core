@@ -1,5 +1,9 @@
 package io.micronaut.http.client.netty;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import io.micronaut.context.ApplicationContext;
 import io.micronaut.context.annotation.Requires;
 import io.micronaut.core.convert.ConversionService;
@@ -26,14 +30,18 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.slf4j.LoggerFactory;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Stream;
 
 /**
  * {@link ProxyHttpClient#discard}: a proxied response that is not relayed releases what it holds,
@@ -43,9 +51,12 @@ class ProxyDiscardTest {
     private static final int CHUNKS = 64;
     private static final int CHUNK_SIZE = 64 * 1024;
 
+    private static final String LOGGER_NAME = "io.micronaut.http.client.netty.ProxyDiscardTest.client";
+
     private static EmbeddedServer server;
     private static HttpClient httpClient;
     private static ProxyHttpClient proxyClient;
+    private static ListAppender<ILoggingEvent> clientLog;
 
     @BeforeAll
     static void start() {
@@ -56,16 +67,33 @@ class ProxyDiscardTest {
             "micronaut.http.client.pool.max-concurrent-http1-connections", 1,
             "micronaut.http.client.pool.acquire-timeout", "3s",
             // longer than the acquire timeout, so that a leaked connection is not replaced
-            "micronaut.http.client.read-timeout", "30s"
+            "micronaut.http.client.read-timeout", "30s",
+            // the logger of the client, which discard logs its failures with
+            "micronaut.http.client.logger-name", LOGGER_NAME
         ));
+        clientLog = new ListAppender<>();
+        clientLog.start();
+        Logger logger = (Logger) LoggerFactory.getLogger(LOGGER_NAME);
+        logger.setLevel(Level.DEBUG);
+        logger.addAppender(clientLog);
         httpClient = server.getApplicationContext().createBean(HttpClient.class, server.getURI());
         proxyClient = (ProxyHttpClient) httpClient;
     }
 
     @AfterAll
     static void stop() {
+        Logger logger = (Logger) LoggerFactory.getLogger(LOGGER_NAME);
+        logger.detachAppender(clientLog);
+        logger.setLevel(null);
         httpClient.close();
         server.close();
+    }
+
+    private static List<String> discardFailures() {
+        return clientLog.list.stream()
+            .map(ILoggingEvent::getMessage)
+            .filter(message -> message.startsWith("Failed to discard the proxied response"))
+            .toList();
     }
 
     private static MutableHttpResponse<?> proxy(String path) {
@@ -111,7 +139,20 @@ class ProxyDiscardTest {
 
         proxyClient.discard(response);
 
+        // the proxied bytes were already closed by body(..), which replaced them
         Assertions.assertEquals(0, body.refCnt());
+    }
+
+    @Test
+    void aBufferBodyIsReleasedExactlyOnce() {
+        MutableHttpResponse<?> response = proxy("/proxy-discard/ok");
+        ByteBuf body = Unpooled.copiedBuffer("retained", StandardCharsets.UTF_8).retain();
+        response.body(body);
+
+        proxyClient.discard(response);
+
+        Assertions.assertEquals(1, body.refCnt());
+        body.release();
     }
 
     @Test
@@ -135,15 +176,28 @@ class ProxyDiscardTest {
     }
 
     @Test
-    void aReleasedOrForeignResponseDoesNotThrow() {
+    void aFailureToReleaseIsLoggedWithTheLoggerOfTheClient() {
         ByteBuf released = Unpooled.copiedBuffer("gone", StandardCharsets.UTF_8);
         released.release();
-        NettyMutableHttpResponse<ByteBuf> releasedResponse = fullResponse(released);
+        clientLog.list.clear();
 
-        Assertions.assertDoesNotThrow(() -> proxyClient.discard(releasedResponse));
-        Assertions.assertDoesNotThrow(() -> proxyClient.discard(HttpResponse.ok("text")));
-        Assertions.assertDoesNotThrow(() -> proxyClient.discard(HttpResponse.noContent()));
-        Assertions.assertDoesNotThrow(() -> proxyClient.discard(fullResponse("not a buffer")));
+        Assertions.assertDoesNotThrow(() -> proxyClient.discard(fullResponse(released)));
+
+        Assertions.assertEquals(List.of("Failed to discard the proxied response (status {}): {}"), discardFailures());
+    }
+
+    static Stream<HttpResponse<?>> responsesWithoutResources() {
+        return Stream.<HttpResponse<?>>of(HttpResponse.ok("text"), HttpResponse.noContent(), fullResponse("not a buffer"));
+    }
+
+    @ParameterizedTest
+    @MethodSource("responsesWithoutResources")
+    void aResponseWithoutResourcesIsLeftAlone(HttpResponse<?> response) {
+        clientLog.list.clear();
+
+        Assertions.assertDoesNotThrow(() -> proxyClient.discard(response));
+
+        Assertions.assertEquals(List.of(), discardFailures());
     }
 
     @Requires(property = "spec.name", value = "ProxyDiscardTest")
@@ -165,7 +219,8 @@ class ProxyDiscardTest {
         @Produces(MediaType.APPLICATION_OCTET_STREAM)
         Flux<byte[]> stream() {
             byte[] chunk = new byte[CHUNK_SIZE];
-            return Flux.range(0, CHUNKS).map(i -> chunk);
+            // slower than the discard, so that the stream is still in flight when it is discarded
+            return Flux.range(0, CHUNKS).map(i -> chunk).delayElements(Duration.ofMillis(5));
         }
     }
 }
