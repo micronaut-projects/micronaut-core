@@ -22,6 +22,7 @@ import io.netty.resolver.AddressResolver;
 import io.netty.resolver.AddressResolverGroup;
 import io.netty.util.concurrent.EventExecutor;
 import io.netty.util.concurrent.Promise;
+import io.netty.util.concurrent.ScheduledFuture;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -143,6 +144,7 @@ final class PolicyAddressResolverGroup extends AddressResolverGroup<InetSocketAd
                 ConnectionManager.ResolutionExecutor workers = lookupExecutor.get();
                 try {
                     workers.execute(pending);
+                    expireAtDeadline(executor, workers, pending);
                 } catch (RejectedExecutionException e) {
                     if (workers.isShutdown()) {
                         promise.tryFailure(new HttpClientException("The HTTP client is closed", e));
@@ -156,6 +158,27 @@ final class PolicyAddressResolverGroup extends AddressResolverGroup<InetSocketAd
                 }
             }
         };
+    }
+
+    /**
+     * Fails a lookup that still waits for a worker when its wait limit passes, and frees its slot in
+     * the queue, so that neither the connection nor the lookups queued behind it wait for a worker
+     * to become free. A lookup whose connection completes in any other way, for example because it
+     * was cancelled, also leaves the queue at once.
+     */
+    private void expireAtDeadline(EventExecutor eventExecutor, ConnectionManager.ResolutionExecutor workers, PendingLookup pending) {
+        Duration maxWait = pending.maxWait();
+        ScheduledFuture<?> deadline = maxWait == null ? null : eventExecutor.schedule(() -> {
+            if (workers.remove(pending)) {
+                pending.expire();
+            }
+        }, maxWait.toNanos(), TimeUnit.NANOSECONDS);
+        pending.promise().addListener(future -> {
+            if (deadline != null) {
+                deadline.cancel(false);
+            }
+            workers.remove(pending);
+        });
     }
 
     /**
@@ -198,7 +221,9 @@ final class PolicyAddressResolverGroup extends AddressResolverGroup<InetSocketAd
      * A lookup that fails its promise if the client closes before a worker runs it, so that
      * the connection does not wait forever. A lookup that waited longer than its limit for a
      * worker fails without running: the request that wanted the connection has likely given up,
-     * and a blocking lookup for it would delay the lookups queued behind it.
+     * and a blocking lookup for it would delay the lookups queued behind it. A timer on the event
+     * loop fails it at the limit while it is queued; this check covers a lookup that a worker
+     * took from the queue just before the timer ran.
      *
      * @param promise The promise of the connection that waits for the lookup
      * @param host The host to look up
@@ -213,11 +238,15 @@ final class PolicyAddressResolverGroup extends AddressResolverGroup<InetSocketAd
                 return;
             }
             if (maxWait != null && System.nanoTime() - queuedAt > maxWait.toNanos()) {
-                promise.tryFailure(new HttpClientException("The address lookup for " + host + " waited more than " + maxWait
-                    + " for a lookup worker and was dropped"));
+                expire();
                 return;
             }
             task.run();
+        }
+
+        void expire() {
+            promise.tryFailure(new HttpClientException("The address lookup for " + host + " waited more than " + maxWait
+                + " for a lookup worker and was dropped"));
         }
 
         void abandon() {

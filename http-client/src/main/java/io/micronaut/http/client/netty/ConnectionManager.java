@@ -3655,6 +3655,14 @@ public class ConnectionManager {
             return executor.getQueue().size();
         }
 
+        /**
+         * @param task A task passed to {@link #execute(Runnable)}
+         * @return Whether the task was still waiting for a worker and is now removed from the queue
+         */
+        boolean remove(Runnable task) {
+            return executor.remove(task);
+        }
+
         void shutdown() {
             for (Runnable discarded : executor.shutdownNow()) {
                 if (discarded instanceof PolicyAddressResolverGroup.PendingLookup lookup) {
