@@ -36,6 +36,7 @@ import java.util.function.Predicate;
 import java.util.zip.GZIPInputStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -106,6 +107,19 @@ class BodyFiltersTest extends GatewayTestBase {
         RawHttp.Response small = chunked("/sized-rewrite/inspect/x", "abc", "de");
         assertEquals(200, small.status(), small.toString());
         assertEquals("ABCDE", small.inspected("body"));
+    }
+
+    @Test
+    void aRangeIsNotAskedForABodyThatIsRewritten() throws Exception {
+        // an upstream that honours the range would answer 206, which is relayed as it is
+        RawHttp.Response response = get("/modify-response/inspect/x", "Range: bytes=0-", "If-Range: \"v1\"");
+        assertEquals(200, response.status(), response.toString());
+        String text = response.text();
+        assertTrue(text.contains("/INSPECT/X"), text);
+        assertFalse(text.contains("BYTES=0-"), text);
+        assertFalse(text.contains("\"V1\""), text);
+        // without a rewrite the range is relayed
+        assertEquals("bytes=0-", get("/yaml-upper-plain/inspect/x", "Range: bytes=0-").inspected("h:range"));
     }
 
     @Test
@@ -230,6 +244,8 @@ class BodyFiltersTest extends GatewayTestBase {
         public void routes(GatewayRouteBuilder gateway) {
             gateway.route("modify-request").path("/modify-request/**")
                 .filters(GatewayFilters.stripPrefix(1), GatewayFilters.modifyRequestBody(64, upper)).uri(upstream);
+            gateway.route("yaml-upper-plain").path("/yaml-upper-plain/**")
+                .filters(GatewayFilters.stripPrefix(1)).uri(upstream);
             gateway.route("sized-rewrite").path("/sized-rewrite/**")
                 .filters(GatewayFilters.stripPrefix(1), GatewayFilters.requestSize(10), GatewayFilters.modifyRequestBody(64, upper)).uri(upstream);
             gateway.route("modify-response").path("/modify-response/**")

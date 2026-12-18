@@ -238,6 +238,9 @@ final class DefaultProxyHandler implements ProxyHandler {
             }
             if (!responseRewrites.isEmpty()) {
                 narrowAcceptEncoding(upstream.getHeaders());
+                // a part of the body cannot be rewritten, and a 206 is relayed as it is: the whole body is asked for
+                upstream.getHeaders().remove(HttpHeaders.RANGE);
+                upstream.getHeaders().remove(HttpHeaders.IF_RANGE);
             }
         } catch (ProxyPaths.UpstreamPathException e) {
             return CompletableFuture.failedFuture(new UpstreamException(HttpStatus.BAD_GATEWAY, route.getId(),
