@@ -126,6 +126,24 @@ class ReplayRetryTest extends GatewayTestBase {
     }
 
     @Test
+    void theKeptResponseIsTheAnswerWhenTheBodyOutgrowsTheReplayLimitDuringTheDelay() throws Exception {
+        AtomicInteger calls = new AtomicInteger();
+        scripted.on("/outgrown", (request, in, out, socket) -> {
+            calls.incrementAndGet();
+            // answers before the body ended, and still reads the rest of it
+            ScriptedUpstream.write(out, "HTTP/1.1 503 Service Unavailable\r\nRetry-After: 7\r\nContent-Length: 4\r\n\r\nbusy");
+            request.readBody(in);
+            return true;
+        });
+        // 3 bytes are kept when the 503 arrives, the next ones go over the 8 the route keeps
+        RawHttp.Response response = post("/replay-slow-small/outgrown", "abc", "more than eight bytes");
+        assertEquals(503, response.status(), response.toString());
+        assertEquals("7", response.header("Retry-After"));
+        assertEquals("busy", response.text());
+        assertEquals(1, calls.get());
+    }
+
+    @Test
     void ry09TheBodyOfAMethodThatIsNotRetriedIsNotKept() throws Exception {
         List<String> bodies = failFirst("/ry09");
         RawHttp.Response response = post("/replay-get-only/ry09", "not ", "kept");
@@ -171,6 +189,8 @@ class ReplayRetryTest extends GatewayTestBase {
             gateway.route("replay").path("/replay/**").filters(GatewayFilters.stripPrefix(1), kept).retry(retryPost).uri(scripted);
             gateway.route("replay-small").path("/replay-small/**").filters(GatewayFilters.stripPrefix(1), kept)
                 .retry(retryPost.withMaxReplayBytes(8)).uri(scripted);
+            gateway.route("replay-slow-small").path("/replay-slow-small/**").filters(GatewayFilters.stripPrefix(1))
+                .retry(GatewayRetry.of(2).withMethods("POST").withStatuses(503).withBackoff(Duration.ofMillis(800), 1).withMaxReplayBytes(8)).uri(scripted);
             gateway.route("replay-get-only").path("/replay-get-only/**").filters(GatewayFilters.stripPrefix(1), kept)
                 .retry(GatewayRetry.of(2).withStatuses(503).withBackoff(Duration.ofMillis(1), 1)).uri(scripted);
             gateway.route("handback").path("/handback/**").filters(GatewayFilters.stripPrefix(1))

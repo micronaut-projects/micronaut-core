@@ -1170,7 +1170,7 @@ final class DefaultProxyHandler implements ProxyHandler {
                     // an abandoned relay has no one to answer: no fallback runs for it
                     closeHeld();
                     body.release();
-                } else if (held.get() != null && unwrap(failure) instanceof RetryableAttempt) {
+                } else if (held.get() != null && (unwrap(failure) instanceof RetryableAttempt || unwrap(failure) instanceof BodyNotResendable)) {
                     // the retries of a status stopped: the last response is the answer
                     HttpResponse<?> last = held.getAndSet(null);
                     try {
@@ -1342,12 +1342,13 @@ final class DefaultProxyHandler implements ProxyHandler {
          */
         private CompletionStage<HttpResponse<?>> attempt() {
             int attempt = attempts.incrementAndGet();
+            if (attempt > 1 && !body.canResend()) {
+                // the body outgrew what is kept of it during the delay: the response kept from the
+                // previous attempt, if any, is the answer
+                return CompletableFuture.failedFuture(new BodyNotResendable());
+            }
             // the next attempt runs: the response kept from the previous one is not the answer
             closeHeld();
-            if (attempt > 1 && !body.canResend()) {
-                // never reached: a body that cannot be sent again makes a failure final
-                return CompletableFuture.failedFuture(new IllegalStateException("The body of the request cannot be sent again"));
-            }
             if (result.isDone()) {
                 return CompletableFuture.failedFuture(new IllegalStateException("The relay was cancelled"));
             }
@@ -1683,6 +1684,15 @@ final class DefaultProxyHandler implements ProxyHandler {
     /**
      * An attempt that is sent again, with its failure as the cause.
      */
+    /**
+     * The body of the request can no longer be sent again for the next attempt.
+     */
+    static final class BodyNotResendable extends IllegalStateException {
+        BodyNotResendable() {
+            super("The body of the request cannot be sent again");
+        }
+    }
+
     static final class RetryableAttempt extends RuntimeException {
         RetryableAttempt(Throwable cause) {
             super(cause.getMessage(), cause, false, false);
