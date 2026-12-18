@@ -60,7 +60,12 @@ class StringUtilsTest {
             Arguments.of("a\nbcdef", 3, "a b..."),
             Arguments.of("ab\uD83D\uDE00c", 3, "ab..."),
             Arguments.of("ab\uD83D\uDE00c", 4, "ab\uD83D\uDE00..."),
-            Arguments.of("ab\uD83D\uDE00", 4, "ab\uD83D\uDE00")
+            Arguments.of("ab\uD83D\uDE00", 4, "ab\uD83D\uDE00"),
+            Arguments.of("ab\uD83Dcd", 3, "ab\uD83D..."),
+            Arguments.of("a\u2028b\u2029c", 20, "a b c"),
+            Arguments.of("a\u061Cb\u200Ec\u200Fd\u202Ae\u202Ef\u2066g\u2069h", 20, "a b c d e f g h"),
+            Arguments.of("a\u2029", 1, "a..."),
+            Arguments.of("\u061B\u061D\u200D\u2010\u2027\u2029\u202F\u2065\u206A", 20, "\u061B\u061D\u200D\u2010\u2027 \u202F\u2065\u206A")
         );
     }
 

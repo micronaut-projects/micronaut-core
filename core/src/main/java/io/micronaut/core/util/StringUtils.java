@@ -291,12 +291,16 @@ public final class StringUtils {
      * things:</p>
      * <ul>
      *     <li>It replaces every ISO control character (see {@link Character#isISOControl(char)}), such as a line feed,
-     *     a carriage return, a tab or a {@code NUL}, with a space. Without this, text that contains a line break can
-     *     start what looks like a new log entry, which an attacker can use to forge log entries
+     *     a carriage return, a tab or a {@code NUL}, the Unicode line and paragraph separators ({@code U+2028},
+     *     {@code U+2029}) and the bidirectional formatting characters ({@code U+061C}, {@code U+200E},
+     *     {@code U+200F}, {@code U+202A} to {@code U+202E}, {@code U+2066} to {@code U+2069}) with a space. Without
+     *     this, text that contains a line break can start what looks like a new log entry, and bidirectional
+     *     formatting characters can make the displayed entry read differently from what it contains, which an
+     *     attacker can use to forge log entries
      *     (<a href="https://cwe.mitre.org/data/definitions/117.html">CWE-117</a>).</li>
      *     <li>If the text is longer than {@code maxLength}, it keeps the first {@code maxLength} characters and appends
      *     {@code ...}, so that a large payload cannot flood the logs. When the cut would split a surrogate pair, it
-     *     keeps one character less, so the result never ends with half a code point.</li>
+     *     keeps one character less, so the result never ends with half of that pair.</li>
      * </ul>
      *
      * <p>Lengths count UTF-16 {@code char} values, like {@link String#length()}. A truncated result is therefore at
@@ -315,7 +319,7 @@ public final class StringUtils {
      * @param str       The text to sanitize, can be {@code null}
      * @param maxLength The maximum number of characters to keep from {@code str}, not counting the appended
      *                  {@code ...}. Zero keeps no characters.
-     * @return The text with control characters replaced by spaces, truncated to {@code maxLength} characters, or
+     * @return The text with the characters listed above replaced by spaces, truncated to {@code maxLength} characters, or
      * {@code null} when {@code str} is {@code null}
      * @throws IllegalArgumentException if {@code maxLength} is negative
      * @since 5.3.3
@@ -333,13 +337,13 @@ public final class StringUtils {
         boolean truncated = end > maxLength;
         if (truncated) {
             end = maxLength;
-            if (end > 0 && Character.isHighSurrogate(str.charAt(end - 1))) {
+            if (end > 0 && Character.isSurrogatePair(str.charAt(end - 1), str.charAt(end))) {
                 end--;
             }
         }
         StringBuilder sb = null;
         for (int i = 0; i < end; i++) {
-            if (Character.isISOControl(str.charAt(i))) {
+            if (isUnsafeForLog(str.charAt(i))) {
                 if (sb == null) {
                     sb = new StringBuilder(end + 3).append(str, 0, i);
                 }
@@ -358,6 +362,16 @@ public final class StringUtils {
             sb.append("...");
         }
         return sb.toString();
+    }
+
+    private static boolean isUnsafeForLog(char c) {
+        return Character.isISOControl(c)
+            || c == '\u2028' // LINE SEPARATOR
+            || c == '\u2029' // PARAGRAPH SEPARATOR
+            || c == '\u061C' // ARABIC LETTER MARK
+            || c == '\u200E' || c == '\u200F' // LEFT-TO-RIGHT and RIGHT-TO-LEFT MARK
+            || (c >= '\u202A' && c <= '\u202E') // bidirectional embeddings and overrides
+            || (c >= '\u2066' && c <= '\u2069'); // bidirectional isolates
     }
 
     /**
