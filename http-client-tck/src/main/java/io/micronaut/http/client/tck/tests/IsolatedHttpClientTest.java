@@ -43,6 +43,7 @@ import io.micronaut.http.client.HttpClient;
 import io.micronaut.http.client.HttpClientRegistry;
 import io.micronaut.http.client.exceptions.HttpClientException;
 import io.micronaut.http.client.exceptions.HttpClientResponseException;
+import io.micronaut.http.client.exceptions.ReadTimeoutException;
 import io.micronaut.http.ssl.ClientSslConfiguration;
 import io.micronaut.http.tck.ServerUnderTest;
 import io.micronaut.http.tck.ServerUnderTestProviderUtils;
@@ -174,12 +175,14 @@ class IsolatedHttpClientTest {
         try (ApplicationContext context = ApplicationContext.run()) {
             var settings = new DefaultHttpClientConfiguration();
             settings.setRequestTimeout(Duration.ofSeconds(1));
-            settings.setReadTimeout(Duration.ofSeconds(3));
+            // beyond the assertion window, so that only the request timeout can end the request in time
+            settings.setReadTimeout(Duration.ofSeconds(30));
             String url = "http://" + InetAddress.getLoopbackAddress().getHostAddress() + ":" + server.getAddress().getPort() + "/";
             try (HttpClient isolated = context.getBean(HttpClientRegistry.class).createIsolatedClient(settings)) {
                 long start = System.nanoTime();
-                Assertions.assertThrows(HttpClientException.class, () -> isolated.toBlocking().retrieve(url, byte[].class));
+                ReadTimeoutException timeout = Assertions.assertThrows(ReadTimeoutException.class, () -> isolated.toBlocking().retrieve(url, byte[].class));
                 Duration elapsed = Duration.ofNanos(System.nanoTime() - start);
+                Assertions.assertTrue(timeout.isHeadersReceived(), "the request timed out while the body was still arriving");
                 Assertions.assertTrue(elapsed.compareTo(Duration.ofSeconds(5)) < 0, "the request timeout ends the request, not the end of the body: " + elapsed);
             }
         } finally {
