@@ -52,7 +52,7 @@ class JsonReadOptionsTest {
         JsonMapper original = new JacksonDatabindMapper(tools.jackson.databind.json.JsonMapper.builder(factory)
             .enable(JsonReadFeature.ALLOW_TRAILING_COMMA)
             .build());
-        JsonMapper strict = original.cloneWithReadOptions(new JsonReadOptions(8, CoercionMode.DEFAULT, true, false));
+        JsonMapper strict = original.cloneWithReadOptions(JsonReadOptions.DEFAULT.withStrictSyntax(true));
         for (String json : List.of("[/* comment */1]", "[1,]")) {
             assertThrows(JsonSyntaxException.class, () -> strict.readValue(json, Object.class));
             assertEquals(List.of(1), original.readValue(json, Object.class));
@@ -66,7 +66,7 @@ class JsonReadOptionsTest {
             .disable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
             .enable(JsonReadFeature.ALLOW_JAVA_COMMENTS)
             .build());
-        JsonMapper single = original.cloneWithReadOptions(new JsonReadOptions(8, CoercionMode.DEFAULT, false, true));
+        JsonMapper single = original.cloneWithReadOptions(JsonReadOptions.DEFAULT.withFailOnTrailingTokens(true));
         assertThrows(MismatchedInputException.class, () -> single.readValue("1 2", Integer.class));
         assertEquals(1, single.readValue("1 /* comment */\n", Integer.class));
         assertEquals(1, original.readValue("1 2", Integer.class));
@@ -75,7 +75,7 @@ class JsonReadOptionsTest {
     @Test
     void defaultCoercionModeKeepsMapperRules() throws IOException {
         JsonMapper original = new JacksonDatabindMapper();
-        JsonMapper single = original.cloneWithReadOptions(new JsonReadOptions(8, CoercionMode.DEFAULT, false, true));
+        JsonMapper single = original.cloneWithReadOptions(JsonReadOptions.DEFAULT.withFailOnTrailingTokens(true));
         assertEquals("1", single.readValue("[1]", String.class));
         JsonMapper strict = single.cloneWithReadOptions(JsonReadOptions.strict(8));
         assertThrows(MismatchedInputException.class, () -> strict.readValue("[1]", String.class));
@@ -85,7 +85,7 @@ class JsonReadOptionsTest {
     @Test
     void strictCopyPreservesOriginalArrayCoercions() throws IOException {
         JsonMapper original = new JacksonDatabindMapper();
-        JsonMapper strict = original.cloneWithReadOptions(new JsonReadOptions(8, CoercionMode.STRICT, false, false));
+        JsonMapper strict = original.cloneWithReadOptions(JsonReadOptions.DEFAULT.withCoercionMode(CoercionMode.STRICT));
         Argument<List<String>> strings = Argument.listOf(String.class);
         assertThrows(MismatchedInputException.class, () -> strict.readValue("[\"a\"]", String.class));
         assertThrows(MismatchedInputException.class, () -> strict.readValue("\"a\"", strings));

@@ -54,7 +54,7 @@ public final class JsonMapperReadOptionsTest {
 
     @Test
     void countsOpenContainersAndPreservesTighterLimits() throws IOException {
-        JsonMapper limited = original().cloneWithReadOptions(new JsonReadOptions(2, CoercionMode.DEFAULT, false, false));
+        JsonMapper limited = original().cloneWithReadOptions(JsonReadOptions.DEFAULT.withMaximumNestingDepth(2));
         JsonMapper strict = limited.cloneWithReadOptions(JsonReadOptions.strict(64));
         for (JsonMapper mapper : List.of(limited, strict)) {
             assertEquals(Map.of("a", List.of("b")), mapper.readValue("{\"a\":[\"b\"]}", Object.class));
@@ -65,7 +65,7 @@ public final class JsonMapperReadOptionsTest {
 
     @Test
     void strictSyntaxRejectsExtensions() throws IOException {
-        JsonMapper mapper = original().cloneWithReadOptions(new JsonReadOptions(8, CoercionMode.DEFAULT, true, false));
+        JsonMapper mapper = original().cloneWithReadOptions(JsonReadOptions.DEFAULT.withStrictSyntax(true));
         assertEquals(List.of("a"), mapper.readValue("[\"a\"]", Object.class));
         assertRejected(() -> mapper.readValue("[/* comment */\"a\"]", Object.class));
         assertRejected(() -> mapper.readValue("[\"a\",]", Object.class));
@@ -73,7 +73,7 @@ public final class JsonMapperReadOptionsTest {
 
     @Test
     void requiresOneRootValue() throws IOException {
-        JsonMapper mapper = original().cloneWithReadOptions(new JsonReadOptions(8, CoercionMode.DEFAULT, false, true));
+        JsonMapper mapper = original().cloneWithReadOptions(JsonReadOptions.DEFAULT.withFailOnTrailingTokens(true));
         assertEquals(Map.of(), mapper.readValue("{} \r\n", Object.class));
         assertRejected(() -> mapper.readValue("{} {}", Object.class));
         assertRejected(() -> mapper.readValue("{} trailing", Object.class));
@@ -81,7 +81,7 @@ public final class JsonMapperReadOptionsTest {
 
     @Test
     void strictCoercionRejectsWrappingAndUnwrappingSingleValues() throws IOException {
-        JsonMapper mapper = original().cloneWithReadOptions(new JsonReadOptions(8, CoercionMode.STRICT, false, false));
+        JsonMapper mapper = original().cloneWithReadOptions(JsonReadOptions.DEFAULT.withCoercionMode(CoercionMode.STRICT));
         Argument<List<String>> strings = Argument.listOf(String.class);
         assertEquals(List.of("a"), mapper.readValue("[\"a\"]", strings));
         assertEquals("a", mapper.readValue("\"a\"", String.class));

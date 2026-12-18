@@ -10,7 +10,8 @@ It limits nesting to 64 objects and arrays, counting the root container, and pre
 It also disables implicit type conversions such as reading a number or a single-element array as a string.
 The original mapper keeps its settings.
 
-Use the api:json.JsonReadOptions[] constructor to select the nesting limit, coercion mode, syntax and trailing token checks independently.
+To select the nesting limit, coercion mode, syntax and trailing token checks independently, start from `JsonReadOptions.DEFAULT`, which keeps every mapper setting, and enable only the checks you need, for example `JsonReadOptions.DEFAULT.withFailOnTrailingTokens(true)`.
+See api:json.JsonReadOptions[] for the available options.
 Apply these options before specializing the mapper for a type or view.
 Micronaut Jackson Databind supports these options with its standard JSON mapper and factory.
 Implementations that cannot enforce the requested options throw `UnsupportedOperationException`.
