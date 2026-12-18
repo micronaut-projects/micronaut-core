@@ -58,9 +58,10 @@ public interface EmbeddedServer extends EmbeddedApplication<EmbeddedServer> {
      * that address reaches this server. An {@link java.net.InetSocketAddress} does not say
      * whether the listener is TCP or UDP: a QUIC listener reports the address of its UDP
      * socket, so do not take an address as proof that the same TCP port belongs to this server.
-     * A wildcard address covers the loopback address of its own address family only, and on
-     * some operating systems another process bound to a more specific address, or sharing the
-     * port, receives the connections instead. A listener that serves a connection given by
+     * A wildcard address covers the loopback address of its own address family only, except
+     * that an IPv6 wildcard socket in dual-stack mode also accepts IPv4 connections. On some
+     * operating systems another process bound to a more specific address, or sharing the port,
+     * receives the connections instead. A listener that serves a connection given by
      * an accepted file descriptor makes the whole set empty, since the socket that accepted
      * the connection is not known.</p>
      *
