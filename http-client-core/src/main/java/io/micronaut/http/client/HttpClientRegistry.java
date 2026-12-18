@@ -38,11 +38,19 @@ public interface HttpClientRegistry<T extends HttpClient> {
      * follow redirects. Headers explicitly supplied by the caller are still sent. Bodies are
      * written and read by the built-in handlers for strings, bytes, buffers and
      * {@code Writable}, and for JSON when the application has a JSON mapper,
-     * not by application message body handler or codec beans.
-     * The caller must validate destinations and close the client after use.
+     * not by application message body handler or codec beans. Its connection settings cannot be
+     * changed after creation.
      *
-     * @param configuration Source of timeout, response size, decompression and pool settings.
-     *                      All other settings, including SSL and proxy settings, are ignored.
+     * <p>The caller must validate destinations and close the client, or its blocking view, after
+     * use. The Netty registry keeps a reference to each isolated client until it is closed and
+     * closes the open ones when the registry closes; the JDK registry does not track them. A
+     * destination validated before the request is resolved again when the client connects; the
+     * Netty client copies the address resolver group, whose bean can check the resolved
+     * addresses, while the JDK client has no such per-client hook.</p>
+     *
+     * @param configuration Source of timeout, response size, decompression, pool and (Netty)
+     *                      address resolution settings. All other settings, including SSL and
+     *                      proxy settings, are ignored.
      * @return A new client with its own connections
      * @throws UnsupportedOperationException If this implementation does not support isolated clients
      * @since 5.3.3

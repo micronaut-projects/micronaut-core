@@ -189,11 +189,18 @@ try (HttpClient client = registry.createIsolatedClient(configuration)) {
 }
 ----
 
-Use absolute URLs and close the client when finished.
+Use absolute URLs and close the client, or its blocking view, when finished.
 You can reuse it across requests.
 Each client owns its connections and the Netty implementation shares the application's event loops.
-Only timeout, response size, decompression and pool settings are copied.
-The client connects directly, skips redirects, verifies the server certificate and hostname with the platform trust store and sends no client certificate.
+The Netty registry keeps a reference to each isolated client until it is closed and closes the open ones when the registry closes. The JDK registry does not track isolated clients, so close them yourself.
+
+Only timeout, response size, decompression and pool settings are copied, plus the `dns-resolution-mode` and `address-resolver-group-name` settings, which only the Netty client uses.
+The connection settings of the client cannot be changed after it is created.
+The client connects directly, skips redirects, verifies the server certificate and hostname with the JVM's default trust store, which follows `javax.net.ssl.trustStore`, and sends no client certificate.
+The JDK client skips the hostname check when the `jdk.internal.httpclient.disableHostnameVerification` system property is set.
 Bodies use the built-in handlers for strings, byte arrays, buffers and `Writable`, and JSON when the application has a JSON mapper. Application `MessageBodyReader`, `MessageBodyWriter` and codec beans are not used.
+Because application filters and customizers do not run, tracing, metrics and logging integrations built on them do not see the requests of an isolated client.
 
 NOTE: Validate the destination before sending a request. Isolation does not restrict which hosts the client can reach. The client sends headers and credentials you explicitly put on the request.
+
+WARNING: The client resolves the host name again when it connects, so a name that resolved to a public address during validation can resolve to an internal one by then (DNS rebinding). Rewriting the URL to the validated IP address breaks the hostname check. With the Netty client, set `address-resolver-group-name` to an `AddressResolverGroup` bean that checks the resolved addresses before the client connects. By default the Netty client resolves names with blocking lookups on its event loop, which the server shares, so a slow name server for a host you were given delays other connections on that thread; a resolver group that does not block, such as one from `netty-resolver-dns`, avoids that. The JDK client has no per-client resolver: only a JVM-wide `java.net.spi.InetAddressResolverProvider` can check its addresses.
