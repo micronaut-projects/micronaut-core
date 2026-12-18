@@ -37,8 +37,12 @@ public interface ProxyHttpClient {
      * Proxy the given request and emit the response. This method expects the full absolute URL to be included in the request.
      * If a relative URL is specified then the method will try to resolve the URI for the current server otherwise an exception will be thrown.
      *
+     * <p>The emitted response holds the body of the upstream response and, on a pooled
+     * connection, the connection. Either relay it, for example by returning it from a filter so
+     * that it is written to the client, or pass it to {@link #discard(HttpResponse)}.</p>
+     *
      * @param request The request
-     * @return A publisher that emits the response.
+     * @return A publisher that emits the response, which must be relayed or {@link #discard discarded}
      */
     Publisher<MutableHttpResponse<?>> proxy(HttpRequest<?> request);
 
@@ -46,9 +50,13 @@ public interface ProxyHttpClient {
      * Proxy the given request and emit the response. This method expects the full absolute URL to be included in the request.
      * If a relative URL is specified then the method will try to resolve the URI for the current server otherwise an exception will be thrown.
      *
+     * <p>The emitted response holds the body of the upstream response and, on a pooled
+     * connection, the connection. Either relay it, for example by returning it from a filter so
+     * that it is written to the client, or pass it to {@link #discard(HttpResponse)}.</p>
+     *
      * @param request The request
      * @param options Further options for the proxy request
-     * @return A publisher that emits the response.
+     * @return A publisher that emits the response, which must be relayed or {@link #discard discarded}
      * @since 3.5.0
      */
     default Publisher<MutableHttpResponse<?>> proxy(HttpRequest<?> request, ProxyRequestOptions options) {
@@ -75,17 +83,23 @@ public interface ProxyHttpClient {
 
     /**
      * Discard a response returned by {@link #proxy} that will not be relayed, for example because
-     * a filter answers the request itself. A proxied response holds the body of the upstream
-     * response until it is written to the client: dropping it unread leaks what it holds, and on
-     * a pooled connection can hold the connection open. This method releases those resources: a
-     * body that is {@link AutoCloseable} is closed, and a response that
+     * a filter answers the request itself.
+     *
+     * <p>Call this method at most once per response, only for a response that is not returned
+     * from the filter, and not after the body was handed to something else, such as a subscriber
+     * of its bytes or code that keeps a reference-counted body. Breaking these rules can release
+     * a body twice: on Netty that can free a buffer that has been reused by someone else.</p>
+     *
+     * <p>A proxied response holds the body of the upstream response until it is written to the
+     * client: dropping it unread leaks what it holds, and on a pooled connection can keep the
+     * connection busy. This method releases those resources: a body that is
+     * {@link AutoCloseable} is closed, and a response that
      * {@link io.micronaut.http.ByteBodyHttpResponse carries bytes} is closed. The Netty client
      * also releases a reference-counted body, such as a Netty buffer that a filter set as the
-     * body of the response.
+     * body of the response. It never throws, since the response is dropped anyway: a failure to
+     * release is logged at debug level by the logger of the client.</p>
      *
-     * <p>Call this method at most once per response, only for a response that was not relayed,
-     * and not while its body is still in use elsewhere. It never throws, since the response is
-     * dropped anyway: a failure to release is logged at debug level.</p>
+     * <p>This method is experimental and may change in a future release.</p>
      *
      * @param response The response that will not be relayed
      * @since 5.3.3

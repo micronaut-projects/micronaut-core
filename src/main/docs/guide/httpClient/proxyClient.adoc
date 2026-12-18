@@ -17,20 +17,20 @@ NOTE: The api:http.client.ProxyHttpClient[] API is a low-level API that can be u
 
 === Discarding a Proxied Response
 
-A proxied response holds the body of the upstream response until it is written to the client. A filter that calls `proxy` and then decides not to relay the response, for example because it only accepts a `2xx` response and answers anything else itself, must discard it: a response that is dropped unread leaks what it holds and, on a pooled connection, can keep the connection to the upstream busy.
+A proxied response holds the body of the upstream response until it is written to the client. A filter that calls `proxy` and then decides not to relay the response, for example because it only accepts a `2xx` response and answers anything else itself, must discard it: a response that is dropped unread leaks what it holds and, on a pooled connection, can keep the connection to the upstream busy. A forgotten discard typically shows up as connection pool acquire timeouts to the upstream, or as Netty `LEAK: ByteBuf.release() was not called` reports.
 
-The experimental `discard` method of api:http.client.ProxyHttpClient[] releases those resources. On every runtime it closes a body that is `AutoCloseable` and closes the response bytes of the api:http.ByteBodyHttpResponse[] that the proxy clients return. The Netty client also releases a reference-counted body, such as a Netty `ByteBuf` that a filter set as the body of the response. It never throws, since the response is being dropped anyway. Call it at most once per response, only for a response that was not relayed, and not while the body is still in use elsewhere.
+The experimental `discard` method of api:http.client.ProxyHttpClient[] releases those resources. On every runtime it closes a body that is `AutoCloseable` and closes the response bytes of the api:http.ByteBodyHttpResponse[] that the proxy clients return. The Netty client also releases a reference-counted body, such as a Netty `ByteBuf` that a filter set as the body of the response. It never throws, since the response is being dropped anyway, and logs a failure to release at `DEBUG` level with the logger of the client. Call it at most once per response, only for a response that is not returned from the filter, and not after the body was handed to something else, such as a subscriber of its bytes.
 
 snippet::io.micronaut.docs.http.client.proxy.DiscardingProxyFilter[tags="discard", indent=0, title="Discarding an upstream response that is not relayed"]
 
-<1> The status code is checked as a number: `status()` fails for a code that api:http.HttpStatus[] does not know, and the response would then be neither relayed nor discarded.
+<1> Use `code()`: `status()` throws for a code that api:http.HttpStatus[] does not know, such as `520`. Anything that throws between `proxy` and `discard` leaks the response, so keep the decision free of exceptions, or discard the response in a `catch` and rethrow.
 <2> A `2xx` upstream response is relayed as it is.
 <3> Any other upstream response is discarded, which releases its body and the connection it was read from.
 <4> The filter answers the client itself.
 
 The response is only released when it reaches the code that calls `discard`. If an operator between `proxy` and that code drops the response, for example `filter`, the dropped response must be discarded too, for instance with Reactor's `doOnDiscard`.
 
-The same method is available on api:http.client.AsyncProxyHttpClient[] for responses obtained through its `CompletionStage` API.
+The same method is available on api:http.client.AsyncProxyHttpClient[] for responses obtained through its `CompletionStage` API: call `discard` in the stage that decides not to relay the response, and in the exceptional path of that stage.
 
 === Forwarding Headers
 

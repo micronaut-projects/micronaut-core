@@ -58,31 +58,57 @@ public final class ProxyResponses {
      * @param response The response that will not be relayed
      */
     public static void discard(HttpResponse<?> response) {
+        discard(response, LOG);
+    }
+
+    /**
+     * Release what the given response holds, logging a failure at debug level with the given
+     * logger, e.g. the logger of the client. Never throws.
+     *
+     * @param response The response that will not be relayed
+     * @param log      The logger of failures
+     */
+    public static void discard(HttpResponse<?> response, Logger log) {
         try {
             HttpResponse<?> current = unwrap(response);
             // the object body first, so that it is not read from a response that is already closed
             if (current.getBody().orElse(null) instanceof AutoCloseable body) {
-                close(body, response);
+                close(body, response, log);
             }
             if (current instanceof ByteBodyHttpResponse<?> byteBodyResponse) {
-                close(byteBodyResponse, response);
+                close(byteBodyResponse, response, log);
             }
         } catch (RuntimeException e) {
-            logFailure(response, e);
+            logFailure(log, response, e);
         }
     }
 
-    private static void close(AutoCloseable closeable, HttpResponse<?> response) {
+    /**
+     * Log at debug level that releasing what the given response holds failed.
+     *
+     * @param log      The logger
+     * @param response The response that was discarded
+     * @param e        The failure
+     */
+    public static void logFailure(Logger log, HttpResponse<?> response, Exception e) {
+        if (log.isDebugEnabled()) {
+            log.debug("Failed to discard the proxied response (status {}): {}", code(response), response, e);
+        }
+    }
+
+    private static void close(AutoCloseable closeable, HttpResponse<?> response, Logger log) {
         try {
             closeable.close();
         } catch (Exception e) {
-            logFailure(response, e);
+            logFailure(log, response, e);
         }
     }
 
-    private static void logFailure(HttpResponse<?> response, Exception e) {
-        if (LOG.isDebugEnabled()) {
-            LOG.debug("Failed to discard the proxied response {}", response, e);
+    private static Object code(HttpResponse<?> response) {
+        try {
+            return response.code();
+        } catch (RuntimeException e) {
+            return "unknown";
         }
     }
 }

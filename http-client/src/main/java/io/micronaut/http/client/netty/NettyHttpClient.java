@@ -849,12 +849,10 @@ final class NettyHttpClient extends AbstractHttpClient<NettyClientByteBodyRespon
                 body.release();
             }
         } catch (RuntimeException e) {
-            if (log.isDebugEnabled()) {
-                log.debug("Failed to release the body of the proxied response {}", response, e);
-            }
+            ProxyResponses.logFailure(log, response, e);
         }
         // the proxied bytes, and a closeable body
-        ProxyHttpClient.super.discard(response);
+        ProxyResponses.discard(response, log);
     }
 
     private ExecutionFlow<MutableHttpResponse<?>> proxyFlow(PropagatedContext propagatedContext, io.micronaut.http.HttpRequest<?> request, MutableHttpRequest<?> httpRequest, ProxyRequestOptions options) {

@@ -5,10 +5,13 @@ import io.micronaut.http.ByteBodyHttpResponseWrapper
 import io.micronaut.http.HttpRequest
 import io.micronaut.http.HttpResponse
 import io.micronaut.http.HttpResponseWrapper
+import io.micronaut.http.HttpStatus
 import io.micronaut.http.MutableByteBodyHttpResponse
 import io.micronaut.http.MutableHttpResponse
 import io.micronaut.http.body.CloseableByteBody
+import io.micronaut.http.client.internal.ProxyResponses
 import org.reactivestreams.Publisher
+import org.slf4j.Logger
 
 import reactor.core.publisher.Mono
 import spock.lang.Specification
@@ -134,6 +137,54 @@ class ProxyHttpClientDiscardSpec extends Specification {
         then:
         1 * body.close()
         noExceptionThrown()
+    }
+
+    void "a failure is logged at debug level with the given logger, naming the status"() {
+        given:
+        Logger log = Mock()
+        log.isDebugEnabled() >> true
+        IOException failure = new IOException('closed')
+        AutoCloseable closeable = Mock()
+        closeable.close() >> { throw failure }
+        HttpResponse<?> response = HttpResponse.status(HttpStatus.BAD_GATEWAY).body(closeable)
+
+        when:
+        ProxyResponses.discard(response, log)
+
+        then:
+        1 * log.debug('Failed to discard the proxied response (status {}): {}', 502, response, failure)
+    }
+
+    void "a status that cannot be read is logged as unknown"() {
+        given:
+        Logger log = Mock()
+        log.isDebugEnabled() >> true
+        AutoCloseable closeable = Mock()
+        closeable.close() >> { throw new IOException('closed') }
+        HttpResponse<?> response = Stub() {
+            code() >> { throw new IllegalStateException('no status') }
+            getBody() >> Optional.of(closeable)
+        }
+
+        when:
+        ProxyResponses.discard(response, log)
+
+        then:
+        1 * log.debug(_ as String, 'unknown', response, _ as IOException)
+    }
+
+    void "nothing is logged when debug logging is off"() {
+        given:
+        Logger log = Mock()
+        log.isDebugEnabled() >> false
+        AutoCloseable closeable = Mock()
+        closeable.close() >> { throw new IOException('closed') }
+
+        when:
+        ProxyResponses.discard(HttpResponse.ok(closeable), log)
+
+        then:
+        0 * log.debug(*_)
     }
 
     void "the async view of a reactive client discards through the client"() {

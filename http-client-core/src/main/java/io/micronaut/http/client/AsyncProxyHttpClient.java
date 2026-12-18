@@ -46,8 +46,12 @@ public interface AsyncProxyHttpClient extends Closeable {
     /**
      * Proxy the given request, see {@link ProxyHttpClient#proxy(HttpRequest)}.
      *
+     * <p>The response the stage completes with holds the body of the upstream response and, on a
+     * pooled connection, the connection. Either relay it or pass it to
+     * {@link #discard(HttpResponse)}.</p>
+     *
      * @param request The request
-     * @return A stage that completes with the response
+     * @return A stage that completes with the response, which must be relayed or {@link #discard discarded}
      */
     default CompletionStage<MutableHttpResponse<?>> proxy(HttpRequest<?> request) {
         return proxy(request, ProxyRequestOptions.getDefault());
@@ -56,16 +60,24 @@ public interface AsyncProxyHttpClient extends Closeable {
     /**
      * Proxy the given request, see {@link ProxyHttpClient#proxy(HttpRequest, ProxyRequestOptions)}.
      *
+     * <p>The response the stage completes with holds the body of the upstream response and, on a
+     * pooled connection, the connection. Either relay it or pass it to
+     * {@link #discard(HttpResponse)}.</p>
+     *
      * @param request The request
      * @param options Further options for the proxy request
-     * @return A stage that completes with the response
+     * @return A stage that completes with the response, which must be relayed or {@link #discard discarded}
      */
     CompletionStage<MutableHttpResponse<?>> proxy(HttpRequest<?> request, ProxyRequestOptions options);
 
     /**
-     * Discard a response returned by {@link #proxy} that will not be relayed, see
-     * {@link ProxyHttpClient#discard(HttpResponse)}. Call it at most once per response, and only
-     * for a response that was not relayed. Never throws.
+     * Discard a response returned by {@link #proxy} that will not be relayed. The rules and the
+     * resources released are those of {@link ProxyHttpClient#discard(HttpResponse)}: call it at
+     * most once per response, only for a response that is not relayed, and not after the body was
+     * handed to something else. Call it in the stage that decides not to relay the response, and
+     * in the exceptional path of that stage. Never throws.
+     *
+     * <p>This method is experimental and may change in a future release.</p>
      *
      * @param response The response that will not be relayed
      * @since 5.3.3
