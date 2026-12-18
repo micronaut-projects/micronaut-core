@@ -128,9 +128,11 @@ class PolicyAddressResolverGroupTest {
                 resolver -> resolver.resolveAll(InetSocketAddress.createUnresolved("example.com", 80)));
 
             assertSame(refusal, lookup.cause());
-            assertEquals(List.of("The HTTP client address policy refused example.com:80 with the addresses "
-                + List.of(InetAddress.getLoopbackAddress()) + ": " + refusal),
-                events.list.stream().map(ILoggingEvent::getFormattedMessage).toList());
+            // other tests running at the same time may log through the same logger: keep this lookup only
+            String expected = "The HTTP client address policy refused example.com:80 with the addresses "
+                + List.of(InetAddress.getLoopbackAddress()) + ": " + refusal;
+            assertTrue(List.copyOf(events.list).stream().anyMatch(event -> event.getLevel() == Level.DEBUG
+                && expected.equals(event.getFormattedMessage())), () -> "Expected the log line " + expected);
         } finally {
             logger.detachAppender(events);
             logger.setLevel(previous);

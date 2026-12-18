@@ -3,21 +3,28 @@ package io.micronaut.http.client.netty
 import io.micronaut.context.ApplicationContext
 import io.micronaut.context.annotation.Requires
 import io.micronaut.context.exceptions.ConfigurationException
+import io.micronaut.http.HttpHeaders
 import io.micronaut.http.HttpRequest
+import io.micronaut.http.HttpResponse
+import io.micronaut.http.HttpVersion
 import io.micronaut.http.annotation.Controller
 import io.micronaut.http.annotation.Get
 import io.micronaut.http.client.DefaultHttpClientConfiguration
 import io.micronaut.http.client.HttpClient
 import io.micronaut.http.client.HttpClientAddressPolicy
 import io.micronaut.http.client.HttpClientConfiguration
+import io.micronaut.http.client.HttpVersionSelection
 import io.micronaut.http.client.LoadBalancer
 import io.micronaut.http.client.annotation.Client
 import io.micronaut.http.client.exceptions.HttpClientException
 import io.micronaut.runtime.ApplicationConfiguration
 import io.micronaut.runtime.server.EmbeddedServer
 import io.micronaut.websocket.WebSocketClient
+import io.micronaut.websocket.WebSocketSession
 import io.micronaut.websocket.annotation.ClientWebSocket
 import io.micronaut.websocket.annotation.OnMessage
+import io.micronaut.websocket.annotation.OnOpen
+import io.micronaut.websocket.annotation.ServerWebSocket
 import io.micronaut.websocket.exceptions.WebSocketClientException
 import io.netty.channel.nio.NioEventLoopGroup
 import io.netty.handler.ssl.util.SelfSignedCertificate
@@ -33,6 +40,8 @@ import reactor.core.publisher.Mono
 import spock.lang.Specification
 import spock.util.concurrent.PollingConditions
 
+import java.time.Duration
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutionException
@@ -138,11 +147,12 @@ class DnsSpec extends Specification {
         server.close()
     }
 
-    def "the checked IP retains the hostname for TLS and the HTTP authority"() {
+    def "the checked IP retains the hostname for TLS and the HTTP authority over #alpn"() {
         given:
         def certificate = new SelfSignedCertificate("example.com")
         def server = ApplicationContext.run(EmbeddedServer, [
                 'spec.name': 'DnsSpec',
+                'micronaut.server.http-version': '2.0',
                 'micronaut.server.ssl.enabled': true,
                 'micronaut.server.ssl.port': -1,
                 'micronaut.server.ssl.key-store.key-path': certificate.privateKey().toURI().toString(),
@@ -150,8 +160,11 @@ class DnsSpec extends Specification {
         ])
         def config = new DefaultHttpClientConfiguration()
         config.addressResolverGroupName = 'test-resolver'
+        config.alpnModes = [alpn]
         config.sslConfiguration.trustStore.path = certificate.certificate().toURI().toString()
+        List<String> checked = new CopyOnWriteArrayList<>()
         config.addressPolicy = { host, port, addresses ->
+            checked << "$host:$port=$addresses".toString()
             if (addresses != [InetAddress.ofLiteral('127.0.0.1')]) {
                 throw new HttpClientException("Unexpected addresses")
             }
@@ -159,12 +172,52 @@ class DnsSpec extends Specification {
         def client = server.applicationContext.createBean(HttpClient, LoadBalancer.empty(), config)
 
         expect:
-        client.toBlocking().retrieve("https://example.com:${server.port}/dns-spec/host".toString()) == "example.com:${server.port}"
+        client.toBlocking().retrieve("https://example.com:${server.port}/dns-spec/authority".toString()) == "example.com:${server.port} $version"
+        checked == ["example.com:${server.port}=${[InetAddress.ofLiteral('127.0.0.1')]}".toString()]
 
         cleanup:
         client?.close()
         server?.close()
         certificate.delete()
+
+        where:
+        alpn                               | version
+        HttpVersionSelection.ALPN_HTTP_1   | HttpVersion.HTTP_1_1
+        HttpVersionSelection.ALPN_HTTP_2   | HttpVersion.HTTP_2_0
+    }
+
+    def "a reused connection is not checked again, a new connection is"() {
+        given:
+        def server = ApplicationContext.run(EmbeddedServer, ['spec.name': 'DnsSpec', 'micronaut.server.port': -1])
+        def resolver = server.applicationContext.getBean(TestResolverGroup)
+        def checks = new AtomicInteger()
+        def config = new DefaultHttpClientConfiguration()
+        config.addressResolverGroupName = 'test-resolver'
+        config.addressPolicy = { host, port, addresses -> checks.incrementAndGet() } as HttpClientAddressPolicy
+        def client = server.applicationContext.createBean(HttpClient, LoadBalancer.empty(), config)
+        def base = "http://example.com:${server.port}/dns-spec"
+
+        when: 'two requests share one connection'
+        client.toBlocking().retrieve("$base/foo".toString())
+        client.toBlocking().retrieve("$base/foo".toString())
+
+        then:
+        checks.get() == 1
+        resolver.lookups.get() == 1
+
+        when: 'the server closes that connection, so the next request opens a new one'
+        client.toBlocking().retrieve("$base/close".toString())
+        new PollingConditions(timeout: 10).eventually {
+            assert client.toBlocking().retrieve("$base/foo".toString()) == "foo"
+            assert checks.get() == 2
+        }
+
+        then:
+        resolver.lookups.get() == 2
+
+        cleanup:
+        client?.close()
+        server.close()
     }
 
     def "a primary lookup waits for a busy worker"() {
@@ -325,10 +378,168 @@ class DnsSpec extends Specification {
         holder.httpClient.toBlocking().retrieve("http://127.0.0.1:${server.port}/dns-spec/foo".toString())
 
         then:
-        def e = thrown(HttpClientException)
-        e.message.contains("rejected the destination 127.0.0.1:${server.port}")
+        thrown(HttpClientException)
+        server.applicationContext.getBean(MyCtrl).fooCalls.get() == 0
 
         cleanup:
+        server.close()
+    }
+
+    def "an allowed WebSocket connection is checked and exchanges messages"() {
+        given:
+        def server = ApplicationContext.run(EmbeddedServer, ['spec.name': 'DnsSpec', 'micronaut.server.port': -1])
+        List<String> checked = new CopyOnWriteArrayList<>()
+        def config = new DefaultHttpClientConfiguration()
+        config.addressResolverGroupName = 'test-resolver'
+        config.addressPolicy = { host, port, addresses -> checked << "$host=$addresses".toString() } as HttpClientAddressPolicy
+        def client = (WebSocketClient) server.applicationContext.createBean(HttpClient, LoadBalancer.empty(), config)
+
+        when:
+        EchoClient endpoint = Mono.from(client.connect(EchoClient, HttpRequest.GET("ws://example.com:${server.port}/dns-spec/echo".toString())))
+            .block(Duration.ofSeconds(10))
+        endpoint.session.sendSync("hello")
+
+        then:
+        new PollingConditions(timeout: 10).eventually {
+            assert endpoint.messages.poll() == "hello"
+        }
+        checked == ["example.com=${[InetAddress.ofLiteral('127.0.0.1')]}".toString()]
+
+        cleanup:
+        endpoint?.close()
+        client?.close()
+        server.close()
+    }
+
+    def "the public preset refuses the loopback host #host"() {
+        given:
+        def server = ApplicationContext.run(EmbeddedServer, ['spec.name': 'DnsSpec', 'micronaut.server.port': -1])
+        List<List<InetAddress>> checked = new CopyOnWriteArrayList<>()
+        def config = new DefaultHttpClientConfiguration()
+        config.addressPolicy = { h, port, addresses ->
+            checked << addresses
+            HttpClientAddressPolicy.publicAddresses().validate(h, port, addresses)
+        } as HttpClientAddressPolicy
+        def client = server.applicationContext.createBean(HttpClient, LoadBalancer.empty(), config)
+
+        when:
+        client.toBlocking().retrieve("http://$host:${server.port}/dns-spec/foo".toString())
+
+        then:
+        def e = thrown(HttpClientException)
+        e.message.endsWith("The HTTP client address policy rejected the destination $host:${server.port}")
+        checked.size() == 1
+        checked[0].every { it.loopbackAddress }
+        server.applicationContext.getBean(MyCtrl).fooCalls.get() == 0
+
+        cleanup:
+        client?.close()
+        server.close()
+
+        where:
+        host << ['localhost', '[::1]', '[0:0:0:0:0:0:0:1]', '2130706433', '127.1', '[::ffff:127.0.0.1]']
+    }
+
+    def "a refreshed client keeps checking new connections"() {
+        given:
+        def server = ApplicationContext.run(EmbeddedServer, ['spec.name': 'DnsSpec', 'micronaut.server.port': -1])
+        def resolver = server.applicationContext.getBean(TestResolverGroup)
+        def config = new DefaultHttpClientConfiguration()
+        config.addressResolverGroupName = 'test-resolver'
+        config.addressPolicy = { host, port, addresses ->
+            if (addresses.size() != 1) {
+                throw new HttpClientException("Unexpected addresses")
+            }
+        } as HttpClientAddressPolicy
+        def client = server.applicationContext.createBean(HttpClient, LoadBalancer.empty(), config)
+        def fetch = { String host -> client.toBlocking().retrieve("http://${host}:${server.port}/dns-spec/foo".toString()) }
+        fetch('host1.example.com')
+
+        when:
+        client.connectionManager().refresh()
+
+        then:
+        !client.connectionManager().lookupExecutor().isShutdown()
+        fetch('host2.example.com') == 'foo'
+        resolver.lookups.get() == 2
+
+        when:
+        resolver.mixed = true
+        fetch('host3.example.com')
+
+        then:
+        thrown(HttpClientException)
+
+        cleanup:
+        client?.close()
+        server.close()
+    }
+
+    def "a copied connection manager runs its lookups on its own workers"() {
+        given:
+        def server = ApplicationContext.run(EmbeddedServer, ['spec.name': 'DnsSpec', 'micronaut.server.port': -1])
+        def config = new DefaultHttpClientConfiguration()
+        config.addressResolverGroupName = 'test-resolver'
+        config.addressPolicy = { host, port, addresses -> } as HttpClientAddressPolicy
+        def client = server.applicationContext.createBean(HttpClient, LoadBalancer.empty(), config)
+        def original = client.connectionManager()
+        def copy = new ConnectionManager(original)
+        copy.start()
+        def key = new DefaultHttpClient.RequestKey(client, URI.create("http://example.com:${server.port}"))
+
+        when: 'the original stops, its workers with it'
+        original.shutdown()
+        copy.connect(key, null, null).toCompletableFuture().get(10, TimeUnit.SECONDS)
+
+        then:
+        noExceptionThrown()
+        original.lookupExecutor().isShutdown()
+        !copy.lookupExecutor().isShutdown()
+
+        cleanup:
+        copy?.shutdown()
+        client?.close()
+        server.close()
+    }
+
+    def "closing the client fails a request whose lookup is still queued"() {
+        given:
+        def server = ApplicationContext.run(EmbeddedServer, ['spec.name': 'DnsSpec', 'micronaut.server.port': -1])
+        def resolver = server.applicationContext.getBean(TestResolverGroup)
+        resolver.started = new CountDownLatch(8)
+        resolver.release = new CountDownLatch(1)
+        def config = new DefaultHttpClientConfiguration()
+        config.addressResolverGroupName = 'test-resolver'
+        config.addressPolicy = { host, port, addresses -> } as HttpClientAddressPolicy
+        def client = server.applicationContext.createBean(HttpClient, LoadBalancer.empty(), config)
+        def fetch = { int n ->
+            Mono.from(client.retrieve(HttpRequest.GET("http://host${n}.example.com:${server.port}/dns-spec/foo".toString()), String)).toFuture()
+        }
+        (1..8).each(fetch)
+        resolver.started.await(10, TimeUnit.SECONDS)
+        def queued = fetch(9)
+        new PollingConditions(timeout: 10).eventually {
+            assert client.connectionManager().lookupExecutor().queuedLookups() == 1
+        }
+
+        when:
+        client.close()
+        queued.get(10, TimeUnit.SECONDS)
+
+        then:
+        def e = thrown(ExecutionException)
+        e.cause instanceof HttpClientException
+
+        when: "the busy workers finish"
+        resolver.release.countDown()
+        Thread.sleep(500)
+
+        then: "the queued lookup was dropped, not run late"
+        resolver.lookups.get() == 8
+
+        cleanup:
+        resolver.release.countDown()
+        client?.close()
         server.close()
     }
 
@@ -413,14 +624,47 @@ class DnsSpec extends Specification {
     @Controller("/dns-spec")
     @Requires(property = "spec.name", value = "DnsSpec")
     static class MyCtrl {
-        @Get("/host")
-        String host(HttpRequest<?> request) {
-            request.headers.get("Host")
+        final AtomicInteger fooCalls = new AtomicInteger()
+
+        @Get("/authority")
+        String authority(HttpRequest<?> request) {
+            "${request.headers.get("Host")} ${request.httpVersion}"
         }
 
         @Get("/foo")
         String foo() {
+            fooCalls.incrementAndGet()
             return "foo"
+        }
+
+        @Get("/close")
+        HttpResponse<String> close() {
+            HttpResponse.ok("closing").header(HttpHeaders.CONNECTION, "close")
+        }
+    }
+
+    @Requires(property = "spec.name", value = "DnsSpec")
+    @ServerWebSocket("/dns-spec/echo")
+    static class EchoServer {
+        @OnMessage
+        void onMessage(String message, WebSocketSession session) {
+            session.sendSync(message)
+        }
+    }
+
+    @ClientWebSocket
+    static abstract class EchoClient implements AutoCloseable {
+        final Queue<String> messages = new ConcurrentLinkedQueue<>()
+        WebSocketSession session
+
+        @OnOpen
+        void onOpen(WebSocketSession session) {
+            this.session = session
+        }
+
+        @OnMessage
+        void onMessage(String message) {
+            messages.add(message)
         }
     }
 }

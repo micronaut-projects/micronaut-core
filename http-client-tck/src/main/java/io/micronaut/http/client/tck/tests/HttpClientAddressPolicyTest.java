@@ -36,6 +36,7 @@ import org.junit.jupiter.api.Test;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.Proxy;
+import java.net.ProxySelector;
 import java.net.URI;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -113,11 +114,20 @@ class HttpClientAddressPolicyTest {
 
     @Test
     @ClientDisabledCondition.ClientDisabled(httpClient = ClientDisabledCondition.JDK)
-    void refusesAProxy() {
-        assertRefused(settings -> {
-            settings.setProxyType(Proxy.Type.HTTP);
-            settings.setProxyAddress(new InetSocketAddress(InetAddress.getLoopbackAddress(), 1234));
-        });
+    void refusesAProxyAddress() {
+        assertRefused(settings -> settings.setProxyAddress(new InetSocketAddress(InetAddress.getLoopbackAddress(), 1234)));
+    }
+
+    @Test
+    @ClientDisabledCondition.ClientDisabled(httpClient = ClientDisabledCondition.JDK)
+    void refusesAProxyType() {
+        assertRefused(settings -> settings.setProxyType(Proxy.Type.SOCKS));
+    }
+
+    @Test
+    @ClientDisabledCondition.ClientDisabled(httpClient = ClientDisabledCondition.JDK)
+    void refusesAProxySelector() {
+        assertRefused(settings -> settings.setProxySelector(ProxySelector.getDefault()));
     }
 
     private static void assertRefused(Consumer<DefaultHttpClientConfiguration> unsupported) {
