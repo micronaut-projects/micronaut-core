@@ -124,7 +124,7 @@ class PermitHandOffTest {
         Assertions.assertNotNull(limiter);
         Assertions.assertEquals("default", limiter.getName());
         IllegalStateException e = Assertions.assertThrows(IllegalStateException.class, () -> configuration.setMaxConcurrentRequests(2));
-        Assertions.assertTrue(e.getMessage().contains("use a copy of the configuration"), e.getMessage());
+        Assertions.assertTrue(e.getMessage().startsWith("Cannot change max-concurrent-requests from 1 to 2"), e.getMessage());
         configuration.setMaxConcurrentRequests(1); // the same value is fine
         Assertions.assertSame(limiter, configuration.getConcurrencyLimiter());
     }
@@ -136,7 +136,7 @@ class PermitHandOffTest {
         ClientConcurrencyLimiter shared = defaults.getConcurrencyLimiter();
         Assertions.assertNotNull(shared);
 
-        ServiceHttpClientConfiguration inherited = new ServiceHttpClientConfiguration("inherited", null, null, defaults);
+        ServiceHttpClientConfiguration inherited = service("inherited", defaults);
         Assertions.assertEquals(2, inherited.getMaxConcurrentRequests());
         ClientConcurrencyLimiter own = inherited.getConcurrencyLimiter();
         Assertions.assertNotNull(own);
@@ -144,7 +144,7 @@ class PermitHandOffTest {
         Assertions.assertEquals("inherited", own.getName());
 
         // the original was looked up, the copy was not: the copy can still change its limit
-        ServiceHttpClientConfiguration overridden = new ServiceHttpClientConfiguration("overridden", null, null, defaults);
+        ServiceHttpClientConfiguration overridden = service("overridden", defaults);
         overridden.setMaxConcurrentRequests(5);
         Assertions.assertEquals(5, overridden.getConcurrencyLimiter().getMaxConcurrent());
         Assertions.assertEquals(2, shared.getMaxConcurrent());
@@ -154,6 +154,11 @@ class PermitHandOffTest {
     void aCapRejectionIsUnprocessed() {
         Assertions.assertTrue(io.micronaut.http.client.exceptions.UnprocessedRequestException.isUnprocessed(
             new ConcurrencyLimitExceededException("svc", "over the cap")));
+    }
+
+    private static ServiceHttpClientConfiguration service(String id, DefaultHttpClientConfiguration defaults) {
+        // the constructor the bean context uses: the service copies the default configuration
+        return new ServiceHttpClientConfiguration(id, null, null, null, null, null, defaults);
     }
 
     private Runnable acquire() {

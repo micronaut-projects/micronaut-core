@@ -1014,12 +1014,16 @@ public abstract class HttpClientConfiguration {
     }
 
     /**
-     * Sets the maximum number of exchanges in flight across all clients using this configuration.
-     * Default value (0, no limit). The limit cannot change once a client uses the configuration.
+     * Sets the maximum number of requests in flight at once for the clients using this
+     * configuration (experimental). A request over the limit fails immediately with a
+     * ConcurrencyLimitExceededException, without waiting. 0 disables the limit. Services inherit
+     * micronaut.http.client.max-concurrent-requests and count their requests separately.
+     * Default value (0).
      *
      * @param maxConcurrentRequests The maximum number of exchanges in flight, or {@code 0} for no limit
      * @throws IllegalArgumentException If the limit is negative
-     * @throws IllegalStateException If the limit changes after the limiter was looked up
+     * @throws IllegalStateException If the limit changes after a client was created with this
+     * configuration or {@link #getConcurrencyLimiter()} was called
      * @since 5.3.0
      */
     @Experimental
@@ -1030,17 +1034,20 @@ public abstract class HttpClientConfiguration {
         synchronized (concurrencyLimitLock) {
             if (concurrencyLimitUsed && maxConcurrentRequests != this.maxConcurrentRequests) {
                 // clients hold the limiter: a different limit would not apply to all of them
-                throw new IllegalStateException("max-concurrent-requests must be set before the first client is created with this configuration; "
-                    + "use a copy of the configuration for a different limit");
+                throw new IllegalStateException("Cannot change max-concurrent-requests from " + this.maxConcurrentRequests + " to "
+                    + maxConcurrentRequests + ": a client or getConcurrencyLimiter() already uses the limit of this configuration. "
+                    + "Set it before creating clients, or use a new configuration.");
             }
             this.maxConcurrentRequests = maxConcurrentRequests;
         }
     }
 
     /**
-     * Clients created with the same configuration share a limiter. A copy of the configuration
-     * inherits the limit and maintains its own permits and counters. The limit cannot change
-     * once the limiter was looked up.
+     * Returns the limiter that counts the requests in flight of this configuration, or
+     * {@code null} if there is no limit. Calling it fixes the limit, even when it is {@code 0}:
+     * {@link #setMaxConcurrentRequests(int)} can no longer change it. The clients created with
+     * this configuration share the limiter. A {@link ServiceHttpClientConfiguration service}
+     * inherits the limit of the default configuration with a limiter of its own.
      *
      * <p>The limiter of a service configuration is named after the service id. Every other
      * configuration names its limiter {@code default}, so limiters of different non-service
