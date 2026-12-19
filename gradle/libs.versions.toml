@@ -1,7 +1,7 @@
 [versions]
 awaitility = "4.4.0"
 apiguardian = "1.1.2"
-bcpkix = "1.86"
+bcpkix = "1.87"
 blaze = "1.6.20"
 brotli4j = "1.24.0"
 bytebuddy = "1.18.17-jdk5"
