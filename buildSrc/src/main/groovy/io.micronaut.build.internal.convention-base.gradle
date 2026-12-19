@@ -14,6 +14,13 @@ micronautBuild {
     javaVersion.set(25)
 }
 
+repositories {
+    // TEMPORARY: resolves the micronaut-sourcegen 2.2.4-SNAPSHOT built from
+    // micronaut-projects/micronaut-sourcegen#518, which the Java source generator needs. Added to the
+    // repositories of the project, which the shared build plugin declares, rather than replacing them.
+    mavenLocal()
+}
+
 configurations.all {
     resolutionStrategy.cacheChangingModulesFor 0, 'seconds'
     resolutionStrategy.cacheDynamicVersionsFor 0, 'seconds'
