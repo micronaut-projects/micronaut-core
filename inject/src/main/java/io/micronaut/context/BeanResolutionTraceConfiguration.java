@@ -41,9 +41,10 @@ public record BeanResolutionTraceConfiguration(
     }
 
     public BeanResolutionTraceConfiguration() {
-        this(
-            BeanResolutionTraceMode.getDefaultMode(
-            BeanResolutionTraceMode.getDefaultTraceClasses()),
-            BeanResolutionTraceMode.getDefaultTraceClasses(), null);
+        this(BeanResolutionTraceMode.getDefaultTraceClasses());
+    }
+
+    private BeanResolutionTraceConfiguration(Set<String> traceClasses) {
+        this(BeanResolutionTraceMode.getDefaultMode(traceClasses), traceClasses, null);
     }
 }

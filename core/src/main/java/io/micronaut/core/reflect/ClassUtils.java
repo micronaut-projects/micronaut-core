@@ -292,8 +292,26 @@ public class ClassUtils {
      * @return True if it is
      */
     public static boolean isJavaLangType(Class<?> type) {
-        String typeName = type.getName();
-        return isJavaLangType(typeName);
+        if (type == String.class
+            || type == Boolean.class
+            || type == Integer.class
+            || type == Long.class
+            || type == Double.class
+            || type == Float.class
+            || type == Short.class
+            || type == Byte.class
+            || type == Character.class
+            || type == CharSequence.class) {
+            return true;
+        }
+        if (type.isPrimitive()) {
+            return type != void.class;
+        }
+        if (type.isArray()) {
+            Class<?> component = type.getComponentType();
+            return component.isPrimitive() && component != void.class;
+        }
+        return false;
     }
 
     /**
@@ -394,22 +412,35 @@ public class ClassUtils {
     public static List<Class<?>> resolveHierarchy(Class<?> type) {
         Class<?> superclass = type.getSuperclass();
         List<Class<?>> hierarchy = new ArrayList<>();
-        List<Class<?>> interfaces = new ArrayList<>();
         if (superclass != null) {
             hierarchy.add(type);
-            populateHierarchyInterfaces(type, interfaces);
+            List<Class<?>> interfaces = null;
+            Class<?>[] directInterfaces = type.getInterfaces();
+            if (directInterfaces.length > 0) {
+                interfaces = new ArrayList<>();
+                populateHierarchyInterfaces(directInterfaces, interfaces);
+            }
 
             while (superclass != Object.class) {
-                if (!hierarchy.contains(superclass)) {
-                    hierarchy.add(superclass);
+                hierarchy.add(superclass);
+                Class<?>[] superInterfaces = superclass.getInterfaces();
+                if (superInterfaces.length > 0) {
+                    if (interfaces == null) {
+                        interfaces = new ArrayList<>();
+                    }
+                    populateHierarchyInterfaces(superInterfaces, interfaces);
                 }
-                populateHierarchyInterfaces(superclass, interfaces);
                 superclass = superclass.getSuperclass();
             }
-            hierarchy.addAll(interfaces);
+            if (interfaces != null) {
+                hierarchy.addAll(interfaces);
+            }
         } else if (type.isInterface()) {
             hierarchy.add(type);
-            populateHierarchyInterfaces(type, hierarchy);
+            Class<?>[] directInterfaces = type.getInterfaces();
+            if (directInterfaces.length > 0) {
+                populateHierarchyInterfaces(directInterfaces, hierarchy);
+            }
         }
 
         if (type.isArray()) {
@@ -424,12 +455,15 @@ public class ClassUtils {
         return hierarchy;
     }
 
-    private static void populateHierarchyInterfaces(Class<?> superclass, List<Class<?>> hierarchy) {
-        for (Class<?> aClass : superclass.getInterfaces()) {
+    private static void populateHierarchyInterfaces(Class<?>[] directInterfaces, List<Class<?>> hierarchy) {
+        for (Class<?> aClass : directInterfaces) {
             if (!hierarchy.contains(aClass)) {
                 hierarchy.add(aClass);
             }
-            populateHierarchyInterfaces(aClass, hierarchy);
+            Class<?>[] nested = aClass.getInterfaces();
+            if (nested.length > 0) {
+                populateHierarchyInterfaces(nested, hierarchy);
+            }
         }
     }
 
