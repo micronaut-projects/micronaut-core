@@ -1817,20 +1817,27 @@ public class PropertySourcePropertyResolver implements PropertyResolver, AutoClo
                 final Object o = i.next();
                 if (o instanceof CharSequence) {
                     i.set(resolvePlaceHoldersIfNecessary(resolverState, o, elementPlace, lookupRevision));
-                } else if (o instanceof Map<?,?> submap) {
-                    Map<Object, Object> newMap = CollectionUtils.newLinkedHashMap(submap.size());
-                    for (Map.Entry<?, ?> entry : submap.entrySet()) {
-                        final Object k = entry.getKey();
-                        final Object v = entry.getValue();
-                        Object valuePlace = elementPlace != null ? new MapValue(elementPlace, k) : null;
-                        newMap.put(k, resolvePlaceHoldersIfNecessary(resolverState, v, valuePlace, lookupRevision));
-                    }
-                    i.set(newMap);
+                } else if (o instanceof Map<?, ?> submap) {
+                    i.set(resolveMapPlaceholders(resolverState, submap, elementPlace, lookupRevision));
                 }
             }
             value = newList;
         }
         return value;
+    }
+
+    private Map<Object, Object> resolveMapPlaceholders(ResolverState resolverState, Map<?, ?> map,
+                                                       @Nullable Object place, long lookupRevision) {
+        Map<Object, Object> resolved = CollectionUtils.newLinkedHashMap(map.size());
+        for (Map.Entry<?, ?> entry : map.entrySet()) {
+            Object key = entry.getKey();
+            Object value = entry.getValue();
+            Object valuePlace = place != null ? new MapValue(place, key) : null;
+            resolved.put(key, value instanceof Map<?, ?> nested
+                ? resolveMapPlaceholders(resolverState, nested, valuePlace, lookupRevision)
+                : resolvePlaceHoldersIfNecessary(resolverState, value, valuePlace, lookupRevision));
+        }
+        return resolved;
     }
 
     private List<String> resolvePropertiesForConvention(String property, PropertySource.PropertyConvention convention) {
