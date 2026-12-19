@@ -18,6 +18,7 @@ package io.micronaut.aop.beandefinition;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.reflect.exception.InvocationException;
 import io.micronaut.core.util.ExceptionUtils;
+import io.micronaut.inject.AsyncLifecycle;
 import io.micronaut.inject.ExecutableMethod;
 import org.jspecify.annotations.Nullable;
 
@@ -58,7 +59,11 @@ final class LifecycleCallbacks {
      */
     static <T> void invoke(ExecutableMethod<T, ?> callback, T bean, @Nullable Object[] arguments) {
         try {
-            callback.invoke(bean, arguments);
+            Object result = callback.invoke(bean, arguments);
+            if (callback.getReturnType().isAsyncOrReactive()) {
+                // a callback declared to complete asynchronously is waited for, as without interception
+                AsyncLifecycle.await(result);
+            }
         } catch (InvocationException e) {
             if (e.getCause() instanceof InvocationTargetException targetException && targetException.getCause() != null) {
                 throw ExceptionUtils.<RuntimeException, RuntimeException>sneakyThrow(targetException.getCause());

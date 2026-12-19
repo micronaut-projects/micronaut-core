@@ -1,6 +1,18 @@
 
 This section documents breaking changes between Micronaut versions
 
+=== Life-cycle methods returning a CompletionStage or a Publisher are waited for (5.4)
+
+A `@PostConstruct` or `@PreDestroy` method, or a method named by the `preDestroy` value of api:context.annotation.Bean[], that is declared to return a `CompletionStage` or a `Publisher` is now waited for: the bean is initialized, or destroyed, once what it returned has completed, and a failure of it fails the phase. Previously, the returned value was ignored. A `Publisher` was therefore never subscribed to, and a `CompletionStage` ran on unobserved.
+
+When the change applies depends on how the bean was compiled and on whether its life-cycle is intercepted:
+
+* A bean compiled against Micronaut 5.4 waits for these methods.
+* A bean whose life-cycle methods are intercepted, for example with an interceptor bound with `InterceptorKind.POST_CONSTRUCT`, and that was compiled against Micronaut 5.2 or later, waits for them as soon as the application runs on Micronaut 5.4. Its generated code dispatches each life-cycle method through the interceptors, which wait for it at runtime.
+* Any other bean compiled against an earlier version keeps ignoring the returned value until it is recompiled against Micronaut 5.4, because its generated code calls the method directly and discards the value. This includes beans supplied by libraries, and intercepted beans compiled before Micronaut 5.2.
+
+A method that returned such a value only to start work in the background, and did not intend the bean to wait for it, should return nothing and start the work itself. See <<asyncLifecycle, Life-Cycle Methods That Complete Asynchronously>>.
+
 === Requests from other origins are rejected on endpoints and on loopback servers (5.3)
 
 The CORS filter now answers a request that carries an `Origin` header with `403 Forbidden` when the origin is neither the host and port of the request nor allowed by name by a CORS configuration, if the request is:

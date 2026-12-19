@@ -1131,6 +1131,24 @@ public abstract class AbstractInitializableBeanDefinition<T> extends AbstractBea
     @Internal
     @SuppressWarnings("WeakerAccess")
     protected final void invokeMethodWithReflection(BeanResolutionContext resolutionContext, BeanContext context, int methodIndex, Object bean, Object[] methodArgs) {
+        invokeMethodWithReflectionResult(resolutionContext, context, methodIndex, bean, methodArgs);
+    }
+
+    /**
+     * Invokes a bean method that requires reflection, such as a private lifecycle callback, and returns what it
+     * returns: a lifecycle method may complete asynchronously.
+     *
+     * @param resolutionContext The resolution context
+     * @param context           The bean context
+     * @param methodIndex       The method index
+     * @param bean              The bean
+     * @param methodArgs        The method args
+     * @return What the method returned
+     * @since 5.4.0
+     */
+    @Internal
+    @UsedByGeneratedCode
+    protected final @Nullable Object invokeMethodWithReflectionResult(BeanResolutionContext resolutionContext, BeanContext context, int methodIndex, Object bean, Object[] methodArgs) {
         MethodReference methodRef = Objects.requireNonNull(methodInjection)[methodIndex];
         if (ClassUtils.REFLECTION_LOGGER.isDebugEnabled()) {
             ClassUtils.REFLECTION_LOGGER.debug("Bean of type [{}] uses reflection to inject method: '{}'", getBeanType(), methodRef.methodName);
@@ -1143,7 +1161,7 @@ public abstract class AbstractInitializableBeanDefinition<T> extends AbstractBea
                 classArray
             ).orElseThrow(() -> ReflectionUtils.newNoSuchMethodError(methodRef.declaringType, methodRef.methodName, classArray));
             method.setAccessible(true);
-            ReflectionUtils.invokeMethod(bean, method, methodArgs);
+            return ReflectionUtils.invokeMethod(bean, method, methodArgs);
         } catch (Throwable e) {
             if (e instanceof BeanContextException exception) {
                 throw exception;

@@ -31,6 +31,7 @@ import io.micronaut.inject.validation.BeanDefinitionValidator;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.concurrent.CompletionStage;
 import java.util.function.Function;
 import java.util.function.Predicate;
 
@@ -60,6 +61,125 @@ public interface BeanContext extends
      * @since 3.0.0
      */
     BeanContextConfiguration getContextConfiguration();
+
+    /**
+     * Obtains a Bean for the given type and qualifier without blocking the caller: the lookup is that of
+     * {@link #getBean(Argument, Qualifier)}, and the returned stage completes with the bean it returns, or with the
+     * exception it throws.
+     *
+     * <p>Creating the bean, and the beans it depends on, waits for their lifecycle methods that complete
+     * asynchronously, such as a {@code @PostConstruct} method returning a {@link CompletionStage}, as the synchronous
+     * lookup does, without holding the caller meanwhile. The bean is created in the same order, observed by the same
+     * listeners and published at the same point as by the synchronous lookup, which, made meanwhile for the same
+     * singleton, waits for it and returns the same bean. How the lookup avoids blocking is an implementation detail,
+     * which may change: currently it runs on a virtual thread, and a context may return a stage already complete for
+     * a bean it has already created, such as a singleton.</p>
+     *
+     * <p>The asynchronous lookups belong to the context rather than to every {@link BeanLocator}: a lookup through a
+     * {@link BeanResolutionContext} shares the state of the creation it belongs to, which another thread must not.</p>
+     *
+     * @param beanType  The potentially parameterized bean type
+     * @param qualifier The qualifier
+     * @param <T>       The bean type parameter
+     * @return The stage that completes with the bean, or with a
+     * {@link io.micronaut.context.exceptions.NoSuchBeanException} if there is none
+     * @since 5.4.0
+     */
+    default <T> CompletionStage<T> getBeanAsync(Argument<T> beanType, @Nullable Qualifier<T> qualifier) {
+        Objects.requireNonNull(beanType, "Bean type cannot be null");
+        return VirtualThreadCall.run(() -> getBean(beanType, qualifier));
+    }
+
+    /**
+     * Obtains a Bean for the given type without blocking the caller, see {@link #getBeanAsync(Argument, Qualifier)}.
+     *
+     * @param beanType The potentially parameterized bean type
+     * @param <T>      The bean type parameter
+     * @return The stage that completes with the bean
+     * @since 5.4.0
+     */
+    default <T> CompletionStage<T> getBeanAsync(Argument<T> beanType) {
+        return getBeanAsync(beanType, null);
+    }
+
+    /**
+     * Obtains a Bean for the given type and qualifier without blocking the caller, see
+     * {@link #getBeanAsync(Argument, Qualifier)}.
+     *
+     * @param beanType  The bean type
+     * @param qualifier The qualifier
+     * @param <T>       The bean type parameter
+     * @return The stage that completes with the bean
+     * @since 5.4.0
+     */
+    default <T> CompletionStage<T> getBeanAsync(Class<T> beanType, @Nullable Qualifier<T> qualifier) {
+        return getBeanAsync(Argument.of(Objects.requireNonNull(beanType, "Bean type cannot be null")), qualifier);
+    }
+
+    /**
+     * Obtains a Bean for the given type without blocking the caller, see {@link #getBeanAsync(Argument, Qualifier)}.
+     *
+     * @param beanType The bean type
+     * @param <T>      The bean type parameter
+     * @return The stage that completes with the bean
+     * @since 5.4.0
+     */
+    default <T> CompletionStage<T> getBeanAsync(Class<T> beanType) {
+        return getBeanAsync(beanType, null);
+    }
+
+    /**
+     * Finds a Bean for the given type and qualifier without blocking the caller: the lookup is that of
+     * {@link #findBean(Argument, Qualifier)}, run as {@link #getBeanAsync(Argument, Qualifier)} runs its lookup.
+     *
+     * @param beanType  The potentially parameterized bean type
+     * @param qualifier The qualifier
+     * @param <T>       The bean type parameter
+     * @return The stage that completes with the bean, or with an empty {@link Optional} if there is none
+     * @since 5.4.0
+     */
+    default <T> CompletionStage<Optional<T>> findBeanAsync(Argument<T> beanType, @Nullable Qualifier<T> qualifier) {
+        Objects.requireNonNull(beanType, "Bean type cannot be null");
+        return VirtualThreadCall.run(() -> findBean(beanType, qualifier));
+    }
+
+    /**
+     * Finds a Bean for the given type without blocking the caller, see {@link #findBeanAsync(Argument, Qualifier)}.
+     *
+     * @param beanType The potentially parameterized bean type
+     * @param <T>      The bean type parameter
+     * @return The stage that completes with the bean, or with an empty {@link Optional} if there is none
+     * @since 5.4.0
+     */
+    default <T> CompletionStage<Optional<T>> findBeanAsync(Argument<T> beanType) {
+        return findBeanAsync(beanType, null);
+    }
+
+    /**
+     * Finds a Bean for the given type and qualifier without blocking the caller, see
+     * {@link #findBeanAsync(Argument, Qualifier)}.
+     *
+     * @param beanType  The bean type
+     * @param qualifier The qualifier
+     * @param <T>       The bean type parameter
+     * @return The stage that completes with the bean, or with an empty {@link Optional} if there is none
+     * @since 5.4.0
+     */
+    default <T> CompletionStage<Optional<T>> findBeanAsync(Class<T> beanType, @Nullable Qualifier<T> qualifier) {
+        return findBeanAsync(Argument.of(Objects.requireNonNull(beanType, "Bean type cannot be null")), qualifier);
+    }
+
+    /**
+     * Finds a Bean for the given type without blocking the caller, see {@link #findBeanAsync(Argument, Qualifier)}.
+     *
+     * @param beanType The bean type
+     * @param <T>      The bean type parameter
+     * @return The stage that completes with the bean, or with an empty {@link Optional} if there is none
+     * @since 5.4.0
+     */
+    default <T> CompletionStage<Optional<T>> findBeanAsync(Class<T> beanType) {
+        return findBeanAsync(beanType, null);
+    }
 
     /**
      * Creates a fresh instance of the exact definition, bypassing its scope, and retains its complete
