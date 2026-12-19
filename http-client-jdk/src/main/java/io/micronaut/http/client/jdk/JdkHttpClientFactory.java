@@ -63,13 +63,25 @@ public class JdkHttpClientFactory extends AbstractHttpClientFactory<DefaultJdkHt
     }
 
     public static MessageBodyHandlerRegistry createDefaultMessageBodyHandlerRegistry() {
+        return createDefaultMessageBodyHandlerRegistry(JsonMapper.createDefault());
+    }
+
+    /**
+     * Create a registry of the built-in body handlers, without the application's handler beans.
+     *
+     * @param mapper The mapper for JSON bodies, or {@code null} to support no JSON bodies
+     * @return The registry
+     */
+    static MessageBodyHandlerRegistry createDefaultMessageBodyHandlerRegistry(@Nullable JsonMapper mapper) {
         ApplicationConfiguration applicationConfiguration = new ApplicationConfiguration();
         ContextlessMessageBodyHandlerRegistry registry = new ContextlessMessageBodyHandlerRegistry(
             applicationConfiguration,
             ByteArrayBufferFactory.INSTANCE,
             new WritableBodyWriter(applicationConfiguration)
         );
-        JsonMapper mapper = JsonMapper.createDefault();
+        if (mapper == null) {
+            return registry;
+        }
         registry.add(MediaType.APPLICATION_JSON_TYPE, new JsonMessageHandler<>(mapper));
         registry.add(MediaType.APPLICATION_JSON_STREAM_TYPE, new JsonStreamMessageHandler<>(mapper));
         return registry;

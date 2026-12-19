@@ -27,6 +27,7 @@ import io.micronaut.http.body.MessageBodyHandlerRegistry;
 import io.micronaut.http.client.loadbalance.LoadBalancerSelection;
 import io.micronaut.http.client.AbstractHttpClient;
 import io.micronaut.http.client.HttpClientConfiguration;
+import io.micronaut.http.client.IsolatedHttpClientConfiguration;
 import io.micronaut.http.client.HttpVersionSelection;
 import io.micronaut.http.client.LoadBalancer;
 import io.micronaut.http.client.exceptions.HttpClientException;
@@ -50,6 +51,7 @@ import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import javax.net.ssl.KeyManager;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLParameters;
 import java.io.IOException;
@@ -66,6 +68,7 @@ import java.net.http.HttpClient;
 import java.net.http.HttpConnectTimeoutException;
 import java.net.http.HttpRequest;
 import java.net.http.HttpTimeoutException;
+import java.security.GeneralSecurityException;
 import java.security.NoSuchAlgorithmException;
 import java.util.Arrays;
 import java.util.Collection;
@@ -254,7 +257,8 @@ abstract class AbstractJdkHttpClient {
         this.cookieManager = new CookieManager();
         this.sslBuilder = sslBuilder;
 
-        if (System.getProperty("jdk.internal.httpclient.disableHostnameVerification") != null && log.isWarnEnabled()) {
+        // an isolated client checks the host name whatever the property says, see configureIsolated
+        if (!isIsolated() && System.getProperty("jdk.internal.httpclient.disableHostnameVerification") != null && log.isWarnEnabled()) {
             log.warn("The jdk.internal.httpclient.disableHostnameVerification system property is set. This is not recommended for production use as it prevents proper certificate validation and may allow man-in-the-middle attacks.");
         }
 
@@ -267,9 +271,30 @@ abstract class AbstractJdkHttpClient {
         // the JDK client never follows redirects itself: sendAsync follows them, so that the
         // redirect header settings of the configuration apply
         this.client = buildClient();
-        Supplier<HttpClient> raw = SupplierUtil.memoized(this::buildClient);
+        // The isolated client owns one transport and shuts it down on close.
+        Supplier<HttpClient> raw = isIsolated() ? () -> client : SupplierUtil.memoized(this::buildClient);
         this.rawClient = raw;
         this.rawNoRedirectClient = raw;
+    }
+
+    /**
+     * Connect directly and verify the server with the platform trust store and hostname checks,
+     * presenting no client certificate: the JDK otherwise falls back to the JVM proxy selector
+     * and default SSL context.
+     */
+    private static HttpClient.Builder configureIsolated(HttpClient.Builder builder) {
+        builder.proxy(HttpClient.Builder.NO_PROXY);
+        try {
+            SSLContext context = SSLContext.getInstance("TLS");
+            // no key managers: no client certificate; null trust managers: the platform defaults
+            context.init(new KeyManager[0], null, null);
+            builder.sslContext(context);
+        } catch (GeneralSecurityException e) {
+            throw new SslConfigurationException(e);
+        }
+        SSLParameters parameters = new SSLParameters();
+        parameters.setEndpointIdentificationAlgorithm("HTTPS");
+        return builder.sslParameters(parameters);
     }
 
     private static JdkHttpClientConfiguration.JdkConfiguration jdkConfiguration(HttpClientConfiguration configuration,
@@ -278,6 +303,19 @@ abstract class AbstractJdkHttpClient {
             return jdkClientConfiguration.getJdk();
         }
         return defaultJdkConfiguration != null ? defaultJdkConfiguration : new JdkHttpClientConfiguration.JdkConfiguration();
+    }
+
+    /**
+     * The configuration type is the single switch for isolation in the JDK client: the transport
+     * and its clients check it for the TLS, proxy and lifecycle behaviour. The Netty registry
+     * isolates through the builder it uses instead.
+     *
+     * @return Whether this transport belongs to a client from
+     * {@code HttpClientRegistry#createIsolatedClient}, which owns and
+     * closes its JDK client and ignores the proxy and SSL settings
+     */
+    final boolean isIsolated() {
+        return configuration instanceof IsolatedHttpClientConfiguration;
     }
 
     private HttpClient buildClient() {
@@ -314,6 +352,10 @@ abstract class AbstractJdkHttpClient {
         }
 
         builder.followRedirects(HttpClient.Redirect.NEVER);
+
+        if (isIsolated()) {
+            return configureIsolated(builder).build();
+        }
 
         Optional<SocketAddress> proxyAddress = configuration.getProxyAddress();
         if (proxyAddress.isPresent()) {

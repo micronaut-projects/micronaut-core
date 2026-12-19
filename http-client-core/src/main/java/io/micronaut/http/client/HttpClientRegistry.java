@@ -17,6 +17,7 @@ package io.micronaut.http.client;
 
 import io.micronaut.context.BeanContext;
 import io.micronaut.core.annotation.AnnotationMetadata;
+import io.micronaut.core.annotation.Experimental;
 import org.jspecify.annotations.Nullable;
 import io.micronaut.http.HttpVersion;
 import io.micronaut.inject.InjectionPoint;
@@ -29,6 +30,47 @@ import io.micronaut.inject.InjectionPoint;
  * @param <T> Reactive HTTP Client
  */
 public interface HttpClientRegistry<T extends HttpClient> {
+
+    /**
+     * Create a new client for requests to untrusted absolute URLs, such as URLs a user supplied,
+     * that application client filters, customizers, credentials and proxies do not touch.
+     *
+     * <p><b>Experimental:</b> this API may change in a future minor release.</p>
+     *
+     * <p>The client verifies TLS certificates and hostnames with the JVM's default trust store,
+     * presents no client certificate and does not follow redirects: a 3xx response is returned
+     * as is. Headers the caller puts on a request are still sent. Bodies are written and read by
+     * the built-in handlers for strings, bytes, buffers and {@code Writable}, and for JSON when
+     * the application has a JSON mapper, not by application message body handler or codec beans.
+     * Its settings cannot be changed after creation.</p>
+     *
+     * <p>The caller must validate destinations and close the client, or its blocking view, after
+     * use. A destination validated before the request is resolved again when the client
+     * connects. Create a client once and reuse it, for example in a bean's constructor: a new
+     * client has no pooled connections or TLS sessions.</p>
+     *
+     * <p>Implementation notes: the Netty registry keeps a reference to each isolated client until
+     * it is closed and closes the open ones when the registry closes, and it uses the configured
+     * address resolver group, whose bean can check the resolved addresses. Without one, it looks
+     * names up on a few threads that its isolated clients share, not on the event loops. Without
+     * a pool idle timeout, its isolated clients close idle connections after 30 seconds. The JDK
+     * registry does not track isolated clients and has no per-client resolver, and each JDK
+     * isolated client owns a selector thread.</p>
+     *
+     * @param configuration Source of timeout, response size, decompression, pool and logger name
+     *                      settings, and of the Netty event loop group and address resolution
+     *                      settings. All other settings, including SSL, proxy and redirect
+     *                      settings, are ignored: use {@code -Djavax.net.ssl.trustStore} to change
+     *                      the trust store.
+     * @return A new client with its own connections
+     * @throws UnsupportedOperationException If this implementation does not support isolated clients
+     * @since 5.3.3
+     */
+    @Experimental
+    default T createIsolatedClient(HttpClientConfiguration configuration) {
+        throw new UnsupportedOperationException(getClass().getName() + " does not support isolated clients. "
+            + "Use the Netty (micronaut-http-client) or the JDK (micronaut-http-client-jdk) client.");
+    }
 
     /**
      * Return the client for the given annotation metadata.

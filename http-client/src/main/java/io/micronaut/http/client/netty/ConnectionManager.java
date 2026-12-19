@@ -551,6 +551,15 @@ public class ConnectionManager {
     }
 
     /**
+     * Returns the group that resolves the addresses of this client, for tests.
+     *
+     * @return the resolver group
+     */
+    AddressResolverGroup<?> getResolverGroup() {
+        return resolverGroup;
+    }
+
+    /**
      * For testing.
      *
      * @return Connected channels in all pools

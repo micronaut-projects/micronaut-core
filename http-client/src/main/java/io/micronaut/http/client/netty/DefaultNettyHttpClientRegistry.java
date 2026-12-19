@@ -27,14 +27,17 @@ import io.micronaut.context.annotation.Factory;
 import io.micronaut.context.annotation.Parameter;
 import io.micronaut.context.annotation.Primary;
 import io.micronaut.context.env.PropertySourcePropertyResolver;
+import io.micronaut.context.exceptions.ConfigurationException;
 import io.micronaut.core.annotation.AnnotationMetadata;
 import io.micronaut.core.annotation.Internal;
 import org.jspecify.annotations.Nullable;
 import io.micronaut.core.convert.ConversionService;
 import io.micronaut.core.type.Argument;
 import io.micronaut.core.util.StringUtils;
+import io.micronaut.core.util.SupplierUtil;
 import io.micronaut.http.MediaType;
 import io.micronaut.http.annotation.FilterMatcher;
+import io.micronaut.http.bind.DefaultRequestBinderRegistry;
 import io.micronaut.http.bind.RequestBinderRegistry;
 import io.micronaut.http.body.MessageBodyHandlerRegistry;
 import io.micronaut.http.body.MessageBodyReader;
@@ -42,6 +45,8 @@ import io.micronaut.http.body.MessageBodyWriter;
 import io.micronaut.http.client.DefaultHttpClientConfiguration;
 import io.micronaut.http.client.HttpClient;
 import io.micronaut.http.client.HttpClientConfiguration;
+import io.micronaut.http.client.IsolatedHttpClientConfiguration;
+import io.micronaut.http.client.internal.ReadOnlyMessageBodyHandlerRegistry;
 import io.micronaut.http.client.HttpClientRegistry;
 import io.micronaut.http.client.HttpVersionSelection;
 import io.micronaut.http.client.LoadBalancer;
@@ -114,6 +119,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.ThreadFactory;
+import java.util.function.Supplier;
 
 /**
  * Factory for the default implementation of the {@link HttpClient} interface based on Netty.
@@ -195,11 +201,24 @@ class DefaultNettyHttpClientRegistry implements AutoCloseable,
     private final NettyZlibCodecFactory zlibCodecFactory;
     private final EventLoopGroupFactory eventLoopGroupFactory;
     private final HttpClientFilterResolver<ClientFilterResolutionContext> clientFilterResolver;
-    private final JsonMapper jsonMapper;
+    private final @Nullable JsonMapper jsonMapper;
     private final Collection<ChannelPipelineListener> pipelineListeners = new CopyOnWriteArrayList<>();
     private final CompositeNettyClientCustomizer clientCustomizer = new CompositeNettyClientCustomizer();
     @Nullable
     private final ExecutorService blockingExecutor;
+    /**
+     * The resolver groups of the isolated clients that do not name one, by DNS resolution mode,
+     * created on first use and closed with this registry.
+     */
+    private final Map<HttpClientConfiguration.DnsResolutionMode, OffloadedAddressResolverGroup> isolatedResolverGroups = new ConcurrentHashMap<>(2);
+    /**
+     * The built-in body handlers and request binders of the isolated clients. They hold no
+     * application beans, so the clients share them, and their caches. The handler registry is
+     * read-only, so that no client can add a handler the others would use.
+     */
+    private final Supplier<MessageBodyHandlerRegistry> isolatedHandlerRegistry;
+    private final Supplier<RequestBinderRegistry> isolatedBinderRegistry =
+        SupplierUtil.memoized(() -> new DefaultRequestBinderRegistry(ConversionService.SHARED));
 
     /**
      * Default constructor.
@@ -233,7 +252,7 @@ class DefaultNettyHttpClientRegistry implements AutoCloseable,
         EventLoopGroupRegistry eventLoopGroupRegistry,
         EventLoopGroupFactory eventLoopGroupFactory,
         BeanContext beanContext,
-        JsonMapper jsonMapper,
+        @Nullable JsonMapper jsonMapper,
         @Nullable @Named(TaskExecutors.BLOCKING) ExecutorService blockingExecutor) {
         this.clientFilterResolver = httpClientFilterResolver;
         this.defaultHttpClientConfiguration = defaultHttpClientConfiguration;
@@ -252,7 +271,48 @@ class DefaultNettyHttpClientRegistry implements AutoCloseable,
         this.eventLoopGroupFactory = eventLoopGroupFactory;
         this.eventLoopGroupRegistry = eventLoopGroupRegistry;
         this.jsonMapper = jsonMapper;
+        this.isolatedHandlerRegistry = SupplierUtil.memoized(() -> new ReadOnlyMessageBodyHandlerRegistry(
+            NettyHttpClient.createDefaultMessageBodyHandlerRegistry(jsonMapper)));
         this.blockingExecutor = blockingExecutor;
+    }
+
+    @Override
+    public DefaultHttpClient createIsolatedClient(HttpClientConfiguration configuration) {
+        var isolated = new IsolatedHttpClientConfiguration(configuration);
+        // Share the transport infrastructure only. The regular builder installs application
+        // filters, customizers, certificate providers, body handler and codec beans, and
+        // connections retained across restarts.
+        DefaultHttpClient client = DefaultHttpClient.builder()
+            .configuration(isolated)
+            .codecRegistry(MediaTypeCodecRegistry.of())
+            .handlerRegistry(isolatedHandlerRegistry.get())
+            .requestBinderRegistry(isolatedBinderRegistry.get())
+            .eventLoopGroup(resolveEventLoopGroup(isolated, beanContext))
+            .socketChannelFactory(resolveSocketChannelFactory(NettyChannelType.CLIENT_SOCKET, isolated, beanContext))
+            .resolverGroup(isolatedResolverGroup(isolated))
+            .blockingExecutor(blockingExecutor)
+            .lifecycleListener(balancedClientTracker)
+            .build();
+        balancedClients.add(client.getNettyHttpClient());
+        return client;
+    }
+
+    /**
+     * @param configuration The configuration of an isolated client
+     * @return The named resolver group bean, else a group that resolves off the event loop, or
+     * {@code null} for the NOOP mode, which leaves the resolution to the transport
+     */
+    private @Nullable AddressResolverGroup<?> isolatedResolverGroup(HttpClientConfiguration configuration) {
+        String name = configuration.getAddressResolverGroupName();
+        if (name == null) {
+            // the default resolvers look up a name on the event loop, which the application's server may share
+            HttpClientConfiguration.DnsResolutionMode mode = configuration.getDnsResolutionMode();
+            return mode == HttpClientConfiguration.DnsResolutionMode.NOOP ? null : isolatedResolverGroups.computeIfAbsent(mode,
+                m -> new OffloadedAddressResolverGroup(m == HttpClientConfiguration.DnsResolutionMode.ROUND_ROBIN));
+        }
+        return beanContext.findBean(AddressResolverGroup.class, Qualifiers.byName(name))
+            .orElseThrow(() -> new ConfigurationException("No AddressResolverGroup bean named '" + name
+                + "' for the address-resolver-group-name setting of an isolated HTTP client"));
     }
 
     @Override
@@ -314,6 +374,9 @@ class DefaultNettyHttpClientRegistry implements AutoCloseable,
             }
             balancedClients.clear();
         }
+        // after the isolated clients, which use them
+        isolatedResolverGroups.values().forEach(OffloadedAddressResolverGroup::close);
+        isolatedResolverGroups.clear();
     }
 
     /**
@@ -344,6 +407,16 @@ class DefaultNettyHttpClientRegistry implements AutoCloseable,
             }
         }
         return anyPresent ? OptionalLong.of(sum) : OptionalLong.empty();
+    }
+
+    /**
+     * Whether this registry still refreshes and closes a client, for tests.
+     *
+     * @param client A client this registry created
+     * @return Whether the registry tracks the client
+     */
+    boolean tracks(NettyHttpClient client) {
+        return balancedClients.contains(client);
     }
 
     /**
@@ -790,7 +863,7 @@ class DefaultNettyHttpClientRegistry implements AutoCloseable,
                 .getAnnotationNamesByStereotype(FilterMatcher.class);
         final Class<?> configurationClass =
                 metadata.classValue(Client.class, "configuration").orElse(null);
-        JsonFeatures jsonFeatures = jsonMapper.detectFeatures(metadata).orElse(null);
+        JsonFeatures jsonFeatures = jsonMapper == null ? null : jsonMapper.detectFeatures(metadata).orElse(null);
 
         return new ClientKey(httpVersionSelection, clientId, filterAnnotation, path, configurationClass, jsonFeatures);
     }
@@ -815,7 +888,10 @@ class DefaultNettyHttpClientRegistry implements AutoCloseable,
         }
         synchronized (balancedClients) {
             for (NettyHttpClient client : balancedClients) {
-                client.connectionManager().refresh();
+                // an isolated client keeps the TLS settings it was created with
+                if (!(client.getConfiguration() instanceof IsolatedHttpClientConfiguration)) {
+                    client.connectionManager().refresh();
+                }
             }
         }
     }
