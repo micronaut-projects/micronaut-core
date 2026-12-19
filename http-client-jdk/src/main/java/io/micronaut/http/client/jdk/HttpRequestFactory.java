@@ -26,7 +26,9 @@ import io.micronaut.http.MediaType;
 import io.micronaut.http.MutableHttpRequest;
 import io.micronaut.http.body.MessageBodyHandlerRegistry;
 import io.micronaut.http.body.MessageBodyWriter;
+import io.micronaut.http.client.ClientAttributes;
 import io.micronaut.http.client.HttpClientConfiguration;
+import io.micronaut.http.client.RequestTimeouts;
 import io.micronaut.http.client.internal.RawHttpRequestWrapper;
 import io.micronaut.http.codec.MediaTypeCodec;
 import io.micronaut.http.codec.MediaTypeCodecRegistry;
@@ -39,6 +41,7 @@ import java.net.URLEncoder;
 import java.net.http.HttpRequest;
 import java.nio.ByteBuffer;
 import java.nio.charset.Charset;
+import java.time.Duration;
 import java.util.Collection;
 import java.util.Locale;
 import java.util.Map;
@@ -83,7 +86,6 @@ public final class HttpRequestFactory {
     ) {
         MutableHttpRequest<I> mutableHttpRequest = request.toMutableRequest();
         final HttpRequest.Builder builder = HttpRequest.newBuilder().uri(uri);
-        configuration.getReadTimeout().ifPresent(builder::timeout);
         boolean hasBody;
         if (mutableHttpRequest.getMethod() == HttpMethod.GET) {
             builder.GET();
@@ -104,8 +106,28 @@ public final class HttpRequestFactory {
         if (hasBody && mutableHttpRequest.getContentType().isEmpty()) {
             builder.header(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON);
         }
-        configuration.getReadTimeout().ifPresent(builder::timeout);
+        // the JDK applies the read timeout until the response headers are received, the client
+        // applies it to the response body
+        Duration readTimeout = readTimeout(request, configuration);
+        if (readTimeout != null) {
+            builder.timeout(readTimeout);
+        }
         return builder;
+    }
+
+    /**
+     * The read timeout of the exchange of a request: the
+     * {@link RequestTimeouts#getReadTimeout() read timeout of the request}, which replaces the
+     * {@link HttpClientConfiguration#getReadTimeout() read timeout of the client}.
+     *
+     * @param request       The request
+     * @param configuration The configuration of the client
+     * @return The read timeout, or {@code null} for none
+     */
+    static @Nullable Duration readTimeout(io.micronaut.http.HttpRequest<?> request, HttpClientConfiguration configuration) {
+        return ClientAttributes.getTimeouts(request)
+            .map(RequestTimeouts::getReadTimeout)
+            .orElseGet(() -> configuration.getReadTimeout().orElse(null));
     }
 
     private static <I> HttpRequest.BodyPublisher publisherForRequest(
