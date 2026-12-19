@@ -22,12 +22,14 @@ import io.micronaut.core.io.buffer.ByteBufferFactory;
 import io.micronaut.core.io.buffer.ReadBuffer;
 import io.micronaut.core.io.buffer.ReadBufferFactory;
 import io.micronaut.core.util.ArgumentUtils;
+import io.micronaut.http.HttpHeaders;
 import io.micronaut.http.body.CloseableAvailableByteBody;
 import io.micronaut.http.body.InternalByteBody;
 import org.jspecify.annotations.Nullable;
 import org.reactivestreams.Publisher;
 
 import java.util.Objects;
+import java.util.concurrent.CompletionStage;
 
 /**
  * {@link io.micronaut.http.body.AvailableByteBody} implementation based on a simple byte array.
@@ -38,9 +40,18 @@ import java.util.Objects;
 @Experimental
 public final class AvailableByteArrayBody extends InternalByteBody implements CloseableAvailableByteBody {
     private @Nullable ReadBuffer readBuffer;
+    /**
+     * The trailers of the body this one buffered, see {@link #trailers()}.
+     */
+    private final CompletionStage<HttpHeaders> trailers;
 
     private AvailableByteArrayBody(ReadBuffer readBuffer) {
+        this(readBuffer, NoTrailers.STAGE);
+    }
+
+    private AvailableByteArrayBody(ReadBuffer readBuffer, CompletionStage<HttpHeaders> trailers) {
         this.readBuffer = Objects.requireNonNull(readBuffer, "readBuffer");
+        this.trailers = trailers;
     }
 
     /**
@@ -62,12 +73,32 @@ public final class AvailableByteArrayBody extends InternalByteBody implements Cl
         return new AvailableByteArrayBody(readBuffer);
     }
 
+    /**
+     * Keep the trailers of a body across {@link io.micronaut.http.body.ByteBody#buffer()}: the
+     * returned body has the bytes of the given buffered body, which it claims, and the given
+     * trailers. The bytes of any implementation are claimed, so that a buffered body that cannot
+     * carry the trailers itself, e.g. a custom {@link CloseableAvailableByteBody}, does not lose
+     * them.
+     *
+     * @param buffered The buffered body
+     * @param trailers The trailers of the body that was buffered
+     * @return The buffered body with the trailers
+     * @since 5.3.3
+     */
+    @Internal
+    public static CloseableAvailableByteBody withTrailers(CloseableAvailableByteBody buffered, CompletionStage<HttpHeaders> trailers) {
+        if (trailers == NoTrailers.STAGE) {
+            return buffered;
+        }
+        return new AvailableByteArrayBody(buffered.toReadBuffer(), trailers);
+    }
+
     @Override
     public CloseableAvailableByteBody split() {
         if (readBuffer == null) {
             failClaim();
         }
-        return new AvailableByteArrayBody(readBuffer.duplicate());
+        return new AvailableByteArrayBody(readBuffer.duplicate(), trailers);
     }
 
     @Override
@@ -107,7 +138,18 @@ public final class AvailableByteArrayBody extends InternalByteBody implements Cl
 
     @Override
     public CloseableAvailableByteBody move() {
-        return new AvailableByteArrayBody(toReadBuffer());
+        return new AvailableByteArrayBody(toReadBuffer(), trailers);
+    }
+
+    /**
+     * The trailers of the body this one buffered, if it was created by buffering a body with
+     * trailers, else empty trailers.
+     *
+     * @return The trailers
+     */
+    @Override
+    public CompletionStage<HttpHeaders> trailers() {
+        return trailers;
     }
 
     @Override

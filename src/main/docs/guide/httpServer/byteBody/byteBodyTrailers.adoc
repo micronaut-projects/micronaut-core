@@ -5,15 +5,35 @@ call in the `grpc-status` response trailer.
 The trailers travel with the body. api:io.micronaut.http.body.ByteBody[]`.trailers()` returns a `CompletionStage` that
 completes once the body has ended, with empty headers if the message carried no trailers. It is not a primary
 operation, so it can be called before the body is claimed, and the bodies returned by `split()` and `move()` share it.
-Buffering the body with `buffer()` does not keep the trailers, so read `trailers()` first when they are needed:
+The body that `buffer()` completes with keeps the trailers: it completes once the trailers have arrived, so its
+`trailers()` stage is already complete. A route can also read the trailers of its request with
+api:io.micronaut.http.ServerHttpRequest[]`.trailers()`, for example once a `@Body` argument has been bound:
 
 [source,java]
 ----
-CompletionStage<HttpHeaders> trailers = request.byteBody().trailers();
 return Mono.fromFuture(request.byteBody().buffer())
-    .flatMap(body -> Mono.fromFuture(trailers.toCompletableFuture())
-        .map(t -> body.toString(StandardCharsets.UTF_8) + " " + t.get("x-checksum")));
+    .map(body -> {
+        try (body) {
+            HttpHeaders trailers = body.trailers().toCompletableFuture().join(); // complete: the body is buffered
+            return body.toString(StandardCharsets.UTF_8) + " " + trailers.get("x-checksum");
+        }
+    });
 ----
+
+[source,java]
+----
+@Post("/checksum")
+CompletionStage<String> checksum(ServerHttpRequest<?> request, @Body String body) {
+    // the body is bound, so its trailers have arrived
+    return request.trailers().thenApply(trailers -> body + " " + trailers.get("x-checksum"));
+}
+----
+
+The stage of a body that is never read may never complete, so read the body, or a `split()` of it, before waiting for
+its trailers.
+
+A buffered body is sent on with its trailers: a route that responds with the buffered request body, or a relay that
+buffers the request before it forwards it with the raw HTTP client, sends the trailers after the bytes.
 
 To send trailers, create the body with api:io.micronaut.http.body.ByteBodyFactory[]`.withTrailers(body, trailers)`.
 The trailers are sent when the given stage completes, so they can be computed while the bytes are being sent, for
