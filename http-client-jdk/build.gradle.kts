@@ -33,6 +33,8 @@ testing {
                 implementation(project())
                 implementation(projects.micronautHttpClient)
                 implementation(projects.micronautJacksonDatabind)
+                implementation(projects.micronautHttpServerNetty)
+                annotationProcessor(projects.micronautInjectJava)
             }
         }
         register<JvmTestSuite>("testWithoutNetty") {
