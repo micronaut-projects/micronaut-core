@@ -43,6 +43,11 @@ final class ResponseCallbacks {
     private final OutboundAccess outboundAccess;
     private @Nullable List<Consumer<@Nullable Throwable>> completionCallbacks;
     /**
+     * The callbacks that are settled when the response is written, or when it switches the
+     * protocol of the connection, see {@link #whenWritten}.
+     */
+    private @Nullable List<Consumer<@Nullable Throwable>> writtenCallbacks;
+    /**
      * Remove the abandon callbacks from the connection when the response is done.
      */
     private @Nullable List<Runnable> removals;
@@ -86,12 +91,42 @@ final class ResponseCallbacks {
             }
             watching = true;
         }
+        watchAbandonment();
+        return true;
+    }
+
+    /**
+     * Like {@link #whenCompleted}, except that the callback is settled when the response
+     * switches the protocol of the connection, rather than when the new protocol ends.
+     *
+     * @param callback The callback
+     * @return {@code false} if the response is done or switched the protocol already, or its
+     * final write was issued unrecorded
+     */
+    boolean whenWritten(Consumer<@Nullable Throwable> callback) {
+        synchronized (this) {
+            if (settled || upgraded || !track()) {
+                return false;
+            }
+            if (writtenCallbacks == null) {
+                writtenCallbacks = new ArrayList<>(1);
+            }
+            writtenCallbacks.add(callback);
+            if (watching) {
+                return true;
+            }
+            watching = true;
+        }
+        watchAbandonment();
+        return true;
+    }
+
+    private void watchAbandonment() {
         addRemoval(outboundAccess.whenAbandoned(() -> {
             if (outboundAccess.isAbandoned()) {
                 abandoned();
             }
         }));
-        return true;
     }
 
     /**
@@ -183,10 +218,16 @@ final class ResponseCallbacks {
      * close of the connection ends the new protocol. The completion is settled at cleanup.
      */
     void upgraded() {
+        List<Consumer<@Nullable Throwable>> written;
+        Throwable reported;
         synchronized (this) {
             upgraded = true;
+            written = writtenCallbacks;
+            writtenCallbacks = null;
+            reported = failure;
         }
         release();
+        run(written, reported);
     }
 
     /**
@@ -253,6 +294,7 @@ final class ResponseCallbacks {
 
     private void settle(@Nullable Throwable cause) {
         List<Consumer<@Nullable Throwable>> callbacks;
+        List<Consumer<@Nullable Throwable>> written;
         Throwable reported;
         synchronized (this) {
             if (settled) {
@@ -261,8 +303,15 @@ final class ResponseCallbacks {
             settled = true;
             callbacks = completionCallbacks;
             completionCallbacks = null;
+            written = writtenCallbacks;
+            writtenCallbacks = null;
             reported = failure == null ? cause : failure;
         }
+        run(written, reported);
+        run(callbacks, reported);
+    }
+
+    private static void run(@Nullable List<Consumer<@Nullable Throwable>> callbacks, @Nullable Throwable reported) {
         if (callbacks == null) {
             return;
         }
