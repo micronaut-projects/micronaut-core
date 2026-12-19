@@ -29,7 +29,7 @@ import jakarta.inject.Inject;
  *
  * @since 5.2.0
  */
-@ConfigurationProperties(StringUtils.EMPTY_STRING)
+@ConfigurationProperties(value = StringUtils.EMPTY_STRING, excludes = "addressPolicy")
 @Replaces(DefaultHttpClientConfiguration.class)
 @BootstrapContextCompatible
 @Primary

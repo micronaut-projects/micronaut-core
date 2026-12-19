@@ -15,6 +15,7 @@ dependencies {
     compileOnly(libs.managed.kotlinx.coroutines.core)
 
     testImplementation(projects.micronautJacksonDatabind)
+    testImplementation(libs.junit.jupiter.params)
     // an independent event stream parser, the oracle of the differential test of the decoder
     testImplementation(libs.okhttp.sse)
 }

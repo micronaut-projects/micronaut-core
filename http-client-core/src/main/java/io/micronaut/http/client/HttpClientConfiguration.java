@@ -181,8 +181,7 @@ public abstract class HttpClientConfiguration {
 
     private Map<String, Object> channelOptions = Collections.emptyMap();
 
-    @Nullable
-    private Integer numOfThreads = null;
+    private @Nullable Integer numOfThreads = null;
 
     /**
      * The thread factory to use for creating threads.
@@ -230,20 +229,15 @@ public abstract class HttpClientConfiguration {
 
     private Proxy.Type proxyType = Proxy.Type.DIRECT;
 
-    @Nullable
-    private SocketAddress proxyAddress;
+    private @Nullable SocketAddress proxyAddress;
 
-    @Nullable
-    private String proxyUsername;
+    private @Nullable String proxyUsername;
 
-    @Nullable
-    private String proxyPassword;
+    private @Nullable String proxyPassword;
 
-    @Nullable
-    private ProxySelector proxySelector;
+    private @Nullable ProxySelector proxySelector;
 
-    @Nullable
-    private SslConfiguration proxySslConfiguration;
+    private @Nullable SslConfiguration proxySslConfiguration;
 
     private Charset defaultCharset = StandardCharsets.UTF_8;
 
@@ -276,8 +270,7 @@ public abstract class HttpClientConfiguration {
 
     private SslConfiguration sslConfiguration = new ClientSslConfiguration();
 
-    @Nullable
-    private String loggerName;
+    private @Nullable String loggerName;
 
     private String eventLoopGroup = "default";
 
@@ -301,11 +294,10 @@ public abstract class HttpClientConfiguration {
 
     private DnsResolutionMode dnsResolutionMode = DEFAULT_DNS_RESOLUTION_MODE;
 
-    @Nullable
-    private String addressResolverGroupName = null;
+    private @Nullable String addressResolverGroupName = null;
+    private @Nullable HttpClientAddressPolicy addressPolicy;
 
-    @Nullable
-    private String pcapLoggingPathPattern = null;
+    private @Nullable String pcapLoggingPathPattern = null;
 
     /**
      * Default constructor.
@@ -382,6 +374,7 @@ public abstract class HttpClientConfiguration {
                 this.dnsResolutionMode = copy.dnsResolutionMode;
             }
             this.addressResolverGroupName = copy.addressResolverGroupName;
+            this.addressPolicy = copy.addressPolicy;
             this.pcapLoggingPathPattern = copy.pcapLoggingPathPattern;
         }
     }
@@ -1318,6 +1311,25 @@ public abstract class HttpClientConfiguration {
      */
     public void setBlockingCallerStackTrace(boolean blockingCallerStackTrace) {
         this.blockingCallerStackTrace = blockingCallerStackTrace;
+    }
+
+    /**
+     * @return The address policy for new connections, or {@code null} for unrestricted access
+     * @since 5.3.3
+     */
+    @Experimental
+    public @Nullable HttpClientAddressPolicy getAddressPolicy() {
+        return addressPolicy;
+    }
+
+    /**
+     * Set in code only. The client reads it once when it is created; later changes do not affect it.
+     * @param addressPolicy The policy to apply before connecting, or {@code null} to disable it
+     * @since 5.3.3
+     */
+    @Experimental
+    public void setAddressPolicy(@Nullable HttpClientAddressPolicy addressPolicy) {
+        this.addressPolicy = addressPolicy;
     }
 
     /**

@@ -29,6 +29,7 @@ import io.micronaut.core.propagation.PropagatedContext;
 import io.micronaut.core.reflect.InstantiationUtils;
 import io.micronaut.core.util.StringUtils;
 import io.micronaut.core.util.SupplierUtil;
+import io.micronaut.http.client.HttpClientAddressPolicy;
 import io.micronaut.http.client.HttpClientConfiguration;
 import io.micronaut.http.client.HttpVersionSelection;
 import io.micronaut.http.client.exceptions.UnprocessedRequestException;
@@ -165,6 +166,8 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.Set;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
@@ -192,10 +195,20 @@ import java.util.function.Supplier;
 public class ConnectionManager {
 
     /**
-     * The maximum number of lookups of the HTTP/3 alternatives that run at once: a lookup blocks on the JDK
+     * The maximum number of policy and HTTP/3 alternative lookups that run at once: a lookup blocks on the JDK
      * resolver, so one that is slow must not hold up the lookups of other origins, which a single thread would.
      */
-    private static final int MAX_RESOLUTION_THREADS = 8;
+    static final int MAX_RESOLUTION_THREADS = 8;
+    /**
+     * The maximum number of address policy lookups that wait for a worker. A connection beyond it fails
+     * at once, so that a burst of slow lookups cannot queue connections without limit.
+     */
+    static final int MAX_PENDING_RESOLUTIONS = 64;
+    /**
+     * How long an address policy lookup waits for a worker when neither the acquire timeout of the
+     * pool nor the connect timeout is set to a positive duration: the connect timeout of Netty.
+     */
+    static final Duration DEFAULT_LOOKUP_QUEUE_WAIT = Duration.ofSeconds(30);
     private static final String HANDLER_CONNECTION_CLEANER = "connection-cleaner";
     private static final String HANDLER_UNSOLICITED_BYTES = "unsolicited-bytes";
     private static final String HANDLER_UNSOLICITED_MESSAGES = "unsolicited-messages";
@@ -261,10 +274,15 @@ public class ConnectionManager {
 
     private final AddressResolverGroup<?> resolverGroup;
     /**
-     * Runs the lookups of the HTTP/3 alternatives, see {@link #MAX_RESOLUTION_THREADS}. It is shut down by
+     * Whether {@link #resolverGroup} checks every new connection against the
+     * {@link HttpClientConfiguration#getAddressPolicy() address policy}.
+     */
+    private final boolean addressPolicy;
+    /**
+     * Runs policy and HTTP/3 alternative lookups, see {@link #MAX_RESOLUTION_THREADS}. It is shut down by
      * {@link #shutdown()} and made again by {@link #start()}.
      */
-    private final AtomicReference<ResolutionExecutor> resolutionExecutor = new AtomicReference<>(new ResolutionExecutor());
+    private final AtomicReference<ResolutionExecutor> resolutionExecutor = new AtomicReference<>();
     /**
      * The {@link HttpClientConfiguration#getDnsResolutionMode() DNS resolution mode} {@link #resolverGroup} was made
      * from, or {@code null} if the group was given to the builder, such as a named {@link AddressResolverGroup} bean.
@@ -336,7 +354,12 @@ public class ConnectionManager {
         this.log = from.log;
         this.group = from.group;
         this.shutdownGroup = from.shutdownGroup;
-        this.resolverGroup = from.resolverGroup;
+        this.addressPolicy = from.addressPolicy;
+        // the policy group of the copy runs its lookups on the executor of the copy
+        this.resolverGroup = from.resolverGroup instanceof PolicyAddressResolverGroup guarded
+            ? new PolicyAddressResolverGroup(guarded.delegate(), guarded.policy(), this::lookupExecutor, guarded.maxQueueWait())
+            : from.resolverGroup;
+        this.resolutionExecutor.set(newResolutionExecutor());
         this.resolverGroupMode = from.resolverGroupMode;
         this.threadFactory = from.threadFactory;
         this.socketChannelFactory = from.socketChannelFactory;
@@ -373,6 +396,10 @@ public class ConnectionManager {
         this.zlibCodecFactory = builder.zlibCodecFactory;
         this.httpVersion = builder.explicitHttpVersion == null ? HttpVersionSelection.forClientConfiguration(configuration) : builder.explicitHttpVersion;
         this.log = log;
+        HttpClientAddressPolicy policy = configuration.getAddressPolicy();
+        if (policy != null) {
+            requireDirectResolvedConnections(configuration, httpVersion, builder.resolverGroup != null);
+        }
         this.threadFactory = builder.threadFactory == null ? new DefaultThreadFactory(MultithreadEventLoopGroup.class) : builder.threadFactory;
         this.socketChannelFactory = builder.socketChannelFactory;
         this.udpChannelFactory = builder.udpChannelFactory;
@@ -408,9 +435,14 @@ public class ConnectionManager {
             shutdownGroup = true;
         }
 
-        this.resolverGroup = builder.resolverGroup == null ? getResolver(configuration.getDnsResolutionMode()) : builder.resolverGroup;
+        AddressResolverGroup<?> resolver = builder.resolverGroup == null ? getResolver(configuration.getDnsResolutionMode()) : builder.resolverGroup;
+        this.addressPolicy = policy != null;
+        this.resolverGroup = policy == null ? resolver : new PolicyAddressResolverGroup(
+            resolver, policy, this::lookupExecutor, maxLookupQueueWait(configuration));
+        resolutionExecutor.set(newResolutionExecutor());
         this.resolverGroupMode = builder.resolverGroup == null ? configuration.getDnsResolutionMode() : null;
-        this.retainedConnections = builder.retainedConnections;
+        // A retained connection could have been opened without this policy.
+        this.retainedConnections = policy == null ? builder.retainedConnections : null;
 
         // also computes retainedClient
         refresh();
@@ -615,7 +647,7 @@ public class ConnectionManager {
         if (running.compareAndSet(false, true)) {
             drain.set(null);
             if (lookupExecutor().isShutdown()) {
-                resolutionExecutor.set(new ResolutionExecutor());
+                resolutionExecutor.set(newResolutionExecutor());
             }
             // only need to start new group if it's managed by us
             if (shutdownGroup) {
@@ -625,7 +657,52 @@ public class ConnectionManager {
         }
     }
 
-    private ResolutionExecutor lookupExecutor() {
+    /**
+     * Rejects the settings that would let a connection bypass the address policy: a proxy, HTTP/3 or
+     * Alt-Svc alternatives, or a transport that resolves the host itself.
+     */
+    private static void requireDirectResolvedConnections(HttpClientConfiguration configuration, HttpVersionSelection httpVersion, boolean customResolver) {
+        if (configuration.getProxySelector().isPresent() || configuration.getProxyAddress().isPresent()
+            || configuration.getProxyType() != Proxy.Type.DIRECT) {
+            throw new ConfigurationException("An HTTP client address policy cannot be used with a proxy: remove proxy-type, proxy-address and proxy-selector");
+        }
+        if (httpVersion.isHttp3()) {
+            throw new ConfigurationException("An HTTP client address policy cannot be used with HTTP/3: remove h3 from alpn-modes");
+        }
+        if (configuration.isFollowAltSvc()) {
+            throw new ConfigurationException("An HTTP client address policy cannot be used with Alt-Svc: disable follow-alt-svc");
+        }
+        if (!customResolver && configuration.getDnsResolutionMode() == HttpClientConfiguration.DnsResolutionMode.NOOP) {
+            throw new ConfigurationException("An HTTP client address policy requires DNS resolution: use a dns-resolution-mode other than NOOP or an address-resolver-group-name");
+        }
+    }
+
+    /**
+     * How long an address policy lookup may wait for a worker: the acquire timeout of the pool, after
+     * which the request gives up, else the connect timeout, else {@link #DEFAULT_LOOKUP_QUEUE_WAIT}.
+     * A timeout of zero or less disables that timeout, but the wait for a worker keeps the default
+     * limit, so that a queue of slow lookups always drains.
+     */
+    static Duration maxLookupQueueWait(HttpClientConfiguration configuration) {
+        return configuration.getConnectionPoolConfiguration().getAcquireTimeout()
+            .filter(ConnectionManager::isPositive)
+            .or(() -> configuration.getConnectTimeout().filter(ConnectionManager::isPositive))
+            .orElse(DEFAULT_LOOKUP_QUEUE_WAIT);
+    }
+
+    private static boolean isPositive(Duration timeout) {
+        return !timeout.isNegative() && !timeout.isZero();
+    }
+
+    private boolean hasAddressPolicy() {
+        return addressPolicy;
+    }
+
+    private ResolutionExecutor newResolutionExecutor() {
+        return hasAddressPolicy() ? ResolutionExecutor.forConnections() : ResolutionExecutor.forAlternatives();
+    }
+
+    final ResolutionExecutor lookupExecutor() {
         return Objects.requireNonNull(resolutionExecutor.get());
     }
 
@@ -722,10 +799,15 @@ public class ConnectionManager {
                 quicContextLoaded = false;
             }
             sslContextWrapperProxy.clear();
+            AddressResolverGroup<?> delegate = resolverGroup;
+            if (resolverGroup instanceof PolicyAddressResolverGroup guarded) {
+                guarded.close();
+                delegate = guarded.delegate();
+            }
             if (resolverGroupMode == HttpClientConfiguration.DnsResolutionMode.ROUND_ROBIN) {
                 // Only the round-robin group is allocated by this client. The DEFAULT and NOOP groups are
                 // Netty singletons shared with other clients, and a group given to the builder belongs to its owner
-                resolverGroup.close();
+                delegate.close();
             }
             // the lookup executor is created by this client, see start()
             lookupExecutor().shutdown();
@@ -937,7 +1019,7 @@ public class ConnectionManager {
         String host = requestKey.getHost();
         int port = requestKey.getPort();
         Bootstrap localBootstrap = Objects.requireNonNull(bootstrap).clone();
-        Proxy proxy = configuration.resolveProxy(requestKey.isSecure(), host, port);
+        Proxy proxy = resolveProxy(requestKey.isSecure(), host, port);
         if (proxy.type() != Proxy.Type.DIRECT) {
             localBootstrap.resolver(NoopAddressResolverGroup.INSTANCE);
         }
@@ -945,6 +1027,11 @@ public class ConnectionManager {
             .remoteAddress(host, port)
             .group(eventLoop);
         channelInitializer.bootstrappedCustomizer = clientCustomizer.specializeForBootstrap(localBootstrap);
+        if (hasAddressPolicy()) {
+            // Validate even literals. A bootstrap customizer cannot substitute a different
+            // destination or resolver after the client selects its policy.
+            localBootstrap.remoteAddress(InetSocketAddress.createUnresolved(host, port)).resolver(resolverGroup);
+        }
         return localBootstrap.connect();
     }
 
@@ -1309,8 +1396,16 @@ public class ConnectionManager {
         return initial;
     }
 
-    private void configureProxy(ChannelPipeline pipeline, boolean secure, String host, int port) {
+    private Proxy resolveProxy(boolean secure, String host, int port) {
         Proxy proxy = configuration.resolveProxy(secure, host, port);
+        if (hasAddressPolicy() && proxy.type() != Proxy.Type.DIRECT) {
+            throw new ConfigurationException("An HTTP client address policy cannot be enforced through a proxy");
+        }
+        return proxy;
+    }
+
+    private void configureProxy(ChannelPipeline pipeline, boolean secure, String host, int port) {
+        Proxy proxy = resolveProxy(secure, host, port);
         if (Proxy.NO_PROXY.equals(proxy)) {
             return;
         }
@@ -3518,16 +3613,35 @@ public class ConnectionManager {
     }
 
     /**
-     * The pool of daemon threads for the lookups of the HTTP/3 alternatives, see {@link #MAX_RESOLUTION_THREADS}:
-     * a lookup that finds no thread free is rejected rather than queued. The connection manager shuts it down.
+     * Primary connections can wait for a worker in a bounded queue. HTTP/3 alternatives
+     * instead fall back to the origin immediately if all workers are busy. Shutting down fails
+     * the connections whose lookups are still queued.
      */
-    private static final class ResolutionExecutor {
-        private final ThreadPoolExecutor executor = new ThreadPoolExecutor(0, MAX_RESOLUTION_THREADS, 60, TimeUnit.SECONDS,
-            new SynchronousQueue<>(), runnable -> {
+    static final class ResolutionExecutor {
+        private final ThreadPoolExecutor executor;
+
+        private ResolutionExecutor(int coreThreads, BlockingQueue<Runnable> queue) {
+            executor = new ThreadPoolExecutor(coreThreads, MAX_RESOLUTION_THREADS, 60, TimeUnit.SECONDS, queue, runnable -> {
                 Thread thread = new Thread(runnable, "micronaut-http-resolver");
                 thread.setDaemon(true);
                 return thread;
             });
+            executor.allowCoreThreadTimeOut(true);
+        }
+
+        /**
+         * @return An executor for address policy lookups, where a connection waits for a free worker
+         */
+        static ResolutionExecutor forConnections() {
+            return new ResolutionExecutor(MAX_RESOLUTION_THREADS, new ArrayBlockingQueue<>(MAX_PENDING_RESOLUTIONS));
+        }
+
+        /**
+         * @return An executor for HTTP/3 alternative lookups, which rejects a lookup when every worker is busy
+         */
+        static ResolutionExecutor forAlternatives() {
+            return new ResolutionExecutor(0, new SynchronousQueue<>());
+        }
 
         void execute(Runnable task) {
             executor.execute(task);
@@ -3537,8 +3651,24 @@ public class ConnectionManager {
             return executor.isShutdown();
         }
 
+        int queuedLookups() {
+            return executor.getQueue().size();
+        }
+
+        /**
+         * @param task A task passed to {@link #execute(Runnable)}
+         * @return Whether the task was still waiting for a worker and is now removed from the queue
+         */
+        boolean remove(Runnable task) {
+            return executor.remove(task);
+        }
+
         void shutdown() {
-            executor.shutdownNow();
+            for (Runnable discarded : executor.shutdownNow()) {
+                if (discarded instanceof PolicyAddressResolverGroup.PendingLookup lookup) {
+                    lookup.abandon();
+                }
+            }
         }
     }
 }
