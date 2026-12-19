@@ -21,10 +21,14 @@ import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.annotation.NextMajorVersion;
 import io.micronaut.http.HttpHeaders;
 import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import io.micronaut.core.convert.format.ReadableBytes;
 import io.micronaut.core.util.ArgumentUtils;
 import io.micronaut.core.util.Toggleable;
 import io.micronaut.http.HttpVersion;
+import io.micronaut.http.client.exceptions.ConcurrencyLimitExceededException;
+import io.micronaut.http.client.limit.ClientConcurrencyLimiter;
 import io.micronaut.http.ssl.ClientSslConfiguration;
 import io.micronaut.http.ssl.SslConfiguration;
 import io.micronaut.logging.LogLevel;
@@ -179,6 +183,8 @@ public abstract class HttpClientConfiguration {
     @SuppressWarnings("WeakerAccess")
     public static final boolean DEFAULT_FOLLOW_ALT_SVC_OTHER_HOSTS = false;
 
+    private static final Logger LOG = LoggerFactory.getLogger(HttpClientConfiguration.class);
+
     private Map<String, Object> channelOptions = Collections.emptyMap();
 
     @Nullable
@@ -219,6 +225,16 @@ public abstract class HttpClientConfiguration {
 
     @Nullable
     private Duration shutdownTimeout = Duration.ofMillis(DEFAULT_SHUTDOWN_TIMEOUT_MILLISECONDS);
+
+    private int maxConcurrentRequests;
+
+    @Nullable
+    private ClientConcurrencyLimiter concurrencyLimiter;
+
+    private boolean concurrencyLimitUsed;
+
+    /** Guards the limit and its limiter; a private monitor, not that of this public bean. */
+    private final Object concurrencyLimitLock = new Object();
 
     private int maxContentLength = DEFAULT_MAX_CONTENT_LENGTH;
 
@@ -347,6 +363,7 @@ public abstract class HttpClientConfiguration {
             this.maxRedirects = copy.maxRedirects;
             this.logLevel = copy.logLevel;
             this.loggerName = copy.loggerName;
+            this.maxConcurrentRequests = copy.maxConcurrentRequests;
             this.maxContentLength = copy.maxContentLength;
             this.maxHeaderSize = copy.maxHeaderSize;
             this.maxInitialLineLength = copy.maxInitialLineLength;
@@ -981,6 +998,102 @@ public abstract class HttpClientConfiguration {
      */
     public void setThreadFactory(Class<? extends ThreadFactory> threadFactory) {
         this.threadFactory = threadFactory;
+    }
+
+    /**
+     * The maximum number of exchanges in flight across all clients using this configuration,
+     * including requests to different hosts and over many connections and HTTP/2 streams. An
+     * exchange is counted from the selection of an instance until its response body is done,
+     * also through the redirects it follows, and requests with an absolute URI count too. An
+     * exchange over the limit fails immediately with a {@link ConcurrencyLimitExceededException}.
+     * Each {@link ServiceHttpClientConfiguration service} inherits the limit of the default
+     * configuration with permits of its own, and can override it; {@code 0} disables it.
+     *
+     * @return The maximum number of exchanges in flight, or {@code 0} (the default) for no limit
+     * @since 5.3.0
+     */
+    @Experimental
+    public int getMaxConcurrentRequests() {
+        return maxConcurrentRequests;
+    }
+
+    /**
+     * Sets the maximum number of requests in flight at once for the clients using this
+     * configuration (experimental). A request over the limit fails immediately with a
+     * ConcurrencyLimitExceededException, without waiting. 0 disables the limit. Services inherit
+     * micronaut.http.client.max-concurrent-requests and count their requests separately. Once a
+     * client uses the configuration, a change is ignored with a warning until a restart.
+     * Default value (0).
+     *
+     * <p>A different limit set after a client was created with this configuration, or after
+     * {@link #getConcurrencyLimiter()} was called, does not apply: the clients hold the limiter.
+     * It is logged and ignored rather than thrown, so that a configuration refresh that changes
+     * the limit still refreshes the other configuration beans. In particular, a limit set on a
+     * configuration whose clients were created without one is ignored: those clients stay
+     * unlimited, and the change is logged as an error.</p>
+     *
+     * @param maxConcurrentRequests The maximum number of exchanges in flight, or {@code 0} for no limit
+     * @throws IllegalArgumentException If the limit is negative
+     * @since 5.3.0
+     */
+    @Experimental
+    public void setMaxConcurrentRequests(int maxConcurrentRequests) {
+        if (maxConcurrentRequests < 0) {
+            throw new IllegalArgumentException("max-concurrent-requests must not be negative: " + maxConcurrentRequests);
+        }
+        synchronized (concurrencyLimitLock) {
+            if (concurrencyLimitUsed && maxConcurrentRequests != this.maxConcurrentRequests) {
+                // clients hold the limiter: a different limit would not apply to all of them. A
+                // refresh binds through this setter too, and an exception would stop it from
+                // refreshing the configuration beans after this one
+                if (this.maxConcurrentRequests == 0) {
+                    // a limit meant to protect stays off: louder than another change
+                    LOG.error("The limit of {} for max-concurrent-requests of [{}] is ignored and its clients stay unlimited: "
+                        + "they were created before the limit was set. Restart the application to apply it, or set the limit before creating clients.",
+                        maxConcurrentRequests, concurrencyLimiterName());
+                } else {
+                    LOG.warn("The change of max-concurrent-requests of [{}] from {} to {} is ignored: clients already use the limit. "
+                        + "Restart the application to apply it, or set the limit before creating clients.",
+                        concurrencyLimiterName(), this.maxConcurrentRequests, maxConcurrentRequests);
+                }
+                return;
+            }
+            this.maxConcurrentRequests = maxConcurrentRequests;
+        }
+    }
+
+    /**
+     * Returns the limiter that counts the requests in flight of this configuration, or
+     * {@code null} if there is no limit. Calling it fixes the limit, even when it is {@code 0}:
+     * {@link #setMaxConcurrentRequests(int)} ignores a change after that. The clients created with
+     * this configuration share the limiter. A {@link ServiceHttpClientConfiguration service}
+     * inherits the limit of the default configuration with a limiter of its own.
+     *
+     * <p>The limiter of a service configuration is named after the service id. Every other
+     * configuration names its limiter {@code default}, so limiters of different non-service
+     * configurations cannot be told apart by name.</p>
+     *
+     * @return The limiter, or {@code null} if there is no limit
+     * @since 5.3.0
+     */
+    @Experimental
+    public @Nullable ClientConcurrencyLimiter getConcurrencyLimiter() {
+        synchronized (concurrencyLimitLock) {
+            concurrencyLimitUsed = true;
+            if (concurrencyLimiter == null && maxConcurrentRequests > 0) {
+                concurrencyLimiter = new ClientConcurrencyLimiter(concurrencyLimiterName(), maxConcurrentRequests);
+            }
+            return concurrencyLimiter;
+        }
+    }
+
+    /**
+     * Service configurations override this to identify their limiter in metrics and exceptions.
+     *
+     * @return The name of this configuration's limiter
+     */
+    String concurrencyLimiterName() {
+        return "default";
     }
 
     /**

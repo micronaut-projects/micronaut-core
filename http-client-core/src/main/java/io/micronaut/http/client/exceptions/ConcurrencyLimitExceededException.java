@@ -18,8 +18,7 @@ package io.micronaut.http.client.exceptions;
 import io.micronaut.core.annotation.Experimental;
 
 /**
- * Thrown when an exchange of a service client is over the {@code max-concurrent-requests} limit of
- * the service. The request was not sent.
+ * Thrown before sending a request that would exceed the configured {@code max-concurrent-requests} limit.
  *
  * @author Denis Stepanov
  * @since 5.3.0
@@ -30,7 +29,7 @@ public final class ConcurrencyLimitExceededException extends HttpClientException
     private final String limiterName;
 
     /**
-     * @param limiterName The name of the limiter, the service id
+     * @param limiterName The service id, or {@code default} for any other configuration, including any created programmatically
      * @param message     The message
      */
     public ConcurrencyLimitExceededException(String limiterName, String message) {
@@ -39,7 +38,7 @@ public final class ConcurrencyLimitExceededException extends HttpClientException
     }
 
     /**
-     * @return The name of the limiter, the service id
+     * @return The service id, or {@code default} for any other configuration, including any created programmatically
      */
     public String getLimiterName() {
         return limiterName;

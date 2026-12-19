@@ -15,16 +15,30 @@
  */
 package io.micronaut.http.client.limit;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import io.micronaut.core.execution.DelayedExecutionFlow;
 import io.micronaut.core.execution.ExecutionFlow;
+import io.micronaut.http.client.DefaultHttpClientConfiguration;
+import io.micronaut.http.client.HttpClientConfiguration;
 import io.micronaut.http.client.ServiceHttpClientConfiguration;
 import io.micronaut.http.client.exceptions.ConcurrencyLimitExceededException;
 import io.micronaut.runtime.ApplicationConfiguration;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
@@ -106,19 +120,169 @@ class PermitHandOffTest {
         configuration.setMaxConcurrentRequests(1);
         ClientConcurrencyLimiter first = configuration.getConcurrencyLimiter();
         Assertions.assertSame(first, configuration.getConcurrencyLimiter());
-        Assertions.assertThrows(IllegalStateException.class, () -> configuration.setMaxConcurrentRequests(0));
-        Assertions.assertThrows(IllegalStateException.class, () -> configuration.setMaxConcurrentRequests(2));
+        // a change is ignored, as it would be when a configuration refresh binds it
+        configuration.setMaxConcurrentRequests(0);
+        configuration.setMaxConcurrentRequests(2);
+        Assertions.assertEquals(1, configuration.getMaxConcurrentRequests());
+        Assertions.assertSame(first, configuration.getConcurrencyLimiter());
         configuration.setMaxConcurrentRequests(1); // the same value is fine
 
         ServiceHttpClientConfiguration disabled = new ServiceHttpClientConfiguration("off", null, null, new ApplicationConfiguration());
         Assertions.assertNull(disabled.getConcurrencyLimiter());
-        Assertions.assertThrows(IllegalStateException.class, () -> disabled.setMaxConcurrentRequests(1));
+        disabled.setMaxConcurrentRequests(1);
+        Assertions.assertEquals(0, disabled.getMaxConcurrentRequests());
+        Assertions.assertNull(disabled.getConcurrencyLimiter());
+    }
+
+    @Test
+    void theLimitOfAnyConfigurationCannotChangeOnceLookedUp() {
+        DefaultHttpClientConfiguration configuration = new DefaultHttpClientConfiguration();
+        configuration.setMaxConcurrentRequests(1);
+        ClientConcurrencyLimiter limiter = configuration.getConcurrencyLimiter();
+        Assertions.assertNotNull(limiter);
+        Assertions.assertEquals("default", limiter.getName());
+        configuration.setMaxConcurrentRequests(2); // ignored
+        Assertions.assertEquals(1, configuration.getMaxConcurrentRequests());
+        configuration.setMaxConcurrentRequests(1); // the same value is fine
+        Assertions.assertSame(limiter, configuration.getConcurrencyLimiter());
+    }
+
+    @Test
+    void aCopyInheritsTheLimitWithALimiterOfItsOwn() {
+        DefaultHttpClientConfiguration defaults = new DefaultHttpClientConfiguration();
+        defaults.setMaxConcurrentRequests(2);
+        ClientConcurrencyLimiter shared = defaults.getConcurrencyLimiter();
+        Assertions.assertNotNull(shared);
+
+        ServiceHttpClientConfiguration inherited = service("inherited", defaults);
+        Assertions.assertEquals(2, inherited.getMaxConcurrentRequests());
+        ClientConcurrencyLimiter own = inherited.getConcurrencyLimiter();
+        Assertions.assertNotNull(own);
+        Assertions.assertNotSame(shared, own);
+        Assertions.assertEquals("inherited", own.getName());
+
+        // the original was looked up, the copy was not: the copy can still change its limit
+        ServiceHttpClientConfiguration overridden = service("overridden", defaults);
+        overridden.setMaxConcurrentRequests(5);
+        Assertions.assertEquals(5, overridden.getConcurrencyLimiter().getMaxConcurrent());
+        Assertions.assertEquals(2, shared.getMaxConcurrent());
+    }
+
+    @Test
+    void theLimitCannotBeDisabledOnceLookedUpAndCannotBeNegative() {
+        DefaultHttpClientConfiguration configuration = new DefaultHttpClientConfiguration();
+        Assertions.assertThrows(IllegalArgumentException.class, () -> configuration.setMaxConcurrentRequests(-1));
+        configuration.setMaxConcurrentRequests(3);
+        Assertions.assertNotNull(configuration.getConcurrencyLimiter());
+        configuration.setMaxConcurrentRequests(0); // ignored
+        Assertions.assertEquals(3, configuration.getMaxConcurrentRequests());
+        Assertions.assertEquals(3, configuration.getConcurrencyLimiter().getMaxConcurrent());
+    }
+
+    @Test
+    void theCopyConstructorCopiesTheLimitButNotTheLimiter() {
+        DefaultHttpClientConfiguration original = new DefaultHttpClientConfiguration();
+        original.setMaxConcurrentRequests(2);
+        ClientConcurrencyLimiter shared = original.getConcurrencyLimiter();
+        Assertions.assertNotNull(shared);
+
+        HttpClientConfiguration inherited = new CopiedConfiguration(original);
+        Assertions.assertEquals(2, inherited.getMaxConcurrentRequests());
+        ClientConcurrencyLimiter own = inherited.getConcurrencyLimiter();
+        Assertions.assertNotNull(own);
+        Assertions.assertNotSame(shared, own);
+        Assertions.assertEquals(2, own.getMaxConcurrent());
+
+        // the original is fixed, its copy is not
+        HttpClientConfiguration changed = new CopiedConfiguration(original);
+        changed.setMaxConcurrentRequests(5);
+        Assertions.assertEquals(5, changed.getConcurrencyLimiter().getMaxConcurrent());
+        Assertions.assertEquals(2, shared.getMaxConcurrent());
+    }
+
+    @Test
+    void concurrentLookupsShareOneLimiter() throws Exception {
+        DefaultHttpClientConfiguration configuration = new DefaultHttpClientConfiguration();
+        configuration.setMaxConcurrentRequests(1);
+        int threads = 32;
+        CountDownLatch start = new CountDownLatch(1);
+        ExecutorService executor = Executors.newFixedThreadPool(threads);
+        try {
+            List<Future<ClientConcurrencyLimiter>> lookups = new ArrayList<>();
+            for (int i = 0; i < threads; i++) {
+                lookups.add(executor.submit(() -> {
+                    start.await();
+                    return configuration.getConcurrencyLimiter();
+                }));
+            }
+            start.countDown();
+            Set<ClientConcurrencyLimiter> limiters = Collections.newSetFromMap(new IdentityHashMap<>());
+            for (Future<ClientConcurrencyLimiter> lookup : lookups) {
+                limiters.add(lookup.get(30, TimeUnit.SECONDS));
+            }
+            Assertions.assertEquals(1, limiters.size());
+        } finally {
+            executor.shutdownNow();
+        }
     }
 
     @Test
     void aCapRejectionIsUnprocessed() {
         Assertions.assertTrue(io.micronaut.http.client.exceptions.UnprocessedRequestException.isUnprocessed(
             new ConcurrencyLimitExceededException("svc", "over the cap")));
+    }
+
+    /** A configuration built with the copy constructor of {@link HttpClientConfiguration}. */
+    private static final class CopiedConfiguration extends HttpClientConfiguration {
+        private final ConnectionPoolConfiguration connectionPoolConfiguration = new ConnectionPoolConfiguration();
+
+        CopiedConfiguration(HttpClientConfiguration copy) {
+            super(copy);
+        }
+
+        @Override
+        public ConnectionPoolConfiguration getConnectionPoolConfiguration() {
+            return connectionPoolConfiguration;
+        }
+    }
+
+    @Test
+    void aServiceThatDisablesTheLimitLogsTheLimitOfTheConfigurationItReplaces() {
+        DefaultHttpClientConfiguration limited = new DefaultHttpClientConfiguration();
+        limited.setMaxConcurrentRequests(3);
+        ServiceHttpClientConfiguration disabling = service("disabling", new DefaultHttpClientConfiguration());
+        DefaultHttpClientConfiguration inheritedLimit = new DefaultHttpClientConfiguration();
+        inheritedLimit.setMaxConcurrentRequests(2);
+        ServiceHttpClientConfiguration limiting = service("limiting", inheritedLimit);
+
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        Logger logger = (Logger) LoggerFactory.getLogger(PermitHandOff.class);
+        logger.addAppender(appender);
+        try {
+            Assertions.assertNull(PermitHandOff.serviceLimiter(disabling, limited));
+            Assertions.assertEquals(1, appender.list.size());
+            ILoggingEvent event = appender.list.get(0);
+            Assertions.assertEquals(Level.INFO, event.getLevel());
+            Assertions.assertEquals("The limit of 3 for max-concurrent-requests of " + DefaultHttpClientConfiguration.class.getName()
+                + " does not apply to a client of the service [disabling]: the service sets max-concurrent-requests to 0, which disables the limit for all its clients.",
+                event.getFormattedMessage());
+
+            // nothing is replaced: no log line
+            Assertions.assertNull(PermitHandOff.serviceLimiter(disabling, disabling));
+            Assertions.assertNull(PermitHandOff.serviceLimiter(disabling, new DefaultHttpClientConfiguration()));
+            ClientConcurrencyLimiter serviceLimiter = limiting.getConcurrencyLimiter();
+            Assertions.assertNotNull(serviceLimiter);
+            Assertions.assertSame(serviceLimiter, PermitHandOff.serviceLimiter(limiting, limited));
+            Assertions.assertEquals(1, appender.list.size());
+        } finally {
+            logger.detachAppender(appender);
+        }
+    }
+
+    private static ServiceHttpClientConfiguration service(String id, DefaultHttpClientConfiguration defaults) {
+        // the constructor the bean context uses: the service copies the default configuration
+        return new ServiceHttpClientConfiguration(id, null, null, null, null, null, defaults);
     }
 
     private Runnable acquire() {
