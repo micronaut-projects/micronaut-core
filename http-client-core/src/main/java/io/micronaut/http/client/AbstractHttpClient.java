@@ -66,6 +66,8 @@ import io.micronaut.http.client.exceptions.HttpClientResponseException;
 import io.micronaut.http.client.exceptions.NoHostException;
 import io.micronaut.http.client.exceptions.ReadTimeoutException;
 import io.micronaut.http.client.exceptions.UnprocessedRequestException;
+import io.micronaut.http.client.limit.ClientConcurrencyLimiter;
+import io.micronaut.http.client.limit.PermitHandOff;
 import io.micronaut.http.client.filter.ClientFilterResolutionContext;
 import io.micronaut.http.client.filter.DefaultHttpClientFilterResolver;
 import io.micronaut.http.client.loadbalance.FixedLoadBalancer;
@@ -184,6 +186,7 @@ public abstract class AbstractHttpClient<R extends ByteBodyHttpResponse<?>> impl
     protected MediaTypeCodecRegistry mediaTypeCodecRegistry;
     protected MessageBodyHandlerRegistry handlerRegistry;
 
+    private final AtomicReference<@Nullable ClientConcurrencyLimiter> concurrencyLimiter = new AtomicReference<>();
     private final Set<String> redirectSameOriginPreserveBodyHeaders;
     private final Set<String> redirectCrossOriginPreserveBodyHeaders;
     private final Set<String> redirectSameOriginNonPreserveBodyHeaders;
@@ -234,6 +237,7 @@ public abstract class AbstractHttpClient<R extends ByteBodyHttpResponse<?>> impl
         this.noFilters = filterResolver == null || this.clientFilterEntries.isEmpty() && filterResolver.getClass() == DefaultHttpClientFilterResolver.class;
         this.conversionService = conversionService;
         this.informationalServiceId = informationalServiceId;
+        this.concurrencyLimiter.set(configuration instanceof ServiceHttpClientConfiguration service ? service.getConcurrencyLimiter() : null);
         this.redirectSameOriginPreserveBodyHeaders = redirectFilteredHeaders(false, true);
         this.redirectCrossOriginPreserveBodyHeaders = redirectFilteredHeaders(true, true);
         this.redirectSameOriginNonPreserveBodyHeaders = redirectFilteredHeaders(false, false);
@@ -517,7 +521,12 @@ public abstract class AbstractHttpClient<R extends ByteBodyHttpResponse<?>> impl
         URI requestURI = request.getUri();
         if (requestURI.getScheme() != null) {
             // if the request URI includes a scheme then it is fully qualified so use the direct server
-            return ExecutionFlow.just(new ResolvedTarget(requestURI, null));
+            ClientConcurrencyLimiter limiter = limiterOf(request);
+            if (limiter == null) {
+                return ExecutionFlow.just(new ResolvedTarget(requestURI, null));
+            }
+            return PermitHandOff.acquire(limiter, this::decorate,
+                permit -> ExecutionFlow.just(new ResolvedTarget(requestURI, PermitHandOff.carrier(limiter.getName(), requestURI, permit))), t -> { });
         } else {
             return resolveURI(request, includeContextPath);
         }
@@ -532,7 +541,7 @@ public abstract class AbstractHttpClient<R extends ByteBodyHttpResponse<?>> impl
     public <I> ExecutionFlow<ResolvedTarget> resolveRedirectURI(@Nullable HttpRequest<?> parentRequest, HttpRequest<I> request) {
         URI requestURI = request.getUri();
         if (requestURI.getScheme() != null) {
-            // if the request URI includes a scheme then it is fully qualified so use the direct server
+            // an absolute Location: the exchange keeps the permit of the request it follows
             return ExecutionFlow.just(new ResolvedTarget(requestURI, null));
         } else {
             if (parentRequest == null || parentRequest.getUri().getHost() == null) {
@@ -545,6 +554,14 @@ public abstract class AbstractHttpClient<R extends ByteBodyHttpResponse<?>> impl
     }
 
     /**
+     * @return Whether the exchanges of this client are capped, see {@link #useConcurrencyLimiter}
+     * @since 5.3.0
+     */
+    protected final boolean hasConcurrencyLimit() {
+        return concurrencyLimiter.get() != null;
+    }
+
+    /**
      * @param request The request object
      * @return The discriminator to use when selecting a server for the purposes of load balancing (defaults to {@link HttpRequest})
      */
@@ -553,10 +570,43 @@ public abstract class AbstractHttpClient<R extends ByteBodyHttpResponse<?>> impl
     }
 
     private <I> ExecutionFlow<ResolvedTarget> resolveURI(HttpRequest<I> request, boolean includeContextPath) {
-        URI requestURI = request.getUri();
         if (loadBalancer == null) {
             return ExecutionFlow.error(decorate(new NoHostException("Request URI specifies no host to connect to")));
         }
+        ClientConcurrencyLimiter limiter = limiterOf(request);
+        if (limiter == null) {
+            return selectTarget(request, includeContextPath, null);
+        }
+        // the permit is held from here until the selection ends with the exchange
+        return PermitHandOff.acquire(limiter, this::decorate, p -> selectTarget(request, includeContextPath, p),
+            resolved -> AbstractHttpClient.releaseSelection(resolved.selection()));
+    }
+
+    /**
+     * Cap this client with the limit of its service, e.g. with an explicit configuration.
+     *
+     * @param limiter The limiter of the service, or {@code null} for no cap
+     * @since 5.3.0
+     */
+    @Internal
+    public final void useConcurrencyLimiter(@Nullable ClientConcurrencyLimiter limiter) {
+        this.concurrencyLimiter.set(limiter);
+    }
+
+    /** @return The limiter of this client, or {@code null}, see {@link #useConcurrencyLimiter} */
+    @Internal
+    protected final @Nullable ClientConcurrencyLimiter concurrencyLimiter() {
+        return concurrencyLimiter.get();
+    }
+
+    private @Nullable ClientConcurrencyLimiter limiterOf(HttpRequest<?> request) {
+        ClientConcurrencyLimiter limiter = concurrencyLimiter.get();
+        return limiter == null || request.getAttribute(PermitHandOff.NO_CONCURRENCY_LIMIT).isPresent() ? null : limiter;
+    }
+
+    private <I> ExecutionFlow<ResolvedTarget> selectTarget(HttpRequest<I> request, boolean includeContextPath, @Nullable Runnable permit) {
+        URI requestURI = request.getUri();
+        Objects.requireNonNull(loadBalancer);
         ExecutionFlow<ServiceInstance> selected;
         if (loadBalancer instanceof FixedLoadBalancer fixed && fixed.getClass() == FixedLoadBalancer.class) {
             // only the built-in one: a subclass of FixedLoadBalancer may override select
@@ -580,7 +630,7 @@ public abstract class AbstractHttpClient<R extends ByteBodyHttpResponse<?>> impl
 
         LoadBalancer balancer = loadBalancer;
         return selected.map(server -> {
-                LoadBalancerSelection selection = new LoadBalancerSelection(balancer, server);
+                LoadBalancerSelection selection = new LoadBalancerSelection(balancer, server, permit);
                 Optional<String> authInfo = server.getMetadata().get(HttpHeaders.AUTHORIZATION_INFO, String.class);
                 if (request instanceof MutableHttpRequest<?> httpRequest && authInfo.isPresent()) {
                     httpRequest.getHeaders().auth(authInfo.get());
@@ -772,7 +822,7 @@ public abstract class AbstractHttpClient<R extends ByteBodyHttpResponse<?>> impl
             MutableHttpRequest<?> filtered = MutableHttpRequestWrapper.wrapIfNecessary(conversionService, request);
             // a filter may have changed the URI of the request
             return afterFilters(resolvedUri, selection, filtered).flatMap(sent -> {
-                ExecutionFlow<HttpResponse<?>> sending = propagatedContext.propagate(() -> sendRequestWithRedirectsNoFilter(
+                ExecutionFlow<HttpResponse<?>> sending = PermitHandOff.started(() -> propagatedContext.propagate(() -> sendRequestWithRedirectsNoFilter(
                     propagatedContext,
                     preferredScheduler,
                     blockedThread,
@@ -780,7 +830,7 @@ public abstract class AbstractHttpClient<R extends ByteBodyHttpResponse<?>> impl
                     sent.selection(),
                     bufferedHeaders,
                     readResponse
-                ));
+                ))); // a synchronous failure still releases the selection of the filtered request
                 LoadBalancerSelection other = sent.selection();
                 // a selection made for the filtered request ends with its exchange too
                 return other == null || other == selection ? sending : releaseWhenDone(sending, other);
@@ -806,10 +856,22 @@ public abstract class AbstractHttpClient<R extends ByteBodyHttpResponse<?>> impl
             return ExecutionFlow.just(new ResolvedTarget(resolved, selection));
         }
         if (filtered.getScheme() != null) {
-            return ExecutionFlow.just(new ResolvedTarget(filtered, sameServer(filtered, resolved) ? selection : null));
+            if (selection == null || sameServer(filtered, resolved)) {
+                return ExecutionFlow.just(new ResolvedTarget(filtered, selection));
+            }
+            // another origin: no report to the load balancer, but the permit goes on
+            Runnable carriedEnd = selection.retainEnd();
+            return ExecutionFlow.just(new ResolvedTarget(filtered, carriedEnd == null ? null
+                : PermitHandOff.carrier(PermitHandOff.REDIRECT_TARGET, filtered, carriedEnd)));
         }
-        if (selection == null) {
-            return resolveRequestURI(request);
+        Runnable carried = selection != null && selection.isCarrier() ? selection.retainEnd() : null;
+        if (selection == null || selection.isCarrier()) {
+            if (carried == null) {
+                return resolveRequestURI(request);
+            }
+            // an exchange that was not load balanced keeps the permit it carries when it is
+            return PermitHandOff.resolveCarrying(request, carried, this::resolveRequestURI, t -> releaseSelection(t.selection()))
+                .map(t -> new ResolvedTarget(t.uri(), PermitHandOff.carry(t.selection(), t.uri(), carried)));
         }
         try {
             return ExecutionFlow.just(new ResolvedTarget(resolveAgainst(selection.instance(), filtered, true), selection));
@@ -860,9 +922,15 @@ public abstract class AbstractHttpClient<R extends ByteBodyHttpResponse<?>> impl
         @Nullable AtomicBoolean bufferedHeaders,
         BiFunction<MutableHttpRequest<?>, R, ? extends ExecutionFlow<? extends HttpResponse<?>>> readResponse
     ) {
-        ExecutionFlow<R> sending = bufferedHeaders == null
+        // a redirect keeps the permit even if the transport finishes its response first
+        Runnable reserved = selection != null && followsRedirects(request) ? selection.retainEnd() : null;
+        Supplier<ExecutionFlow<R>> start = () -> bufferedHeaders == null
             ? send(propagatedContext, preferredScheduler, blockedThread, request, selection)
             : sendBuffered(propagatedContext, preferredScheduler, blockedThread, request, selection, bufferedHeaders);
+        ExecutionFlow<R> sending = reserved == null ? start.get() : PermitHandOff.handOff(start, reserved, response -> {
+            response.close();
+            Objects.requireNonNull(selection).end(); // delivered after the cancellation: its end may be held
+        });
         // the response may complete on a thread without the context of the caller, e.g. the event
         // loop of a new connection
         return sending.flatMap(byteBodyResponse -> propagatedContext.propagate(() -> {
@@ -870,48 +938,85 @@ public abstract class AbstractHttpClient<R extends ByteBodyHttpResponse<?>> impl
             int code = byteBodyResponse.code();
             String location = byteBodyResponse.getHeaders().get(HttpHeaders.LOCATION);
             if (code > 300 && code < 400 && followsRedirects(request) && location != null) {
-                byteBodyResponse.close();
-                if (bufferedHeaders != null) {
-                    // the headers of the redirect are not those of the response
-                    bufferedHeaders.set(false);
+                if (selection != null) {
+                    selection.end(); // the redirect response is done; the later exchanges keep the permit
                 }
+                try {
+                    byteBodyResponse.close();
+                    if (bufferedHeaders != null) {
+                        // the headers of the redirect are not those of the response
+                        bufferedHeaders.set(false);
+                    }
 
-                MutableHttpRequest<Object> redirectRequest;
-                boolean isRedirectWithBody = code == 307 || code == 308;
-                boolean isQueryRedirect = (code == 301 || code == 302) && request.getMethod() == HttpMethod.QUERY;
-                boolean preserveBody = isRedirectWithBody || isQueryRedirect;
-                if (preserveBody) {
-                    redirectRequest = HttpRequest.create(request.getMethod(), location);
-                    request.getBody().ifPresent(redirectRequest::body);
-                } else {
-                    redirectRequest = HttpRequest.GET(location);
+                    MutableHttpRequest<Object> redirectRequest;
+                    boolean isRedirectWithBody = code == 307 || code == 308;
+                    boolean isQueryRedirect = (code == 301 || code == 302) && request.getMethod() == HttpMethod.QUERY;
+                    boolean preserveBody = isRedirectWithBody || isQueryRedirect;
+                    if (preserveBody) {
+                        redirectRequest = HttpRequest.create(request.getMethod(), location);
+                        request.getBody().ifPresent(redirectRequest::body);
+                    } else {
+                        redirectRequest = HttpRequest.GET(location);
+                    }
+                    int redirectCount = request.getAttribute(REDIRECT_COUNT, Integer.class).orElse(0) + 1;
+                    if (redirectCount > configuration.getMaxRedirects()) {
+                        PermitHandOff.giveBack(reserved);
+                        return ExecutionFlow.error(decorate(new HttpClientException("Maximum number of redirects exceeded at redirect count: " + redirectCount)));
+                    }
+                    redirectRequest.setAttribute(REDIRECT_COUNT, redirectCount);
+                    // the per-exchange options apply to the whole exchange, redirects included
+                    copyRedirectAttributes(request, redirectRequest);
+                    ExecutionFlow<ResolvedTarget> redirectTarget;
+                    if (reserved == null) {
+                        redirectTarget = resolveRedirectURI(request, redirectRequest);
+                    } else {
+                        redirectTarget = PermitHandOff.resolveCarrying(redirectRequest, reserved,
+                            r -> resolveRedirectURI(request, r), target -> releaseSelection(target.selection()));
+                    }
+                    return redirectTarget
+                        .flatMap(target -> {
+                            setRedirectHeaders(request, redirectRequest.uri(target.uri()), preserveBody);
+                            LoadBalancerSelection hop = target.selection();
+                            hop = PermitHandOff.carry(hop, target.uri(), reserved); // ends the carried permit
+                            return sendRequestWithRedirects(propagatedContext, new AtomicReference<>(), blockedThread, redirectRequest.uri(target.uri()), hop, bufferedHeaders, readResponse);
+                        })
+                        .onErrorResume(e -> {
+                            PermitHandOff.giveBack(reserved);
+                            // the body went to the server that redirected, it is not unsent
+                            if (e instanceof UnprocessedRequestException unprocessed) {
+                                unprocessed.markBodySent();
+                            }
+                            return ExecutionFlow.error(e);
+                        });
+                } catch (RuntimeException e) {
+                    PermitHandOff.giveBack(reserved); // e.g. a Location that is not a valid URI
+                    throw e;
                 }
-                int redirectCount = request.getAttribute(REDIRECT_COUNT, Integer.class).orElse(0) + 1;
-                if (redirectCount > configuration.getMaxRedirects()) {
-                    return ExecutionFlow.error(decorate(new HttpClientException("Maximum number of redirects exceeded at redirect count: " + redirectCount)));
-                }
-                redirectRequest.setAttribute(REDIRECT_COUNT, redirectCount);
-                // the per-exchange options apply to the whole exchange, redirects included
-                copyRedirectAttributes(request, redirectRequest);
-                return resolveRedirectURI(request, redirectRequest)
-                    .flatMap(target -> {
-                        setRedirectHeaders(request, redirectRequest.uri(target.uri()), preserveBody);
-                        return sendRequestWithRedirects(propagatedContext, new AtomicReference<>(), blockedThread, redirectRequest.uri(target.uri()), target.selection(), bufferedHeaders, readResponse);
-                    })
-                    .onErrorResume(e -> {
-                        // the body went to the server that redirected, it is not unsent
-                        if (e instanceof UnprocessedRequestException unprocessed) {
-                            unprocessed.markBodySent();
-                        }
-                        return ExecutionFlow.error(e);
-                    });
             } else {
+                PermitHandOff.giveBack(reserved);
                 HttpHeaders headers = byteBodyResponse.getHeaders();
                 if (log.isTraceEnabled()) {
                     log.trace("HTTP Client Response Received ({}) for Request: {} {}", byteBodyResponse.code(), request.getMethodName(), request.getUri());
                     HttpHeadersUtil.trace(log, headers.names(), headers::getAll);
                 }
-                return readResponse.apply(request, byteBodyResponse);
+                if (bufferedHeaders == null || selection == null || concurrencyLimiter.get() == null) {
+                    return readResponse.apply(request, byteBodyResponse);
+                }
+                ExecutionFlow<? extends HttpResponse<?>> read;
+                try {
+                    read = readResponse.apply(request, byteBodyResponse);
+                } catch (RuntimeException e) {
+                    selection.end();
+                    throw e;
+                }
+                // the body was read: the permit is free before the caller continues
+                return read.<HttpResponse<?>>map(response -> {
+                    selection.end();
+                    return response;
+                }).onErrorResume(e -> {
+                    selection.end();
+                    return ExecutionFlow.error(e);
+                });
             }
         }));
     }
@@ -939,6 +1044,7 @@ public abstract class AbstractHttpClient<R extends ByteBodyHttpResponse<?>> impl
         request.getAttribute(NO_DECOMPRESSION).ifPresent(noDecompression -> redirect.setAttribute(NO_DECOMPRESSION, noDecompression));
         request.getAttribute(READ_IDLE_TIMEOUT).ifPresent(timeout -> redirect.setAttribute(READ_IDLE_TIMEOUT, timeout));
         request.getAttribute(CLOSE_ON_DISCARD).ifPresent(close -> redirect.setAttribute(CLOSE_ON_DISCARD, close));
+        request.getAttribute(PermitHandOff.NO_CONCURRENCY_LIMIT).ifPresent(bypass -> redirect.setAttribute(PermitHandOff.NO_CONCURRENCY_LIMIT, bypass));
         // the state of an event stream follows the redirected stream
         request.getAttribute(EventStreamState.ATTRIBUTE).ifPresent(state -> redirect.setAttribute(EventStreamState.ATTRIBUTE, state));
     }
@@ -1854,7 +1960,7 @@ public abstract class AbstractHttpClient<R extends ByteBodyHttpResponse<?>> impl
          * @return The selected instance, or {@code null} if the request URI was absolute
          */
         public @Nullable ServiceInstance instance() {
-            return selection == null ? null : selection.instance();
+            return selection == null ? null : selection.reportedInstance();
         }
 
         /**
