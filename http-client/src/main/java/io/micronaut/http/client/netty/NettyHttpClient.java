@@ -63,6 +63,7 @@ import io.micronaut.http.client.AsyncProxyHttpClient;
 import io.micronaut.http.client.AsyncRawHttpClient;
 import io.micronaut.http.client.RawHttpClient;
 import io.micronaut.http.client.RawHttpClientSupport;
+import io.micronaut.http.client.internal.ProxyResponses;
 import io.micronaut.http.client.internal.RawHttpRequestWrapper;
 import io.micronaut.http.client.RawRequestOptions;
 import io.micronaut.http.client.internal.RawResponseFuture;
@@ -133,6 +134,7 @@ import io.netty.handler.codec.http.websocketx.WebSocketVersion;
 import io.netty.util.AsciiString;
 import io.netty.util.AttributeKey;
 import io.netty.util.CharsetUtil;
+import io.netty.util.ReferenceCounted;
 import io.netty.util.concurrent.FastThreadLocalThread;
 import org.jspecify.annotations.Nullable;
 import org.reactivestreams.Publisher;
@@ -837,6 +839,20 @@ final class NettyHttpClient extends AbstractHttpClient<NettyClientByteBodyRespon
             flow = ExecutionFlow.error(e);
         }
         return RawResponseFuture.ofMutable(flow, httpRequest instanceof RawHttpRequestWrapper<?> claimed ? claimed::close : null, propagatedContext);
+    }
+
+    @Override
+    public void discard(HttpResponse<?> response) {
+        // a Netty buffer body, e.g. one that replaced the proxied bytes, is released too
+        ProxyResponses.discard(response, log, NettyHttpClient::releaseNettyBody);
+    }
+
+    private static boolean releaseNettyBody(Object body) {
+        if (body instanceof ReferenceCounted referenceCounted) {
+            referenceCounted.release();
+            return true;
+        }
+        return false;
     }
 
     private ExecutionFlow<MutableHttpResponse<?>> proxyFlow(PropagatedContext propagatedContext, io.micronaut.http.HttpRequest<?> request, MutableHttpRequest<?> httpRequest, ProxyRequestOptions options) {

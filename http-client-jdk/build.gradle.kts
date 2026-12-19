@@ -17,6 +17,7 @@ dependencies {
     testImplementation(projects.micronautHttpServerNetty)
     testImplementation(libs.bcpkix)
     testImplementation(libs.testcontainers.spock)
+    testImplementation(libs.logback.classic)
 }
 
 tasks.named<Test>("test") {
