@@ -21,8 +21,14 @@ import io.micronaut.inject.BeanDefinition;
 import io.micronaut.inject.BeanIdentifier;
 import org.junit.jupiter.api.Test;
 
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Deterministic unit test for {@link RefreshScope#getOrCreate(BeanCreationContext)}.
@@ -57,6 +63,47 @@ class RefreshScopeGetOrCreateTest {
         String resultA = assertDoesNotThrow(() -> refreshScope.getOrCreate(contextA));
         assertEquals("beanA", resultA);
         assertEquals("beanB", refreshScope.getOrCreate(contextB));
+    }
+
+    @Test
+    void concurrentFirstCallsCreateBeanOnce() throws Exception {
+        var refreshScope = new RefreshScope(null);
+        var id = new StubBeanIdentifier("A", 42);
+        var creations = new AtomicInteger();
+        var context = new StubBeanCreationContext<>(id, "beanA") {
+            @Override
+            public CreatedBean<String> create() {
+                creations.incrementAndGet();
+                try {
+                    // widen the race window so concurrent callers overlap
+                    Thread.sleep(50);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                return super.create();
+            }
+        };
+
+        int threads = 16;
+        var start = new CountDownLatch(1);
+        var done = new CountDownLatch(threads);
+        try (var executor = Executors.newFixedThreadPool(threads)) {
+            for (int i = 0; i < threads; i++) {
+                executor.submit(() -> {
+                    try {
+                        start.await();
+                        assertEquals("beanA", refreshScope.getOrCreate(context));
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    } finally {
+                        done.countDown();
+                    }
+                });
+            }
+            start.countDown();
+            assertTrue(done.await(30, TimeUnit.SECONDS));
+        }
+        assertEquals(1, creations.get());
     }
 
     /**

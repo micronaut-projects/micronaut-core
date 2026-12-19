@@ -55,6 +55,7 @@ public class RefreshScope implements CustomScope<Refreshable>, LifeCycle<Refresh
     public static final int POSITION = RefreshEventListener.DEFAULT_POSITION - 100;
 
     private final Map<BeanIdentifier, CreatedBean<?>> refreshableBeans = new ConcurrentHashMap<>(10);
+    private final ConcurrentMap<BeanIdentifier, Object> creationLocks = new ConcurrentHashMap<>();
     private final ConcurrentMap<Object, ReadWriteLock> locks = new ConcurrentHashMap<>();
     private final BeanContext beanContext;
     private volatile boolean stopped;
@@ -84,25 +85,27 @@ public class RefreshScope implements CustomScope<Refreshable>, LifeCycle<Refresh
         if (created != null) {
             return (T) created.bean();
         }
-        // Avoid ConcurrentHashMap.computeIfAbsent() here because bean creation
-        // may trigger nested getOrCreate() calls for other @Refreshable beans,
-        // which would cause an IllegalStateException ("Recursive update") when
-        // two BeanIdentifier keys hash to the same bucket.
-        CreatedBean<T> createdBean = creationContext.create();
-        T bean = createdBean.bean();
-        // Install the lock before publishing the bean so that concurrent readers
-        // via RefreshInterceptor always find a lock entry in getLock().
-        ReadWriteLock newLock = new ReentrantReadWriteLock();
-        locks.putIfAbsent(bean, newLock);
-        created = refreshableBeans.putIfAbsent(id, createdBean);
-        if (created != null) {
-            // Another thread already created this bean; close our duplicate
-            // and remove the lock we installed for the discarded instance.
-            locks.remove(bean, newLock);
-            createdBean.close();
-            return (T) created.bean();
+        // Avoid ConcurrentHashMap.computeIfAbsent() on refreshableBeans because
+        // bean creation may trigger nested getOrCreate() calls for other
+        // @Refreshable beans, which would cause an IllegalStateException
+        // ("Recursive update") when two BeanIdentifier keys hash to the same
+        // bucket. A monitor per identifier instead lets a single thread create
+        // the bean while concurrent first callers wait and then reuse it, so
+        // the constructor and @PostConstruct run once; a nested getOrCreate()
+        // for another identifier takes a different monitor.
+        synchronized (creationLocks.computeIfAbsent(id, key -> new Object())) {
+            created = refreshableBeans.get(id);
+            if (created != null) {
+                return (T) created.bean();
+            }
+            CreatedBean<T> createdBean = creationContext.create();
+            T bean = createdBean.bean();
+            // Install the lock before publishing the bean so that concurrent readers
+            // via RefreshInterceptor always find a lock entry in getLock().
+            locks.putIfAbsent(bean, new ReentrantReadWriteLock());
+            refreshableBeans.put(id, createdBean);
+            return bean;
         }
-        return bean;
     }
 
     @Override
