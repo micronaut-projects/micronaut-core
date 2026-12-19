@@ -364,6 +364,1009 @@ def probed():
         found.size() == 6
     }
 
+    void "module-level code binds a name in statement order, and a function sees what every binding gives it"() {
+        given:
+        def source = '''
+from micronaut.http.annotation import Get, Post
+from micronaut.http.annotation import Get as route
+
+def handler():
+    return "x"
+
+def factory(*args):
+    return lambda h: h
+
+Get("/before")(handler)
+Get = factory
+Get("/rebound")(handler)
+
+class Body:
+    rebound = Get("/class-body")(handler)
+
+def later():
+    return Get("/in-function")(handler)
+
+Post("/post")(handler)
+Post = factory
+Post("/post-rebound")(handler)
+
+route("/walrus-before")(handler)
+[(route := factory) for _ in (1,)]
+route("/walrus-after")(handler)
+
+def register(factory):
+    from micronaut.http.annotation import Get as local
+    local("/local-before")(handler)
+    [(local := factory) for _ in (1,)]
+    local("/local-after")(handler)
+'''
+
+        when:
+        def found = warnings(source)
+
+        then:
+        found*.span()*.line() as Set == [
+            lineOf(source, 'Get("/before")'),
+            lineOf(source, 'Post("/post")'),
+            lineOf(source, 'route("/walrus-before")'),
+            lineOf(source, 'local("/local-before")'),
+        ] as Set
+        found.size() == 4
+    }
+
+    void "a module binds a name to what an import, a guarded block, a lambda and a default give it"() {
+        given:
+        def source = '''
+from typing import TYPE_CHECKING
+from micronaut.http.annotation import Get, Post, Put, Delete, Patch, Head, Options
+
+def handler():
+    return "x"
+
+def factory(*args):
+    return lambda h: h
+
+Get("/get-before")(handler)
+from functools import lru_cache as Get
+Get()(handler)  # cache
+
+def cached():
+    return Get()(handler)  # cached
+
+Post("/post-before")(handler)
+[(lambda: (Post := factory)) for _ in (1,)]
+Post("/post-lambda")(handler)
+
+Put = factory
+
+def rebound():
+    global Put
+    return Put("/put-global")(handler)
+
+def unchanged():
+    global Delete
+    return Delete("/delete-global")(handler)
+
+if TYPE_CHECKING:
+    Patch = factory
+
+def checked():
+    return Patch("/patch-checked")(handler)
+
+def guarded():
+    if TYPE_CHECKING:
+        global Options
+    Options("/options-guarded")(handler)
+    Options = factory
+
+def setup(arg=(Head := factory)):
+    pass
+
+Head("/head-module")(handler)
+
+def after_setup():
+    return Head("/head-function")(handler)
+'''
+
+        when:
+        def found = warnings(source)
+
+        then:
+        found*.span()*.line() as Set == [
+            lineOf(source, 'Get("/get-before")'),
+            lineOf(source, 'Post("/post-before")'),
+            lineOf(source, 'Post("/post-lambda")'),
+            lineOf(source, 'Delete("/delete-global")'),
+            lineOf(source, 'Patch("/patch-checked")'),
+            lineOf(source, 'Options("/options-guarded")'),
+        ] as Set
+        found.size() == 6
+    }
+
+    void "an import binds the name it imports, resolved against the package where it is relative"() {
+        given:
+        def source = '''
+from micronaut.http.annotation import Get, Post
+from helpers import Get as other
+
+def handler():
+    return "x"
+
+other("/other")(handler)
+Get("/get")(handler)
+Post("/post-before")(handler)
+from .helpers import wrap as Post
+Post("/post-relative")(handler)
+
+def later():
+    return Post("/post-later")(handler)
+
+def local():
+    from micronaut.http.annotation import Put as put
+    put("/put-before")(handler)
+    from .helpers import wrap as put
+    put("/put-after")(handler)
+'''
+
+        when:
+        def found = warnings(source)
+
+        then:
+        found*.span()*.line() as Set == [
+            lineOf(source, 'Get("/get")'),
+            lineOf(source, 'Post("/post-before")'),
+            lineOf(source, 'put("/put-before")'),
+        ] as Set
+        found.size() == 3
+    }
+
+    void "an import of a name from a module of the project is only the annotation the module binds it to"() {
+        given:
+        def sourceDir = File.createTempDir("dynamic-decorator-sibling", "")
+        def packageDir = new File(sourceDir, "app")
+        packageDir.mkdirs()
+        new File(packageDir, "markers.py").text = '''\
+from typing import Callable
+from micronaut.core.bind.annotation import Bindable
+
+@Bindable
+def Mark():
+    def decorator(target):
+        return target
+    return decorator
+
+# neither binds the name again
+Mark.__doc__ = "a mark"
+Mark: Callable
+'''
+        // a module of the same package binds the same name to an ordinary function
+        new File(packageDir, "helpers.py").text = '''\
+def Mark():
+    def decorator(target):
+        return target
+    return decorator
+'''
+        // the module declares an annotation Mark of its own, named app.Mark as the one markers.py declares
+        // an ordinary decorator does not make a function an annotation
+        new File(packageDir, "cached.py").text = '''\
+from functools import lru_cache
+
+@lru_cache
+def Mark():
+    def decorator(target):
+        return target
+    return decorator
+'''
+        // the module rebinds the annotation's name in a block, so importing the name gives what it rebinds it to
+        new File(packageDir, "rebound.py").text = '''\
+from micronaut.core.bind.annotation import Bindable
+
+@Bindable
+def Mark():
+    def decorator(target):
+        return target
+    return decorator
+
+if True:
+    Mark = lambda: (lambda target: target)
+'''
+        // a module re-exports the annotation of markers.py: its last import of the name wins
+        new File(packageDir, "exports.py").text = '''\
+from .helpers import Mark
+from .markers import Mark
+'''
+        // a star import of a module that exports an ordinary Mark replaces the annotation imported before it
+        new File(packageDir, "overwritten.py").text = '''\
+from .markers import Mark
+from .helpers import *
+'''
+        // a flag of the project named TYPE_CHECKING is not typing's: the block runs and rebinds the name
+        new File(packageDir, "config.py").text = '''\
+TYPE_CHECKING = True
+'''
+        // typing's flag read by a star import of typing is typing's: the block does not run
+        new File(packageDir, "starguarded.py").text = '''\
+from typing import *
+from micronaut.core.bind.annotation import Bindable
+
+@Bindable
+def Mark():
+    def decorator(target):
+        return target
+    return decorator
+
+if TYPE_CHECKING:
+    Mark = lambda: (lambda target: target)
+'''
+        // typing's flag rebound before the block is not typing's any more: the block runs
+        new File(packageDir, "reassigned.py").text = '''\
+from typing import TYPE_CHECKING as CHECK
+from micronaut.core.bind.annotation import Bindable
+
+@Bindable
+def Mark():
+    def decorator(target):
+        return target
+    return decorator
+
+CHECK = True
+if CHECK:
+    Mark = lambda: (lambda target: target)
+'''
+        // an __all__ the module builds is not read: what a star import of it binds is not known
+        new File(packageDir, "listed.py").text = '''\
+__all__ = []
+__all__ += ["Mark"]
+
+def Mark():
+    return lambda target: target
+'''
+        new File(packageDir, "relisted.py").text = '''\
+from .markers import Mark
+from .listed import *
+'''
+        // a private name listed in __all__ is one a star import binds
+        new File(packageDir, "privates.py").text = '''\
+from .markers import Mark as _Mark
+
+__all__ = ["_Mark"]
+'''
+        new File(packageDir, "privexport.py").text = '''\
+from .privates import *
+'''
+        // a function's own TYPE_CHECKING is not the module's: the module's block still only type checkers read
+        new File(packageDir, "shadowed.py").text = '''\
+from typing import TYPE_CHECKING
+from .markers import Mark
+
+def local():
+    TYPE_CHECKING = False
+    return TYPE_CHECKING
+
+if TYPE_CHECKING:
+    Mark = lambda: (lambda target: target)
+'''
+        // a default of a def runs where it is defined: its assignment expression rebinds the name
+        new File(packageDir, "defaulted.py").text = '''\
+from .markers import Mark
+
+def helper(value=(Mark := (lambda: (lambda target: target)))):
+    return value
+'''
+        // a star import in a block that may run may replace the annotation imported before it
+        new File(packageDir, "maybe.py").text = '''\
+import os
+from .markers import Mark
+
+if os.environ.get("ENABLED"):
+    from .helpers import *
+'''
+        // a star import may rebind an alias of typing's flag: the block then runs
+        new File(packageDir, "flags.py").text = '''\
+CHECK = True
+'''
+        new File(packageDir, "aliased.py").text = '''\
+from typing import TYPE_CHECKING as CHECK
+from .markers import Mark
+from .flags import *
+
+if CHECK:
+    Mark = lambda: (lambda target: target)
+'''
+        // an __all__ imported from another module is not read: what a star import binds is not known
+        new File(packageDir, "names.py").text = '''\
+__all__ = ["helper"]
+'''
+        new File(packageDir, "listing.py").text = '''\
+from .names import __all__
+from .markers import Mark
+
+def helper():
+    return None
+'''
+        new File(packageDir, "relisting.py").text = '''\
+def Mark():
+    return lambda target: target
+
+from .listing import *
+'''
+        // typing's flag imported after a star import is typing's where the if reads it: the block does not run
+        new File(packageDir, "ordered.py").text = '''\
+from .flags import *
+from typing import TYPE_CHECKING as CHECK
+from .markers import Mark
+
+if CHECK:
+    Mark = lambda: (lambda target: target)
+'''
+        // a star import in a block of a module whose __all__ leaves the name out does not rebind it
+        new File(packageDir, "only_helper.py").text = '''\
+__all__ = ["helper"]
+
+def helper():
+    return None
+
+def Mark():
+    return lambda target: target
+'''
+        new File(packageDir, "conditional.py").text = '''\
+import os
+from .markers import Mark
+
+if os.environ.get("ENABLED"):
+    from .only_helper import *
+'''
+        // an __all__ a function imports is the function's: the module lists none, and a star import of it binds Mark
+        new File(packageDir, "public.py").text = '''\
+from .markers import Mark
+
+def names():
+    from .names import __all__
+    return __all__
+'''
+        new File(packageDir, "pubstar.py").text = '''\
+from .public import *
+'''
+        // an __all__ a function changes is not read: what a star import of the module binds is not known
+        new File(packageDir, "removing.py").text = '''\
+from .markers import Mark
+
+__all__ = ["Mark"]
+
+def forget():
+    __all__.remove("Mark")
+
+forget()
+'''
+        new File(packageDir, "unlisted.py").text = '''\
+def Mark():
+    return lambda target: target
+
+from .removing import *
+'''
+        // a class body that changes __all__ before it binds its own changes the module's
+        new File(packageDir, "classremoving.py").text = '''\
+from .markers import Mark
+
+__all__ = ["Mark"]
+
+class Forget:
+    __all__.remove("Mark")
+    __all__ = []
+'''
+        new File(packageDir, "classunlisted.py").text = '''\
+def Mark():
+    return lambda target: target
+
+from .classremoving import *
+'''
+        // a function that changes the list by another name changes the module's
+        new File(packageDir, "aliasremoving.py").text = '''\
+from .markers import Mark
+
+__all__ = ["Mark"]
+
+def forget():
+    exports = __all__
+    exports.remove("Mark")
+'''
+        new File(packageDir, "aliasunlisted.py").text = '''\
+def Mark():
+    return lambda target: target
+
+from .aliasremoving import *
+'''
+        // a tuple the module lists is what it lists, whatever its functions do with it
+        new File(packageDir, "tuplelisted.py").text = '''\
+from .markers import Mark
+
+__all__ = ("Mark",)
+
+def exports():
+    return __all__
+'''
+        new File(packageDir, "tuplestar.py").text = '''\
+def Mark():
+    return lambda target: target
+
+from .tuplelisted import *
+'''
+        // a tuple rebound to a list by an assignment expression of a comprehension of the module's is no longer one
+        new File(packageDir, "tuplerebound.py").text = '''\
+from .markers import Mark
+
+__all__ = ("Mark",)
+[(__all__ := ["Mark"]) for _ in (1,)]
+
+def forget():
+    __all__.clear()
+
+forget()
+'''
+        new File(packageDir, "reboundstar.py").text = '''\
+def Mark():
+    return lambda target: target
+
+from .tuplerebound import *
+'''
+        // and one rebound by a default of a function, which the module evaluates
+        new File(packageDir, "defaultrebound.py").text = '''\
+from .markers import Mark
+
+__all__ = ("Mark",)
+
+def emptied(names=[(__all__ := []) for _ in (1,)]):
+    return names
+'''
+        new File(packageDir, "defaultstar.py").text = '''\
+def Mark():
+    return lambda target: target
+
+from .defaultrebound import *
+'''
+        // but not one only type checkers read
+        new File(packageDir, "guardedrebound.py").text = '''\
+from typing import TYPE_CHECKING
+from .markers import Mark
+
+__all__ = ("Mark",)
+
+if TYPE_CHECKING:
+    def emptied(names=[(__all__ := ()) for _ in (1,)]):
+        return names
+    __all__ += ("TypeOnly",)
+'''
+        new File(packageDir, "guardedstar.py").text = '''\
+def Mark():
+    return lambda target: target
+
+from .guardedrebound import *
+'''
+        // and one the else of such an if lists, or that a function changes only where type checkers read it
+        new File(packageDir, "elselisted.py").text = '''\
+from typing import TYPE_CHECKING
+from .markers import Mark
+
+if TYPE_CHECKING:
+    __all__ = ["Other"]
+else:
+    __all__ = ["Mark"]
+
+def forget():
+    if TYPE_CHECKING:
+        __all__.clear()
+'''
+        new File(packageDir, "elsestar.py").text = '''\
+def Mark():
+    return lambda target: target
+
+from .elselisted import *
+'''
+        // but not where the module sets the flag, and the if runs
+        new File(packageDir, "flagset.py").text = '''\
+import typing
+from .markers import Mark
+
+typing.TYPE_CHECKING = True
+if typing.TYPE_CHECKING:
+    __all__ = ["Other"]
+else:
+    __all__ = ["Mark"]
+typing.TYPE_CHECKING = False
+
+def Other():
+    return lambda target: target
+'''
+        new File(packageDir, "flagstar.py").text = '''\
+def Mark():
+    return lambda target: target
+
+from .flagset import *
+'''
+        // while the name imported before the flag is set keeps what it was
+        new File(packageDir, "copiedflag.py").text = '''\
+import typing
+from typing import TYPE_CHECKING
+from .markers import Mark
+
+typing.TYPE_CHECKING = True
+if TYPE_CHECKING:
+    __all__ = ["Other"]
+else:
+    __all__ = ["Mark"]
+typing.TYPE_CHECKING = False
+'''
+        new File(packageDir, "copiedstar.py").text = '''\
+def Mark():
+    return lambda target: target
+
+from .copiedflag import *
+'''
+        // a name a function of the module binds with global is not known to be the annotation it imported
+        new File(packageDir, "setupbound.py").text = '''\
+from .markers import Mark
+
+def setup():
+    global Mark
+    Mark = lambda: (lambda target: target)
+
+setup()
+'''
+        // while one only type checkers read is never defined
+        new File(packageDir, "guardedsetup.py").text = '''\
+from typing import TYPE_CHECKING
+from .markers import Mark
+
+if TYPE_CHECKING:
+    def setup():
+        global Mark
+        Mark = None
+'''
+        new File(packageDir, "guardedwrite.py").text = '''\
+from typing import TYPE_CHECKING
+from .markers import Mark
+
+def setup():
+    global Mark
+    if TYPE_CHECKING:
+        Mark = None
+
+setup()
+'''
+        new File(packageDir, "localguard.py").text = '''\
+from .markers import Mark
+
+def setup():
+    from typing import TYPE_CHECKING
+    global Mark
+    if TYPE_CHECKING:
+        Mark = None
+
+setup()
+'''
+        // and one a nested function shadows keeps its import's value for the nonlocal of a function inside that one
+        new File(packageDir, "shadowedflag.py").text = '''\
+from .markers import Mark
+
+def setup():
+    from typing import TYPE_CHECKING as flag
+
+    def helper():
+        flag = False
+
+        def enable():
+            nonlocal flag
+            flag = True
+
+        enable()
+
+    helper()
+    global Mark
+    if flag:
+        Mark = None
+
+setup()
+'''
+        // while a flag a nested function sets through nonlocal is not known to be false
+        new File(packageDir, "nonlocalflag.py").text = '''\
+from .markers import Mark
+
+def setup():
+    from typing import TYPE_CHECKING as flag
+
+    def enable():
+        nonlocal flag
+        flag = True
+
+    enable()
+    global Mark
+    if flag:
+        Mark = lambda: (lambda target: target)
+
+setup()
+'''
+        // and so is one a class body sets through nonlocal
+        new File(packageDir, "classflag.py").text = '''\
+from .markers import Mark
+
+def setup():
+    from typing import TYPE_CHECKING as flag
+
+    class Enable:
+        nonlocal flag
+        flag = True
+
+    global Mark
+    if flag:
+        Mark = lambda: (lambda target: target)
+
+setup()
+'''
+        // while a class body that only reads the flag through nonlocal leaves it a guard
+        new File(packageDir, "readflag.py").text = '''\
+from .markers import Mark
+
+def setup():
+    from typing import TYPE_CHECKING as flag
+
+    class Enable:
+        nonlocal flag
+        enabled = flag
+
+    global Mark
+    if flag:
+        Mark = lambda: (lambda target: target)
+
+setup()
+'''
+        // a class whose own __all__ a finally binds again after a handler deleted it has its own after it
+        new File(packageDir, "finallybound.py").text = '''\
+from .markers import Mark
+
+__all__ = ["Mark"]
+
+class Own:
+    try:
+        raise ValueError()
+    except ValueError as __all__:
+        pass
+    finally:
+        __all__ = []
+    __all__.clear()
+'''
+        new File(packageDir, "finallystar.py").text = '''\
+def Mark():
+    return lambda target: target
+
+from .finallybound import *
+'''
+        // a class whose own __all__ a handler of an exception named so deletes changes the module's after it
+        new File(packageDir, "handlerdeleted.py").text = '''\
+from .markers import Mark
+
+__all__ = ["Mark"]
+
+class Forget:
+    __all__ = []
+    try:
+        raise ValueError()
+    except ValueError as __all__:
+        pass
+    __all__.clear()
+'''
+        new File(packageDir, "handlerstar.py").text = '''\
+def Mark():
+    return lambda target: target
+
+from .handlerdeleted import *
+'''
+        // a class that binds __all__ in both branches of an if has its own after it
+        new File(packageDir, "bothbound.py").text = '''\
+import os
+from .markers import Mark
+
+__all__ = ["Mark"]
+
+class Own:
+    if os.environ.get("ENABLED"):
+        __all__ = []
+    else:
+        __all__ = ["Other"]
+    __all__.clear()
+'''
+        new File(packageDir, "bothboundstar.py").text = '''\
+def Mark():
+    return lambda target: target
+
+from .bothbound import *
+'''
+        // a class that binds __all__ in a branch that may not run may change the module's after it
+        new File(packageDir, "maybebound.py").text = '''\
+import os
+from .markers import Mark
+
+__all__ = ["Mark"]
+
+class Forget:
+    if os.environ.get("ENABLED"):
+        __all__ = []
+    __all__.remove("Mark")
+'''
+        new File(packageDir, "maybeunlisted.py").text = '''\
+def Mark():
+    return lambda target: target
+
+from .maybebound import *
+'''
+        // an __all__ a lambda, a class body or a comprehension binds is its own: the module's list is read
+        new File(packageDir, "locallisted.py").text = '''\
+from .markers import Mark
+
+__all__ = ["Mark"]
+
+add = lambda __all__: __all__.append("x")
+walrus = lambda: ((__all__ := []), __all__.append("x"))
+
+def outer():
+    def inner():
+        __all__ = []
+        __all__.append("z")
+    return inner
+
+class Holder:
+    __all__ = []
+    __all__.append("y")
+
+counted = [__all__.count(n) for __all__ in (["a"],) for n in __all__]
+'''
+        new File(packageDir, "localstar.py").text = '''\
+def Mark():
+    return lambda target: target
+
+from .locallisted import *
+'''
+        // typing's flag imported in a branch is typing's in the rest of the branch: the block there does not run
+        new File(packageDir, "branched.py").text = '''\
+import os
+from .markers import Mark
+
+if os.environ.get("ENABLED"):
+    from typing import TYPE_CHECKING
+    if TYPE_CHECKING:
+        Mark = lambda: (lambda target: target)
+'''
+        // after an if whose branches both import typing's flag, it is typing's flag
+        new File(packageDir, "bothbranches.py").text = '''\
+import sys
+from .markers import Mark
+
+if sys.version_info >= (3, 11):
+    from typing import TYPE_CHECKING
+else:
+    from typing_extensions import TYPE_CHECKING
+if TYPE_CHECKING:
+    Mark = lambda: (lambda target: target)
+'''
+        // and not after the branch, which may not have run: there it is the project's flag
+        new File(packageDir, "afterbranch.py").text = '''\
+import os
+from .config import *
+from .markers import Mark
+
+if os.environ.get("ENABLED"):
+    from typing import TYPE_CHECKING
+if TYPE_CHECKING:
+    Mark = lambda: (lambda target: target)
+'''
+        new File(packageDir, "flagged.py").text = '''\
+from micronaut.core.bind.annotation import Bindable
+from app import config
+
+@Bindable
+def Mark():
+    def decorator(target):
+        return target
+    return decorator
+
+if config.TYPE_CHECKING:
+    Mark = lambda: (lambda target: target)
+'''
+        // a star import of an ordinary function of the same name says nothing of an annotation
+        new File(packageDir, "starred.py").text = '''\
+from .helpers import *
+'''
+        // a block that only type checkers read does not rebind the annotation
+        new File(packageDir, "guarded.py").text = '''\
+import typing as t
+from typing import TYPE_CHECKING, Callable
+from micronaut.core.bind.annotation import Bindable
+
+@Bindable
+def Mark():
+    def decorator(target):
+        return target
+    return decorator
+
+if TYPE_CHECKING:
+    Mark: Callable = lambda: (lambda target: target)
+
+if t.TYPE_CHECKING:
+    class Mark:
+        pass
+'''
+        def routes = '''\
+from micronaut.core.bind.annotation import Bindable
+from micronaut.http.annotation import Get
+from .markers import Mark as route
+from .helpers import Mark as wrap
+from app.markers import Mark as marked
+from app.helpers import Mark as plain
+from .cached import Mark as cached
+from .rebound import Mark as rebound
+from app.exports import Mark as exported
+from .guarded import Mark as guarded
+from .starred import Mark as starred
+from .overwritten import Mark as overwritten
+from .flagged import Mark as flagged
+from .starguarded import Mark as starguarded
+from .reassigned import Mark as reassigned
+from .relisted import Mark as relisted
+from .privexport import _Mark as private
+from .shadowed import Mark as shadowed
+from .defaulted import Mark as defaulted
+from .maybe import Mark as maybe
+from .aliased import Mark as aliased
+from .relisting import Mark as relisting
+from .ordered import Mark as ordered
+from .conditional import Mark as conditional
+from .pubstar import Mark as pub
+from .unlisted import Mark as unlisted
+from .classunlisted import Mark as classunlisted
+from .branched import Mark as branched
+from .bothbranches import Mark as bothbranches
+from .aliasunlisted import Mark as aliasunlisted
+from .maybeunlisted import Mark as maybeunlisted
+from .tuplestar import Mark as tuplestar
+from .bothboundstar import Mark as bothboundstar
+from .reboundstar import Mark as reboundstar
+from .handlerstar import Mark as handlerstar
+from .defaultstar import Mark as defaultstar
+from .finallystar import Mark as finallystar
+from .guardedstar import Mark as guardedstar
+from .elsestar import Mark as elsestar
+from .flagstar import Mark as flagstar
+from .copiedstar import Mark as copiedstar
+from .setupbound import Mark as setupmark
+from .guardedsetup import Mark as guardedsetup
+from .guardedwrite import Mark as guardedwrite
+from .localguard import Mark as localguard
+from .nonlocalflag import Mark as nonlocalflag
+from .shadowedflag import Mark as shadowedflag
+from .classflag import Mark as classflag
+from .readflag import Mark as readflag
+from .afterbranch import Mark as afterbranch
+from .localstar import Mark as localstar
+
+@Bindable
+def Mark():
+    def decorator(target):
+        return target
+    return decorator
+
+def handler():
+    return "x"
+
+Get("/get")(handler)  # get
+route()(handler)  # route
+wrap()(handler)
+marked()(handler)  # marked
+plain()(handler)
+cached()(handler)
+rebound()(handler)
+exported()(handler)  # exported
+guarded()(handler)  # guarded
+starred()(handler)
+overwritten()(handler)
+flagged()(handler)
+starguarded()(handler)  # star guarded
+reassigned()(handler)
+relisted()(handler)
+private()(handler)  # private
+shadowed()(handler)  # shadowed
+defaulted()(handler)
+maybe()(handler)
+aliased()(handler)
+relisting()(handler)
+ordered()(handler)  # ordered guard
+conditional()(handler)  # conditional listed
+pub()(handler)  # public star
+unlisted()(handler)
+classunlisted()(handler)
+branched()(handler)  # branched guard
+bothbranches()(handler)  # both branches guard
+aliasunlisted()(handler)
+maybeunlisted()(handler)
+tuplestar()(handler)  # tuple listed
+bothboundstar()(handler)  # both bound
+reboundstar()(handler)
+handlerstar()(handler)
+defaultstar()(handler)
+finallystar()(handler)  # finally bound
+guardedstar()(handler)  # guarded rebinding
+elsestar()(handler)  # else listed
+flagstar()(handler)
+copiedstar()(handler)  # copied flag
+setupmark()(handler)
+guardedsetup()(handler)  # guarded setup
+guardedwrite()(handler)  # guarded write
+localguard()(handler)  # local guard
+nonlocalflag()(handler)
+shadowedflag()(handler)  # shadowed flag
+classflag()(handler)
+readflag()(handler)  # read flag
+afterbranch()(handler)
+localstar()(handler)  # local all
+
+def later():
+    wrap()(handler)
+    plain()(handler)
+    route()(handler)  # later route
+
+def looped():
+    from .markers import Mark as again
+    again()(handler)  # before loop
+    for _ in range(2):
+        again()(handler)  # in loop
+        from .markers import Mark as again
+'''
+        new File(packageDir, "routes.py").text = routes
+
+        when:
+        List<PythonDiagnostic> diagnostics = []
+        PyronautCompiler.builder()
+            .pythonSrc(sourceDir.absolutePath)
+            .pythonDiagnosticCallback { diagnostics.add(it) }
+            .build()
+            .buildClassLoader()
+        def found = diagnostics.findAll { it.rule() == 'dynamic-decorator' && it.span()?.path()?.endsWith("routes.py") }
+
+        then:
+        found*.span()*.line() as Set == [
+            lineOf(routes, '# get'),
+            lineOf(routes, '# route'),
+            lineOf(routes, '# marked'),
+            lineOf(routes, '# exported'),
+            lineOf(routes, '# guarded'),
+            lineOf(routes, '# star guarded'),
+            lineOf(routes, '# private'),
+            lineOf(routes, '# shadowed'),
+            lineOf(routes, '# ordered guard'),
+            lineOf(routes, '# conditional listed'),
+            lineOf(routes, '# public star'),
+            lineOf(routes, '# branched guard'),
+            lineOf(routes, '# both branches guard'),
+            lineOf(routes, '# tuple listed'),
+            lineOf(routes, '# both bound'),
+            lineOf(routes, '# finally bound'),
+            lineOf(routes, '# guarded rebinding'),
+            lineOf(routes, '# else listed'),
+            lineOf(routes, '# copied flag'),
+            lineOf(routes, '# guarded setup'),
+            lineOf(routes, '# guarded write'),
+            lineOf(routes, '# local guard'),
+            lineOf(routes, '# shadowed flag'),
+            lineOf(routes, '# read flag'),
+            lineOf(routes, '# local all'),
+            lineOf(routes, '# later route'),
+            lineOf(routes, '# before loop'),
+            lineOf(routes, '# in loop'),
+        ] as Set
+        found.size() == 28
+
+        cleanup:
+        sourceDir?.deleteDir()
+    }
+
     @Timeout(60)
     void "a class body binds a name in statement order, and its methods see the module's name"() {
         given:
@@ -389,9 +1392,12 @@ class Cache:
     class Nested:
         nested = Get()(handler)  # nested
 
+Route = lru_cache
+
 def build():
     from micronaut.http.annotation import Get as Route
     class Local:
+        # Python looks a name the class body binds up in the module, where it is lru_cache, not in build
         early = Route()(handler)  # early
         Route = lru_cache
         late = Route()(handler)
@@ -405,7 +1411,7 @@ def build():
         def found = warnings(source)
 
         then:
-        found*.span()*.line() as Set == ['# before', '# listed', '# method', '# nested', '# early', '# local method']
+        found*.span()*.line() as Set == ['# before', '# listed', '# method', '# nested', '# local method']
             .collect { lineOf(source, it) } as Set
         found.every { it.message().contains('is called as a function') }
     }

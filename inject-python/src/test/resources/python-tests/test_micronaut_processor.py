@@ -418,5 +418,256 @@ class EnumBaseBindingsTest(unittest.TestCase):
         self.assertEqual({"Caught": "enum.StrEnum"}, records["Deleted"])
 
 
+class ScopeRelativeImportTest(unittest.TestCase):
+    def test_a_nested_function_sees_a_relative_import_of_the_functions_around_it_resolved(self):
+        module = ast.parse(
+            "def outer():\n"
+            "    from .routes import Get\n"
+            "    def inner():\n"
+            "        from ..shared import Post\n"
+            "        def innermost():\n"
+            "            return Get, Post\n"
+            "        return innermost\n"
+            "    return inner\n"
+        )
+        outer = module.body[0]
+        inner = outer.body[1]
+        innermost = inner.body[1]
+
+        def relative(level, module_name, imported_name):
+            return f"{'app.web' if level == 1 else 'app'}.{module_name}.{imported_name}"
+
+        outer_scope = processor._function_scope(outer, processor._module_scope(module, resolve=relative))
+        inner_scope = processor._function_scope(inner, outer_scope)
+        innermost_scope = processor._function_scope(innermost, inner_scope)
+        self.assertEqual("app.web.routes.Get", inner_scope["Get"])
+        self.assertEqual("app.web.routes.Get", innermost_scope["Get"])
+        self.assertEqual("app.shared.Post", innermost_scope["Post"])
+
+    def test_without_a_resolver_a_relative_import_is_not_known(self):
+        module = ast.parse(
+            "def outer():\n"
+            "    from .routes import Get\n"
+            "    def inner():\n"
+            "        return Get\n"
+            "    return inner\n"
+        )
+        outer = module.body[0]
+        inner_scope = processor._function_scope(outer.body[1], processor._function_scope(outer, processor._module_scope(module)))
+        self.assertIsNone(inner_scope["Get"])
+
+
+
+class ExportListChangesTest(unittest.TestCase):
+    def changed(self, source):
+        return processor._all_changed_in_functions(ast.parse(source))
+
+    def test_code_that_may_change_the_modules_list(self):
+        for source in (
+            "def f():\n    __all__.append('x')\n",
+            "def f():\n    exports = __all__\n",
+            "def f():\n    return Mutator() == __all__\n",
+            "def f():\n    return v in __all__ in container\n",
+            "def f():\n    return __all__ in container\n",
+            "def f():\n    return list(__all__)\n",
+            "def f():\n    return __all__ or []\n",
+            "def f():\n    global __all__\n    __all__ = []\n    __all__.append('x')\n",
+            "class C:\n    __all__.remove('Mark')\n    __all__ = []\n",
+            "class C:\n    if flag:\n        __all__ = []\n    __all__.remove('Mark')\n",
+            "class C:\n    mapping[__all__[0]] = 1\n    __all__.remove('Mark')\n    __all__ = []\n",
+            "class C:\n    if flag:\n        __all__ = []\n        del __all__\n    else:\n        __all__ = []\n    __all__.clear()\n",
+            "class C:\n    __all__ = []\n    del __all__\n    __all__.clear()\n",
+            "class C:\n    __all__ = []\n    try:\n        pass\n    except ValueError as __all__:\n        pass\n    __all__.clear()\n",
+            "def outer():\n    __all__ = []\n    class C:\n        __all__.append(1)\n        __all__ = 2\n",
+            "f = lambda: __all__.append('x')\n",
+        ):
+            with self.subTest(source=source):
+                self.assertTrue(self.changed(source))
+
+    def test_code_that_only_reads_the_modules_list_or_changes_its_own(self):
+        for source in (
+            "__all__.append('x')\n",
+            "def f():\n    return 'Mark' in __all__\n",
+            "def f():\n    for name in __all__:\n        pass\n",
+            "def f():\n    return __all__[0]\n",
+            "def f():\n    if __all__:\n        return not __all__\n",
+            "def f():\n    while __all__:\n        break\n    assert __all__\n    return 1 if __all__ else 2\n",
+            "def f():\n    __all__ = []\n    __all__.append('x')\n",
+            "def outer():\n    __all__ = []\n    def inner():\n        __all__.append(1)\n",
+            "def outer():\n    def inner():\n        __all__ = []\n        __all__.append(1)\n",
+            "class C:\n    __all__ = []\n    __all__.append('y')\n",
+            "class C:\n    (__all__ := [])\n    __all__.append('x')\n",
+            "class C:\n    try:\n        pass\n    except ValueError as __all__:\n        pass\n    finally:\n        __all__ = []\n    __all__.clear()\n",
+            "class C:\n    if flag:\n        __all__ = []\n    else:\n        __all__ = ['a']\n    __all__.clear()\n",
+            "class C:\n    a, (__all__, b) = 1, ([], 2)\n    __all__.remove('Mark')\n",
+            "f = lambda __all__: __all__.append('x')\n",
+            "f = lambda: ((__all__ := []), __all__.append('x'))\n",
+            "names = [__all__.count(n) for __all__ in (['a'],) for n in __all__]\n",
+        ):
+            with self.subTest(source=source):
+                self.assertFalse(self.changed(source))
+
+
+    def test_a_global_a_function_only_reads_leaves_the_name_bound(self):
+        self.assertFalse(processor._rebound_by_functions(ast.parse(
+            "from .markers import Mark\n\ndef inspect():\n    global Mark\n    return Mark\n"), "Mark"))
+        self.assertTrue(processor._rebound_by_functions(ast.parse(
+            "from .markers import Mark\n\ndef setup():\n    global Mark\n    Mark = None\n"), "Mark"))
+        # a function only type checkers read is never defined
+        guarded = ast.parse("from typing import TYPE_CHECKING\nfrom .markers import Mark\nif TYPE_CHECKING:\n"
+                            "    def setup():\n        global Mark\n        Mark = None\n")
+        self.assertFalse(processor._rebound_by_functions(guarded, "Mark", processor._type_checking_guard(guarded)))
+        # and a write of a function only type checkers read is never made
+        local = ast.parse("from .markers import Mark\n\ndef setup():\n    from typing import TYPE_CHECKING\n"
+                          "    global Mark\n    if TYPE_CHECKING:\n        Mark = None\n")
+        self.assertFalse(processor._rebound_by_functions(local, "Mark", processor._type_checking_guard(local)))
+        # nor where the module sets the flag of typing, or the import binds the name again
+        for source in ("import typing\ntyping.TYPE_CHECKING = True\nfrom .markers import Mark\n\ndef setup():\n"
+                       "    from typing import TYPE_CHECKING\n    global Mark\n    if TYPE_CHECKING:\n        Mark = None\n",
+                       "from .markers import Mark\n\ndef setup():\n    from typing import TYPE_CHECKING as flag, Any as flag\n"
+                       "    global Mark\n    if flag:\n        Mark = None\n",
+                       "from .markers import Mark\n\ndef setup():\n    from typing import TYPE_CHECKING as flag\n"
+                       "    def enable():\n        nonlocal flag\n        flag = True\n    enable()\n"
+                       "    global Mark\n    if flag:\n        Mark = None\n",
+                       "from .markers import Mark\n\ndef setup():\n    from typing import TYPE_CHECKING as flag\n"
+                       "    class Enable:\n        nonlocal flag\n        flag = True\n"
+                       "    global Mark\n    if flag:\n        Mark = None\n",
+                       "from .markers import Mark\n\ndef setup():\n    from typing import TYPE_CHECKING as flag\n"
+                       "    def enable():\n        nonlocal flag\n        def inner(arg: (flag := True)):\n            pass\n"
+                       "    enable()\n    global Mark\n    if flag:\n        Mark = None\n",
+                       "from .markers import Mark\n\ndef setup():\n    from typing import TYPE_CHECKING as flag\n"
+                       "    def enable():\n        nonlocal flag\n        def inner() -> (flag := True):\n            pass\n"
+                       "    enable()\n    global Mark\n    if flag:\n        Mark = None\n",
+                       "from .markers import Mark\n\ndef setup():\n    from typing import TYPE_CHECKING as flag\n"
+                       "    class Enable:\n        flag = False\n        def enable(self):\n            nonlocal flag\n"
+                       "            flag = True\n    Enable().enable()\n"
+                       "    global Mark\n    if flag:\n        Mark = None\n"):
+            local = ast.parse(source)
+            self.assertTrue(processor._rebound_by_functions(local, "Mark", processor._type_checking_guard(local)))
+        # a nonlocal that only reads the flag changes nothing, in a function or a class body
+        for source in ("from .markers import Mark\n\ndef setup():\n    from typing import TYPE_CHECKING as flag\n"
+                       "    class Enable:\n        nonlocal flag\n        enabled = flag\n"
+                       "    global Mark\n    if flag:\n        Mark = None\n",
+                       "from .markers import Mark\n\ndef setup():\n    from typing import TYPE_CHECKING as flag\n"
+                       "    def enable():\n        nonlocal flag\n        return flag\n    enable()\n"
+                       "    global Mark\n    if flag:\n        Mark = None\n"):
+            local = ast.parse(source)
+            self.assertFalse(processor._rebound_by_functions(local, "Mark", processor._type_checking_guard(local)))
+        # a nonlocal of a nested function that has a flag of its own binds that one, and leaves the import a guard
+        local = ast.parse("from .markers import Mark\n\ndef setup():\n    from typing import TYPE_CHECKING as flag\n"
+                          "    def helper():\n        flag = False\n        def enable():\n            nonlocal flag\n"
+                          "            flag = True\n        enable()\n    helper()\n"
+                          "    global Mark\n    if flag:\n        Mark = None\n")
+        self.assertFalse(processor._rebound_by_functions(local, "Mark", processor._type_checking_guard(local)))
+        # unless the function binds the flag again
+        local = ast.parse("from .markers import Mark\n\ndef setup():\n    from typing import TYPE_CHECKING\n"
+                          "    TYPE_CHECKING = True\n    global Mark\n    if TYPE_CHECKING:\n        Mark = None\n")
+        self.assertTrue(processor._rebound_by_functions(local, "Mark", processor._type_checking_guard(local)))
+        guarded = ast.parse("from typing import TYPE_CHECKING\nfrom .markers import Mark\n\ndef setup():\n"
+                            "    global Mark\n    if TYPE_CHECKING:\n        Mark = None\n")
+        self.assertFalse(processor._rebound_by_functions(guarded, "Mark", processor._type_checking_guard(guarded)))
+        # a local of an enclosing function is its own, and a match capture binds the global
+        self.assertFalse(processor._rebound_by_functions(ast.parse(
+            "from .markers import Mark\n\ndef outer():\n    Mark = None\n    def inner():\n        global Mark\n"
+            "        return Mark\n"), "Mark"))
+        self.assertTrue(processor._rebound_by_functions(ast.parse(
+            "from .markers import Mark\n\ndef setup(value):\n    global Mark\n    match value:\n"
+            "        case Mark:\n            pass\n"), "Mark"))
+
+    def test_a_tuple_the_module_lists_is_known_whatever_its_functions_do_with_it(self):
+        self.assertEqual({"Mark"}, processor._declared_all(ast.parse(
+            "__all__ = ('Mark',)\n\ndef exports():\n    return __all__\n")))
+        self.assertIs(processor._UNKNOWN_ALL, processor._declared_all(ast.parse(
+            "__all__ = ['Mark']\n\ndef exports():\n    return __all__\n")))
+        self.assertIs(processor._UNKNOWN_ALL, processor._declared_all(ast.parse(
+            "__all__ = ('Mark',)\n\ndef rebind():\n    global __all__\n    __all__ = ()\n")))
+        self.assertIs(processor._UNKNOWN_ALL, processor._declared_all(ast.parse(
+            "__all__ = ('Mark',)\n[(__all__ := ['Mark']) for _ in (1,)]\n\ndef forget():\n    __all__.clear()\n")))
+        self.assertIs(processor._UNKNOWN_ALL, processor._declared_all(ast.parse(
+            "__all__ = ('Mark',)\n\ndef f(arg=[(__all__ := []) for _ in (1,)]):\n    pass\n")))
+        self.assertEqual({"Mark"}, processor._declared_all(ast.parse(
+            "__all__ = ('Mark',)\n\ndef f():\n    return [(__all__ := []) for _ in (1,)]\n")))
+        self.assertIs(processor._UNKNOWN_ALL, processor._declared_all(ast.parse(
+            "__all__ = ('Mark',)\n\ndef f(arg: (__all__ := ())) -> None:\n    pass\n")))
+        self.assertEqual({"Mark"}, processor._declared_all(ast.parse(
+            "from typing import TYPE_CHECKING\n__all__ = ('Mark',)\nif TYPE_CHECKING:\n"
+            "    def f(arg=[(__all__ := ()) for _ in (1,)]):\n        pass\n")))
+        self.assertEqual({"Mark"}, processor._declared_all(ast.parse(
+            "from typing import TYPE_CHECKING\n__all__ = ('Mark',)\nif TYPE_CHECKING:\n    __all__ += ('TypeOnly',)\n")))
+        self.assertIs(processor._UNKNOWN_ALL, processor._declared_all(ast.parse(
+            "__all__ = ('Mark',)\nif flag:\n    __all__ += ('TypeOnly',)\n")))
+        self.assertEqual({"Mark"}, processor._declared_all(ast.parse(
+            "from typing import TYPE_CHECKING\n__all__ = ['Mark']\nif TYPE_CHECKING:\n"
+            "    def rebind():\n        global __all__\n        __all__ = []\n"
+            "    def forget():\n        __all__.clear()\n")))
+        self.assertIs(processor._UNKNOWN_ALL, processor._declared_all(ast.parse(
+            "__all__ = ['Mark']\nif flag:\n    def forget():\n        __all__.clear()\n")))
+        self.assertEqual({"Mark"}, processor._declared_all(ast.parse(
+            "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    __all__ = ['Other']\nelse:\n    __all__ = ['Mark']\n")))
+        self.assertEqual({"Mark"}, processor._declared_all(ast.parse(
+            "from typing import TYPE_CHECKING\n__all__ = ['Mark']\n\n"
+            "def forget():\n    if TYPE_CHECKING:\n        __all__.clear()\n")))
+        self.assertEqual({"Mark"}, processor._declared_all(ast.parse(
+            "import typing\n__all__ = ['Mark']\n\n"
+            "def forget():\n    if typing.TYPE_CHECKING:\n        __all__.clear()\n")))
+        self.assertIs(processor._UNKNOWN_ALL, processor._declared_all(ast.parse(
+            "from typing import TYPE_CHECKING\n__all__ = ['Mark']\n\n"
+            "def forget(TYPE_CHECKING=True):\n    if TYPE_CHECKING:\n        __all__.clear()\n")))
+        self.assertIs(processor._UNKNOWN_ALL, processor._declared_all(ast.parse(
+            "from typing import TYPE_CHECKING\n__all__ = ['Mark']\n"
+            "TYPE_CHECKING = True\n\ndef forget():\n    if TYPE_CHECKING:\n        __all__.clear()\n")))
+        self.assertIs(processor._UNKNOWN_ALL, processor._declared_all(ast.parse(
+            "import typing\n__all__ = ['Mark']\ntyping.TYPE_CHECKING = True\n\n"
+            "def forget():\n    if typing.TYPE_CHECKING:\n        __all__.clear()\n")))
+        self.assertEqual({"Mark"}, processor._declared_all(ast.parse(
+            "from typing import TYPE_CHECKING\n__all__ = ['Mark']\n\ndef forget():\n    if TYPE_CHECKING:\n"
+            "        __all__.clear()\n\ndef other(TYPE_CHECKING):\n    return TYPE_CHECKING\n")))
+        self.assertIs(processor._UNKNOWN_ALL, processor._declared_all(ast.parse(
+            "from typing import TYPE_CHECKING\n__all__ = ['Mark']\n\ndef outer(TYPE_CHECKING):\n"
+            "    def forget():\n        if TYPE_CHECKING:\n            __all__.clear()\n")))
+        self.assertIs(processor._UNKNOWN_ALL, processor._declared_all(ast.parse(
+            "from typing import TYPE_CHECKING\n__all__ = ['Mark']\n\ndef bind():\n    global TYPE_CHECKING\n"
+            "    TYPE_CHECKING = True\n\ndef forget():\n    if TYPE_CHECKING:\n        __all__.clear()\n")))
+        # a name imported before the flag is set keeps what it was, false
+        self.assertEqual({"Mark"}, processor._declared_all(ast.parse(
+            "import typing\nfrom typing import TYPE_CHECKING\ntyping.TYPE_CHECKING = True\nif TYPE_CHECKING:\n"
+            "    __all__ = ['Other']\nelse:\n    __all__ = ['Mark']\n")))
+        # but not one imported after it is set, nor where a function sets it
+        self.assertIs(processor._UNKNOWN_ALL, processor._declared_all(ast.parse(
+            "import typing\ntyping.TYPE_CHECKING = True\nfrom typing import TYPE_CHECKING\nif TYPE_CHECKING:\n"
+            "    __all__ = ['Other']\nelse:\n    __all__ = ['Mark']\n")))
+        self.assertIs(processor._UNKNOWN_ALL, processor._declared_all(ast.parse(
+            "import typing\nfrom typing import TYPE_CHECKING\n\ndef enable():\n    typing.TYPE_CHECKING = True\n\n"
+            "if TYPE_CHECKING:\n    __all__ = ['Other']\nelse:\n    __all__ = ['Mark']\n")))
+        # an if on the attribute set runs, and what it binds is bound
+        self.assertIs(processor._UNKNOWN_ALL, processor._declared_all(ast.parse(
+            "import typing\nfrom typing import TYPE_CHECKING as CHECK\ntyping.TYPE_CHECKING = True\n"
+            "if typing.TYPE_CHECKING:\n    CHECK = True\nif CHECK:\n    __all__ = ['Other']\nelse:\n    __all__ = ['Mark']\n")))
+        # a star import of typing binds the names it exports, an alias of the flag among them
+        self.assertIs(processor._UNKNOWN_ALL, processor._declared_all(ast.parse(
+            "from typing import TYPE_CHECKING as List\nfrom typing import *\nif List:\n    __all__ = ['Other']\n"
+            "else:\n    __all__ = ['Mark']\n")))
+        self.assertEqual({"Mark"}, processor._declared_all(ast.parse(
+            "from typing import TYPE_CHECKING as List\nfrom typing import *\nif TYPE_CHECKING:\n    __all__ = ['Other']\n"
+            "else:\n    __all__ = ['Mark']\n")))
+        # what a star import of typing_extensions binds depends on the application's version of it: no alias is known
+        for alias in ("CHECK", "Doc"):
+            self.assertIs(processor._UNKNOWN_ALL, processor._declared_all(ast.parse(
+                f"from typing import TYPE_CHECKING as {alias}\nfrom typing_extensions import *\nif {alias}:\n"
+                "    __all__ = ['Mark']\nelse:\n    __all__ = []\n")))
+        # an alias typing does not export stays the flag
+        self.assertEqual({"Mark"}, processor._declared_all(ast.parse(
+            "from typing import TYPE_CHECKING as CHECK\nfrom typing import *\nif CHECK:\n    __all__ = ['Other']\n"
+            "else:\n    __all__ = ['Mark']\n")))
+        # a parameter of another name leaves a test of the module's flag a guard
+        self.assertEqual({"Mark"}, processor._declared_all(ast.parse(
+            "import typing\nfrom typing import TYPE_CHECKING as CHECK\n__all__ = ['Mark']\n\n"
+            "def forget(CHECK):\n    if typing.TYPE_CHECKING:\n        __all__.clear()\n")))
+        # with the flag set, neither branch is one only type checkers read, and the module binds it twice
+        self.assertIs(processor._UNKNOWN_ALL, processor._declared_all(ast.parse(
+            "import typing\ntyping.TYPE_CHECKING = True\nif typing.TYPE_CHECKING:\n    __all__ = ['Mark']\n"
+            "else:\n    __all__ = ['Other']\n")))
+
+
 if __name__ == "__main__":
     unittest.main()
