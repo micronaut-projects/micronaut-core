@@ -94,6 +94,7 @@ Now your Micronaut application can be started by a client connecting to `http://
 NOTE: The nio transport only supports `fd: 0` ("inetd style"), through the JDK `System.inheritedChannel()` API. If you
 wish to use the default `fd: 3` recommended by systemd, you must use the epoll transport.
 
+[[inetdSocketActivation]]
 === inetd-style socket activation
 
 systemd also supports inetd-style socket activation. In that mode, instead of passing a listening socket fd
@@ -123,3 +124,33 @@ but may cause problems with HTTP/2.
 WARNING: Because inetd-style socket activation typically uses fd 0, it hijacks stdin and stdout. You must take care to
 never emit any output on stdout, as this may corrupt the HTTP response, or even show up for the user. In particular,
 you must configure logback to log to `System.err` instead, and disable the Micronaut startup banner.
+
+[[boundAddresses]]
+== Inspecting bound addresses
+
+NOTE: This API is experimental and may change in a future release.
+
+The `getBoundAddresses()` method of api:runtime.server.EmbeddedServer[] returns the socket address of every listener of the server as actually bound: wildcard addresses, assigned random ports, Unix domain sockets and the UDP sockets of HTTP/3 (QUIC) listeners. It applies whether the listeners are configured manually or not. The Netty server implements it; other server implementations return an empty set. Treat an empty set as unknown: a check that relies on these addresses should deny rather than allow.
+
+* The set is an immutable snapshot. Query it again after a restart, because a random port changes.
+* The set is complete by the time a `ServerStartupEvent` is published, so a startup event listener can read it.
+* The set is empty before the listeners are bound, while they are being bound or closed, after the server stops, and when any listener address cannot be determined. For example, a listener that uses `accepted-fd` (see <<inetdSocketActivation, inetd-style socket activation>>) serves a connection accepted by another socket, whose address is not known, even if the listener also binds a server socket.
+* Listeners that share an address, such as an HTTPS and an HTTP/3 listener on the same host and port, appear once. Do not compare the size of the set with the number of listeners.
+* The set covers only the server it is called on. Other servers of the application, such as ones built with a server factory, are not included.
+* The set includes every listener of the server, also the management port (`endpoints.all.port`) and listeners that do not expose the default routes. It does not say which routes an address serves, so do not treat every address in it as equally safe to call.
+* Compare addresses with `InetSocketAddress.getAddress()` and `getPort()`: `getHostName()` can perform a reverse DNS lookup. Unix domain socket paths, including abstract ones that start with a NUL character, reveal the file system layout, so sanitize them before logging or serializing them.
+
+WARNING: An address in the set says where this server listens, not that every connection to that address reaches this server. An `InetSocketAddress` does not tell TCP from UDP: a QUIC listener reports the address of its UDP socket, so the same TCP port can belong to another process. A wildcard address (`0.0.0.0`, `::`) covers the loopback address of its own address family only (`::` covers IPv4 only on a dual-stack socket), and on some operating systems another process bound to a more specific address, or sharing the port with `SO_REUSEPORT`, receives the connections instead. The set can change between reading it and connecting. A loopback address does not mean the server is unreachable from other hosts either: a proxy, sidecar or tunnel on the same host can forward connections to it.
+
+For example, to check that every listener of this server is bound to a loopback address:
+
+[source,java]
+----
+Set<SocketAddress> addresses = embeddedServer.getBoundAddresses();
+boolean loopbackOnly = !addresses.isEmpty() && addresses.stream().allMatch(address ->
+        address instanceof InetSocketAddress inet
+            && inet.getAddress() != null
+            && inet.getAddress().isLoopbackAddress());
+----
+
+Require a nonempty set first: an empty set means the addresses are not known. A wildcard address (`0.0.0.0` or `::`) is not a loopback address. A Unix domain socket is not an IP socket address, so this check treats it as not loopback.
