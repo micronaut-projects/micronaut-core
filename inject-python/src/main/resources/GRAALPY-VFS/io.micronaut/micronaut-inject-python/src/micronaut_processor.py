@@ -532,8 +532,9 @@ class MicronautAstVisitor(ast.NodeVisitor):
                             if _mangled(alias.asname or alias.name.split('.')[0], cls.name) == name:
                                 bound_value = _imported(own, alias)
                         elif alias.name == '*' or _mangled(alias.asname or alias.name, cls.name) == name:
+                            # the name it imports is mangled too
                             bound_value = None if alias.name == '*' else module._import_target(
-                                own.level, own.module, alias.name)
+                                own.level, own.module, _mangled(alias.name, cls.name))
                 else:
                     written = {_mangled(written_name, cls.name) for written_name
                                in _module_scope_names([own], body_guard) | _annotation_targets([own], body_guard)}

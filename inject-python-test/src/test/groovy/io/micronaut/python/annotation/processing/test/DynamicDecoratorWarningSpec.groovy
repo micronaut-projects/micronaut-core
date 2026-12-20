@@ -987,6 +987,15 @@ class Setup:
     global __Mark
     from .markers import Mark as __Mark
 '''
+        // as is the name it imports from another module
+        new File(packageDir, "privatemarkers.py").text = '''\
+from .markers import Mark as __Mark
+'''
+        new File(packageDir, "classmangled.py").text = '''\
+class Setup:
+    global __Route
+    from .privatemarkers import __Mark as __Route
+'''
         // while one only type checkers read is never defined
         new File(packageDir, "guardedsetup.py").text = '''\
 from typing import TYPE_CHECKING
@@ -1320,6 +1329,8 @@ from .classimport import Mark as classimport
 from .classwalrus import Mark as classwalrus
 from .classordered import Mark as classordered
 from .classprivate import __Mark as classprivate
+from .privatemarkers import __Mark as privatemark
+from .classmangled import _Setup__Route as classmangled
 from .guardedsetup import Mark as guardedsetup
 from .guardedwrite import Mark as guardedwrite
 from .localguard import Mark as localguard
@@ -1388,6 +1399,8 @@ classimport()(handler)  # class import
 classwalrus()(handler)
 classordered()(handler)  # class ordered
 classprivate()(handler)
+privatemark()(handler)  # private mark
+classmangled()(handler)
 guardedsetup()(handler)  # guarded setup
 guardedwrite()(handler)  # guarded write
 localguard()(handler)  # local guard
@@ -1446,6 +1459,7 @@ def looped():
             lineOf(routes, '# block class'),
             lineOf(routes, '# class import'),
             lineOf(routes, '# class ordered'),
+            lineOf(routes, '# private mark'),
             lineOf(routes, '# guarded setup'),
             lineOf(routes, '# guarded write'),
             lineOf(routes, '# local guard'),
@@ -1456,7 +1470,7 @@ def looped():
             lineOf(routes, '# before loop'),
             lineOf(routes, '# in loop'),
         ] as Set
-        found.size() == 32
+        found.size() == 33
 
         cleanup:
         sourceDir?.deleteDir()
