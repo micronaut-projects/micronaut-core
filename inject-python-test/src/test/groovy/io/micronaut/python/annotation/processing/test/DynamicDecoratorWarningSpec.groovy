@@ -990,6 +990,20 @@ class Setup:
         // as is the name it imports from another module
         new File(packageDir, "privatemarkers.py").text = '''\
 from .markers import Mark as __Mark
+
+_Setup__Mark = lambda: (lambda target: target)
+'''
+        // and so is the module it imports from
+        new File(packageDir, "__markers.py").text = '''\
+from .markers import Mark as _Setup__Mark
+'''
+        new File(packageDir, "_Setup__markers.py").text = '''\
+_Setup__Mark = lambda: (lambda target: target)
+'''
+        new File(packageDir, "classmodule.py").text = '''\
+class Setup:
+    global __Route
+    from .__markers import __Mark as __Route
 '''
         new File(packageDir, "classmangled.py").text = '''\
 class Setup:
@@ -1331,6 +1345,7 @@ from .classordered import Mark as classordered
 from .classprivate import __Mark as classprivate
 from .privatemarkers import __Mark as privatemark
 from .classmangled import _Setup__Route as classmangled
+from .classmodule import _Setup__Route as classmodule
 from .guardedsetup import Mark as guardedsetup
 from .guardedwrite import Mark as guardedwrite
 from .localguard import Mark as localguard
@@ -1401,6 +1416,7 @@ classordered()(handler)  # class ordered
 classprivate()(handler)
 privatemark()(handler)  # private mark
 classmangled()(handler)
+classmodule()(handler)
 guardedsetup()(handler)  # guarded setup
 guardedwrite()(handler)  # guarded write
 localguard()(handler)  # local guard
