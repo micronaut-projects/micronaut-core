@@ -5647,14 +5647,23 @@ def _assignment_expression_targets(expression):
 def _dropped_values(expressions):
     """
     The values that evaluating expressions whose results are dropped gives and drops, in the order Python evaluates
-    them: the expressions, and the elements of a tuple, list or set display among them, but for a starred element,
-    which unpacks its value.
+    them: the expressions, and the elements of a tuple, list or set display and the keys and values of a dictionary
+    display among them, but for a starred element or a ``**`` entry, which unpacks its value.
     """
     pending = list(reversed(expressions))
     while pending:
         node = pending.pop()
         if isinstance(node, (ast.Tuple, ast.List, ast.Set)):
             pending.extend(reversed(node.elts))
+        elif isinstance(node, ast.Dict):
+            entries = []
+            for key, value in zip(node.keys, node.values):
+                if key is None:
+                    # a ** entry unpacks its value, as a starred element does
+                    entries.append(ast.copy_location(ast.Starred(value=value, ctx=ast.Load()), value))
+                else:
+                    entries.extend([key, value])
+            pending.extend(reversed(entries))
         else:
             yield node
 
