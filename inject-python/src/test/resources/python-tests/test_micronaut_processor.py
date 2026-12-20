@@ -539,13 +539,27 @@ class ExportListChangesTest(unittest.TestCase):
                        "    def enable():\n        nonlocal flag\n        def inner() -> (flag := True):\n            pass\n"
                        "    enable()\n    global Mark\n    if flag:\n        Mark = None\n",
                        "from .markers import Mark\n\ndef setup():\n    from typing import TYPE_CHECKING as flag\n"
+                       "    def inner(arg: (flag := True)):\n        pass\n"
+                       "    global Mark\n    if flag:\n        Mark = None\n",
+                       "from .markers import Mark\n\ndef setup():\n    from typing import TYPE_CHECKING as flag\n"
                        "    class Enable:\n        flag = False\n        def enable(self):\n            nonlocal flag\n"
                        "            flag = True\n    Enable().enable()\n"
                        "    global Mark\n    if flag:\n        Mark = None\n"):
             local = ast.parse(source)
             self.assertTrue(processor._rebound_by_functions(local, "Mark", processor._type_checking_guard(local)))
-        # a nonlocal that only reads the flag changes nothing, in a function or a class body
-        for source in ("from .markers import Mark\n\ndef setup():\n    from typing import TYPE_CHECKING as flag\n"
+        # a nonlocal that only reads the flag changes nothing, in a function or a class body, nor a write in a def
+        # that only type checkers read
+        for source in ("import typing\nfrom .markers import Mark\n\ndef setup():\n"
+                       "    from typing import TYPE_CHECKING as flag\n"
+                       "    if typing.TYPE_CHECKING:\n        def enable():\n            nonlocal flag\n"
+                       "            flag = True\n"
+                       "    global Mark\n    if flag:\n        Mark = None\n",
+                       "import typing\nfrom .markers import Mark\n\ndef setup():\n"
+                       "    from typing import TYPE_CHECKING as flag\n"
+                       "    def enable():\n        nonlocal flag\n        if typing.TYPE_CHECKING:\n"
+                       "            def inner(arg: (flag := True)):\n                pass\n    enable()\n"
+                       "    global Mark\n    if flag:\n        Mark = None\n",
+                       "from .markers import Mark\n\ndef setup():\n    from typing import TYPE_CHECKING as flag\n"
                        "    class Enable:\n        nonlocal flag\n        enabled = flag\n"
                        "    global Mark\n    if flag:\n        Mark = None\n",
                        "from .markers import Mark\n\ndef setup():\n    from typing import TYPE_CHECKING as flag\n"

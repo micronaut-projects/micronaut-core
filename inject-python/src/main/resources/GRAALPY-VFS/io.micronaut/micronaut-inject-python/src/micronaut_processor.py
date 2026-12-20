@@ -4969,21 +4969,21 @@ def _guard_of_own_import(scope, guard):
         return guard
     for flag, index in list(flags.items()):
         others = [statement for position, statement in enumerate(scope.body) if position != index]
-        bound = _module_scope_names(others)
-        if flag in bound or "*" in bound or _nonlocal_reaches(scope, flag):
+        bound = _module_scope_names(others, guard) | _annotation_targets(others, guard)
+        if flag in bound or "*" in bound or _nonlocal_reaches(scope, flag, guard):
             del flags[flag]
     after = {flag: {id(node) for statement in scope.body[index + 1:] for node in ast.walk(statement)}
              for flag, index in flags.items()}
     return lambda test: guard(test) or (isinstance(test, ast.Name) and id(test) in after.get(test.id, ()))
 
 
-def _annotation_targets(statements):
+def _annotation_targets(statements, guard=None):
     """
     The names the assignment expressions in the annotations of the defs of a scope bind in it, as annotations that
-    are evaluated where a def is defined do.
+    are evaluated where a def is defined do. With ``guard``, the defs of an if only type checkers read are left out.
     """
     names = set()
-    for node in _module_scope_nodes(statements):
+    for node in _module_scope_nodes(statements, guard):
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             arguments = node.args
             parameters = [*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs, arguments.vararg,
@@ -4995,26 +4995,31 @@ def _annotation_targets(statements):
     return names
 
 
-def _nonlocal_reaches(scope, name):
+def _nonlocal_reaches(scope, name, guard=None):
     """
     Whether a function or a class body inside ``scope`` declares ``name`` nonlocal and binds or deletes it, and so
     changes the scope's own: where no function between them binds the name itself, as ``nonlocal`` binds the name of
     the nearest function around it that has it. A class body's names are not seen from the functions in it, so they
-    shadow nothing, and a declaration that only reads the name changes nothing.
+    shadow nothing, and a declaration that only reads the name changes nothing, nor a write in an if only type
+    checkers read (``guard``).
     """
     def visit(node, shadowed):
         for child in ast.iter_child_nodes(node):
             if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
                 declares = any(isinstance(own, ast.Nonlocal) and name in own.names for own in _scope_own_nodes(child.body))
                 if declares and not shadowed:
-                    written = _module_scope_names(child.body)
-                    if name in written or "*" in written or name in _annotation_targets(child.body):
+                    written = _module_scope_names(child.body, guard) | _annotation_targets(child.body, guard)
+                    if name in written or "*" in written:
                         return True
                 local = not isinstance(child, ast.ClassDef) and name in _scope_locals(child)
                 if visit(child, shadowed or local):
                     return True
             elif isinstance(child, ast.Lambda):
                 if visit(child, shadowed or name in _scope_locals(child)):
+                    return True
+            elif guard is not None and isinstance(child, ast.If) and guard(child.test):
+                # what only type checkers read defines nothing that runs
+                if visit(ast.Module(body=child.orelse, type_ignores=[]), shadowed):
                     return True
             elif visit(child, shadowed):
                 return True
