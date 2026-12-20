@@ -4839,6 +4839,14 @@ def _bound_names(body, values, module=False, type_checking=None, resolve=None):
             # an annotation alone makes a name local without giving it a value
             if isinstance(node.target, ast.Name):
                 values.setdefault(node.target.id, set())
+            # but the parts of any other target are evaluated and dropped, and in a module so is its annotation, or
+            # kept for a plain name: a generator expression dropped runs only its first iterable
+            evaluated = list(_dropped_parts(node.target)) if isinstance(node.target, (ast.Subscript, ast.Attribute)) \
+                else []
+            if module:
+                evaluated.extend([node.annotation] if node.simple else _dropped_values([node.annotation]))
+            pending.extend(part.generators[0].iter if isinstance(part, ast.GeneratorExp)
+                           and (part is not node.annotation or not node.simple) else part for part in evaluated)
             continue
         if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
             bind(node.id, None)

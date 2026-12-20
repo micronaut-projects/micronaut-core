@@ -100,6 +100,21 @@ Get("/x")(handler)
 ''').size() == 1
     }
 
+    void "an assignment expression in the target of an annotated variable without a value rebinds the decorator for the module's functions"() {
+        expect:
+        warnings('''
+from micronaut.http.annotation import Get
+
+ordinary = lambda path: (lambda handler: handler)
+data = {}
+
+data[(Get := ordinary)]: int
+
+def register(handler):
+    return Get("/x")(handler)
+''').isEmpty()
+    }
+
     void "a name bound in an enclosing function is not the imported decorator"() {
         expect:
         warnings('''
