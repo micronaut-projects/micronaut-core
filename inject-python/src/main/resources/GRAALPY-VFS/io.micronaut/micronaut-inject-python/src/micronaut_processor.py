@@ -512,27 +512,33 @@ class MicronautAstVisitor(ast.NodeVisitor):
 
         def class_value(cls):
             """
-            What the body of a class binds the name to with ``global``: what the last of its own imports of the name
-            gives it where nothing else in the body binds it, otherwise ``None``, or ``unset`` where it does not bind
-            the name. The guards of the module's functions are read once, for the first class.
+            What the body of a class binds the name to with ``global``, its statements read in order: what an import of
+            its own gives it, and anything else that binds it, an assignment expression in an annotation among them,
+            as not an annotation (``None``); ``unset`` where it does not bind the name. A private name the body
+            writes is the class's (``_mangled``). The guards of the module's functions are read once, for the first
+            class.
             """
             if not scope_guards:
                 scope_guards.append((_guard_in_functions(tree, guard), _flag_tests_kept(tree) == (True, True)))
             scope_guard, own_imports = scope_guards[0]
-            if not _binds_global(cls, name, scope_guard, own_imports):
+            if not _binds_global(cls, name, scope_guard, own_imports, cls.name):
                 return unset
-            imports = [own for own in cls.body if isinstance(own, (ast.Import, ast.ImportFrom))
-                       and name in _module_scope_names([own])]
             body_guard = _guard_of_own_import(cls, scope_guard) if own_imports else scope_guard
-            rest = _module_scope_names([own for own in cls.body if all(own is not each for each in imports)], body_guard)
-            if not imports or name in rest or "*" in rest:
-                return None
-            last, bound_value = imports[-1], None
-            for alias in last.names:
-                if isinstance(last, ast.Import) and (alias.asname or alias.name.split('.')[0]) == name:
-                    bound_value = _imported(last, alias)
-                elif isinstance(last, ast.ImportFrom) and (alias.asname or alias.name) == name:
-                    bound_value = module._import_target(last.level, last.module, alias.name)
+            bound_value = None
+            for own in cls.body:
+                if isinstance(own, (ast.Import, ast.ImportFrom)):
+                    for alias in own.names:
+                        if isinstance(own, ast.Import):
+                            if _mangled(alias.asname or alias.name.split('.')[0], cls.name) == name:
+                                bound_value = _imported(own, alias)
+                        elif alias.name == '*' or _mangled(alias.asname or alias.name, cls.name) == name:
+                            bound_value = None if alias.name == '*' else module._import_target(
+                                own.level, own.module, alias.name)
+                else:
+                    written = {_mangled(written_name, cls.name) for written_name
+                               in _module_scope_names([own], body_guard) | _annotation_targets([own], body_guard)}
+                    if name in written or "*" in written:
+                        bound_value = None
             return bound_value
 
         for statement in _statements_that_run(tree.body, guard):
@@ -4983,27 +4989,51 @@ def _rebound_by_functions(tree, name, guard=lambda test: False):
     unread = {id(node) for branch in ast.walk(tree) if isinstance(branch, ast.If) and guard(branch.test)
               for statement in branch.body for node in ast.walk(statement)}
     in_order = {id(node) for node in _module_scope_nodes(tree.body, guard) if isinstance(node, ast.ClassDef)}
+    # the private names of a class body and of the functions in it are the class's
+    classes = {}
+    pending = [(tree, None)]
+    while pending:
+        node, class_name = pending.pop()
+        for child in ast.iter_child_nodes(node):
+            inner = child.name if isinstance(child, ast.ClassDef) else class_name
+            classes[id(child)] = inner
+            pending.append((child, inner))
     for scope in ast.walk(tree):
         if (not isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) or id(scope) in unread
                 or id(scope) in in_order):
             continue
-        if _binds_global(scope, name, guard, own_imports):
+        if _binds_global(scope, name, guard, own_imports, classes.get(id(scope))):
             return True
     return False
 
 
-def _binds_global(scope, name, guard, own_imports):
+def _binds_global(scope, name, guard, own_imports, class_name=None):
     """
-    Whether a function or a class body declares ``name`` global in its own scope and binds it there, what an if only
-    type checkers read (``guard``) holds left out, and with ``own_imports`` what an if on its own import of the flag
-    holds too (``_guard_of_own_import``).
+    Whether a function or a class body declares ``name`` global in its own scope and binds it there, an assignment
+    expression in an annotation of a def of it among the bindings, what an if only type checkers read (``guard``)
+    holds left out, and with ``own_imports`` what an if on its own import of the flag holds too
+    (``_guard_of_own_import``). In a class body, or a function in one, (``class_name``) a private name is the class's.
     """
-    declared = {declared_name for node in _scope_own_nodes(scope.body) if isinstance(node, ast.Global)
-                for declared_name in node.names}
+    declared = {_mangled(declared_name, class_name) for node in _scope_own_nodes(scope.body)
+                if isinstance(node, ast.Global) for declared_name in node.names}
     if name not in declared:
         return False
-    bound = _module_scope_names(scope.body, _guard_of_own_import(scope, guard) if own_imports else guard)
+    scope_guard = _guard_of_own_import(scope, guard) if own_imports else guard
+    bound = {_mangled(bound_name, class_name) for bound_name
+             in _module_scope_names(scope.body, scope_guard) | _annotation_targets(scope.body, scope_guard)}
     return name in bound or "*" in bound
+
+
+def _mangled(identifier, class_name):
+    """
+    The name an identifier written in the body of a class, or of a function in it, stands for: a private name, two
+    underscores first and not two last, has the class's name before it, as Python mangles it.
+    """
+    if (class_name is None or not identifier.startswith("__") or identifier.endswith("__") or "." in identifier
+            or identifier == "*"):
+        return identifier
+    stripped = class_name.lstrip("_")
+    return f"_{stripped}{identifier}" if stripped else identifier
 
 
 def _guard_of_own_import(scope, guard):

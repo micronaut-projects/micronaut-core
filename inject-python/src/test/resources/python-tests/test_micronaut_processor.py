@@ -521,6 +521,16 @@ class ExportListChangesTest(unittest.TestCase):
         tree = ast.parse("from .markers import Mark\n\nclass Setup:\n    global Mark\n    Mark = None\n")
         self.assertFalse(processor._rebound_by_functions(tree, "Mark"))
         self.assertTrue(processor._binds_global(tree.body[1], "Mark", lambda test: False, False))
+        # a private name the class body or a method declares global is the class's
+        private = ast.parse("class Setup:\n    global __Mark\n    __Mark = None\n")
+        self.assertFalse(processor._binds_global(private.body[0], "__Mark", lambda test: False, False, "Setup"))
+        self.assertTrue(processor._binds_global(private.body[0], "_Setup__Mark", lambda test: False, False, "Setup"))
+        self.assertFalse(processor._rebound_by_functions(ast.parse(
+            "__Mark = None\n\nclass Setup:\n    def setup(self):\n        global __Mark\n        __Mark = 1\n"),
+            "__Mark"))
+        self.assertEqual("__Mark", processor._mangled("__Mark", None))
+        self.assertEqual("__init__", processor._mangled("__init__", "Setup"))
+        self.assertEqual("_Setup__Mark", processor._mangled("__Mark", "__Setup"))
         # and so is one in a block of them
         self.assertFalse(processor._rebound_by_functions(ast.parse(
             "import os\nfrom .markers import Mark\n\nif os.environ.get('SETUP'):\n    class Setup:\n"
