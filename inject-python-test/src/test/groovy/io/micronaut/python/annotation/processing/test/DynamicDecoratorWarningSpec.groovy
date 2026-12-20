@@ -84,6 +84,22 @@ Get("/x")(handler)
 ''').isEmpty()
     }
 
+    void "a generator expression the target of an annotated variable without a value drops does not rebind the decorator"() {
+        expect:
+        warnings('''
+from micronaut.http.annotation import Get
+
+ordinary = lambda path: (lambda handler: handler)
+data = {}
+
+def handler():
+    return "x"
+
+data[((Get := ordinary) for _ in (1,))]: int
+Get("/x")(handler)
+''').size() == 1
+    }
+
     void "a name bound in an enclosing function is not the imported decorator"() {
         expect:
         warnings('''
@@ -1070,6 +1086,15 @@ data = {}
 
 data[((Mark := ordinary) for _ in (1,))]: int
 '''
+        // but one a call there consumes runs its body
+        new File(packageDir, "annotationconsumed.py").text = '''\
+from .markers import Mark
+
+ordinary = lambda: (lambda target: target)
+data = {}
+
+data[tuple((Mark := ordinary) for _ in (1,))]: int
+'''
         // while one only type checkers read is never defined
         new File(packageDir, "guardedsetup.py").text = '''\
 from typing import TYPE_CHECKING
@@ -1411,6 +1436,7 @@ from .annotationblock import Mark as annotationblock
 from .annotationfield import Mark as annotationfield
 from .annotationtarget import Mark as annotationtarget
 from .annotationgenerator import Mark as annotationgenerator
+from .annotationconsumed import Mark as annotationconsumed
 from .guardedsetup import Mark as guardedsetup
 from .guardedwrite import Mark as guardedwrite
 from .localguard import Mark as localguard
@@ -1487,6 +1513,7 @@ annotationblock()(handler)
 annotationfield()(handler)
 annotationtarget()(handler)
 annotationgenerator()(handler)  # annotation generator
+annotationconsumed()(handler)
 guardedsetup()(handler)  # guarded setup
 guardedwrite()(handler)  # guarded write
 localguard()(handler)  # local guard

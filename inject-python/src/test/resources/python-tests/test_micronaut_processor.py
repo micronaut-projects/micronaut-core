@@ -521,6 +521,11 @@ class ExportListChangesTest(unittest.TestCase):
         tree = ast.parse("from .markers import Mark\n\nclass Setup:\n    global Mark\n    Mark = None\n")
         self.assertFalse(processor._rebound_by_functions(tree, "Mark"))
         self.assertTrue(processor._binds_global(tree.body[1], "Mark", lambda test: False, False))
+        # the dropped parts of an annotated target come in the order Python evaluates them
+        target = ast.parse("first()[second, (third, fourth)]: int").body[0].target
+        self.assertEqual(["first", "second", "third", "fourth"],
+                         [part.func.id if isinstance(part, ast.Call) else part.id
+                          for part in processor._dropped_parts(target)])
         # a private name the class body or a method declares global is the class's
         private = ast.parse("class Setup:\n    global __Mark\n    __Mark = None\n")
         self.assertFalse(processor._binds_global(private.body[0], "__Mark", lambda test: False, False, "Setup"))

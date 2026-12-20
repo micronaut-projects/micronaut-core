@@ -583,9 +583,9 @@ class MicronautAstVisitor(ast.NodeVisitor):
                 # not a plain name
                 if name in _annotation_targets([statement], guard) or any(
                         isinstance(node, ast.AnnAssign) and (
-                            name in _eager_assignment_expression_targets(node.annotation)
+                            name in _assignment_expression_targets(node.annotation)
                             or not isinstance(node.target, ast.Name)
-                            and name in _eager_assignment_expression_targets(node.target))
+                            and name in _target_assignment_expression_targets(node.target))
                         for node in _module_scope_nodes([statement], guard)):
                     bound[name] = True
                 # an annotation alone records the name without a value: it binds nothing; a star import in a block
@@ -2317,9 +2317,12 @@ class MicronautAstVisitor(ast.NodeVisitor):
                     targets = child.targets if isinstance(child, ast.Assign) else [child.target]
                     for target in targets:
                         visit(target, scope, local_names)
-                elif isinstance(child, ast.AnnAssign) and not isinstance(child.target, ast.Name):
-                    # the parts of a target that is not a plain name are evaluated without a value too
-                    visit(child.target, scope, local_names)
+                elif isinstance(child, ast.AnnAssign) and isinstance(child.target, (ast.Subscript, ast.Attribute)):
+                    # the parts of a target that is not a plain name are evaluated without a value too, and dropped:
+                    # a generator expression among them runs only its first iterable
+                    for part in _dropped_parts(child.target):
+                        visit(part.generators[0].iter if isinstance(part, ast.GeneratorExp) else part, scope,
+                              local_names)
                 if isinstance(child, ast.AnnAssign):
                     visit(child.annotation, scope, local_names)
             elif isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -5637,24 +5640,33 @@ def _assignment_expression_targets(expression):
     return names
 
 
-def _eager_assignment_expression_targets(expression):
+def _dropped_parts(target):
     """
-    The names the assignment expressions of an expression bind when it is evaluated (``_assignment_expression_targets``),
-    leaving out those of a generator expression but its first iterable: its body runs only when it is iterated.
+    The parts of the target of an annotated variable without a value that are evaluated and then dropped: the object
+    and the subscript of a subscription, the object of an attribute, and the elements of a tuple among them, in the
+    order Python evaluates them.
     """
-    names = []
-    pending = [expression]
+    pending = [target.slice, target.value] if isinstance(target, ast.Subscript) else [target.value]
     while pending:
         node = pending.pop()
-        if isinstance(node, (ast.Lambda, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            pending.extend(_enclosing_expressions(node))
-            continue
-        if isinstance(node, ast.GeneratorExp):
-            pending.append(node.generators[0].iter)
-            continue
-        if isinstance(node, ast.NamedExpr) and isinstance(node.target, ast.Name):
-            names.append(node.target.id)
-        pending.extend(ast.iter_child_nodes(node))
+        if isinstance(node, ast.Tuple):
+            pending.extend(reversed(node.elts))
+        else:
+            yield node
+
+
+def _target_assignment_expression_targets(target):
+    """
+    The names the assignment expressions bind that evaluating the target of an annotated variable without a value
+    runs: those of its dropped parts (``_dropped_parts``), where a generator expression runs only its first iterable,
+    as it is never iterated.
+    """
+    if not isinstance(target, (ast.Subscript, ast.Attribute)):
+        return _assignment_expression_targets(target)
+    names = []
+    for part in _dropped_parts(target):
+        names.extend(_assignment_expression_targets(part.generators[0].iter if isinstance(part, ast.GeneratorExp)
+                                                    else part))
     return names
 
 
