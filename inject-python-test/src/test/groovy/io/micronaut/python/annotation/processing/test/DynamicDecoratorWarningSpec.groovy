@@ -930,6 +930,35 @@ class Setup:
 
 from .markers import Mark
 '''
+        // or that a class in a block may set, which a later import binds again on both paths
+        new File(packageDir, "blockclass.py").text = '''\
+import os
+from .markers import Mark
+
+if os.environ.get("SETUP"):
+    class Setup:
+        global Mark
+        Mark = lambda: (lambda target: target)
+
+from .markers import Mark
+'''
+        new File(packageDir, "blockonly.py").text = '''\
+import os
+from .markers import Mark
+
+if os.environ.get("SETUP"):
+    class Setup:
+        global Mark
+        Mark = lambda: (lambda target: target)
+'''
+        // and a class body that imports the same annotation again with global keeps it
+        new File(packageDir, "classimport.py").text = '''\
+from .markers import Mark
+
+class Setup:
+    global Mark
+    from .markers import Mark
+'''
         // while one only type checkers read is never defined
         new File(packageDir, "guardedsetup.py").text = '''\
 from typing import TYPE_CHECKING
@@ -1257,6 +1286,9 @@ from .copiedstar import Mark as copiedstar
 from .setupbound import Mark as setupmark
 from .classbound import Mark as classbound
 from .classreimported import Mark as classreimported
+from .blockclass import Mark as blockclass
+from .blockonly import Mark as blockonly
+from .classimport import Mark as classimport
 from .guardedsetup import Mark as guardedsetup
 from .guardedwrite import Mark as guardedwrite
 from .localguard import Mark as localguard
@@ -1319,6 +1351,9 @@ copiedstar()(handler)  # copied flag
 setupmark()(handler)
 classbound()(handler)
 classreimported()(handler)  # class reimported
+blockclass()(handler)  # block class
+blockonly()(handler)
+classimport()(handler)  # class import
 guardedsetup()(handler)  # guarded setup
 guardedwrite()(handler)  # guarded write
 localguard()(handler)  # local guard
@@ -1374,6 +1409,8 @@ def looped():
             lineOf(routes, '# else listed'),
             lineOf(routes, '# copied flag'),
             lineOf(routes, '# class reimported'),
+            lineOf(routes, '# block class'),
+            lineOf(routes, '# class import'),
             lineOf(routes, '# guarded setup'),
             lineOf(routes, '# guarded write'),
             lineOf(routes, '# local guard'),
@@ -1384,7 +1421,7 @@ def looped():
             lineOf(routes, '# before loop'),
             lineOf(routes, '# in loop'),
         ] as Set
-        found.size() == 29
+        found.size() == 31
 
         cleanup:
         sourceDir?.deleteDir()

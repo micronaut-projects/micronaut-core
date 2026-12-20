@@ -493,9 +493,9 @@ class MicronautAstVisitor(ast.NodeVisitor):
         any other value as not an annotation (``None``). A block that may or may not run, and a star import of a
         module outside the project, leave the name unknown if they may bind it; a block only type checkers read
         binds nothing. A def is an annotation only where the compiler reads the module as declaring one by the
-        name and the module defines nothing else by it. A name a function, or a class body in a function or a
-        block, declares ``global`` and binds is not known: it may run before the module's importers read it. The
-        body of a class of the module's own statements runs where the class is defined, and binds the name there.
+        name and the module defines nothing else by it. A name a function, or a class body in a function or in
+        another class, declares ``global`` and binds is not known: it may run before the module's importers read it.
+        The body of a class the module's statements define runs with them, and binds the name there.
         """
         try:
             tree = _parsed_module_ast(self, source_file)
@@ -507,16 +507,52 @@ class MicronautAstVisitor(ast.NodeVisitor):
             return None
         value = _NOT_BOUND
         definitions = 0
+        unset = object()
+        scope_guards = []
+
+        def class_value(cls):
+            """
+            What the body of a class binds the name to with ``global``: what the last of its own imports of the name
+            gives it where nothing else in the body binds it, otherwise ``None``, or ``unset`` where it does not bind
+            the name. The guards of the module's functions are read once, for the first class.
+            """
+            if not scope_guards:
+                scope_guards.append((_guard_in_functions(tree, guard), _flag_tests_kept(tree) == (True, True)))
+            scope_guard, own_imports = scope_guards[0]
+            if not _binds_global(cls, name, scope_guard, own_imports):
+                return unset
+            imports = [own for own in cls.body if isinstance(own, (ast.Import, ast.ImportFrom))
+                       and name in _module_scope_names([own])]
+            body_guard = _guard_of_own_import(cls, scope_guard) if own_imports else scope_guard
+            rest = _module_scope_names([own for own in cls.body if all(own is not each for each in imports)], body_guard)
+            if not imports or name in rest or "*" in rest:
+                return None
+            last, bound_value = imports[-1], None
+            for alias in last.names:
+                if isinstance(last, ast.Import) and (alias.asname or alias.name.split('.')[0]) == name:
+                    bound_value = _imported(last, alias)
+                elif isinstance(last, ast.ImportFrom) and (alias.asname or alias.name) == name:
+                    bound_value = module._import_target(last.level, last.module, alias.name)
+            return bound_value
+
         for statement in _statements_that_run(tree.body, guard):
+            # a class in a block of the statement may or may not run, and leaves the name unknown if it may set it to
+            # something else
+            for nested in _module_scope_nodes([statement], guard):
+                if isinstance(nested, ast.ClassDef) and nested is not statement:
+                    bound_value = class_value(nested)
+                    if bound_value is not unset and bound_value != value:
+                        value = None
             if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
                 # its decorators, defaults and bases run first, and an assignment expression among them binds here
                 if any(name in _assignment_expression_targets(expression)
                        for expression in _enclosing_expressions(statement)):
                     value = None
                 # then the body of a class, which may set the name with global
-                if isinstance(statement, ast.ClassDef) and statement in tree.body and _class_binds_global(
-                        tree, statement, name, guard):
-                    value = None
+                if isinstance(statement, ast.ClassDef):
+                    bound_value = class_value(statement)
+                    if bound_value is not unset:
+                        value = bound_value
                 if statement.name == name:
                     value = _OUTER
                     definitions += 1
@@ -4936,8 +4972,8 @@ def _rebound_by_functions(tree, name, guard=lambda test: False):
     """
     Whether a function or a class body of the module declares ``name`` global in its own scope and binds it there,
     by any binding of the scope (``_module_scope_names``), a match capture among them: a function may run before the
-    module's importers read the name, and so may a class body in a function or a block. The body of a class of the
-    module's own statements runs where the class is defined, and is read there in order (``_class_binds_global``).
+    module's importers read the name, and so may a class body in a function or in another class. The body of a class
+    the module's statements define, in a block of them or not, runs with them, and is read there in order.
     A function or class in a block only type checkers read (``guard``, or such a block of a function,
     ``_guard_in_functions``) is never defined, and what such a block of a function binds is never bound.
     """
@@ -4946,7 +4982,7 @@ def _rebound_by_functions(tree, name, guard=lambda test: False):
     own_imports = _flag_tests_kept(tree) == (True, True)
     unread = {id(node) for branch in ast.walk(tree) if isinstance(branch, ast.If) and guard(branch.test)
               for statement in branch.body for node in ast.walk(statement)}
-    in_order = {id(statement) for statement in tree.body if isinstance(statement, ast.ClassDef)}
+    in_order = {id(node) for node in _module_scope_nodes(tree.body, guard) if isinstance(node, ast.ClassDef)}
     for scope in ast.walk(tree):
         if (not isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) or id(scope) in unread
                 or id(scope) in in_order):
@@ -4968,14 +5004,6 @@ def _binds_global(scope, name, guard, own_imports):
         return False
     bound = _module_scope_names(scope.body, _guard_of_own_import(scope, guard) if own_imports else guard)
     return name in bound or "*" in bound
-
-
-def _class_binds_global(tree, statement, name, guard):
-    """
-    Whether the body of a class of the module's own statements declares ``name`` global and binds it, as it does where
-    the class is defined.
-    """
-    return _binds_global(statement, name, _guard_in_functions(tree, guard), _flag_tests_kept(tree) == (True, True))
 
 
 def _guard_of_own_import(scope, guard):
