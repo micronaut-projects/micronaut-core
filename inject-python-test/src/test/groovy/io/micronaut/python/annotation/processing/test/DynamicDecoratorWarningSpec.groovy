@@ -912,6 +912,24 @@ def setup():
 
 setup()
 '''
+        // as is one a class body binds with global, which runs where the class is defined
+        new File(packageDir, "classbound.py").text = '''\
+from .markers import Mark
+
+class Setup:
+    global Mark
+    Mark = lambda: (lambda target: target)
+'''
+        // until a later statement of the module binds it again
+        new File(packageDir, "classreimported.py").text = '''\
+from .markers import Mark
+
+class Setup:
+    global Mark
+    Mark = lambda: (lambda target: target)
+
+from .markers import Mark
+'''
         // while one only type checkers read is never defined
         new File(packageDir, "guardedsetup.py").text = '''\
 from typing import TYPE_CHECKING
@@ -1237,6 +1255,8 @@ from .elsestar import Mark as elsestar
 from .flagstar import Mark as flagstar
 from .copiedstar import Mark as copiedstar
 from .setupbound import Mark as setupmark
+from .classbound import Mark as classbound
+from .classreimported import Mark as classreimported
 from .guardedsetup import Mark as guardedsetup
 from .guardedwrite import Mark as guardedwrite
 from .localguard import Mark as localguard
@@ -1297,6 +1317,8 @@ elsestar()(handler)  # else listed
 flagstar()(handler)
 copiedstar()(handler)  # copied flag
 setupmark()(handler)
+classbound()(handler)
+classreimported()(handler)  # class reimported
 guardedsetup()(handler)  # guarded setup
 guardedwrite()(handler)  # guarded write
 localguard()(handler)  # local guard
@@ -1351,6 +1373,7 @@ def looped():
             lineOf(routes, '# guarded rebinding'),
             lineOf(routes, '# else listed'),
             lineOf(routes, '# copied flag'),
+            lineOf(routes, '# class reimported'),
             lineOf(routes, '# guarded setup'),
             lineOf(routes, '# guarded write'),
             lineOf(routes, '# local guard'),
@@ -1361,7 +1384,7 @@ def looped():
             lineOf(routes, '# before loop'),
             lineOf(routes, '# in loop'),
         ] as Set
-        found.size() == 28
+        found.size() == 29
 
         cleanup:
         sourceDir?.deleteDir()

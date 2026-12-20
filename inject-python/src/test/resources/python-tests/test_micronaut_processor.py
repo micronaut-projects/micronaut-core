@@ -513,6 +513,14 @@ class ExportListChangesTest(unittest.TestCase):
             "from .markers import Mark\n\ndef inspect():\n    global Mark\n    return Mark\n"), "Mark"))
         self.assertTrue(processor._rebound_by_functions(ast.parse(
             "from .markers import Mark\n\ndef setup():\n    global Mark\n    Mark = None\n"), "Mark"))
+        # and so does the body of a class in a function, which runs when the function does
+        self.assertTrue(processor._rebound_by_functions(ast.parse(
+            "from .markers import Mark\n\ndef setup():\n    class Setup:\n        global Mark\n"
+            "        Mark = None\n"), "Mark"))
+        # while the module's own class body runs where the class is defined, and is read there
+        tree = ast.parse("from .markers import Mark\n\nclass Setup:\n    global Mark\n    Mark = None\n")
+        self.assertFalse(processor._rebound_by_functions(tree, "Mark"))
+        self.assertTrue(processor._class_binds_global(tree, tree.body[1], "Mark", lambda test: False))
         # a function only type checkers read is never defined
         guarded = ast.parse("from typing import TYPE_CHECKING\nfrom .markers import Mark\nif TYPE_CHECKING:\n"
                             "    def setup():\n        global Mark\n        Mark = None\n")
