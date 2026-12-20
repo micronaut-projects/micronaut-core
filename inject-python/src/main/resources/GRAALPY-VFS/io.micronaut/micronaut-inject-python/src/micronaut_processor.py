@@ -583,7 +583,7 @@ class MicronautAstVisitor(ast.NodeVisitor):
                 # not a plain name
                 if name in _annotation_targets([statement], guard) or any(
                         isinstance(node, ast.AnnAssign) and (
-                            name in _assignment_expression_targets(node.annotation)
+                            name in _annotation_assignment_expression_targets(node)
                             or not isinstance(node.target, ast.Name)
                             and name in _target_assignment_expression_targets(node.target))
                         for node in _module_scope_nodes([statement], guard)):
@@ -2324,7 +2324,11 @@ class MicronautAstVisitor(ast.NodeVisitor):
                         visit(part.generators[0].iter if isinstance(part, ast.GeneratorExp) else part, scope,
                               local_names)
                 if isinstance(child, ast.AnnAssign):
-                    visit(child.annotation, scope, local_names)
+                    # the annotation of a target that is not a plain name is evaluated and dropped
+                    annotation = [child.annotation] if child.simple else _dropped_values([child.annotation])
+                    for part in annotation:
+                        visit(part.generators[0].iter if isinstance(part, ast.GeneratorExp) and not child.simple
+                              else part, scope, local_names)
             elif isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 if scope is not None:
                     check_definition(child, scope, local_names)
@@ -5640,34 +5644,59 @@ def _assignment_expression_targets(expression):
     return names
 
 
-def _dropped_parts(target):
+def _dropped_values(expressions):
     """
-    The parts of the target of an annotated variable without a value that are evaluated and then dropped: the object
-    and the subscript of a subscription, the object of an attribute, and the elements of a tuple among them, in the
-    order Python evaluates them.
+    The values that evaluating expressions whose results are dropped gives and drops, in the order Python evaluates
+    them: the expressions, and the elements of a tuple, list or set display among them, but for a starred element,
+    which unpacks its value.
     """
-    pending = [target.slice, target.value] if isinstance(target, ast.Subscript) else [target.value]
+    pending = list(reversed(expressions))
     while pending:
         node = pending.pop()
-        if isinstance(node, ast.Tuple):
+        if isinstance(node, (ast.Tuple, ast.List, ast.Set)):
             pending.extend(reversed(node.elts))
         else:
             yield node
 
 
+def _dropped_parts(target):
+    """
+    The parts of the target of an annotated variable without a value that are evaluated and then dropped: the object
+    and the subscript of a subscription, the object of an attribute (``_dropped_values``).
+    """
+    return _dropped_values([target.value, target.slice] if isinstance(target, ast.Subscript) else [target.value])
+
+
+def _dropped_assignment_expression_targets(values):
+    """
+    The names the assignment expressions of dropped values bind, where a generator expression runs only its first
+    iterable, as it is never iterated.
+    """
+    names = []
+    for value in values:
+        names.extend(_assignment_expression_targets(value.generators[0].iter if isinstance(value, ast.GeneratorExp)
+                                                    else value))
+    return names
+
+
 def _target_assignment_expression_targets(target):
     """
     The names the assignment expressions bind that evaluating the target of an annotated variable without a value
-    runs: those of its dropped parts (``_dropped_parts``), where a generator expression runs only its first iterable,
-    as it is never iterated.
+    runs: those of its dropped parts (``_dropped_parts``).
     """
     if not isinstance(target, (ast.Subscript, ast.Attribute)):
         return _assignment_expression_targets(target)
-    names = []
-    for part in _dropped_parts(target):
-        names.extend(_assignment_expression_targets(part.generators[0].iter if isinstance(part, ast.GeneratorExp)
-                                                    else part))
-    return names
+    return _dropped_assignment_expression_targets(_dropped_parts(target))
+
+
+def _annotation_assignment_expression_targets(statement):
+    """
+    The names the assignment expressions of the annotation of an annotated variable bind: the annotation of a plain
+    name is kept in the annotations of the module, while that of any other target is evaluated and dropped.
+    """
+    if statement.simple:
+        return _assignment_expression_targets(statement.annotation)
+    return _dropped_assignment_expression_targets(_dropped_values([statement.annotation]))
 
 
 # the value of a name a function has not bound yet on a path

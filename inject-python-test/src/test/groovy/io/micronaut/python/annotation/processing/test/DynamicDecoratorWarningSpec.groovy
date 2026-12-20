@@ -1095,6 +1095,31 @@ data = {}
 
 data[tuple((Mark := ordinary) for _ in (1,))]: int
 '''
+        // as does one a list unpacks, while one a list holds is dropped with it, and so is the annotation of the target
+        new File(packageDir, "annotationlist.py").text = '''\
+from .markers import Mark
+
+ordinary = lambda: (lambda target: target)
+data = {}
+
+data[[((Mark := ordinary) for _ in (1,))]]: int
+'''
+        new File(packageDir, "annotationstarred.py").text = '''\
+from .markers import Mark
+
+ordinary = lambda: (lambda target: target)
+data = {}
+
+data[[*((Mark := ordinary) for _ in (1,))]]: int
+'''
+        new File(packageDir, "annotationdropped.py").text = '''\
+from .markers import Mark
+
+ordinary = lambda: (lambda target: target)
+data = {}
+
+data[0]: ((Mark := ordinary) for _ in (1,))
+'''
         // while one only type checkers read is never defined
         new File(packageDir, "guardedsetup.py").text = '''\
 from typing import TYPE_CHECKING
@@ -1437,6 +1462,9 @@ from .annotationfield import Mark as annotationfield
 from .annotationtarget import Mark as annotationtarget
 from .annotationgenerator import Mark as annotationgenerator
 from .annotationconsumed import Mark as annotationconsumed
+from .annotationlist import Mark as annotationlist
+from .annotationstarred import Mark as annotationstarred
+from .annotationdropped import Mark as annotationdropped
 from .guardedsetup import Mark as guardedsetup
 from .guardedwrite import Mark as guardedwrite
 from .localguard import Mark as localguard
@@ -1514,6 +1542,9 @@ annotationfield()(handler)
 annotationtarget()(handler)
 annotationgenerator()(handler)  # annotation generator
 annotationconsumed()(handler)
+annotationlist()(handler)  # annotation list
+annotationstarred()(handler)
+annotationdropped()(handler)  # annotation dropped
 guardedsetup()(handler)  # guarded setup
 guardedwrite()(handler)  # guarded write
 localguard()(handler)  # local guard
@@ -1574,6 +1605,8 @@ def looped():
             lineOf(routes, '# class ordered'),
             lineOf(routes, '# private mark'),
             lineOf(routes, '# annotation generator'),
+            lineOf(routes, '# annotation list'),
+            lineOf(routes, '# annotation dropped'),
             lineOf(routes, '# guarded setup'),
             lineOf(routes, '# guarded write'),
             lineOf(routes, '# local guard'),
@@ -1584,7 +1617,7 @@ def looped():
             lineOf(routes, '# before loop'),
             lineOf(routes, '# in loop'),
         ] as Set
-        found.size() == 34
+        found.size() == 36
 
         cleanup:
         sourceDir?.deleteDir()
