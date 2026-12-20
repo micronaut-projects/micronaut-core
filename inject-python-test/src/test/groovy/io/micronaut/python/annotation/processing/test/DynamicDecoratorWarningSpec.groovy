@@ -68,6 +68,22 @@ for index in range(2):
         ] as Set
     }
 
+    void "an assignment expression in the target of an annotated variable without a value rebinds the decorator"() {
+        expect:
+        warnings('''
+from micronaut.http.annotation import Get
+
+ordinary = lambda path: (lambda handler: handler)
+data = {}
+
+def handler():
+    return "x"
+
+data[(Get := ordinary)]: int
+Get("/x")(handler)
+''').isEmpty()
+    }
+
     void "a name bound in an enclosing function is not the imported decorator"() {
         expect:
         warnings('''
@@ -1045,6 +1061,15 @@ data = {}
 
 data[(Mark := ordinary)]: int
 '''
+        // while a generator expression there is created and dropped without running its body
+        new File(packageDir, "annotationgenerator.py").text = '''\
+from .markers import Mark
+
+ordinary = lambda: (lambda target: target)
+data = {}
+
+data[((Mark := ordinary) for _ in (1,))]: int
+'''
         // while one only type checkers read is never defined
         new File(packageDir, "guardedsetup.py").text = '''\
 from typing import TYPE_CHECKING
@@ -1385,6 +1410,7 @@ from .annotationbound import Mark as annotationbound
 from .annotationblock import Mark as annotationblock
 from .annotationfield import Mark as annotationfield
 from .annotationtarget import Mark as annotationtarget
+from .annotationgenerator import Mark as annotationgenerator
 from .guardedsetup import Mark as guardedsetup
 from .guardedwrite import Mark as guardedwrite
 from .localguard import Mark as localguard
@@ -1460,6 +1486,7 @@ annotationbound()(handler)
 annotationblock()(handler)
 annotationfield()(handler)
 annotationtarget()(handler)
+annotationgenerator()(handler)  # annotation generator
 guardedsetup()(handler)  # guarded setup
 guardedwrite()(handler)  # guarded write
 localguard()(handler)  # local guard
@@ -1519,6 +1546,7 @@ def looped():
             lineOf(routes, '# class import'),
             lineOf(routes, '# class ordered'),
             lineOf(routes, '# private mark'),
+            lineOf(routes, '# annotation generator'),
             lineOf(routes, '# guarded setup'),
             lineOf(routes, '# guarded write'),
             lineOf(routes, '# local guard'),
@@ -1529,7 +1557,7 @@ def looped():
             lineOf(routes, '# before loop'),
             lineOf(routes, '# in loop'),
         ] as Set
-        found.size() == 33
+        found.size() == 34
 
         cleanup:
         sourceDir?.deleteDir()
