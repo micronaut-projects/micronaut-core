@@ -4983,11 +4983,17 @@ def _guard_of_own_import(scope, guard):
 def _own_reads(statements, name):
     """
     The ids of the nodes of statements of a function where ``name`` is the function's own: not in a nested function,
-    lambda, class body or comprehension that binds the name itself. The functions of a class body do not see what it
-    binds, so they see the function's.
+    lambda, class body or comprehension that binds the name itself or declares it ``global``. The functions, classes
+    and comprehensions of a class body do not see what it binds, so they see the function's.
     """
     found = set()
     comprehensions = (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)
+
+    def binds(scope):
+        if name in _scope_locals(scope):
+            return True
+        return isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and any(
+            isinstance(node, ast.Global) and name in node.names for node in _scope_own_nodes(scope.body))
 
     def visit(node, visible, enclosing):
         # visible: whether the name is the function's here; enclosing: whether it is in a function defined here
@@ -4996,17 +5002,17 @@ def _own_reads(statements, name):
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
             for child in _enclosing_expressions(node):
                 visit(child, visible, enclosing)
-            inner = enclosing and name not in _scope_locals(node)
+            inner = enclosing and not binds(node)
             for child in [node.body] if isinstance(node, ast.Lambda) else node.body:
                 visit(child, inner, inner)
         elif isinstance(node, ast.ClassDef):
             for child in _enclosing_expressions(node):
                 visit(child, visible, enclosing)
-            own = visible and name not in _scope_locals(node)
+            own = enclosing and not binds(node)
             for child in node.body:
                 visit(child, own, enclosing)
         elif isinstance(node, comprehensions):
-            inner = visible and name not in _scope_locals(node)
+            inner = enclosing and not binds(node)
             for child in ast.iter_child_nodes(node):
                 visit(child, inner, enclosing)
         else:

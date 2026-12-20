@@ -608,6 +608,18 @@ class ExportListChangesTest(unittest.TestCase):
                           "                nonlocal flag\n                flag = True\n"
                           "    global Mark\n    if flag:\n        Mark = None\n")
         self.assertTrue(processor._rebound_by_functions(local, "Mark", processor._type_checking_guard(local)))
+        # a class in that class body reads the function's flag, not the class body's
+        local = ast.parse("from .markers import Mark\n\ndef setup():\n    from typing import TYPE_CHECKING as flag\n"
+                          "    class Outer:\n        flag = True\n        class Inner:\n            if flag:\n"
+                          "                def enable(self):\n                    nonlocal flag\n"
+                          "                    flag = True\n    global Mark\n    if flag:\n        Mark = None\n")
+        self.assertFalse(processor._rebound_by_functions(local, "Mark", processor._type_checking_guard(local)))
+        # and a class body that declares the flag global reads the module's
+        local = ast.parse("from .markers import Mark\n\ndef setup():\n    from typing import TYPE_CHECKING as flag\n"
+                          "    class C:\n        global flag\n        if flag:\n            def enable(self):\n"
+                          "                nonlocal flag\n                flag = True\n"
+                          "    global Mark\n    if flag:\n        Mark = None\n")
+        self.assertTrue(processor._rebound_by_functions(local, "Mark", processor._type_checking_guard(local)))
         # nor does a function defined there that sets it through nonlocal
         local = ast.parse("from .markers import Mark\n\ndef setup():\n    from typing import TYPE_CHECKING as flag\n"
                           "    if flag:\n        def enable():\n            nonlocal flag\n            flag = True\n"
