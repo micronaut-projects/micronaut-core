@@ -580,6 +580,26 @@ class ExportListChangesTest(unittest.TestCase):
         guarded = ast.parse("from typing import TYPE_CHECKING\nfrom .markers import Mark\n\ndef setup():\n"
                             "    global Mark\n    if TYPE_CHECKING:\n        Mark = None\n")
         self.assertFalse(processor._rebound_by_functions(guarded, "Mark", processor._type_checking_guard(guarded)))
+        # unless an annotation of a def of the module, run where it is defined, binds the flag
+        rebound = ast.parse("from typing import TYPE_CHECKING\nfrom .markers import Mark\n\n"
+                            "def f(x: (TYPE_CHECKING := True)):\n    pass\n\ndef setup():\n"
+                            "    global Mark\n    if TYPE_CHECKING:\n        Mark = None\n")
+        self.assertTrue(processor._rebound_by_functions(rebound, "Mark", processor._type_checking_guard(rebound)))
+        # where the def runs: not in an if only type checkers read
+        guarded = ast.parse("from typing import TYPE_CHECKING\nfrom .markers import Mark\n\nif TYPE_CHECKING:\n"
+                            "    def f(x: (TYPE_CHECKING := True)):\n        pass\n\ndef setup():\n"
+                            "    global Mark\n    if TYPE_CHECKING:\n        Mark = None\n")
+        self.assertFalse(processor._rebound_by_functions(guarded, "Mark", processor._type_checking_guard(guarded)))
+        # while a def under an if on a function's own flag never runs, and its annotation sets nothing
+        local = ast.parse("from .markers import Mark\n\ndef setup():\n    from typing import TYPE_CHECKING as flag\n"
+                          "    if flag:\n        def inner(x: (flag := True)):\n            pass\n"
+                          "    global Mark\n    if flag:\n        Mark = None\n")
+        self.assertFalse(processor._rebound_by_functions(local, "Mark", processor._type_checking_guard(local)))
+        # nor does a function defined there that sets it through nonlocal
+        local = ast.parse("from .markers import Mark\n\ndef setup():\n    from typing import TYPE_CHECKING as flag\n"
+                          "    if flag:\n        def enable():\n            nonlocal flag\n            flag = True\n"
+                          "    global Mark\n    if flag:\n        Mark = None\n")
+        self.assertFalse(processor._rebound_by_functions(local, "Mark", processor._type_checking_guard(local)))
         # a local of an enclosing function is its own, and a match capture binds the global
         self.assertFalse(processor._rebound_by_functions(ast.parse(
             "from .markers import Mark\n\ndef outer():\n    Mark = None\n    def inner():\n        global Mark\n"

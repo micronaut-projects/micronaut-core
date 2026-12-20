@@ -4969,8 +4969,12 @@ def _guard_of_own_import(scope, guard):
         return guard
     for flag, index in list(flags.items()):
         others = [statement for position, statement in enumerate(scope.body) if position != index]
-        bound = _module_scope_names(others, guard) | _annotation_targets(others, guard)
-        if flag in bound or "*" in bound or _nonlocal_reaches(scope, flag, guard):
+        # what an if on the flag after its import holds never runs while the flag stays false, so it cannot set it
+        later = {id(node) for statement in scope.body[index + 1:] for node in ast.walk(statement)}
+        local_guard = lambda test, flag=flag, later=later: guard(test) or (
+            isinstance(test, ast.Name) and test.id == flag and id(test) in later)
+        bound = _module_scope_names(others, local_guard) | _annotation_targets(others, local_guard)
+        if flag in bound or "*" in bound or _nonlocal_reaches(scope, flag, local_guard):
             del flags[flag]
     after = {flag: {id(node) for statement in scope.body[index + 1:] for node in ast.walk(statement)}
              for flag, index in flags.items()}
@@ -5209,6 +5213,10 @@ def _guard_in_functions(tree, guard):
                 bindings = {key: 2 for key in bindings}
             elif name in bindings:
                 bindings[name] += 1
+    # and the assignment expressions in the annotations of its defs, which run where they are defined, unless they are
+    # defined in an if on a flag, which does not run while the flag stays false
+    for name in _annotation_targets(tree.body, lambda test: name_of(test) is not None) & set(bindings):
+        bindings[name] += 1
     for node in ast.walk(tree):
         if isinstance(node, ast.Global):
             for name in set(node.names) & set(bindings):
