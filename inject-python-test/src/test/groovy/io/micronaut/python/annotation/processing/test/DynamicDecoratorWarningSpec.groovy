@@ -1029,6 +1029,14 @@ if os.environ.get("SETUP"):
     def f(x: (Mark := ordinary)):
         pass
 '''
+        // as is the annotation of a variable of the module, with no value assigned
+        new File(packageDir, "annotationfield.py").text = '''\
+from .markers import Mark
+
+ordinary = lambda: (lambda target: target)
+
+field: (Mark := ordinary)
+'''
         // while one only type checkers read is never defined
         new File(packageDir, "guardedsetup.py").text = '''\
 from typing import TYPE_CHECKING
@@ -1367,6 +1375,7 @@ from .classmangled import _Setup__Route as classmangled
 from .classmodule import _Setup__Route as classmodule
 from .annotationbound import Mark as annotationbound
 from .annotationblock import Mark as annotationblock
+from .annotationfield import Mark as annotationfield
 from .guardedsetup import Mark as guardedsetup
 from .guardedwrite import Mark as guardedwrite
 from .localguard import Mark as localguard
@@ -1440,6 +1449,7 @@ classmangled()(handler)
 classmodule()(handler)
 annotationbound()(handler)
 annotationblock()(handler)
+annotationfield()(handler)
 guardedsetup()(handler)  # guarded setup
 guardedwrite()(handler)  # guarded write
 localguard()(handler)  # local guard
