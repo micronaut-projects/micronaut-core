@@ -4970,15 +4970,52 @@ def _guard_of_own_import(scope, guard):
     for flag, index in list(flags.items()):
         others = [statement for position, statement in enumerate(scope.body) if position != index]
         # what an if on the flag after its import holds never runs while the flag stays false, so it cannot set it
-        later = {id(node) for statement in scope.body[index + 1:] for node in ast.walk(statement)}
+        later = _own_reads(scope.body[index + 1:], flag)
         local_guard = lambda test, flag=flag, later=later: guard(test) or (
             isinstance(test, ast.Name) and test.id == flag and id(test) in later)
         bound = _module_scope_names(others, local_guard) | _annotation_targets(others, local_guard)
         if flag in bound or "*" in bound or _nonlocal_reaches(scope, flag, local_guard):
             del flags[flag]
-    after = {flag: {id(node) for statement in scope.body[index + 1:] for node in ast.walk(statement)}
-             for flag, index in flags.items()}
+    after = {flag: _own_reads(scope.body[index + 1:], flag) for flag, index in flags.items()}
     return lambda test: guard(test) or (isinstance(test, ast.Name) and id(test) in after.get(test.id, ()))
+
+
+def _own_reads(statements, name):
+    """
+    The ids of the nodes of statements of a function where ``name`` is the function's own: not in a nested function,
+    lambda, class body or comprehension that binds the name itself. The functions of a class body do not see what it
+    binds, so they see the function's.
+    """
+    found = set()
+    comprehensions = (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)
+
+    def visit(node, visible, enclosing):
+        # visible: whether the name is the function's here; enclosing: whether it is in a function defined here
+        if visible:
+            found.add(id(node))
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            for child in _enclosing_expressions(node):
+                visit(child, visible, enclosing)
+            inner = enclosing and name not in _scope_locals(node)
+            for child in [node.body] if isinstance(node, ast.Lambda) else node.body:
+                visit(child, inner, inner)
+        elif isinstance(node, ast.ClassDef):
+            for child in _enclosing_expressions(node):
+                visit(child, visible, enclosing)
+            own = visible and name not in _scope_locals(node)
+            for child in node.body:
+                visit(child, own, enclosing)
+        elif isinstance(node, comprehensions):
+            inner = visible and name not in _scope_locals(node)
+            for child in ast.iter_child_nodes(node):
+                visit(child, inner, enclosing)
+        else:
+            for child in ast.iter_child_nodes(node):
+                visit(child, visible, enclosing)
+
+    for statement in statements:
+        visit(statement, True, True)
+    return found
 
 
 def _annotation_targets(statements, guard=None):
@@ -5213,15 +5250,21 @@ def _guard_in_functions(tree, guard):
                 bindings = {key: 2 for key in bindings}
             elif name in bindings:
                 bindings[name] += 1
-    # and the assignment expressions in the annotations of its defs, which run where they are defined, unless they are
-    # defined in an if on a flag, which does not run while the flag stays false
-    for name in _annotation_targets(tree.body, lambda test: name_of(test) is not None) & set(bindings):
-        bindings[name] += 1
     for node in ast.walk(tree):
         if isinstance(node, ast.Global):
             for name in set(node.names) & set(bindings):
                 bindings[name] = 2
-    once = {name for name, count in bindings.items() if count == 1}
+    # and the assignment expressions in the annotations of its defs, which run where they are defined, unless they are
+    # defined in an if on a flag nothing else sets, which does not run; a flag one of them sets is not such a flag, so
+    # the defs under it are read again until no more flags are set
+    annotated = set()
+    while True:
+        trusted = {name for name, count in bindings.items() if count + (name in annotated) == 1}
+        found = _annotation_targets(tree.body, lambda test, trusted=trusted: name_of(test) in trusted) & set(bindings)
+        if found == annotated:
+            break
+        annotated = found
+    once = {name for name, count in bindings.items() if count + (name in annotated) == 1}
     # the tests in a function or a class that binds the name the test reads itself, and so reads its own
     shadowed = set()
     for scope in ast.walk(tree):

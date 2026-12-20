@@ -585,6 +585,12 @@ class ExportListChangesTest(unittest.TestCase):
                             "def f(x: (TYPE_CHECKING := True)):\n    pass\n\ndef setup():\n"
                             "    global Mark\n    if TYPE_CHECKING:\n        Mark = None\n")
         self.assertTrue(processor._rebound_by_functions(rebound, "Mark", processor._type_checking_guard(rebound)))
+        # nor in an if on another alias of the flag that the module sets itself
+        rebound = ast.parse("from typing import TYPE_CHECKING as gate, TYPE_CHECKING as check\n"
+                            "from .markers import Mark\n\ngate = True\nif gate:\n"
+                            "    def f(x: (check := True)):\n        pass\n\ndef setup():\n"
+                            "    global Mark\n    if check:\n        Mark = None\n")
+        self.assertTrue(processor._rebound_by_functions(rebound, "Mark", processor._type_checking_guard(rebound)))
         # where the def runs: not in an if only type checkers read
         guarded = ast.parse("from typing import TYPE_CHECKING\nfrom .markers import Mark\n\nif TYPE_CHECKING:\n"
                             "    def f(x: (TYPE_CHECKING := True)):\n        pass\n\ndef setup():\n"
@@ -595,6 +601,13 @@ class ExportListChangesTest(unittest.TestCase):
                           "    if flag:\n        def inner(x: (flag := True)):\n            pass\n"
                           "    global Mark\n    if flag:\n        Mark = None\n")
         self.assertFalse(processor._rebound_by_functions(local, "Mark", processor._type_checking_guard(local)))
+        # but an if in a class body that binds a flag of its own reads that one, and a method under it sets the
+        # function's flag
+        local = ast.parse("from .markers import Mark\n\ndef setup():\n    from typing import TYPE_CHECKING as flag\n"
+                          "    class C:\n        flag = True\n        if flag:\n            def enable(self):\n"
+                          "                nonlocal flag\n                flag = True\n"
+                          "    global Mark\n    if flag:\n        Mark = None\n")
+        self.assertTrue(processor._rebound_by_functions(local, "Mark", processor._type_checking_guard(local)))
         # nor does a function defined there that sets it through nonlocal
         local = ast.parse("from .markers import Mark\n\ndef setup():\n    from typing import TYPE_CHECKING as flag\n"
                           "    if flag:\n        def enable():\n            nonlocal flag\n            flag = True\n"
