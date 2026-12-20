@@ -552,9 +552,10 @@ class MicronautAstVisitor(ast.NodeVisitor):
                     if bound_value is not unset and bound_value != value:
                         value = None
             if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-                # its decorators, defaults and bases run first, and an assignment expression among them binds here
+                # its decorators, defaults, bases and annotations run first, and an assignment expression among them
+                # binds here
                 if any(name in _assignment_expression_targets(expression)
-                       for expression in _enclosing_expressions(statement)):
+                       for expression in _enclosing_expressions(statement)) or name in _annotation_targets([statement]):
                     value = None
                 # then the body of a class, which may set the name with global
                 if isinstance(statement, ast.ClassDef):
@@ -577,6 +578,9 @@ class MicronautAstVisitor(ast.NodeVisitor):
             else:
                 bound = {}
                 _bound_names([statement], bound, module=True, type_checking=guard)
+                # and the annotations of the defs of a block, which run where they are defined
+                if name in _annotation_targets([statement], guard):
+                    bound[name] = True
                 # an annotation alone records the name without a value: it binds nothing; a star import in a block
                 # that may or may not run binds what the module it imports exports by the name, if it may be other
                 # than what the name was
