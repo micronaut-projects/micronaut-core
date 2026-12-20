@@ -579,9 +579,13 @@ class MicronautAstVisitor(ast.NodeVisitor):
                 bound = {}
                 _bound_names([statement], bound, module=True, type_checking=guard)
                 # and the annotations of the defs of a block, which run where they are defined, and those of the
-                # module's variables, which run even where no value is assigned
+                # module's variables, which run even where no value is assigned, as does the target of one that is
+                # not a plain name
                 if name in _annotation_targets([statement], guard) or any(
-                        isinstance(node, ast.AnnAssign) and name in _assignment_expression_targets(node.annotation)
+                        isinstance(node, ast.AnnAssign) and (
+                            name in _assignment_expression_targets(node.annotation)
+                            or not isinstance(node.target, ast.Name)
+                            and name in _assignment_expression_targets(node.target))
                         for node in _module_scope_nodes([statement], guard)):
                     bound[name] = True
                 # an annotation alone records the name without a value: it binds nothing; a star import in a block

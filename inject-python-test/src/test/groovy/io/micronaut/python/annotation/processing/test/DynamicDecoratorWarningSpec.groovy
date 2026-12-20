@@ -1037,6 +1037,14 @@ ordinary = lambda: (lambda target: target)
 
 field: (Mark := ordinary)
 '''
+        new File(packageDir, "annotationtarget.py").text = '''\
+from .markers import Mark
+
+ordinary = lambda: (lambda target: target)
+data = {}
+
+data[(Mark := ordinary)]: int
+'''
         // while one only type checkers read is never defined
         new File(packageDir, "guardedsetup.py").text = '''\
 from typing import TYPE_CHECKING
@@ -1376,6 +1384,7 @@ from .classmodule import _Setup__Route as classmodule
 from .annotationbound import Mark as annotationbound
 from .annotationblock import Mark as annotationblock
 from .annotationfield import Mark as annotationfield
+from .annotationtarget import Mark as annotationtarget
 from .guardedsetup import Mark as guardedsetup
 from .guardedwrite import Mark as guardedwrite
 from .localguard import Mark as localguard
@@ -1450,6 +1459,7 @@ classmodule()(handler)
 annotationbound()(handler)
 annotationblock()(handler)
 annotationfield()(handler)
+annotationtarget()(handler)
 guardedsetup()(handler)  # guarded setup
 guardedwrite()(handler)  # guarded write
 localguard()(handler)  # local guard
