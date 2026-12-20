@@ -5658,8 +5658,11 @@ def _dropped_values(expressions):
         elif isinstance(node, ast.Dict):
             entries = []
             for key, value in zip(node.keys, node.values):
-                if key is None:
-                    # a ** entry unpacks its value, as a starred element does
+                if key is None and isinstance(value, ast.Dict):
+                    # a ** entry copies the entries of a dictionary display without using their values
+                    entries.append(value)
+                elif key is None:
+                    # and unpacks any other value, as a starred element does
                     entries.append(ast.copy_location(ast.Starred(value=value, ctx=ast.Load()), value))
                 else:
                     entries.extend([key, value])

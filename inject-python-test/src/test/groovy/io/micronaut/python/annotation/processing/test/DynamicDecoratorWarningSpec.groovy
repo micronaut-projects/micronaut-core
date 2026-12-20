@@ -1128,6 +1128,14 @@ data = {}
 
 data[{**dict.fromkeys((Mark := ordinary) for _ in (1,))}]: int
 '''
+        new File(packageDir, "annotationcopied.py").text = '''\
+from .markers import Mark
+
+ordinary = lambda: (lambda target: target)
+data = {}
+
+data[{**{'x': ((Mark := ordinary) for _ in (1,))}}]: int
+'''
         new File(packageDir, "annotationdropped.py").text = '''\
 from .markers import Mark
 
@@ -1482,6 +1490,7 @@ from .annotationlist import Mark as annotationlist
 from .annotationstarred import Mark as annotationstarred
 from .annotationdict import Mark as annotationdict
 from .annotationunpacked import Mark as annotationunpacked
+from .annotationcopied import Mark as annotationcopied
 from .annotationdropped import Mark as annotationdropped
 from .guardedsetup import Mark as guardedsetup
 from .guardedwrite import Mark as guardedwrite
@@ -1564,6 +1573,7 @@ annotationlist()(handler)  # annotation list
 annotationstarred()(handler)
 annotationdict()(handler)  # annotation dict
 annotationunpacked()(handler)
+annotationcopied()(handler)  # annotation copied
 annotationdropped()(handler)  # annotation dropped
 guardedsetup()(handler)  # guarded setup
 guardedwrite()(handler)  # guarded write
@@ -1627,6 +1637,7 @@ def looped():
             lineOf(routes, '# annotation generator'),
             lineOf(routes, '# annotation list'),
             lineOf(routes, '# annotation dict'),
+            lineOf(routes, '# annotation copied'),
             lineOf(routes, '# annotation dropped'),
             lineOf(routes, '# guarded setup'),
             lineOf(routes, '# guarded write'),
@@ -1638,7 +1649,7 @@ def looped():
             lineOf(routes, '# before loop'),
             lineOf(routes, '# in loop'),
         ] as Set
-        found.size() == 37
+        found.size() == 38
 
         cleanup:
         sourceDir?.deleteDir()
