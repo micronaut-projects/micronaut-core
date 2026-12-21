@@ -5456,7 +5456,8 @@ def _guard_in_functions(tree, guard):
     if not attributes_kept:
         modules.clear()
     # a name of the builtins reads the builtin, which is true, where nothing has bound it yet: such a name is the flag
-    # (or typing) only as the imports the module opens with bind it, before any of its code runs
+    # (or typing) only as the imports the module opens with bind it, before any of its code runs that may read it; a
+    # docstring, or a literal assigned to names, reads nothing
     builtin_names = set(dir(builtins))
     opening = set()
     for statement in tree.body:
@@ -5467,7 +5468,9 @@ def _guard_in_functions(tree, guard):
         elif isinstance(statement, ast.Import):
             opening.update((alias.asname or alias.name, "module") for alias in statement.names
                            if alias.name in typing_modules)
-        elif not (isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Constant)):
+        elif not ((isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Constant))
+                  or (isinstance(statement, ast.Assign) and isinstance(statement.value, ast.Constant)
+                      and all(isinstance(target, ast.Name) for target in statement.targets))):
             break
 
     def may_be_builtin(key):
