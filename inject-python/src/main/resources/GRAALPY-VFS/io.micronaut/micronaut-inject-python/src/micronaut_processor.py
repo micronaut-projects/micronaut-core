@@ -5455,9 +5455,23 @@ def _guard_in_functions(tree, guard):
         flags.clear()
     if not attributes_kept:
         modules.clear()
-    # a name of the builtins that nothing binds reads the builtin, which is true
-    flags -= set(dir(builtins))
-    modules -= set(dir(builtins))
+    # a name of the builtins reads the builtin, which is true, where nothing has bound it yet: such a name is the flag
+    # (or typing) only as the imports the module opens with bind it, before any of its code runs
+    builtin_names = set(dir(builtins))
+    opening = set()
+    for statement in tree.body:
+        if isinstance(statement, ast.ImportFrom):
+            if statement.module in typing_modules and not statement.level:
+                opening.update((alias.asname or alias.name, "flag") for alias in statement.names
+                               if alias.name == "TYPE_CHECKING")
+        elif isinstance(statement, ast.Import):
+            opening.update((alias.asname or alias.name, "module") for alias in statement.names
+                           if alias.name in typing_modules)
+        elif not (isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Constant)):
+            break
+
+    def may_be_builtin(key):
+        return key[0] in builtin_names and key not in opening
 
     def key_of(test):
         # the name a test reads as typing's flag, and how: the flag itself, or the flag of typing as an attribute
@@ -5531,7 +5545,8 @@ def _guard_in_functions(tree, guard):
     # that is dropped are counted from then on. A name nothing counted binds is kept, as an import of it may be in the
     # body of an if on a name that is dropped later; counts only grow as names are dropped, so none comes back. A name
     # is trusted as what its one import binds it to: the flag, read by name, or typing, whose flag is an attribute
-    trusted = {(name, "flag") for name in flags} | {(name, "module") for name in modules}
+    trusted = {key for key in {(name, "flag") for name in flags} | {(name, "module") for name in modules}
+               if not may_be_builtin(key)}
     while True:
         bindings, typed = counted(lambda test, trusted=frozenset(trusted): key_of(test) in trusted)
         annotated = _annotation_targets(tree.body, lambda test, trusted=frozenset(trusted): key_of(test) in trusted)

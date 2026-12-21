@@ -1810,6 +1810,29 @@ def setup():
 
 setup()
 '''
+        // unless the imports the module opens with bind it, before any of its code reads the builtin
+        new File(packageDir, "builtinflag.py").text = '''\
+from typing import TYPE_CHECKING as bool
+from .markers import Mark
+
+def setup():
+    global Mark
+    if bool:
+        Mark = lambda: (lambda target: target)
+
+setup()
+'''
+        new File(packageDir, "builtinmodule.py").text = '''\
+import typing as bool
+from .markers import Mark
+
+def setup():
+    global Mark
+    if bool.TYPE_CHECKING:
+        Mark = lambda: (lambda target: target)
+
+setup()
+'''
         // and not after the branch, which may not have run: there it is the project's flag
         new File(packageDir, "afterbranch.py").text = '''\
 import os
@@ -1909,6 +1932,8 @@ from .gateassigned import Mark as gateassigned
 from .gatelater import Mark as gatelater
 from .gatemodule import Mark as gatemodule
 from .gatebuiltin import Mark as gatebuiltin
+from .builtinflag import Mark as builtinflag
+from .builtinmodule import Mark as builtinmodule
 from .aliasunlisted import Mark as aliasunlisted
 from .maybeunlisted import Mark as maybeunlisted
 from .tuplestar import Mark as tuplestar
@@ -2003,6 +2028,8 @@ gateassigned()(handler)
 gatelater()(handler)  # gate later
 gatemodule()(handler)
 gatebuiltin()(handler)
+builtinflag()(handler)  # builtin flag
+builtinmodule()(handler)  # builtin module
 aliasunlisted()(handler)
 maybeunlisted()(handler)
 tuplestar()(handler)  # tuple listed
@@ -2134,6 +2161,8 @@ def looped():
             lineOf(routes, '# both modules guard'),
             lineOf(routes, '# gate unreached'),
             lineOf(routes, '# gate later'),
+            lineOf(routes, '# builtin flag'),
+            lineOf(routes, '# builtin module'),
             lineOf(routes, '# annotation dropped'),
             lineOf(routes, '# guarded setup'),
             lineOf(routes, '# guarded write'),
@@ -2145,7 +2174,7 @@ def looped():
             lineOf(routes, '# before loop'),
             lineOf(routes, '# in loop'),
         ] as Set
-        found.size() == 53
+        found.size() == 55
 
         cleanup:
         sourceDir?.deleteDir()
