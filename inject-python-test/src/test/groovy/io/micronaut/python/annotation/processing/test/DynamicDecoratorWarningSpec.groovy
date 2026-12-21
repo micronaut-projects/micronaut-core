@@ -872,6 +872,21 @@ except ValueError as __all__:
         new File(packageDir, "handlerexport.py").text = '''\
 from .handlerlist import *
 '''
+        // a star import after the assignment may bind __all__ again: what a star import of the module binds is not known
+        new File(packageDir, "listsall.py").text = '''\
+__all__ = ["__all__"]
+'''
+        new File(packageDir, "starafterlist.py").text = '''\
+from .markers import Mark
+
+__all__ = []
+__all__ = ["Mark"]
+from .listsall import *
+'''
+        new File(packageDir, "starafterexport.py").text = '''\
+Mark = lambda: (lambda target: target)
+from .starafterlist import *
+'''
         new File(packageDir, "typedexport.py").text = '''\
 from .typedlist import *
 '''
@@ -1662,6 +1677,7 @@ from .declaredexport import Mark as declaredexport
 from .matchedexport import Mark as matchedexport
 from .capturedexport import Mark as capturedexport
 from .handlerexport import Mark as handlerexport
+from .starafterexport import Mark as starafterexport
 from .shadowed import Mark as shadowed
 from .defaulted import Mark as defaulted
 from .maybe import Mark as maybe
@@ -1801,6 +1817,7 @@ declaredexport()(handler)  # declared list
 matchedexport()(handler)
 capturedexport()(handler)  # captured list
 handlerexport()(handler)  # handler list
+starafterexport()(handler)
 annotationdropped()(handler)  # annotation dropped
 guardedsetup()(handler)  # guarded setup
 guardedwrite()(handler)  # guarded write

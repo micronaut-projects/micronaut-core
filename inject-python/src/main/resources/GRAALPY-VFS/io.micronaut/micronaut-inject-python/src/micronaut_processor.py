@@ -5350,7 +5350,12 @@ def _declared_all(tree):
     kept = {id(node) for node in nodes}
     last = None
     for statement in running:
-        own = all_uses(node for node in _module_scope_nodes([statement], guard) if id(node) in kept)
+        scope_nodes = [node for node in _module_scope_nodes([statement], guard) if id(node) in kept]
+        own = all_uses(scope_nodes)
+        if any(isinstance(node, ast.ImportFrom) and any(alias.name == "*" for alias in node.names)
+               for node in scope_nodes):
+            # a star import may bind it too, where the other module lists it
+            own.append(statement)
         if own:
             last = statement, own
     assignment = _all_assignment(last[0]) if last else None
