@@ -611,7 +611,9 @@ class MicronautAstVisitor(ast.NodeVisitor):
         if star_file is None:
             return None
         try:
-            exported_names = _declared_all(_parsed_module_ast(self, star_file))
+            star_visitor = self._source_module_visitor(star_file)
+            exported_names = _declared_all(_parsed_module_ast(self, star_file),
+                                           lambda inner: star_visitor._star_binds_all(inner, frozenset([star_file])))
         except (OSError, SyntaxError, ValueError):
             return None
         if exported_names is _UNKNOWN_ALL:
@@ -621,6 +623,27 @@ class MicronautAstVisitor(ast.NodeVisitor):
             return value
         exported = self._module_export(star_file, name)
         return value if exported is _NOT_BOUND else exported
+
+    def _star_binds_all(self, statement, visiting):
+        """
+        Whether ``from <module> import *`` in this module may bind ``__all__``: unless a module of the project shows
+        it does not, by listing names without it or by listing none, as a star import then binds only names that do
+        not start with an underscore. ``visiting`` are the modules whose star imports are being read.
+        """
+        star_file = self._source_file_for_import(statement.level, statement.module)
+        if star_file is None or star_file in visiting:
+            return True
+        # a module is read once, as Python imports it once: an answer given within a cycle is the cautious one
+        cache = self._caches.setdefault("star_binds_all", {})
+        if star_file not in cache:
+            try:
+                star_visitor = self._source_module_visitor(star_file)
+                exported = _declared_all(_parsed_module_ast(self, star_file),
+                                         lambda inner: star_visitor._star_binds_all(inner, visiting | {star_file}))
+                cache[star_file] = exported is _UNKNOWN_ALL or exported is not None and "__all__" in exported
+            except (OSError, SyntaxError, ValueError):
+                cache[star_file] = True
+        return cache[star_file]
 
     def _source_module_visitor(self, source_file):
         """A visitor of a module of the project's sources, for resolving the imports of that module."""
@@ -5271,13 +5294,20 @@ def _statements_that_run(body, guard):
             yield statement
 
 
-def _declared_all(tree):
+def _declared_all(tree, star_binds_all=None):
     """
     The names a module lists in ``__all__``, which a star import of it binds: ``None`` where it lists none, and
     ``_UNKNOWN_ALL`` where ``__all__`` is anything but one list or tuple of strings assigned once in the module's own
-    code, as where it is added to, changed, built, imported or bound by a function with ``global``.
+    code, as where it is added to, changed, built, imported or bound by a function with ``global``. A star import of
+    the module may bind ``__all__`` too, where the module it imports lists it: ``star_binds_all`` tells whether it
+    may, and without it every star import may.
     """
     guard = _type_checking_guard(tree)
+
+    def binds_all(node):
+        return (isinstance(node, ast.ImportFrom) and any(alias.name == "*" for alias in node.names)
+                and (star_binds_all is None or star_binds_all(node)))
+
     if any(isinstance(node, ast.Global) and "__all__" in node.names for node in _run_nodes(tree, guard)):
         # a function may bind it whenever it is called
         return _UNKNOWN_ALL
@@ -5338,12 +5368,13 @@ def _declared_all(tree):
                 or isinstance(node, ast.MatchMapping) and node.rest == "__all__"]
 
     uses = all_uses(nodes)
+    star = any(binds_all(node) for node in nodes)
     if not uses:
-        return None
+        # without one of its own the module has what a star import binds, if one may bind it
+        return _UNKNOWN_ALL if star else None
     if all(isinstance(node, ast.ExceptHandler) for node in uses):
         # the name of a handled exception is deleted as the handler ends: the module is left without one, unless a
         # star import may have bound one that a handler not entered leaves
-        star = any(isinstance(node, ast.ImportFrom) and any(alias.name == "*" for alias in node.names) for node in nodes)
         return _UNKNOWN_ALL if star else None
     # what the module lists is what the last statement of its own that uses the name assigns it, in order: a list or
     # tuple of strings assigned alone; whatever came before it is replaced
@@ -5352,8 +5383,7 @@ def _declared_all(tree):
     for statement in running:
         scope_nodes = [node for node in _module_scope_nodes([statement], guard) if id(node) in kept]
         own = all_uses(scope_nodes)
-        if any(isinstance(node, ast.ImportFrom) and any(alias.name == "*" for alias in node.names)
-               for node in scope_nodes):
+        if any(binds_all(node) for node in scope_nodes):
             # a star import may bind it too, where the other module lists it
             own.append(statement)
         if own:
