@@ -796,6 +796,8 @@ from .markers import Mark
 
 __all__ = ["Mark"]
 
+field: Annotated[str, __all__[0]]
+
 def read() -> Annotated[str, __all__[0]]:
     return ""
 '''

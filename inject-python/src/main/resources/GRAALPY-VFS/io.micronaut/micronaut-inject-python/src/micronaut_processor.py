@@ -5301,18 +5301,28 @@ def _declared_all(tree):
         postponed = {id(part) for node in nodes if isinstance(node, ast.AnnAssign) for part in ast.walk(node.annotation)}
         nodes = [node for node in nodes if id(node) not in postponed]
     else:
-        # the parameter and return annotations of a def run where it is defined, as its defaults do: one that may
-        # change the list leaves what it lists unknown, while one that only reads it, as an item of it, does not
+        # the annotations of the module's variables, and the parameter and return annotations of a def, run where
+        # they are, as its defaults do: one that may change the list leaves what it lists unknown, while one that
+        # only reads it, as an item of it, is not a use of it that binds or changes it
+        def annotation_nodes(annotation):
+            parents = {id(child): parent for parent in ast.walk(annotation) for child in ast.iter_child_nodes(parent)}
+            found = list(_module_scope_nodes([annotation], guard))
+            return found, any(_changes_all(node, parents.get(id(node))) for node in found)
+
+        read_only = set()
+        for statement in [node for node in nodes if isinstance(node, ast.AnnAssign)]:
+            found, changed = annotation_nodes(statement.annotation)
+            if changed:
+                return _UNKNOWN_ALL
+            read_only.update(id(node) for node in found)
         definitions = [node for node in nodes if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))]
+        nodes = [node for node in nodes if id(node) not in read_only]
         while definitions:
             for annotation in _function_annotations(definitions.pop()):
-                parents = {id(child): parent for parent in ast.walk(annotation)
-                           for child in ast.iter_child_nodes(parent)}
-                for node in _module_scope_nodes([annotation], guard):
-                    if _changes_all(node, parents.get(id(node))):
-                        return _UNKNOWN_ALL
-                    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                        definitions.append(node)
+                found, changed = annotation_nodes(annotation)
+                if changed:
+                    return _UNKNOWN_ALL
+                definitions += [node for node in found if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))]
     if any(isinstance(node, (ast.Import, ast.ImportFrom)) and any((alias.asname or alias.name.split('.')[0]) == "__all__"
                                                                 for alias in node.names) for node in nodes):
         # bound by an import: what it lists is another module's
