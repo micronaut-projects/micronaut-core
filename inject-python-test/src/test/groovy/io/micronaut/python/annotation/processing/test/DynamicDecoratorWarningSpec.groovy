@@ -909,6 +909,14 @@ from .listsall import *
 Mark = lambda: (lambda target: target)
 from .inheritedlist import *
 '''
+        // a star import of typing, whose names leave __all__ out, binds none: a star import of the module binds Mark
+        new File(packageDir, "typingfacade.py").text = '''\
+from typing import *
+from .markers import Mark
+'''
+        new File(packageDir, "typingfacadeexport.py").text = '''\
+from .typingfacade import *
+'''
         new File(packageDir, "typedexport.py").text = '''\
 from .typedlist import *
 '''
@@ -1702,6 +1710,7 @@ from .handlerexport import Mark as handlerexport
 from .starafterexport import Mark as starafterexport
 from .keptafterexport import Mark as keptafterexport
 from .inheritedexport import Mark as inheritedexport
+from .typingfacadeexport import Mark as typingfacade
 from .shadowed import Mark as shadowed
 from .defaulted import Mark as defaulted
 from .maybe import Mark as maybe
@@ -1844,6 +1853,7 @@ handlerexport()(handler)  # handler list
 starafterexport()(handler)
 keptafterexport()(handler)  # kept list
 inheritedexport()(handler)
+typingfacade()(handler)  # typing facade
 annotationdropped()(handler)  # annotation dropped
 guardedsetup()(handler)  # guarded setup
 guardedwrite()(handler)  # guarded write
@@ -1916,6 +1926,7 @@ def looped():
             lineOf(routes, '# captured list'),
             lineOf(routes, '# handler list'),
             lineOf(routes, '# kept list'),
+            lineOf(routes, '# typing facade'),
             lineOf(routes, '# annotation dropped'),
             lineOf(routes, '# guarded setup'),
             lineOf(routes, '# guarded write'),
@@ -1927,7 +1938,7 @@ def looped():
             lineOf(routes, '# before loop'),
             lineOf(routes, '# in loop'),
         ] as Set
-        found.size() == 46
+        found.size() == 47
 
         cleanup:
         sourceDir?.deleteDir()

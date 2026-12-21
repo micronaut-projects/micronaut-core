@@ -628,9 +628,12 @@ class MicronautAstVisitor(ast.NodeVisitor):
         """
         Whether ``from <module> import *`` in this module may bind ``__all__``: unless a module of the project shows
         it does not, by listing names without it or by listing none, as a star import then binds only names that do
-        not start with an underscore. ``visiting`` are the modules whose star imports are being read.
+        not start with an underscore, or the module is typing, whose names are known (``_typing_star_names``). ``visiting`` are the modules whose star imports are being read.
         """
         star_file = self._source_file_for_import(statement.level, statement.module)
+        if star_file is None and statement.level == 0 and _typing_star_names(statement.module) is not None:
+            # typing, whose names the processor knows
+            return "__all__" in _typing_star_names(statement.module)
         if star_file is None or star_file in visiting:
             return True
         # a module is read once, as Python imports it once: an answer given within a cycle is the cautious one
