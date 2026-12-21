@@ -115,6 +115,26 @@ def register(handler):
 ''').isEmpty()
     }
 
+    void "a generator expression a slice in the target of an annotated variable without a value drops does not rebind the decorator"() {
+        expect:
+        warnings('''
+from micronaut.http.annotation import Get
+
+ordinary = lambda path: (lambda handler: handler)
+data = {}
+
+data[((Get := ordinary) for _ in (1,)):]: int
+
+def register(handler):
+    return Get("/x")(handler)
+
+def handler():
+    return "x"
+
+Get("/y")(handler)
+''').size() == 2
+    }
+
     void "a name bound in an enclosing function is not the imported decorator"() {
         expect:
         warnings('''

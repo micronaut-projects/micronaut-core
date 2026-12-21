@@ -530,6 +530,10 @@ class ExportListChangesTest(unittest.TestCase):
         parts = list(processor._dropped_values([ast.parse("{first: second, **third}", mode="eval").body]))
         self.assertEqual(["first", "second"], [part.id for part in parts[:2]])
         self.assertIsInstance(parts[2], ast.Starred)
+        # a slice gives its bounds and step in order
+        target = ast.parse("data[first:second:third]: int").body[0].target
+        self.assertEqual(["data", "first", "second", "third"],
+                         [part.id for part in processor._dropped_parts(target)])
         # a private name the class body or a method declares global is the class's
         private = ast.parse("class Setup:\n    global __Mark\n    __Mark = None\n")
         self.assertFalse(processor._binds_global(private.body[0], "__Mark", lambda test: False, False, "Setup"))
