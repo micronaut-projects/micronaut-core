@@ -315,7 +315,7 @@ final class JdkRawHttpClient extends AbstractJdkHttpClient implements RawHttpCli
 
     @Override
     public void close() {
-        // Nothing to do here, we do not need to close clients
+        closeTransport();
     }
 
     /**

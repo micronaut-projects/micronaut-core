@@ -170,6 +170,15 @@ abstract class AbstractJdkHttpClient {
      */
     @Nullable
     DefaultJdkHttpClient http;
+    /**
+     * Whether this transport was closed, shared with the clients made from it.
+     */
+    final AtomicBoolean closed;
+    /**
+     * The raw client once it was built, so that closing this transport can close it too
+     * without building it just to close it.
+     */
+    final AtomicReference<@Nullable HttpClient> builtRawClient;
 
     protected AbstractJdkHttpClient(AbstractJdkHttpClient prototype) {
         this.configuration = prototype.configuration;
@@ -189,6 +198,8 @@ abstract class AbstractJdkHttpClient {
         this.mediaTypeCodecRegistry = prototype.mediaTypeCodecRegistry;
         this.messageBodyHandlerRegistry = prototype.messageBodyHandlerRegistry;
         this.http = prototype.http;
+        this.closed = prototype.closed;
+        this.builtRawClient = prototype.builtRawClient;
     }
 
     /**
@@ -266,10 +277,41 @@ abstract class AbstractJdkHttpClient {
         this.jdkRedirects = configuration.isFollowRedirects() && !micronautRedirects;
         // the JDK client never follows redirects itself: sendAsync follows them, so that the
         // redirect header settings of the configuration apply
+        this.closed = new AtomicBoolean();
+        this.builtRawClient = new AtomicReference<>();
         this.client = buildClient();
-        Supplier<HttpClient> raw = SupplierUtil.memoized(this::buildClient);
+        Supplier<HttpClient> raw = SupplierUtil.memoized(() -> {
+            HttpClient rawClient = buildClient();
+            builtRawClient.set(rawClient);
+            if (closed.get()) {
+                rawClient.shutdown();
+            }
+            return rawClient;
+        });
         this.rawClient = raw;
         this.rawNoRedirectClient = raw;
+    }
+
+    /**
+     * @return Whether this transport was closed
+     */
+    boolean isClosed() {
+        return closed.get();
+    }
+
+    /**
+     * Closes the JDK clients of this transport: the one that sends the requests and, if it
+     * was built, the one for raw exchanges. Outstanding exchanges are let to complete, but
+     * no new request is sent. Closing again does nothing.
+     */
+    void closeTransport() {
+        if (closed.compareAndSet(false, true)) {
+            client.shutdown();
+            HttpClient rawClient = builtRawClient.get();
+            if (rawClient != null) {
+                rawClient.shutdown();
+            }
+        }
     }
 
     private static JdkHttpClientConfiguration.JdkConfiguration jdkConfiguration(HttpClientConfiguration configuration,

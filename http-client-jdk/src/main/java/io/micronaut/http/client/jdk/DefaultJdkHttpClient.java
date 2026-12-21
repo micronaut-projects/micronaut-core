@@ -264,7 +264,18 @@ public class DefaultJdkHttpClient extends AbstractHttpClient<JdkByteBodyResponse
 
     @Override
     public boolean isRunning() {
-        return false;
+        return !transport.isClosed();
+    }
+
+    @Override
+    public HttpClient stop() {
+        transport.closeTransport();
+        return this;
+    }
+
+    @Override
+    public void close() {
+        transport.closeTransport();
     }
 
     @Override

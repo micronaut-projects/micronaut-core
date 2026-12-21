@@ -57,7 +57,7 @@ public class JdkBlockingHttpClient extends AbstractJdkHttpClient implements Bloc
         super(prototype);
     }
 
-    // too many parameters; the client keeps the transport of the pipeline, which is never closed, see close()
+    // too many parameters; the client keeps the transport of the pipeline, which close() closes
     @SuppressWarnings({"java:S107", "checkstyle:parameternumber", "java:S2095"})
     public JdkBlockingHttpClient(
         @Nullable
@@ -141,8 +141,7 @@ public class JdkBlockingHttpClient extends AbstractJdkHttpClient implements Bloc
 
     @Override
     public boolean isRunning() {
-        // We cannot stop or close this client so is always running
-        return true;
+        return !isClosed();
     }
 
     @Override
@@ -153,12 +152,12 @@ public class JdkBlockingHttpClient extends AbstractJdkHttpClient implements Bloc
 
     @Override
     public BlockingHttpClient stop() {
-        // Nothing to do here, we do not need to stop clients
+        closeTransport();
         return this;
     }
 
     @Override
     public void close() {
-        // Nothing to do here, we do not need to close clients
+        closeTransport();
     }
 }
