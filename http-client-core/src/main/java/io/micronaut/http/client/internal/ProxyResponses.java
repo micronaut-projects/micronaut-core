@@ -225,7 +225,8 @@ public final class ProxyResponses {
     public interface BodyReleaser {
         /**
          * Release the reference of the response to the given body if the body is of a type this
-         * releaser knows. It is called at most once for a response.
+         * releaser knows. It is called at most once for each distinct body: a wrapper and the
+         * response it wraps can expose different bodies, and one discard then calls it for each.
          *
          * @param body The object body of a discarded response
          * @return Whether the body was of a type this releaser knows, and was released
