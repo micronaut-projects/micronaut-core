@@ -5515,22 +5515,26 @@ def _guard_in_functions(tree, guard):
             if isinstance(node, ast.Global):
                 for name in set(node.names) & set(bindings):
                     bindings[name] = 2
-        return bindings
+        # and the names a counted import of typing's flag, or of typing, binds as such
+        return bindings, (typing_bound & flags) | (typing_modules_bound & modules)
 
-    # a name only one statement binds is the flag, and an if on it never runs, nor does what binds the name in it, by a
-    # statement or by an assignment expression in the annotations of a def, which run where the def is; from every
-    # name trusted, the names whose count, without what the ifs on them bind, is more than one are dropped until none
-    # is: a binding left out runs only if another, counted, gives the name a value that is true, and the bodies of the
-    # ifs on a name that is dropped are counted from then on
+    # a name only one statement binds, an import of typing's flag (or of typing), is the flag, and an if on it never
+    # runs, nor does what binds the name in it, by a statement or by an assignment expression in the annotations of a
+    # def, which run where the def is; from every name trusted, the names that what is counted, without the ifs on the
+    # names trusted, binds more than once, or once but not by such an import, are dropped until none is: a binding
+    # left out runs only if another, counted, gives the name a value that is true, and the bodies of the ifs on a name
+    # that is dropped are counted from then on. A name nothing counted binds is kept, as an import of it may be in the
+    # body of an if on a name that is dropped later; counts only grow as names are dropped, so none comes back
     trusted = set(flags | modules)
     while True:
-        bindings = counted(lambda test, trusted=frozenset(trusted): name_of(test) in trusted)
+        bindings, typed = counted(lambda test, trusted=frozenset(trusted): name_of(test) in trusted)
         annotated = _annotation_targets(tree.body, lambda test, trusted=frozenset(trusted): name_of(test) in trusted)
-        found = {name for name, number in bindings.items() if number + (name in annotated) == 1} & trusted
+        totals = {name: number + (name in annotated) for name, number in bindings.items()}
+        found = {name for name in trusted if totals[name] == 0 or totals[name] == 1 and name in typed}
         if found == trusted:
             break
         trusted = found
-    once = trusted
+    once = {name for name in trusted if totals[name] == 1}
     # the tests in a function or a class that binds the name the test reads itself, and so reads its own
     shadowed = set()
     for scope in ast.walk(tree):
