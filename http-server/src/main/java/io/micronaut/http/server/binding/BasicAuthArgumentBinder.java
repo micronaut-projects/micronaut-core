@@ -23,6 +23,7 @@ import io.micronaut.http.HttpHeaders;
 import io.micronaut.http.HttpRequest;
 import io.micronaut.http.bind.binders.TypedRequestArgumentBinder;
 import jakarta.inject.Singleton;
+import org.jspecify.annotations.Nullable;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
@@ -45,10 +46,15 @@ public class BasicAuthArgumentBinder implements TypedRequestArgumentBinder<Basic
 
     @Override
     public BindingResult<BasicAuth> bind(ArgumentConversionContext<BasicAuth> context, HttpRequest<?> source) {
-        final String authorization = source.getHeaders().get(HttpHeaders.AUTHORIZATION);
-        if (authorization != null && authorization.startsWith(HttpHeaderValues.AUTHORIZATION_PREFIX_BASIC)) {
-            String base64Credentials = authorization.substring(6);
-            byte[] credDecoded = Base64.getDecoder().decode(base64Credentials);
+        final String base64Credentials = basicCredentials(source.getHeaders().get(HttpHeaders.AUTHORIZATION));
+        if (base64Credentials != null) {
+            final byte[] credDecoded;
+            try {
+                credDecoded = Base64.getDecoder().decode(base64Credentials);
+            } catch (IllegalArgumentException e) {
+                // the credentials of the scheme are base64: a value that is not binds nothing, like another scheme
+                return BindingResult.EMPTY;
+            }
             String credentials = new String(credDecoded, StandardCharsets.UTF_8);
             // credentials = username:password
             final String[] values = credentials.split(":", 2);
@@ -57,5 +63,25 @@ public class BasicAuthArgumentBinder implements TypedRequestArgumentBinder<Basic
             }
         }
         return BindingResult.EMPTY;
+    }
+
+    /**
+     * The credentials of an {@code Authorization} header of the Basic scheme, or {@code null} when the header is
+     * absent or carries another scheme. The name of the scheme is case-insensitive and a space separates it from
+     * its credentials (RFC 9110, Section 11.1), so a value such as {@code BasicZm9vOmJhcg==} is not of this scheme.
+     *
+     * @param authorization The header, null when it is absent
+     * @return The base64 credentials, or null
+     */
+    @Nullable
+    private static String basicCredentials(@Nullable String authorization) {
+        final String scheme = HttpHeaderValues.AUTHORIZATION_PREFIX_BASIC;
+        if (authorization == null
+            || authorization.length() <= scheme.length()
+            || !authorization.regionMatches(true, 0, scheme, 0, scheme.length())
+            || authorization.charAt(scheme.length()) != ' ') {
+            return null;
+        }
+        return authorization.substring(scheme.length() + 1).trim();
     }
 }
