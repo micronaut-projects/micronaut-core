@@ -130,7 +130,7 @@ you must configure logback to log to `System.err` instead, and disable the Micro
 
 NOTE: This API is experimental and may change in a future release.
 
-The `getBoundAddresses()` method of api:runtime.server.EmbeddedServer[] returns the socket address of every listener of the server as actually bound: wildcard addresses, assigned random ports, Unix domain sockets and the UDP sockets of HTTP/3 (QUIC) listeners. It applies whether the listeners are configured manually or not. The Netty server implements it; other server implementations return an empty set. Treat an empty set as unknown: a check that relies on these addresses should deny rather than allow.
+The `getBoundAddresses()` method of api:runtime.server.EmbeddedServer[] returns the address each listener of the server is actually bound to, including wildcard addresses, assigned random ports, Unix domain sockets and the UDP sockets of HTTP/3 (QUIC) listeners. Treat an empty set as unknown: a check that relies on these addresses should deny rather than allow.
 
 * The set is an immutable snapshot. Query it again after a restart, because a random port changes.
 * The set is complete by the time a `ServerStartupEvent` is published, so a startup event listener can read it.

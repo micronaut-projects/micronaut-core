@@ -48,8 +48,9 @@ public interface EmbeddedServer extends EmbeddedApplication<EmbeddedServer> {
      *
      * <p>The set includes every listener, also a management port and listeners that do not
      * expose the default routes: it does not say which routes an address serves. Multiple
-     * listeners can share an address, so the size of the set is not the number of listeners. Other servers of the same application, such as ones built with a server
-     * factory, are not included. The set is complete by the time a
+     * listeners can share an address, so the size of the set is not the number of listeners.
+     * Other servers of the same application, such as ones built with a server factory, are not
+     * included. The set is complete by the time a
      * {@link io.micronaut.runtime.server.event.ServerStartupEvent} is published. The set is a
      * point-in-time snapshot: call this method again rather than keeping the result, since it
      * changes when the server stops or restarts on a random port.</p>
@@ -65,9 +66,8 @@ public interface EmbeddedServer extends EmbeddedApplication<EmbeddedServer> {
      * an accepted file descriptor makes the whole set empty, since the socket that accepted
      * the connection is not known.</p>
      *
-     * <p>The default implementation returns an empty set. The Netty HTTP server implements this
-     * method. Treat an empty set as unknown: a check that relies on these addresses should deny
-     * rather than allow.</p>
+     * <p>The default implementation returns an empty set. Treat an empty set as unknown: a check
+     * that relies on these addresses should deny rather than allow.</p>
      *
      * <p>This method is {@link Experimental experimental}: its contract or return type may
      * change in a future release.</p>
