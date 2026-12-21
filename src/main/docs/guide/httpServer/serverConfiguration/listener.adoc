@@ -144,13 +144,8 @@ WARNING: An address in the set says where this server listens, not that every co
 
 For example, to check that every listener of this server is bound to a loopback address:
 
-[source,java]
-----
-Set<SocketAddress> addresses = embeddedServer.getBoundAddresses();
-boolean loopbackOnly = !addresses.isEmpty() && addresses.stream().allMatch(address ->
-        address instanceof InetSocketAddress inet
-            && inet.getAddress() != null
-            && inet.getAddress().isLoopbackAddress());
-----
+snippet::io.micronaut.docs.server.boundaddresses.LoopbackCheck[tags="imports,class", indent=0, title="Checking that a server listens on loopback addresses only"]
 
-Require a nonempty set first: an empty set means the addresses are not known. A wildcard address (`0.0.0.0` or `::`) is not a loopback address. A Unix domain socket is not an IP socket address, so this check treats it as not loopback.
+<1> Require a nonempty set first: an empty set means the addresses are not known.
+<2> A Unix domain socket is not an IP socket address, so this check treats it as not loopback.
+<3> A wildcard address (`0.0.0.0` or `::`) is not a loopback address.
