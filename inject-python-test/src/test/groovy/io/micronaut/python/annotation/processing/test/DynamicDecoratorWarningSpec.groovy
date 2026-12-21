@@ -1701,6 +1701,19 @@ def setup():
 
 setup()
 '''
+        // but a name bound to the flag and to the module holds either: a test of it may pass
+        new File(packageDir, "gatemixed.py").text = '''\
+from typing import TYPE_CHECKING as gate
+import typing as gate
+from .markers import Mark
+
+def setup():
+    global Mark
+    if gate:
+        Mark = lambda: (lambda target: target)
+
+setup()
+'''
         // and not after the branch, which may not have run: there it is the project's flag
         new File(packageDir, "afterbranch.py").text = '''\
 import os
@@ -1793,6 +1806,7 @@ from .classunlisted import Mark as classunlisted
 from .branched import Mark as branched
 from .bothbranches import Mark as bothbranches
 from .bothmodules import Mark as bothmodules
+from .gatemixed import Mark as gatemixed
 from .aliasunlisted import Mark as aliasunlisted
 from .maybeunlisted import Mark as maybeunlisted
 from .tuplestar import Mark as tuplestar
@@ -1880,6 +1894,7 @@ classunlisted()(handler)
 branched()(handler)  # branched guard
 bothbranches()(handler)  # both branches guard
 bothmodules()(handler)  # both modules guard
+gatemixed()(handler)
 aliasunlisted()(handler)
 maybeunlisted()(handler)
 tuplestar()(handler)  # tuple listed
