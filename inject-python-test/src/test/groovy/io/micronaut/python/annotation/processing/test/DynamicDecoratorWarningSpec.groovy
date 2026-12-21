@@ -1714,6 +1714,39 @@ def setup():
 
 setup()
 '''
+        // unless the module binds it the other way only in an if on the flag, which does not run
+        new File(packageDir, "gateunreached.py").text = '''\
+from typing import TYPE_CHECKING as gate
+if gate:
+    import typing as gate
+from .markers import Mark
+
+def setup():
+    global Mark
+    if gate:
+        Mark = lambda: (lambda target: target)
+
+setup()
+'''
+        // while one that an annotation sets runs, and what binds another flag in it counts
+        new File(packageDir, "gatereached.py").text = '''\
+from typing import TYPE_CHECKING as first
+from typing import TYPE_CHECKING as second
+from .markers import Mark
+
+def configure(value: (first := True)):
+    pass
+
+if first:
+    second = True
+
+def setup():
+    global Mark
+    if second:
+        Mark = lambda: (lambda target: target)
+
+setup()
+'''
         // and not after the branch, which may not have run: there it is the project's flag
         new File(packageDir, "afterbranch.py").text = '''\
 import os
@@ -1807,6 +1840,8 @@ from .branched import Mark as branched
 from .bothbranches import Mark as bothbranches
 from .bothmodules import Mark as bothmodules
 from .gatemixed import Mark as gatemixed
+from .gateunreached import Mark as gateunreached
+from .gatereached import Mark as gatereached
 from .aliasunlisted import Mark as aliasunlisted
 from .maybeunlisted import Mark as maybeunlisted
 from .tuplestar import Mark as tuplestar
@@ -1895,6 +1930,8 @@ branched()(handler)  # branched guard
 bothbranches()(handler)  # both branches guard
 bothmodules()(handler)  # both modules guard
 gatemixed()(handler)
+gateunreached()(handler)  # gate unreached
+gatereached()(handler)
 aliasunlisted()(handler)
 maybeunlisted()(handler)
 tuplestar()(handler)  # tuple listed
@@ -2024,6 +2061,7 @@ def looped():
             lineOf(routes, '# guarded star write'),
             lineOf(routes, '# guarded both write'),
             lineOf(routes, '# both modules guard'),
+            lineOf(routes, '# gate unreached'),
             lineOf(routes, '# annotation dropped'),
             lineOf(routes, '# guarded setup'),
             lineOf(routes, '# guarded write'),
@@ -2035,7 +2073,7 @@ def looped():
             lineOf(routes, '# before loop'),
             lineOf(routes, '# in loop'),
         ] as Set
-        found.size() == 51
+        found.size() == 52
 
         cleanup:
         sourceDir?.deleteDir()

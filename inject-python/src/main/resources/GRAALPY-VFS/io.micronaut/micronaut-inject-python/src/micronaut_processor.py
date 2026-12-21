@@ -5464,66 +5464,73 @@ def _guard_in_functions(tree, guard):
             return test.value.id
         return None
 
-    bindings = {name: 0 for name in flags | modules}
-    # the names typing's flag is imported as, by name or by a star import, and apart from them the names typing and
-    # typing_extensions are imported as: each import of one kind gives the name the same value, while a name bound
-    # both ways holds the flag or a module, which are not the same
-    typing_bound, typing_modules_bound = set(), set()
-    # what binds the names in the module's scope, and a function that binds them there with global
-    for node in _module_scope_nodes(tree.body):
-        bound = []
-        typing_star = (isinstance(node, ast.ImportFrom) and node.module in typing_modules and not node.level)
-        if typing_star:
-            typing_bound.update("TYPE_CHECKING" if alias.name == "*" else alias.asname or alias.name
-                                for alias in node.names if alias.name in ("TYPE_CHECKING", "*"))
-            bound = ["*" if alias.name == "*" else alias.asname or alias.name
-                     for alias in node.names if alias.name != "TYPE_CHECKING"]
-        elif isinstance(node, ast.Import):
-            typing_modules_bound.update(alias.asname or alias.name for alias in node.names if alias.name in typing_modules)
-            bound = [alias.asname or alias.name.split('.')[0] for alias in node.names if alias.name not in typing_modules]
-        elif isinstance(node, ast.ImportFrom):
-            bound = ["*" if alias.name == "*" else (alias.asname or alias.name.split('.')[0]) for alias in node.names]
-        elif isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
-            bound = [node.id]
-        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            bound = [node.name]
-        elif isinstance(node, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)) and node.name:
-            bound = [node.name]
-        elif isinstance(node, ast.MatchMapping) and node.rest:
-            bound = [node.rest]
-        elif isinstance(node, (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)):
-            bound = list(_assignment_expression_targets(node))
-        for name in bound:
-            if name == "*" and typing_star:
-                # a star import of typing binds its flag (typing_bound), and of the other names what it lists, where
-                # that is known
-                listed = _typing_star_names(node.module)
-                bindings = {key: count if key == "TYPE_CHECKING" or listed is not None and key not in listed else 2
-                            for key, count in bindings.items()}
-            elif name == "*":
-                # a star import may bind any name
-                bindings = {key: 2 for key in bindings}
-            elif name in bindings:
-                bindings[name] += 1
-    for name in typing_bound & set(bindings):
-        bindings[name] += 1
-    for name in typing_modules_bound & set(bindings):
-        bindings[name] += 1
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Global):
-            for name in set(node.names) & set(bindings):
-                bindings[name] = 2
-    # and the assignment expressions in the annotations of its defs, which run where they are defined, unless they are
-    # defined in an if on a flag nothing else sets, which does not run; a flag one of them sets is not such a flag, so
-    # the defs under it are read again until no more flags are set
-    annotated = set()
+    def counted(skipped):
+        # how many statements bind each name, the bodies of the ifs ``skipped`` reads, which do not run, left out
+        bindings = {name: 0 for name in flags | modules}
+        # the names typing's flag is imported as, by name or by a star import, and apart from them the names typing and
+        # typing_extensions are imported as: each import of one kind gives the name the same value, while a name bound
+        # both ways holds the flag or a module, which are not the same
+        typing_bound, typing_modules_bound = set(), set()
+        # what binds the names in the module's scope, and a function that binds them there with global
+        for node in _module_scope_nodes(tree.body, skipped):
+            bound = []
+            typing_star = (isinstance(node, ast.ImportFrom) and node.module in typing_modules and not node.level)
+            if typing_star:
+                typing_bound.update("TYPE_CHECKING" if alias.name == "*" else alias.asname or alias.name
+                                    for alias in node.names if alias.name in ("TYPE_CHECKING", "*"))
+                bound = ["*" if alias.name == "*" else alias.asname or alias.name
+                         for alias in node.names if alias.name != "TYPE_CHECKING"]
+            elif isinstance(node, ast.Import):
+                typing_modules_bound.update(alias.asname or alias.name for alias in node.names if alias.name in typing_modules)
+                bound = [alias.asname or alias.name.split('.')[0] for alias in node.names if alias.name not in typing_modules]
+            elif isinstance(node, ast.ImportFrom):
+                bound = ["*" if alias.name == "*" else (alias.asname or alias.name.split('.')[0]) for alias in node.names]
+            elif isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
+                bound = [node.id]
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                bound = [node.name]
+            elif isinstance(node, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)) and node.name:
+                bound = [node.name]
+            elif isinstance(node, ast.MatchMapping) and node.rest:
+                bound = [node.rest]
+            elif isinstance(node, (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)):
+                bound = list(_assignment_expression_targets(node))
+            for name in bound:
+                if name == "*" and typing_star:
+                    # a star import of typing binds its flag (typing_bound), and of the other names what it lists, where
+                    # that is known
+                    listed = _typing_star_names(node.module)
+                    bindings = {key: count if key == "TYPE_CHECKING" or listed is not None and key not in listed else 2
+                                for key, count in bindings.items()}
+                elif name == "*":
+                    # a star import may bind any name
+                    bindings = {key: 2 for key in bindings}
+                elif name in bindings:
+                    bindings[name] += 1
+        for name in typing_bound & set(bindings):
+            bindings[name] += 1
+        for name in typing_modules_bound & set(bindings):
+            bindings[name] += 1
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Global):
+                for name in set(node.names) & set(bindings):
+                    bindings[name] = 2
+        return bindings
+
+    # a name only one statement binds is the flag, and an if on it never runs, nor does what binds the name in it, by a
+    # statement or by an assignment expression in the annotations of a def, which run where the def is; from every
+    # name trusted, the names whose count, without what the ifs on them bind, is more than one are dropped until none
+    # is: a binding left out runs only if another, counted, gives the name a value that is true, and the bodies of the
+    # ifs on a name that is dropped are counted from then on
+    trusted = set(flags | modules)
     while True:
-        trusted = {name for name, count in bindings.items() if count + (name in annotated) == 1}
-        found = _annotation_targets(tree.body, lambda test, trusted=trusted: name_of(test) in trusted) & set(bindings)
-        if found == annotated:
+        bindings = counted(lambda test, trusted=frozenset(trusted): name_of(test) in trusted)
+        annotated = _annotation_targets(tree.body, lambda test, trusted=frozenset(trusted): name_of(test) in trusted)
+        found = {name for name, number in bindings.items() if number + (name in annotated) == 1} & trusted
+        if found == trusted:
             break
-        annotated = found
-    once = {name for name, count in bindings.items() if count + (name in annotated) == 1}
+        trusted = found
+    once = trusted
     # the tests in a function or a class that binds the name the test reads itself, and so reads its own
     shadowed = set()
     for scope in ast.walk(tree):
