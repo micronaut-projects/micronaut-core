@@ -1436,6 +1436,33 @@ def setup():
 
 setup()
 '''
+        // and one an import of it by name binds too, to the same value
+        new File(packageDir, "guardedbothwrite.py").text = '''\
+from typing import TYPE_CHECKING
+from .markers import Mark
+from typing import *
+
+def setup():
+    global Mark
+    if TYPE_CHECKING:
+        Mark = None
+
+setup()
+'''
+        // while a function that binds the flag itself, in the annotation of a def of its own, reads its own
+        new File(packageDir, "guardedstarshadow.py").text = '''\
+from .markers import Mark
+from typing import *
+
+def setup():
+    global Mark
+    def inner(arg: (TYPE_CHECKING := True)):
+        pass
+    if TYPE_CHECKING:
+        Mark = lambda: (lambda target: target)
+
+setup()
+'''
         new File(packageDir, "localguard.py").text = '''\
 from .markers import Mark
 
@@ -1780,6 +1807,8 @@ from .annotationdropped import Mark as annotationdropped
 from .guardedsetup import Mark as guardedsetup
 from .guardedwrite import Mark as guardedwrite
 from .guardedstarwrite import Mark as guardedstarwrite
+from .guardedbothwrite import Mark as guardedbothwrite
+from .guardedstarshadow import Mark as guardedstarshadow
 from .localguard import Mark as localguard
 from .nonlocalflag import Mark as nonlocalflag
 from .shadowedflag import Mark as shadowedflag
@@ -1878,6 +1907,8 @@ annotationdropped()(handler)  # annotation dropped
 guardedsetup()(handler)  # guarded setup
 guardedwrite()(handler)  # guarded write
 guardedstarwrite()(handler)  # guarded star write
+guardedbothwrite()(handler)  # guarded both write
+guardedstarshadow()(handler)
 localguard()(handler)  # local guard
 nonlocalflag()(handler)
 shadowedflag()(handler)  # shadowed flag
@@ -1950,6 +1981,7 @@ def looped():
             lineOf(routes, '# typing facade'),
             lineOf(routes, '# typing after'),
             lineOf(routes, '# guarded star write'),
+            lineOf(routes, '# guarded both write'),
             lineOf(routes, '# annotation dropped'),
             lineOf(routes, '# guarded setup'),
             lineOf(routes, '# guarded write'),
@@ -1961,7 +1993,7 @@ def looped():
             lineOf(routes, '# before loop'),
             lineOf(routes, '# in loop'),
         ] as Set
-        found.size() == 49
+        found.size() == 50
 
         cleanup:
         sourceDir?.deleteDir()

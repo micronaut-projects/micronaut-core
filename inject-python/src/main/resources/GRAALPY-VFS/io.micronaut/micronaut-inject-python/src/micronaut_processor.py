@@ -5463,10 +5463,18 @@ def _guard_in_functions(tree, guard):
         return None
 
     bindings = {name: 0 for name in flags | modules}
+    # the names typing's flag is imported as, by name or by a star import: each import gives them the same value
+    typing_bound = set()
     # what binds the names in the module's scope, and a function that binds them there with global
     for node in _module_scope_nodes(tree.body):
         bound = []
-        if isinstance(node, (ast.Import, ast.ImportFrom)):
+        typing_star = (isinstance(node, ast.ImportFrom) and node.module in typing_modules and not node.level)
+        if typing_star:
+            typing_bound.update("TYPE_CHECKING" if alias.name == "*" else alias.asname or alias.name
+                                for alias in node.names if alias.name in ("TYPE_CHECKING", "*"))
+            bound = ["*" if alias.name == "*" else alias.asname or alias.name
+                     for alias in node.names if alias.name != "TYPE_CHECKING"]
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
             bound = ["*" if alias.name == "*" else (alias.asname or alias.name.split('.')[0]) for alias in node.names]
         elif isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
             bound = [node.id]
@@ -5478,19 +5486,20 @@ def _guard_in_functions(tree, guard):
             bound = [node.rest]
         elif isinstance(node, (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)):
             bound = list(_assignment_expression_targets(node))
-        typing_star = (isinstance(node, ast.ImportFrom) and node.module in typing_modules and not node.level)
         for name in bound:
             if name == "*" and typing_star:
-                # a star import of typing binds its flag, and of the other names what it lists, where that is known
+                # a star import of typing binds its flag (typing_bound), and of the other names what it lists, where
+                # that is known
                 listed = _typing_star_names(node.module)
-                bindings = {key: count + 1 if key == "TYPE_CHECKING" else
-                            count if listed is not None and key not in listed else 2
+                bindings = {key: count if key == "TYPE_CHECKING" or listed is not None and key not in listed else 2
                             for key, count in bindings.items()}
             elif name == "*":
                 # a star import may bind any name
                 bindings = {key: 2 for key in bindings}
             elif name in bindings:
                 bindings[name] += 1
+    for name in typing_bound & set(bindings):
+        bindings[name] += 1
     for node in ast.walk(tree):
         if isinstance(node, ast.Global):
             for name in set(node.names) & set(bindings):
@@ -5512,7 +5521,9 @@ def _guard_in_functions(tree, guard):
         if isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
             own = _scope_locals(scope) & once
             if own:
-                shadowed.update(id(node.test) for node in ast.walk(scope) if isinstance(node, ast.If) and name_of(node.test) in own)
+                # a class's names are not seen by its methods, which read the module's
+                inside = _scope_own_nodes(scope.body) if isinstance(scope, ast.ClassDef) else ast.walk(scope)
+                shadowed.update(id(node.test) for node in inside if isinstance(node, ast.If) and name_of(node.test) in own)
     return lambda test: guard(test) or (name_of(test) in once and id(test) not in shadowed)
 
 
@@ -5742,6 +5753,9 @@ def _scope_locals(scope):
         return names
     declared = {name for node in _scope_own_nodes(scope.body) if isinstance(node, (ast.Global, ast.Nonlocal)) for name in node.names}
     names.update(set(_module_scope_names(scope.body)) - {"*"})
+    # and the assignment expressions of the parameter and return annotations of its defs, which run in it
+    names.update(target for node in _scope_own_nodes(scope.body) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                 for annotation in _function_annotations(node) for target in _assignment_expression_targets(annotation))
     return names - declared
 
 
