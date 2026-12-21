@@ -917,6 +917,11 @@ from .markers import Mark
         new File(packageDir, "typingfacadeexport.py").text = '''\
 from .typingfacade import *
 '''
+        // and one after an import of the annotation leaves it, as typing does not list it
+        new File(packageDir, "typingafter.py").text = '''\
+from .markers import Mark
+from typing import *
+'''
         new File(packageDir, "typedexport.py").text = '''\
 from .typedlist import *
 '''
@@ -1711,6 +1716,7 @@ from .starafterexport import Mark as starafterexport
 from .keptafterexport import Mark as keptafterexport
 from .inheritedexport import Mark as inheritedexport
 from .typingfacadeexport import Mark as typingfacade
+from .typingafter import Mark as typingafter
 from .shadowed import Mark as shadowed
 from .defaulted import Mark as defaulted
 from .maybe import Mark as maybe
@@ -1854,6 +1860,7 @@ starafterexport()(handler)
 keptafterexport()(handler)  # kept list
 inheritedexport()(handler)
 typingfacade()(handler)  # typing facade
+typingafter()(handler)  # typing after
 annotationdropped()(handler)  # annotation dropped
 guardedsetup()(handler)  # guarded setup
 guardedwrite()(handler)  # guarded write
@@ -1927,6 +1934,7 @@ def looped():
             lineOf(routes, '# handler list'),
             lineOf(routes, '# kept list'),
             lineOf(routes, '# typing facade'),
+            lineOf(routes, '# typing after'),
             lineOf(routes, '# annotation dropped'),
             lineOf(routes, '# guarded setup'),
             lineOf(routes, '# guarded write'),
@@ -1938,7 +1946,7 @@ def looped():
             lineOf(routes, '# before loop'),
             lineOf(routes, '# in loop'),
         ] as Set
-        found.size() == 47
+        found.size() == 48
 
         cleanup:
         sourceDir?.deleteDir()

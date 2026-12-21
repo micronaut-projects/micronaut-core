@@ -605,9 +605,13 @@ class MicronautAstVisitor(ast.NodeVisitor):
     def _star_import_export(self, statement, name, value):
         """
         What ``from <module> import *`` leaves ``name`` bound to, ``value`` before it: what a module of the project
-        exports by the name, if it exports it, and for any other module, not known (``None``).
+        exports by the name, if it exports it, what typing exports, whose names are known (``_typing_star_names``),
+        and for any other module, not known (``None``).
         """
         star_file = self._source_file_for_import(statement.level, statement.module)
+        if star_file is None and statement.level == 0 and _typing_star_names(statement.module) is not None:
+            # typing binds what it lists, none of them an annotation, and leaves any other name as it was
+            return None if name in _typing_star_names(statement.module) else value
         if star_file is None:
             return None
         try:
