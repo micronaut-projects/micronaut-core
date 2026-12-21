@@ -2323,8 +2323,10 @@ class MicronautAstVisitor(ast.NodeVisitor):
                     for part in _dropped_parts(child.target):
                         visit(part.generators[0].iter if isinstance(part, ast.GeneratorExp) else part, scope,
                               local_names)
-                if isinstance(child, ast.AnnAssign):
-                    # the annotation of a target that is not a plain name is evaluated and dropped
+                if isinstance(child, ast.AnnAssign) and (getattr(local_names, "module", False)
+                                                         or getattr(local_names, "enclosing", None) is not None):
+                    # the annotation of a variable is evaluated in a module or class body, never in a function, and
+                    # that of a target that is not a plain name is dropped
                     annotation = [child.annotation] if child.simple else _dropped_values([child.annotation])
                     for part in annotation:
                         visit(part.generators[0].iter if isinstance(part, ast.GeneratorExp) and not child.simple

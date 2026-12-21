@@ -115,6 +115,24 @@ def register(handler):
 ''').isEmpty()
     }
 
+    void "the annotation of a variable in a function is never evaluated"() {
+        given:
+        def source = '''
+from micronaut.http.annotation import Get
+
+def handler():
+    return "x"
+
+def register():
+    field: Get("/unused")(handler)
+    other: Get("/unused")(handler) = 1
+    Get("/real")(handler)
+'''
+
+        expect:
+        warnings(source)*.span()*.line() == [lineOf(source, 'Get("/real")')]
+    }
+
     void "a generator expression a slice in the target of an annotated variable without a value drops does not rebind the decorator"() {
         expect:
         warnings('''
