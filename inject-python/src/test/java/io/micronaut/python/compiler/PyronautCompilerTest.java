@@ -763,6 +763,62 @@ final class PyronautCompilerTest {
     }
 
     @Test
+    void bridgesAGenericInterfaceMethodWhoseArgumentNamesAnotherVariableOfTheInterface(@TempDir Path outputDirectory) throws Exception {
+        // C binds the A of Top to Optional[B], in its own B, and the B of Top to str: accept(A) is accept(Optional<B>),
+        // not accept(Optional<String>), which would not implement it
+        PyronautCompiler.builder()
+            .pythonCode("""
+                from abc import ABC, abstractmethod
+                from typing import Generic, TypeVar
+                from java.util import Optional
+                A = TypeVar("A")
+                B = TypeVar("B")
+                class Top(ABC, Generic[A, B]):
+                    @abstractmethod
+                    def accept(self, value: A) -> None: ...
+                    @abstractmethod
+                    def second(self) -> B: ...
+                class C(Top[Optional[B], str], Generic[B]):
+                    def other(self) -> str:
+                        return "x"
+                """)
+            .targetDir(outputDirectory.toFile())
+            .build()
+            .compile();
+
+        String stub = Files.readString(findGeneratedSource(outputDirectory, "C.java"));
+        assertTrue(stub.contains("accept(Optional<B> value)"), stub);
+        assertTrue(stub.contains("String second()"), stub);
+    }
+
+    @Test
+    @org.junit.jupiter.api.Timeout(300)
+    void classifiesTheBasesOfADeepChainOfPythonInterfacesOnce(@TempDir Path outputDirectory) throws Exception {
+        // whether a class is an interface depends on whether its bases are: asking a base twice per level would
+        // double the work at every level of the chain
+        StringBuilder code = new StringBuilder("""
+            from abc import ABC, abstractmethod
+            class I0(ABC):
+                @abstractmethod
+                def m0(self) -> str: ...
+            """);
+        int depth = 20;
+        for (int i = 1; i < depth; i++) {
+            code.append("class I").append(i).append("(I").append(i - 1).append("):\n")
+                .append("    @abstractmethod\n")
+                .append("    def m").append(i).append("(self) -> str: ...\n");
+        }
+        PyronautCompiler.builder()
+            .pythonCode(code.toString())
+            .targetDir(outputDirectory.toFile())
+            .build()
+            .compile();
+
+        String stub = Files.readString(findGeneratedSource(outputDirectory, "I" + (depth - 1) + ".java"));
+        assertTrue(stub.contains("interface I" + (depth - 1) + " extends"), stub);
+    }
+
+    @Test
     void passBodiedClassWithPythonClassAndGenericInterfaceBasesCompilesToClass(@TempDir Path outputDirectory) throws Exception {
         // an interface cannot extend Base: compiling C to an interface would drop it
         PyronautCompiler.builder()

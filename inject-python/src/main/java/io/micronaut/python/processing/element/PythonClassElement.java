@@ -840,13 +840,16 @@ public sealed class PythonClassElement extends AbstractPythonClassElement permit
             || !getNativeType().properties().isEmpty()) {
             return false;
         }
-        if (getSuperType().isPresent()) {
+        // Each direct base is classified once: isInterface() of a base answers both questions, and asking it twice
+        // per level would double the work at every level of a chain of Python interfaces
+        BaseKinds baseKinds = classifyBases();
+        if (baseKinds.classBase()) {
             // An interface cannot extend a class base, Python or Java: the base would be dropped from the generated
             // source (class C(Base, Left[T]) would become interface C<T> extends Left<T>), and the behaviour and
             // state the base brings need the Python object behind the instance
             return false;
         }
-        boolean hasInterfaceBase = hasInterfaceBase();
+        boolean hasInterfaceBase = baseKinds.interfaceBase();
         boolean isIntroduction = hasIntroductionStereotype();
         if (!isIntroduction
             && ((!hasInterfaceBase && BeanDefinitionCreatorFactory.isDeclaredBeanInMetadata(getAnnotationMetadata()))
@@ -890,24 +893,40 @@ public sealed class PythonClassElement extends AbstractPythonClassElement permit
         return method.hasDeclaredAnnotation(Bean.class) || method.hasDeclaredStereotype(Bean.class);
     }
 
-    private boolean hasInterfaceBase() {
+    /**
+     * Whether the direct bases of the class include a class (a Python class that is not an interface, or a Java
+     * class other than {@link Object}) and an interface (a {@code Protocol}, a Python interface or a Java interface).
+     */
+    private BaseKinds classifyBases() {
+        boolean classBase = false;
+        boolean interfaceBase = false;
         for (TypeRef basis : getNativeType().bases()) {
             if (isProtocolType(basis.name())) {
-                return true;
+                interfaceBase = true;
+                continue;
             }
             ClassElement baseElement = findPythonClass(basis);
+            if (baseElement == null) {
+                baseElement = toJavaType(basis).orElse(null);
+            }
             if (baseElement != null) {
                 if (baseElement.isInterface()) {
-                    return true;
-                }
-            } else {
-                ClassElement javaInterface = toJavaType(basis).orElse(null);
-                if (javaInterface != null && javaInterface.isInterface()) {
-                    return true;
+                    interfaceBase = true;
+                } else {
+                    classBase = true;
                 }
             }
         }
-        return false;
+        return new BaseKinds(classBase, interfaceBase);
+    }
+
+    /**
+     * The kinds of the direct bases of a class.
+     *
+     * @param classBase     Whether a base is a class
+     * @param interfaceBase Whether a base is an interface
+     */
+    private record BaseKinds(boolean classBase, boolean interfaceBase) {
     }
 
     private static boolean isProtocolType(String typeName) {

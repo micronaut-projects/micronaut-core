@@ -3162,9 +3162,13 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
             return TypeDef.wildcard();
         }
         if (anInterface instanceof GenericPlaceholderElement placeholder) {
+            // The argument of a variable is written in the variables of the class the stub is for, so it is rendered
+            // as it is: resolving it against the same arguments would replace a variable of the class that shares the
+            // name of a variable of the interface (B to String for accept(A) of class C(Top[Optional[B], str],
+            // Generic[B]) declared by Top[A, B]), or replace a variable with itself forever (A to Optional<A>).
             ClassElement resolvedTypeArgument = resolveMappedTypeArgument(signatureTypeArguments.get(placeholder.getVariableName()));
             if (resolvedTypeArgument != null && !samePlaceholderType(placeholder, resolvedTypeArgument)) {
-                return sourceSignatureType(resolvedTypeArgument, typeArgument, withoutTypeVariable(signatureTypeArguments, placeholder));
+                return sourceSignatureType(resolvedTypeArgument, typeArgument, Map.of());
             }
             if (isMethodTypeVariable(placeholder)) {
                 return TypeDef.variable(placeholder.getVariableName());
@@ -3206,21 +3210,6 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
         return interfaceTypeDef;
     }
 
-    /**
-     * The arguments a substituted type argument is itself resolved with: without the variable it replaced. The
-     * argument is written in the variables of the class the stub is for, which may share the name of the variable
-     * it replaces (A to Optional<A> for class D(Top[Optional[A]], Generic[A])): substituting that again would
-     * never end.
-     */
-    private static Map<String, ClassElement> withoutTypeVariable(Map<String, ClassElement> typeArguments, GenericPlaceholderElement placeholder) {
-        if (!typeArguments.containsKey(placeholder.getVariableName())) {
-            return typeArguments;
-        }
-        Map<String, ClassElement> remaining = new LinkedHashMap<>(typeArguments);
-        remaining.remove(placeholder.getVariableName());
-        return remaining;
-    }
-
     private static TypeDef bridgeSignatureType(
         ClassElement signatureType,
         @Nullable ClassElement resolvedType,
@@ -3258,7 +3247,7 @@ public class PythonStubGenerator implements TypeElementVisitor<Object, Object> {
         if (signatureType instanceof GenericPlaceholderElement placeholder) {
             ClassElement resolvedTypeArgument = resolveMappedTypeArgument(signatureTypeArguments.get(placeholder.getVariableName()));
             if (resolvedTypeArgument != null && !samePlaceholderType(placeholder, resolvedTypeArgument)) {
-                return sourceSignatureType(resolvedTypeArgument, false, withoutTypeVariable(signatureTypeArguments, placeholder));
+                return sourceSignatureType(resolvedTypeArgument, false, Map.of());
             }
             if (isMethodTypeVariable(placeholder)) {
                 return TypeDef.variable(placeholder.getVariableName());
