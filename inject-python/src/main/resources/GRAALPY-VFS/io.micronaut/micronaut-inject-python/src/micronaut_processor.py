@@ -5441,7 +5441,9 @@ def _guard_in_functions(tree, guard):
     attributes_kept, names_kept = _flag_tests_kept(tree)
     typing_modules = ("typing", "typing_extensions")
     flags, modules = set(), set()
-    for statement in tree.body:
+    # an import of typing's flag in a block of the module's own code binds the same false value, as one in every way
+    # through a version check does; a way that does not bind it leaves the name unbound, and its test raises
+    for statement in _module_scope_nodes(tree.body):
         if isinstance(statement, ast.ImportFrom) and statement.module in typing_modules and not statement.level:
             # by name, or by a star import, which binds it as typing and typing_extensions both list it
             flags.update("TYPE_CHECKING" if alias.name == "*" else alias.asname or alias.name

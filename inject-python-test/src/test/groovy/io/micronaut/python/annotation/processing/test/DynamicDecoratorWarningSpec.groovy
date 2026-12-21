@@ -1676,6 +1676,13 @@ else:
     from typing_extensions import TYPE_CHECKING
 if TYPE_CHECKING:
     Mark = lambda: (lambda target: target)
+
+def setup():
+    global Mark
+    if TYPE_CHECKING:
+        Mark = lambda: (lambda target: target)
+
+setup()
 '''
         // and not after the branch, which may not have run: there it is the project's flag
         new File(packageDir, "afterbranch.py").text = '''\
