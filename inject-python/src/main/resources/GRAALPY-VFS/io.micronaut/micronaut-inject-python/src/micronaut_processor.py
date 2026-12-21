@@ -2100,11 +2100,13 @@ class MicronautAstVisitor(ast.NodeVisitor):
             local_names.dead = True
 
         def visit_function(function, scope, local_names, body_scope):
-            # decorators, defaults and annotations are evaluated where the function is defined, the body in its scope
+            # decorators, defaults and annotations are evaluated where the function is defined, the body in its scope;
+            # annotations a module postpones are not
             arguments = function.args
             outer = [*arguments.defaults, *(d for d in arguments.kw_defaults if d is not None)]
             if not isinstance(function, ast.Lambda):
                 outer += function.decorator_list
+            if not isinstance(function, ast.Lambda) and not postponed:
                 outer += [a.annotation for a in (*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs,
                                                  arguments.vararg, arguments.kwarg)
                           if a is not None and a.annotation is not None]
@@ -2323,10 +2325,10 @@ class MicronautAstVisitor(ast.NodeVisitor):
                     for part in _dropped_parts(child.target):
                         visit(part.generators[0].iter if isinstance(part, ast.GeneratorExp) else part, scope,
                               local_names)
-                if isinstance(child, ast.AnnAssign) and (getattr(local_names, "module", False)
-                                                         or getattr(local_names, "enclosing", None) is not None):
-                    # the annotation of a variable is evaluated in a module or class body, never in a function, and
-                    # that of a target that is not a plain name is dropped
+                if isinstance(child, ast.AnnAssign) and not postponed and (
+                        getattr(local_names, "module", False) or getattr(local_names, "enclosing", None) is not None):
+                    # the annotation of a variable is evaluated in a module or class body, never in a function nor
+                    # where the module postpones annotations, and that of a target that is not a plain name is dropped
                     annotation = [child.annotation] if child.simple else _dropped_values([child.annotation])
                     for part in annotation:
                         visit(part.generators[0].iter if isinstance(part, ast.GeneratorExp) and not child.simple
@@ -2394,6 +2396,8 @@ class MicronautAstVisitor(ast.NodeVisitor):
             for node in nodes:
                 visit(node, scope, local_names)
 
+        # from __future__ import annotations keeps every annotation as a string, never evaluated
+        postponed = _postpones_annotations(module)
         walk(module, None, _module_scope(module, self._is_type_checking_guard, self._import_target))
 
     def _names_annotation(self, node):
@@ -5652,6 +5656,12 @@ def _assignment_expression_targets(expression):
             names.append(node.target.id)
         pending.extend(ast.iter_child_nodes(node))
     return names
+
+
+def _postpones_annotations(module):
+    """Whether a module imports ``annotations`` from ``__future__``, so that its annotations are never evaluated."""
+    return any(isinstance(statement, ast.ImportFrom) and statement.module == "__future__"
+               and any(alias.name == "annotations" for alias in statement.names) for statement in module.body)
 
 
 def _dropped_values(expressions):

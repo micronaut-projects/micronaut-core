@@ -133,6 +133,30 @@ def register():
         warnings(source)*.span()*.line() == [lineOf(source, 'Get("/real")')]
     }
 
+    void "an annotation a module postpones is never evaluated"() {
+        given:
+        def source = '''
+from __future__ import annotations
+from micronaut.http.annotation import Get
+
+def handler():
+    return "x"
+
+field: Get("/unused")(handler)
+
+class Holder:
+    other: Get("/unused")(handler)
+
+def route(value: Get("/unused")(handler)) -> Get("/unused")(handler):
+    return value
+
+Get("/real")(handler)
+'''
+
+        expect:
+        warnings(source)*.span()*.line() == [lineOf(source, 'Get("/real")')]
+    }
+
     void "a generator expression a slice in the target of an annotated variable without a value drops does not rebind the decorator"() {
         expect:
         warnings('''
