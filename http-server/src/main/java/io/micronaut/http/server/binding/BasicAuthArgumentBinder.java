@@ -17,6 +17,7 @@ package io.micronaut.http.server.binding;
 
 import io.micronaut.core.convert.ArgumentConversionContext;
 import io.micronaut.core.type.Argument;
+import io.micronaut.core.util.StringUtils;
 import io.micronaut.http.BasicAuth;
 import io.micronaut.http.HttpHeaderValues;
 import io.micronaut.http.HttpHeaders;
@@ -78,10 +79,33 @@ public class BasicAuthArgumentBinder implements TypedRequestArgumentBinder<Basic
         final String scheme = HttpHeaderValues.AUTHORIZATION_PREFIX_BASIC;
         if (authorization == null
             || authorization.length() <= scheme.length()
-            || !authorization.regionMatches(true, 0, scheme, 0, scheme.length())
+            || !startsWithIgnoringAsciiCase(authorization, scheme)
             || authorization.charAt(scheme.length()) != ' ') {
             return null;
         }
-        return authorization.substring(scheme.length() + 1).trim();
+        // 1*SP separates the scheme from its credentials (RFC 9110, Section 11.4), so only spaces are skipped
+        return StringUtils.trimLeadingCharacter(authorization.substring(scheme.length() + 1), ' ');
+    }
+
+    /**
+     * Whether the value begins with the prefix, compared as the ASCII tokens that scheme names are. Unlike
+     * {@link String#regionMatches(boolean, int, String, int, int)}, which folds case over all of Unicode, it
+     * does not equate U+0131 or U+0130 with {@code i}.
+     *
+     * @param value  The value, at least as long as the prefix
+     * @param prefix The prefix
+     * @return Whether the value begins with it
+     */
+    private static boolean startsWithIgnoringAsciiCase(String value, String prefix) {
+        for (int i = 0; i < prefix.length(); i++) {
+            if (toLowerAscii(value.charAt(i)) != toLowerAscii(prefix.charAt(i))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static char toLowerAscii(char c) {
+        return c >= 'A' && c <= 'Z' ? (char) (c - 'A' + 'a') : c;
     }
 }

@@ -17,9 +17,12 @@ package io.micronaut.http.server.binding;
 
 import io.micronaut.core.bind.ArgumentBinder.BindingResult;
 import io.micronaut.core.convert.ConversionContext;
+import io.micronaut.core.convert.ConversionService;
 import io.micronaut.http.BasicAuth;
+import io.micronaut.http.CaseInsensitiveMutableHttpHeaders;
 import io.micronaut.http.HttpHeaders;
 import io.micronaut.http.HttpRequest;
+import io.micronaut.http.HttpRequestWrapper;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -51,6 +54,15 @@ class BasicAuthArgumentBinderTest {
     @Test
     void bindsTheCredentialsAfterMoreThanOneSpace() {
         assertCredentials("Basic  " + CREDENTIALS);
+        assertCredentials("Basic   " + CREDENTIALS);
+    }
+
+    @Test
+    void bindsNothingWhenTheSchemeIsNotAscii() {
+        // both fold to the i of the scheme name in String.regionMatches, and reach the binder only with the
+        // validation of MutableHttpHeaders off, which rejects a header value that is not ASCII
+        assertUnbound(unvalidatedRequest("Bas\u0131c " + CREDENTIALS));
+        assertUnbound(unvalidatedRequest("Bas\u0130c " + CREDENTIALS));
     }
 
     @Test
@@ -58,6 +70,14 @@ class BasicAuthArgumentBinderTest {
         assertUnbound("Basic");
         assertUnbound("BasicX" + CREDENTIALS);
         assertUnbound("Basic=" + CREDENTIALS);
+        assertUnbound("Basic\t" + CREDENTIALS);
+    }
+
+    @Test
+    void bindsNothingWhenASpaceIsFollowedByATab() {
+        // only 1*SP separates the scheme from its credentials
+        assertUnbound("Basic \t" + CREDENTIALS);
+        assertUnbound("Basic  \t" + CREDENTIALS);
     }
 
     @Test
@@ -89,11 +109,35 @@ class BasicAuthArgumentBinderTest {
     }
 
     private static void assertUnbound(String authorization) {
-        assertFalse(bind(authorization).getValue().isPresent(), authorization);
+        assertUnbound(HttpRequest.GET("/").header(HttpHeaders.AUTHORIZATION, authorization));
+    }
+
+    private static void assertUnbound(HttpRequest<?> request) {
+        assertFalse(bind(request).getValue().isPresent(), request.getHeaders().get(HttpHeaders.AUTHORIZATION));
     }
 
     private static BindingResult<BasicAuth> bind(String authorization) {
-        HttpRequest<?> request = HttpRequest.GET("/").header(HttpHeaders.AUTHORIZATION, authorization);
+        return bind(HttpRequest.GET("/").header(HttpHeaders.AUTHORIZATION, authorization));
+    }
+
+    private static BindingResult<BasicAuth> bind(HttpRequest<?> request) {
         return new BasicAuthArgumentBinder().bind(ConversionContext.of(BasicAuth.class), request);
+    }
+
+    /**
+     * A request whose {@code Authorization} header holds the value as it is, including the characters that
+     * {@link CaseInsensitiveMutableHttpHeaders} rejects.
+     */
+    private static HttpRequest<?> unvalidatedRequest(String authorization) {
+        CaseInsensitiveMutableHttpHeaders headers =
+            new CaseInsensitiveMutableHttpHeaders(false, ConversionService.SHARED);
+        headers.add(HttpHeaders.AUTHORIZATION, authorization);
+        HttpRequest<Object> request = HttpRequest.GET("/");
+        return new HttpRequestWrapper<>(request) {
+            @Override
+            public HttpHeaders getHeaders() {
+                return headers;
+            }
+        };
     }
 }
