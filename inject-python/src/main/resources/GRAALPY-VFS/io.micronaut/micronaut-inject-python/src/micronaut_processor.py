@@ -5286,8 +5286,8 @@ def _declared_all(tree):
         # bound by an assignment expression, as one in a comprehension of the module's binds it in the module
         return _UNKNOWN_ALL
     running = list(_statements_that_run(tree.body, guard))
-    tuple_assigned = any(isinstance(_all_assignment(statement)[1], ast.Tuple) for statement in running
-                         if _all_assignment(statement))
+    assignments = [_all_assignment(statement) for statement in running if _all_assignment(statement)]
+    tuple_assigned = bool(assignments) and all(isinstance(value, ast.Tuple) for _, value in assignments)
     if not tuple_assigned and _all_changed_in_functions(tree, guard):
         # a function may change the list whenever it is called; a tuple it cannot change, and one the module binds
         # again, or more than once, is told below
@@ -5326,22 +5326,40 @@ def _declared_all(tree):
                                                                 for alias in node.names) for node in nodes):
         # bound by an import: what it lists is another module's
         return _UNKNOWN_ALL
-    if any(isinstance(node, (ast.MatchAs, ast.MatchStar, ast.ExceptHandler)) and node.name == "__all__"
-           or isinstance(node, ast.MatchMapping) and node.rest == "__all__" for node in nodes):
-        # bound by a capture of a case or by the name of a handled exception, which are not names of the tree
-        return _UNKNOWN_ALL
     # an annotation without a value declares the name and binds nothing
     declarations = {id(node.target) for node in nodes if isinstance(node, ast.AnnAssign) and node.value is None}
-    uses = [node for node in nodes if isinstance(node, ast.Name) and node.id == "__all__" and id(node) not in declarations]
+
+    def all_uses(candidates):
+        # what reads, binds or deletes the name: a name of the tree, a capture of a case, the name of a handled
+        # exception
+        return [node for node in candidates
+                if isinstance(node, ast.Name) and node.id == "__all__" and id(node) not in declarations
+                or isinstance(node, (ast.MatchAs, ast.MatchStar, ast.ExceptHandler)) and node.name == "__all__"
+                or isinstance(node, ast.MatchMapping) and node.rest == "__all__"]
+
+    uses = all_uses(nodes)
     if not uses:
         return None
-    assigned = [_all_assignment(statement) for statement in running if _all_assignment(statement)]
-    if (len(uses) != 1 or len(assigned) != 1 or assigned[0][0] is not uses[0]
-            or not isinstance(assigned[0][1], (ast.List, ast.Tuple))
+    if all(isinstance(node, ast.ExceptHandler) for node in uses):
+        # the name of a handled exception is deleted as the handler ends: the module is left without one, unless a
+        # star import may have bound one that a handler not entered leaves
+        star = any(isinstance(node, ast.ImportFrom) and any(alias.name == "*" for alias in node.names) for node in nodes)
+        return _UNKNOWN_ALL if star else None
+    # what the module lists is what the last statement of its own that uses the name assigns it, in order: a list or
+    # tuple of strings assigned alone; whatever came before it is replaced
+    kept = {id(node) for node in nodes}
+    last = None
+    for statement in running:
+        own = all_uses(node for node in _module_scope_nodes([statement], guard) if id(node) in kept)
+        if own:
+            last = statement, own
+    assignment = _all_assignment(last[0]) if last else None
+    if (assignment is None or len(last[1]) != 1 or assignment[0] is not last[1][0]
+            or not isinstance(assignment[1], (ast.List, ast.Tuple))
             or not all(isinstance(element, ast.Constant) and isinstance(element.value, str)
-                       for element in assigned[0][1].elts)):
+                       for element in assignment[1].elts)):
         return _UNKNOWN_ALL
-    return {element.value for element in assigned[0][1].elts}
+    return {element.value for element in assignment[1].elts}
 
 
 def _all_assignment(statement):

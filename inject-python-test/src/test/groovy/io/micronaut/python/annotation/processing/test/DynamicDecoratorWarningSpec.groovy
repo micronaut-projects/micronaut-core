@@ -847,6 +847,31 @@ match {"exports": []}:
 Mark = lambda: (lambda target: target)
 from .matchedlist import *
 '''
+        // while one assigned after the capture is what it lists
+        new File(packageDir, "capturedlist.py").text = '''\
+from .markers import Mark
+
+match {"exports": []}:
+    case {"exports": __all__}:
+        pass
+
+__all__ = ["Mark"]
+'''
+        new File(packageDir, "capturedexport.py").text = '''\
+from .capturedlist import *
+'''
+        // and the name of a handled exception is deleted as the handler ends: a star import binds the public names
+        new File(packageDir, "handlerlist.py").text = '''\
+from .markers import Mark
+
+try:
+    raise ValueError()
+except ValueError as __all__:
+    pass
+'''
+        new File(packageDir, "handlerexport.py").text = '''\
+from .handlerlist import *
+'''
         new File(packageDir, "typedexport.py").text = '''\
 from .typedlist import *
 '''
@@ -1635,6 +1660,8 @@ from .localexport import Mark as localexport
 from .typedexport import Mark as typedexport
 from .declaredexport import Mark as declaredexport
 from .matchedexport import Mark as matchedexport
+from .capturedexport import Mark as capturedexport
+from .handlerexport import Mark as handlerexport
 from .shadowed import Mark as shadowed
 from .defaulted import Mark as defaulted
 from .maybe import Mark as maybe
@@ -1772,6 +1799,8 @@ localexport()(handler)  # local annotation
 typedexport()(handler)  # typed list
 declaredexport()(handler)  # declared list
 matchedexport()(handler)
+capturedexport()(handler)  # captured list
+handlerexport()(handler)  # handler list
 annotationdropped()(handler)  # annotation dropped
 guardedsetup()(handler)  # guarded setup
 guardedwrite()(handler)  # guarded write
@@ -1841,6 +1870,8 @@ def looped():
             lineOf(routes, '# local annotation'),
             lineOf(routes, '# typed list'),
             lineOf(routes, '# declared list'),
+            lineOf(routes, '# captured list'),
+            lineOf(routes, '# handler list'),
             lineOf(routes, '# annotation dropped'),
             lineOf(routes, '# guarded setup'),
             lineOf(routes, '# guarded write'),
@@ -1852,7 +1883,7 @@ def looped():
             lineOf(routes, '# before loop'),
             lineOf(routes, '# in loop'),
         ] as Set
-        found.size() == 43
+        found.size() == 45
 
         cleanup:
         sourceDir?.deleteDir()
