@@ -43,6 +43,11 @@ public final class ProxyResponses {
      * The attribute that marks a response as discarded.
      */
     private static final String DISCARDED_ATTRIBUTE = ProxyResponses.class.getName() + ".discarded";
+    /**
+     * Guards the marker, so that only one of several overlapping discards releases the response.
+     * It is held for a lookup in the attributes only, never while something is released.
+     */
+    private static final Object MARKER_LOCK = new Object();
 
     private ProxyResponses() {
     }
@@ -145,14 +150,13 @@ public final class ProxyResponses {
      */
     private static boolean markDiscarded(HttpResponse<?> current, HttpResponse<?> response, Logger log) {
         try {
-            MutableConvertibleValues<Object> attributes = current.getAttributes();
-            if (attributes == null) {
-                return true;
+            synchronized (MARKER_LOCK) {
+                MutableConvertibleValues<Object> attributes = current.getAttributes();
+                if (attributes.contains(DISCARDED_ATTRIBUTE)) {
+                    return false;
+                }
+                attributes.put(DISCARDED_ATTRIBUTE, Boolean.TRUE);
             }
-            if (attributes.contains(DISCARDED_ATTRIBUTE)) {
-                return false;
-            }
-            attributes.put(DISCARDED_ATTRIBUTE, Boolean.TRUE);
         } catch (RuntimeException e) {
             // a response without attributes is released all the same, at the cost of idempotency
             logFailure(log, response, e);

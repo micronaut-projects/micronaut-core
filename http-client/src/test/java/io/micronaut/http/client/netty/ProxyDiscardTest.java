@@ -41,6 +41,11 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 
@@ -181,6 +186,29 @@ class ProxyDiscardTest {
 
         Assertions.assertEquals(1, body.refCnt());
         body.release();
+    }
+
+    @Test
+    void overlappingDiscardsReleaseTheBufferOnce() throws Exception {
+        CyclicBarrier start = new CyclicBarrier(2);
+        try (ExecutorService executor = Executors.newFixedThreadPool(2)) {
+            for (int i = 0; i < 5_000; i++) {
+                ByteBuf body = Unpooled.copiedBuffer("retained", StandardCharsets.UTF_8).retain();
+                HttpResponse<?> response = fullResponse(body);
+                Callable<Void> discard = () -> {
+                    start.await(10, TimeUnit.SECONDS);
+                    proxyClient.discard(response);
+                    return null;
+                };
+
+                for (Future<Void> done : executor.invokeAll(List.of(discard, discard))) {
+                    done.get();
+                }
+
+                Assertions.assertEquals(1, body.refCnt(), "the reference of the other owner, in round " + i);
+                body.release();
+            }
+        }
     }
 
     @Test
