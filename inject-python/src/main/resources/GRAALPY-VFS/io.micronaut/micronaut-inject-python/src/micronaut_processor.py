@@ -5326,7 +5326,9 @@ def _declared_all(tree):
                                                                 for alias in node.names) for node in nodes):
         # bound by an import: what it lists is another module's
         return _UNKNOWN_ALL
-    uses = [node for node in nodes if isinstance(node, ast.Name) and node.id == "__all__"]
+    # an annotation without a value declares the name and binds nothing
+    declarations = {id(node.target) for node in nodes if isinstance(node, ast.AnnAssign) and node.value is None}
+    uses = [node for node in nodes if isinstance(node, ast.Name) and node.id == "__all__" and id(node) not in declarations]
     if not uses:
         return None
     assigned = [_all_assignment(statement) for statement in running if _all_assignment(statement)]

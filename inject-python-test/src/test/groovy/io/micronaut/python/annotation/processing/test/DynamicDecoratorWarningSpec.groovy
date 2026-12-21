@@ -822,6 +822,16 @@ from .markers import Mark
 
 __all__: list[str] = ["Mark"]
 '''
+        // as does one declared with an annotation before it is assigned
+        new File(packageDir, "declaredlist.py").text = '''\
+from .markers import Mark
+
+__all__: list[str]
+__all__ = ["Mark"]
+'''
+        new File(packageDir, "declaredexport.py").text = '''\
+from .declaredlist import *
+'''
         new File(packageDir, "typedexport.py").text = '''\
 from .typedlist import *
 '''
@@ -1608,6 +1618,7 @@ from .annotatedexport import Mark as annotatedexport
 from .annotatedreadexport import Mark as annotatedread
 from .localexport import Mark as localexport
 from .typedexport import Mark as typedexport
+from .declaredexport import Mark as declaredexport
 from .shadowed import Mark as shadowed
 from .defaulted import Mark as defaulted
 from .maybe import Mark as maybe
@@ -1743,6 +1754,7 @@ annotatedexport()(handler)
 annotatedread()(handler)  # annotated read
 localexport()(handler)  # local annotation
 typedexport()(handler)  # typed list
+declaredexport()(handler)  # declared list
 annotationdropped()(handler)  # annotation dropped
 guardedsetup()(handler)  # guarded setup
 guardedwrite()(handler)  # guarded write
@@ -1811,6 +1823,7 @@ def looped():
             lineOf(routes, '# annotated read'),
             lineOf(routes, '# local annotation'),
             lineOf(routes, '# typed list'),
+            lineOf(routes, '# declared list'),
             lineOf(routes, '# annotation dropped'),
             lineOf(routes, '# guarded setup'),
             lineOf(routes, '# guarded write'),
@@ -1822,7 +1835,7 @@ def looped():
             lineOf(routes, '# before loop'),
             lineOf(routes, '# in loop'),
         ] as Set
-        found.size() == 42
+        found.size() == 43
 
         cleanup:
         sourceDir?.deleteDir()
