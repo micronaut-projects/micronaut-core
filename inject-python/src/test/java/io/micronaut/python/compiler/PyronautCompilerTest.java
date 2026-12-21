@@ -653,6 +653,107 @@ final class PyronautCompilerTest {
     }
 
     @Test
+    void bridgesAMethodOfAGrandparentGenericInterfaceWithTheClassTypeArgument(@TempDir Path outputDirectory) throws Exception {
+        // C binds T to Mid[M], Mid binds M to Left[B] and Left binds B to Top[A]: the bridges of the methods inherited
+        // through those levels must return T, as mid() does, or javac reports that C does not implement them
+        PyronautCompiler.builder()
+            .pythonCode("""
+                from abc import ABC, abstractmethod
+                from typing import Generic, TypeVar
+                A = TypeVar("A")
+                B = TypeVar("B")
+                M = TypeVar("M")
+                T = TypeVar("T")
+                class Top(ABC, Generic[A]):
+                    @abstractmethod
+                    def top(self) -> A: ...
+                class Left(Top[B], Generic[B]):
+                    @abstractmethod
+                    def left(self) -> B: ...
+                class Mid(Left[M], Generic[M]):
+                    @abstractmethod
+                    def mid(self) -> M: ...
+                class C(Mid[T], Generic[T]):
+                    def other(self) -> str:
+                        return "x"
+                """)
+            .targetDir(outputDirectory.toFile())
+            .build()
+            .compile();
+
+        String stub = Files.readString(findGeneratedSource(outputDirectory, "C.java"));
+        assertTrue(stub.contains("T top()"), stub);
+        assertTrue(stub.contains("T left()"), stub);
+        assertTrue(stub.contains("T mid()"), stub);
+    }
+
+    @Test
+    void bridgesAGenericInterfaceMethodWhoseTypeArgumentNamesAVariableOfTheClass(@TempDir Path outputDirectory) throws Exception {
+        // the resolved top() already returns Optional<T>, in the variables of C: resolving it again against the
+        // arguments of Left[Optional[T]] declared Optional<Optional> top(), which does not implement top()
+        PyronautCompiler.builder()
+            .pythonCode("""
+                from abc import ABC, abstractmethod
+                from typing import Generic, TypeVar
+                from java.util import Optional
+                A = TypeVar("A")
+                T = TypeVar("T")
+                class Top(ABC, Generic[A]):
+                    @abstractmethod
+                    def top(self) -> A: ...
+                class Left(Top[A], Generic[A]):
+                    @abstractmethod
+                    def left(self) -> A: ...
+                class C(Left[Optional[T]], Generic[T]):
+                    def other(self) -> str:
+                        return "x"
+                class D(Top[Optional[A]], Generic[A]):
+                    def other(self) -> str:
+                        return "x"
+                """)
+            .targetDir(outputDirectory.toFile())
+            .build()
+            .compile();
+
+        String c = Files.readString(findGeneratedSource(outputDirectory, "C.java"));
+        assertTrue(c.contains("Optional<T> top()"), c);
+        assertTrue(c.contains("Optional<T> left()"), c);
+        String d = Files.readString(findGeneratedSource(outputDirectory, "D.java"));
+        assertTrue(d.contains("Optional<A> top()"), d);
+    }
+
+    @Test
+    void passBodiedClassWithPythonClassAndGenericInterfaceBasesCompilesToClass(@TempDir Path outputDirectory) throws Exception {
+        // an interface cannot extend Base: compiling C to an interface would drop it
+        PyronautCompiler.builder()
+            .pythonCode("""
+                from abc import ABC, abstractmethod
+                from typing import Generic, TypeVar
+                A = TypeVar("A")
+                T = TypeVar("T")
+                class Base:
+                    def base(self) -> str:
+                        return "b"
+                class Top(ABC, Generic[A]):
+                    @abstractmethod
+                    def top(self) -> A: ...
+                class Left(Top[A], Generic[A]):
+                    @abstractmethod
+                    def left(self) -> A: ...
+                class C(Base, Left[T], Generic[T]):
+                    pass
+                """)
+            .targetDir(outputDirectory.toFile())
+            .build()
+            .compile();
+
+        String stub = Files.readString(findGeneratedSource(outputDirectory, "C.java"));
+        assertFalse(stub.contains("interface C"), stub);
+        assertTrue(stub.contains("class C<T> extends Base implements"), stub);
+        assertTrue(stub.contains("Left<T>"), stub);
+    }
+
+    @Test
     void optionallyIncludesPythonBytecodeInTheInMemoryVfs() throws Exception {
         ClassLoader classLoader = PyronautCompiler.builder()
             .pythonCode("answer = 42")
