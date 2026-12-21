@@ -157,6 +157,24 @@ Get("/real")(handler)
         warnings(source)*.span()*.line() == [lineOf(source, 'Get("/real")')]
     }
 
+    void "an annotation is postponed where a module imports annotations from a module of its own named __future__"() {
+        given:
+        def source = '''
+from .__future__ import annotations
+from micronaut.http.annotation import Get
+
+def handler():
+    return "x"
+
+field: Get("/unused")(handler)
+Get("/real")(handler)
+'''
+
+        expect:
+        // the compiler reads the module's name alone, as GraalPy and CPython do
+        warnings(source)*.span()*.line() == [lineOf(source, 'Get("/real")')]
+    }
+
     void "a generator expression a slice in the target of an annotated variable without a value drops does not rebind the decorator"() {
         expect:
         warnings('''
@@ -742,6 +760,19 @@ __all__ = ["_Mark"]
 '''
         new File(packageDir, "privexport.py").text = '''\
 from .privates import *
+'''
+        // an annotation a module postpones does not change its __all__: a star import of it binds the annotation
+        new File(packageDir, "postponedlist.py").text = '''\
+from __future__ import annotations
+from .markers import Mark
+
+__all__ = ["Mark"]
+
+class Holder:
+    field: __all__.clear()
+'''
+        new File(packageDir, "postponedexport.py").text = '''\
+from .postponedlist import *
 '''
         // a function's own TYPE_CHECKING is not the module's: the module's block still only type checkers read
         new File(packageDir, "shadowed.py").text = '''\
@@ -1521,6 +1552,7 @@ from .starguarded import Mark as starguarded
 from .reassigned import Mark as reassigned
 from .relisted import Mark as relisted
 from .privexport import _Mark as private
+from .postponedexport import Mark as postponedexport
 from .shadowed import Mark as shadowed
 from .defaulted import Mark as defaulted
 from .maybe import Mark as maybe
@@ -1651,6 +1683,7 @@ annotationstarred()(handler)
 annotationdict()(handler)  # annotation dict
 annotationunpacked()(handler)
 annotationcopied()(handler)  # annotation copied
+postponedexport()(handler)  # postponed export
 annotationdropped()(handler)  # annotation dropped
 guardedsetup()(handler)  # guarded setup
 guardedwrite()(handler)  # guarded write
@@ -1715,6 +1748,7 @@ def looped():
             lineOf(routes, '# annotation list'),
             lineOf(routes, '# annotation dict'),
             lineOf(routes, '# annotation copied'),
+            lineOf(routes, '# postponed export'),
             lineOf(routes, '# annotation dropped'),
             lineOf(routes, '# guarded setup'),
             lineOf(routes, '# guarded write'),
@@ -1726,7 +1760,7 @@ def looped():
             lineOf(routes, '# before loop'),
             lineOf(routes, '# in loop'),
         ] as Set
-        found.size() == 38
+        found.size() == 39
 
         cleanup:
         sourceDir?.deleteDir()

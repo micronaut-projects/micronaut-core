@@ -5413,6 +5413,8 @@ def _all_changed_in_functions(tree, guard=lambda test: False):
     """
     comprehensions = (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)
     guard = _guard_in_functions(tree, guard)
+    # from __future__ import annotations keeps the annotations of variables as strings, never evaluated
+    postponed = _postpones_annotations(tree)
 
     def changes(node, parent):
         return ((isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Name) and node.target.id == "__all__")
@@ -5490,6 +5492,9 @@ def _all_changed_in_functions(tree, guard=lambda test: False):
             return False
         if isinstance(node, ast.If) and guard(node.test):
             return any(visit(child, here, closure, counted, node) for child in [node.test] + node.orelse)
+        if isinstance(node, ast.AnnAssign) and postponed:
+            return any(visit(child, here, closure, counted, node) for child in [node.target, node.value]
+                       if child is not None)
         if here and counted and changes(node, parent):
             return True
         return any(visit(child, here, closure, counted, node) for child in ast.iter_child_nodes(node))
@@ -5659,7 +5664,10 @@ def _assignment_expression_targets(expression):
 
 
 def _postpones_annotations(module):
-    """Whether a module imports ``annotations`` from ``__future__``, so that its annotations are never evaluated."""
+    """
+    Whether a module imports ``annotations`` from ``__future__``, so that its annotations are never evaluated. The
+    compiler reads the name of the module alone: ``from .__future__ import annotations`` postpones them too.
+    """
     return any(isinstance(statement, ast.ImportFrom) and statement.module == "__future__"
                and any(alias.name == "annotations" for alias in statement.names) for statement in module.body)
 
