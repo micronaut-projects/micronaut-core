@@ -5465,7 +5465,8 @@ def _guard_in_functions(tree, guard):
         return None
 
     bindings = {name: 0 for name in flags | modules}
-    # the names typing's flag is imported as, by name or by a star import: each import gives them the same value
+    # the names typing's flag is imported as, by name or by a star import, and the names typing and
+    # typing_extensions are imported as: each import gives the flag the same value
     typing_bound = set()
     # what binds the names in the module's scope, and a function that binds them there with global
     for node in _module_scope_nodes(tree.body):
@@ -5476,7 +5477,10 @@ def _guard_in_functions(tree, guard):
                                 for alias in node.names if alias.name in ("TYPE_CHECKING", "*"))
             bound = ["*" if alias.name == "*" else alias.asname or alias.name
                      for alias in node.names if alias.name != "TYPE_CHECKING"]
-        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+        elif isinstance(node, ast.Import):
+            typing_bound.update(alias.asname or alias.name for alias in node.names if alias.name in typing_modules)
+            bound = [alias.asname or alias.name.split('.')[0] for alias in node.names if alias.name not in typing_modules]
+        elif isinstance(node, ast.ImportFrom):
             bound = ["*" if alias.name == "*" else (alias.asname or alias.name.split('.')[0]) for alias in node.names]
         elif isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
             bound = [node.id]

@@ -1684,6 +1684,23 @@ def setup():
 
 setup()
 '''
+        // as does typing or typing_extensions imported under one name in each branch
+        new File(packageDir, "bothmodules.py").text = '''\
+import sys
+from .markers import Mark
+
+if sys.version_info >= (3, 11):
+    import typing as t
+else:
+    import typing_extensions as t
+
+def setup():
+    global Mark
+    if t.TYPE_CHECKING:
+        Mark = lambda: (lambda target: target)
+
+setup()
+'''
         // and not after the branch, which may not have run: there it is the project's flag
         new File(packageDir, "afterbranch.py").text = '''\
 import os
@@ -1775,6 +1792,7 @@ from .unlisted import Mark as unlisted
 from .classunlisted import Mark as classunlisted
 from .branched import Mark as branched
 from .bothbranches import Mark as bothbranches
+from .bothmodules import Mark as bothmodules
 from .aliasunlisted import Mark as aliasunlisted
 from .maybeunlisted import Mark as maybeunlisted
 from .tuplestar import Mark as tuplestar
@@ -1861,6 +1879,7 @@ unlisted()(handler)
 classunlisted()(handler)
 branched()(handler)  # branched guard
 bothbranches()(handler)  # both branches guard
+bothmodules()(handler)  # both modules guard
 aliasunlisted()(handler)
 maybeunlisted()(handler)
 tuplestar()(handler)  # tuple listed
@@ -1989,6 +2008,7 @@ def looped():
             lineOf(routes, '# typing after'),
             lineOf(routes, '# guarded star write'),
             lineOf(routes, '# guarded both write'),
+            lineOf(routes, '# both modules guard'),
             lineOf(routes, '# annotation dropped'),
             lineOf(routes, '# guarded setup'),
             lineOf(routes, '# guarded write'),
@@ -2000,7 +2020,7 @@ def looped():
             lineOf(routes, '# before loop'),
             lineOf(routes, '# in loop'),
         ] as Set
-        found.size() == 50
+        found.size() == 51
 
         cleanup:
         sourceDir?.deleteDir()
