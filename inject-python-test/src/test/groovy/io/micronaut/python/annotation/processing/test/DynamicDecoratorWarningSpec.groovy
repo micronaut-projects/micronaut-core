@@ -1777,6 +1777,39 @@ def setup():
 
 setup()
 '''
+        // while a name typing is imported as, where type checkers read its flag imported as the name, is the module
+        new File(packageDir, "gatemodule.py").text = '''\
+from typing import TYPE_CHECKING
+import typing as gate
+from .markers import Mark
+if TYPE_CHECKING:
+    from typing import TYPE_CHECKING as gate
+
+def setup():
+    global Mark
+    if gate:
+        Mark = lambda: (lambda target: target)
+
+setup()
+'''
+        // and the flag imported as a name of the builtins, where type checkers read it, leaves the builtin, which is true
+        new File(packageDir, "gatebuiltin.py").text = '''\
+from typing import TYPE_CHECKING
+from .markers import Mark
+if TYPE_CHECKING:
+    from typing import TYPE_CHECKING as bool
+if bool:
+    gate = True
+else:
+    from typing import TYPE_CHECKING as gate
+
+def setup():
+    global Mark
+    if gate:
+        Mark = lambda: (lambda target: target)
+
+setup()
+'''
         // and not after the branch, which may not have run: there it is the project's flag
         new File(packageDir, "afterbranch.py").text = '''\
 import os
@@ -1874,6 +1907,8 @@ from .gateunreached import Mark as gateunreached
 from .gatereached import Mark as gatereached
 from .gateassigned import Mark as gateassigned
 from .gatelater import Mark as gatelater
+from .gatemodule import Mark as gatemodule
+from .gatebuiltin import Mark as gatebuiltin
 from .aliasunlisted import Mark as aliasunlisted
 from .maybeunlisted import Mark as maybeunlisted
 from .tuplestar import Mark as tuplestar
@@ -1966,6 +2001,8 @@ gateunreached()(handler)  # gate unreached
 gatereached()(handler)
 gateassigned()(handler)
 gatelater()(handler)  # gate later
+gatemodule()(handler)
+gatebuiltin()(handler)
 aliasunlisted()(handler)
 maybeunlisted()(handler)
 tuplestar()(handler)  # tuple listed

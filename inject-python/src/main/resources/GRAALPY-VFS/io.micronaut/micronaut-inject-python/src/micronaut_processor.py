@@ -5455,13 +5455,17 @@ def _guard_in_functions(tree, guard):
         flags.clear()
     if not attributes_kept:
         modules.clear()
+    # a name of the builtins that nothing binds reads the builtin, which is true
+    flags -= set(dir(builtins))
+    modules -= set(dir(builtins))
 
-    def name_of(test):
+    def key_of(test):
+        # the name a test reads as typing's flag, and how: the flag itself, or the flag of typing as an attribute
         if isinstance(test, ast.Name) and test.id in flags:
-            return test.id
+            return test.id, "flag"
         if (isinstance(test, ast.Attribute) and test.attr == "TYPE_CHECKING" and isinstance(test.value, ast.Name)
                 and test.value.id in modules):
-            return test.value.id
+            return test.value.id, "module"
         return None
 
     def counted(skipped):
@@ -5515,8 +5519,9 @@ def _guard_in_functions(tree, guard):
             if isinstance(node, ast.Global):
                 for name in set(node.names) & set(bindings):
                     bindings[name] = 2
-        # and the names a counted import of typing's flag, or of typing, binds as such
-        return bindings, (typing_bound & flags) | (typing_modules_bound & modules)
+        # and the names a counted import of typing's flag, or of typing, binds, with which of them it is
+        return bindings, ({(name, "flag") for name in typing_bound & flags}
+                          | {(name, "module") for name in typing_modules_bound & modules})
 
     # a name only one statement binds, an import of typing's flag (or of typing), is the flag, and an if on it never
     # runs, nor does what binds the name in it, by a statement or by an assignment expression in the annotations of a
@@ -5524,27 +5529,30 @@ def _guard_in_functions(tree, guard):
     # names trusted, binds more than once, or once but not by such an import, are dropped until none is: a binding
     # left out runs only if another, counted, gives the name a value that is true, and the bodies of the ifs on a name
     # that is dropped are counted from then on. A name nothing counted binds is kept, as an import of it may be in the
-    # body of an if on a name that is dropped later; counts only grow as names are dropped, so none comes back
-    trusted = set(flags | modules)
+    # body of an if on a name that is dropped later; counts only grow as names are dropped, so none comes back. A name
+    # is trusted as what its one import binds it to: the flag, read by name, or typing, whose flag is an attribute
+    trusted = {(name, "flag") for name in flags} | {(name, "module") for name in modules}
     while True:
-        bindings, typed = counted(lambda test, trusted=frozenset(trusted): name_of(test) in trusted)
-        annotated = _annotation_targets(tree.body, lambda test, trusted=frozenset(trusted): name_of(test) in trusted)
+        bindings, typed = counted(lambda test, trusted=frozenset(trusted): key_of(test) in trusted)
+        annotated = _annotation_targets(tree.body, lambda test, trusted=frozenset(trusted): key_of(test) in trusted)
         totals = {name: number + (name in annotated) for name, number in bindings.items()}
-        found = {name for name in trusted if totals[name] == 0 or totals[name] == 1 and name in typed}
+        found = {key for key in trusted if totals[key[0]] == 0 or totals[key[0]] == 1 and key in typed}
         if found == trusted:
             break
         trusted = found
-    once = {name for name in trusted if totals[name] == 1}
+    once = {key for key in trusted if totals[key[0]] == 1}
+    once_names = {name for name, _ in once}
     # the tests in a function or a class that binds the name the test reads itself, and so reads its own
     shadowed = set()
     for scope in ast.walk(tree):
         if isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
-            own = _scope_locals(scope) & once
+            own = _scope_locals(scope) & once_names
             if own:
                 # a class's names are not seen by its methods, which read the module's
                 inside = _scope_own_nodes(scope.body) if isinstance(scope, ast.ClassDef) else ast.walk(scope)
-                shadowed.update(id(node.test) for node in inside if isinstance(node, ast.If) and name_of(node.test) in own)
-    return lambda test: guard(test) or (name_of(test) in once and id(test) not in shadowed)
+                shadowed.update(id(node.test) for node in inside if isinstance(node, ast.If)
+                                and (key_of(node.test) or (None,))[0] in own)
+    return lambda test: guard(test) or (key_of(test) in once and id(test) not in shadowed)
 
 
 def _changes_all(node, parent):
