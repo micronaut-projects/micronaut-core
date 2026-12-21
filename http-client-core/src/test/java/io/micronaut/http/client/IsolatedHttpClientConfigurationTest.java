@@ -355,20 +355,29 @@ class IsolatedHttpClientConfigurationTest {
             trustAll(source);
 
             new IsolatedHttpClientConfiguration(source);
-            assertTrue(appender.list.isEmpty(), "nothing at the default level: " + appender.list);
+            assertEquals(List.of(), sslEvents(appender), "nothing at the default level");
 
             logger.setLevel(Level.DEBUG);
             new IsolatedHttpClientConfiguration(new DefaultHttpClientConfiguration());
-            assertTrue(appender.list.isEmpty(), "nothing when no SSL setting is ignored: " + appender.list);
+            assertEquals(List.of(), sslEvents(appender), "nothing when no SSL setting is ignored");
 
             new IsolatedHttpClientConfiguration(source);
-            assertEquals(List.of("The isolated HTTP client ignores the SSL settings of the supplied configuration"),
-                appender.list.stream().map(ILoggingEvent::getFormattedMessage).toList());
-            assertEquals(Level.DEBUG, appender.list.get(0).getLevel(), "level");
+            List<ILoggingEvent> events = sslEvents(appender);
+            assertEquals(1, events.size(), "SSL messages: " + events);
+            assertEquals(Level.DEBUG, events.get(0).getLevel(), "level");
         } finally {
             logger.setLevel(level);
             logger.detachAppender(appender);
         }
+    }
+
+    /**
+     * The same logger warns about the proxy of a JVM that has one: leave that out.
+     */
+    private static List<ILoggingEvent> sslEvents(ListAppender<ILoggingEvent> appender) {
+        return appender.list.stream()
+            .filter(e -> e.getFormattedMessage().equals("The isolated HTTP client ignores the SSL settings of the supplied configuration"))
+            .toList();
     }
 
     private static Properties properties(String name, String value) {
