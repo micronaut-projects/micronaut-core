@@ -517,6 +517,46 @@ final class PyronautCompilerTest {
     }
 
     @Test
+    void passBodiedClassWithJavaClassAndInterfaceBasesCompilesToClass(@TempDir Path directory) throws Exception {
+        Path javaSource = Files.createDirectories(directory.resolve("java").resolve("layout"));
+        Files.writeString(javaSource.resolve("Container.java"), """
+            package layout;
+
+            public class Container {
+            }
+            """);
+        Files.writeString(javaSource.resolve("Layout.java"), """
+            package layout;
+
+            public interface Layout {
+                default String describe() {
+                    return "layout";
+                }
+            }
+            """);
+        Path pythonSource = Files.createDirectories(directory.resolve("python"));
+        Files.writeString(pythonSource.resolve("wizard.py"), """
+            from layout import Container, Layout
+
+            class WizardLayout(Container, Layout):
+                pass
+            """);
+        Path output = Files.createDirectories(directory.resolve("output"));
+
+        PyronautCompiler.builder()
+            .javaSrc(directory.resolve("java").toString())
+            .pythonSrc(pythonSource.toString())
+            .targetDir(output.toFile())
+            .build()
+            .compile();
+
+        String generated = Files.readString(findGeneratedSource(output, "WizardLayout.java"));
+        assertFalse(generated.contains("interface WizardLayout"), generated);
+        assertTrue(generated.contains("class WizardLayout extends Container implements"), generated);
+        assertTrue(generated.contains("Layout"), generated);
+    }
+
+    @Test
     void compilesParameterizedIntrospectedPythonConfigurationBean(@TempDir Path sourceDirectory) throws Exception {
         Files.writeString(sourceDirectory.resolve("team_configuration.py"), """
             from dataclasses import dataclass, field
