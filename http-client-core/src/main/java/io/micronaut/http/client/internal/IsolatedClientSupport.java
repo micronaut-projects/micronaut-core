@@ -17,7 +17,10 @@ package io.micronaut.http.client.internal;
 
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.json.JsonMapper;
+import io.micronaut.json.JsonMapperSupplier;
 import org.jspecify.annotations.Nullable;
+
+import java.util.ServiceLoader;
 
 /**
  * What the factories of isolated clients created outside an application share.
@@ -33,12 +36,14 @@ public final class IsolatedClientSupport {
     /**
      * @return The JSON mapper the classpath provides, or {@code null} without one: the isolated
      * clients then read and write no JSON
+     * @throws IllegalStateException If the classpath provides a mapper that fails to initialize
      */
     public static @Nullable JsonMapper defaultJsonMapper() {
-        try {
-            return JsonMapper.createDefault();
-        } catch (IllegalStateException e) {
+        // createDefault throws the same exception without a mapper and when the mapper fails:
+        // only the absence of one means no JSON
+        if (ServiceLoader.load(JsonMapperSupplier.class).stream().findAny().isEmpty()) {
             return null;
         }
+        return JsonMapper.createDefault();
     }
 }
