@@ -359,11 +359,7 @@ public abstract class HttpClientConfiguration {
             this.proxyType = copy.proxyType;
             this.proxyUsername = copy.proxyUsername;
             this.proxySslConfiguration = copy.proxySslConfiguration;
-            // non-null by contract, but null in a mock or partially built source, like the fields below
-            //noinspection ConstantValue
-            if (copy.proxyMode != null) {
-                this.proxyMode = copy.proxyMode;
-            }
+            this.proxyMode = copy.proxyMode;
             this.requestTimeout = copy.requestTimeout;
             this.readIdleTimeout = copy.readIdleTimeout;
             this.connectionPoolIdleTimeout = copy.connectionPoolIdleTimeout;
