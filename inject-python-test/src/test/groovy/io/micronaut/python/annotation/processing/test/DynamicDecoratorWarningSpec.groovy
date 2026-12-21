@@ -832,6 +832,21 @@ __all__ = ["Mark"]
         new File(packageDir, "declaredexport.py").text = '''\
 from .declaredlist import *
 '''
+        // but a case that captures __all__ binds it to what it matches: what a star import binds is not known
+        new File(packageDir, "matchedlist.py").text = '''\
+from .markers import Mark
+
+__all__: list[str]
+__all__ = ["Mark"]
+
+match {"exports": []}:
+    case {"exports": __all__}:
+        pass
+'''
+        new File(packageDir, "matchedexport.py").text = '''\
+Mark = lambda: (lambda target: target)
+from .matchedlist import *
+'''
         new File(packageDir, "typedexport.py").text = '''\
 from .typedlist import *
 '''
@@ -1619,6 +1634,7 @@ from .annotatedreadexport import Mark as annotatedread
 from .localexport import Mark as localexport
 from .typedexport import Mark as typedexport
 from .declaredexport import Mark as declaredexport
+from .matchedexport import Mark as matchedexport
 from .shadowed import Mark as shadowed
 from .defaulted import Mark as defaulted
 from .maybe import Mark as maybe
@@ -1755,6 +1771,7 @@ annotatedread()(handler)  # annotated read
 localexport()(handler)  # local annotation
 typedexport()(handler)  # typed list
 declaredexport()(handler)  # declared list
+matchedexport()(handler)
 annotationdropped()(handler)  # annotation dropped
 guardedsetup()(handler)  # guarded setup
 guardedwrite()(handler)  # guarded write

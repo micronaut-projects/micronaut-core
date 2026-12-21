@@ -5326,6 +5326,10 @@ def _declared_all(tree):
                                                                 for alias in node.names) for node in nodes):
         # bound by an import: what it lists is another module's
         return _UNKNOWN_ALL
+    if any(isinstance(node, (ast.MatchAs, ast.MatchStar, ast.ExceptHandler)) and node.name == "__all__"
+           or isinstance(node, ast.MatchMapping) and node.rest == "__all__" for node in nodes):
+        # bound by a capture of a case or by the name of a handled exception, which are not names of the tree
+        return _UNKNOWN_ALL
     # an annotation without a value declares the name and binds nothing
     declarations = {id(node.target) for node in nodes if isinstance(node, ast.AnnAssign) and node.value is None}
     uses = [node for node in nodes if isinstance(node, ast.Name) and node.id == "__all__" and id(node) not in declarations]
