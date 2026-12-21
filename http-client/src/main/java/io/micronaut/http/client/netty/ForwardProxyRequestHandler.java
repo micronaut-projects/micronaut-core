@@ -40,7 +40,10 @@ import org.jspecify.annotations.Nullable;
  * <p>
  * The client only writes origin-form targets. Any other target, e.g. one a customizer writes,
  * fails, rather than reaching the proxy with the credentials for a target the connection was
- * not made for. The credentials are not added to a {@code TRACE} request, whose response may
+ * not made for. A request that asks to switch protocols fails too: the {@code Upgrade} header is
+ * hop-by-hop, so the proxy would not pass it on. The client checks this before it acquires a
+ * connection, but a proxy selector may have routed the request directly at that point, while a
+ * pooled connection of the same target goes through the proxy. The credentials are not added to a {@code TRACE} request, whose response may
  * reflect them (RFC 9110 section 9.3.8).
  * <p>
  * The request is copied rather than changed, because the client may send the same request
@@ -98,9 +101,15 @@ final class ForwardProxyRequestHandler extends ChannelOutboundHandlerAdapter {
     @Override
     public void write(ChannelHandlerContext ctx, Object msg, ChannelPromise promise) {
         if (msg instanceof HttpRequest request) {
+            String failure = null;
             if (!request.uri().startsWith("/")) {
+                failure = "Cannot forward a request with the request target " + request.uri() + " to an HTTP proxy, only origin-form targets are supported";
+            } else if (request.headers().contains(HttpHeaderNames.UPGRADE)) {
+                failure = "Cannot send a request that asks to switch protocols through an HTTP proxy in the forward proxy mode, which only supports http requests over HTTP/1.1. Use the tunnel proxy mode instead";
+            }
+            if (failure != null) {
                 ReferenceCountUtil.release(msg);
-                promise.setFailure(new HttpClientException("Cannot forward a request with the request target " + request.uri() + " to an HTTP proxy, only origin-form targets are supported"));
+                promise.setFailure(new HttpClientException(failure));
                 return;
             }
             msg = forward(request);

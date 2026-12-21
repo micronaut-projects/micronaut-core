@@ -950,13 +950,13 @@ public class ConnectionManager {
         channelInitializer.proxy = proxy;
         if (isForwarding(proxy)) {
             // the connection goes to the proxy itself, whose address is resolved as that of a target
-            SocketAddress proxyAddress = proxy.address();
-            if (resolverGroup == NoopAddressResolverGroup.INSTANCE && proxyAddress instanceof InetSocketAddress isa && isa.isUnresolved()) {
-                // the no-op resolver leaves the address to the transport, which does not resolve it:
-                // resolve the proxy with the JDK, as the tunnel mode does in configureProxy
-                proxyAddress = new InetSocketAddress(isa.getHostString(), isa.getPort());
+            if (resolverGroup == NoopAddressResolverGroup.INSTANCE) {
+                // the no-op resolver leaves the address to the transport, which does not resolve
+                // it: resolve the proxy with the JDK, like the DEFAULT mode, on the event loop of
+                // the connection
+                localBootstrap.resolver(DefaultAddressResolverGroup.INSTANCE);
             }
-            localBootstrap.remoteAddress(proxyAddress);
+            localBootstrap.remoteAddress(proxy.address());
         } else {
             if (proxy.type() != Proxy.Type.DIRECT) {
                 // the proxy handler connects to the proxy, and the proxy resolves the target
@@ -1427,6 +1427,8 @@ public class ConnectionManager {
      */
     private @Nullable HttpClientException checkForwarding(NettyHttpClient.RequestKey requestKey, ForwardingUse use) {
         if (configuration.getProxyMode() != HttpProxyMode.FORWARD
+            // sent over QUIC, directly to the target: the proxy selector is not asked, as before
+            || requestKey.isSecure() && httpVersion.isHttp3() && use != ForwardingUse.WEBSOCKET
             || !isForwarding(configuration.resolveProxy(requestKey.isSecure(), requestKey.getHost(), requestKey.getPort()))) {
             return null;
         }
@@ -1434,10 +1436,6 @@ public class ConnectionManager {
         if (use == ForwardingUse.WEBSOCKET) {
             what = "Cannot open a " + (requestKey.isSecure() ? "wss" : "ws") + " websocket";
         } else if (requestKey.isSecure()) {
-            if (httpVersion.isHttp3()) {
-                // sent over QUIC, directly to the target
-                return null;
-            }
             what = "Cannot send an https request";
         } else if (use == ForwardingUse.UPGRADE) {
             what = "Cannot send a request that asks to switch protocols";

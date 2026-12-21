@@ -2,6 +2,7 @@ package io.micronaut.http.client.proxy
 
 import io.micronaut.context.ApplicationContext
 import io.micronaut.context.annotation.Requires
+import io.micronaut.http.ByteBodyHttpResponse
 import io.micronaut.http.HttpMethod
 import io.micronaut.http.HttpRequest
 import io.micronaut.http.HttpResponse
@@ -278,15 +279,67 @@ class ForwardProxySpec extends Specification {
         ForwardingProxy proxy = new ForwardingProxy()
         DefaultHttpClientConfiguration configuration = forwardConfiguration(proxy)
         configuration.alpnModes = ['h3']
+        configuration.proxySelector = new ProxySelector() {
+            @Override
+            List<Proxy> select(URI uri) {
+                // an https request of an HTTP/3 client does not use a proxy, so it must not ask
+                throw new IllegalStateException('The proxy selector was asked for ' + uri)
+            }
+
+            @Override
+            void connectFailed(URI uri, SocketAddress sa, IOException ioe) {
+            }
+        }
         HttpClient client = HttpClient.create((URL) null, configuration)
 
         when: 'the request goes over QUIC to a target that does not exist'
         client.toBlocking().retrieve(HttpRequest.GET('https://127.0.0.1:1/path'))
 
-        then: 'it fails to connect, not because of the forward mode'
+        then: 'it fails to connect, not because of the forward mode or the proxy selector'
         HttpClientException e = thrown()
         !e.message.contains('forward proxy mode')
+        !e.message.contains('proxy selector')
         proxy.connections == 0
+
+        cleanup:
+        client?.close()
+        proxy?.close()
+    }
+
+    void 'a request that asks to switch protocols fails on a pooled forward connection'() {
+        given:
+        ForwardingProxy proxy = new ForwardingProxy()
+        DefaultHttpClientConfiguration configuration = forwardConfiguration(proxy)
+        // the upgrade reuses the connection of the first request
+        configuration.connectionPoolConfiguration.maxConcurrentHttp1Connections = 1
+        AtomicInteger calls = new AtomicInteger()
+        configuration.proxySelector = new ProxySelector() {
+            @Override
+            List<Proxy> select(URI uri) {
+                // the first request is checked and connected through the proxy; the upgrade is
+                // checked against a direct route
+                calls.incrementAndGet() == 3 ? [Proxy.NO_PROXY] : [new Proxy(Proxy.Type.HTTP, new InetSocketAddress('127.0.0.1', proxy.port))]
+            }
+
+            @Override
+            void connectFailed(URI uri, SocketAddress sa, IOException ioe) {
+            }
+        }
+        RawHttpClient client = RawHttpClient.create((URI) null, configuration)
+
+        when:
+        ByteBodyHttpResponse<?> first = Mono.from(client.exchange(HttpRequest.GET('http://example.com/path'), null, null, RawRequestOptions.proxy())).cast(ByteBodyHttpResponse).block()
+        first.byteBody().buffer().get().close()
+        first.close()
+        MutableHttpRequest<?> upgrade = HttpRequest.GET('http://example.com/ws')
+                .header('Connection', 'Upgrade')
+                .header('Upgrade', 'websocket')
+        Mono.from(client.exchange(upgrade, null, null, RawRequestOptions.proxy())).block()
+
+        then:
+        HttpClientException e = thrown()
+        e.message.contains('Cannot send a request that asks to switch protocols through an HTTP proxy in the forward proxy mode')
+        proxy.requests*.requestLine == ['GET http://example.com/path HTTP/1.1']
 
         cleanup:
         client?.close()
