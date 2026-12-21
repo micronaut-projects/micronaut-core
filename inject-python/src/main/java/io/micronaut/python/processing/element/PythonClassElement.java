@@ -1140,19 +1140,19 @@ public sealed class PythonClassElement extends AbstractPythonClassElement permit
                     typeName,
                     typeName.equals(baseName) ? GenericBindings.declared(baseElement, true) : typeArguments
                 ));
-                continue;
+            } else {
+                // The arguments of the base are written in this type's variables, while the types above it are read
+                // from the base as it declares them, in its own variables, and bound through what this type gives it.
+                // Reading them from the resolved base instead would bind them a second time, because resolving a base
+                // substitutes this type's arguments all the way up
+                ClassElement declaredBase = baseElement == null ? resolvedBase.getRawClassElement() : baseElement;
+                Map<String, ClassElement> baseTypeArguments = resolvedBase.getTypeArguments();
+                String baseName = resolvedBase.getName();
+                declaredBase.getAllTypeArguments().forEach((typeName, typeArguments) -> result.put(
+                    typeName,
+                    typeName.equals(baseName) ? baseTypeArguments : TypeVariableBinder.bind(typeArguments, baseTypeArguments)
+                ));
             }
-            // The arguments of the base are written in this type's variables, while the types above it are read
-            // from the base as it declares them, in its own variables, and bound through what this type gives it.
-            // Reading them from the resolved base instead would bind them a second time, because resolving a base
-            // substitutes this type's arguments all the way up
-            ClassElement declaredBase = baseElement == null ? resolvedBase.getRawClassElement() : baseElement;
-            Map<String, ClassElement> baseTypeArguments = resolvedBase.getTypeArguments();
-            String baseName = resolvedBase.getName();
-            declaredBase.getAllTypeArguments().forEach((typeName, typeArguments) -> result.put(
-                typeName,
-                typeName.equals(baseName) ? baseTypeArguments : TypeVariableBinder.bind(typeArguments, baseTypeArguments)
-            ));
         }
         result.put(getName(), getTypeArguments());
         return result;
