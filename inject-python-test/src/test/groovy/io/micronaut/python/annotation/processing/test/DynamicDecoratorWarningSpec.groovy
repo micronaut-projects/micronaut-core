@@ -802,6 +802,18 @@ def read() -> Annotated[str, __all__[0]]:
         new File(packageDir, "annotatedreadexport.py").text = '''\
 from .annotatedreads import *
 '''
+        // the annotation of a function's own variable is never evaluated: the list stays known
+        new File(packageDir, "locallist.py").text = '''\
+from .markers import Mark
+
+__all__ = ["Mark"]
+
+def local():
+    field: __all__.clear()
+'''
+        new File(packageDir, "localexport.py").text = '''\
+from .locallist import *
+'''
         // a function's own TYPE_CHECKING is not the module's: the module's block still only type checkers read
         new File(packageDir, "shadowed.py").text = '''\
 from typing import TYPE_CHECKING
@@ -1583,6 +1595,7 @@ from .privexport import _Mark as private
 from .postponedexport import Mark as postponedexport
 from .annotatedexport import Mark as annotatedexport
 from .annotatedreadexport import Mark as annotatedread
+from .localexport import Mark as localexport
 from .shadowed import Mark as shadowed
 from .defaulted import Mark as defaulted
 from .maybe import Mark as maybe
@@ -1716,6 +1729,7 @@ annotationcopied()(handler)  # annotation copied
 postponedexport()(handler)  # postponed export
 annotatedexport()(handler)
 annotatedread()(handler)  # annotated read
+localexport()(handler)  # local annotation
 annotationdropped()(handler)  # annotation dropped
 guardedsetup()(handler)  # guarded setup
 guardedwrite()(handler)  # guarded write
@@ -1782,6 +1796,7 @@ def looped():
             lineOf(routes, '# annotation copied'),
             lineOf(routes, '# postponed export'),
             lineOf(routes, '# annotated read'),
+            lineOf(routes, '# local annotation'),
             lineOf(routes, '# annotation dropped'),
             lineOf(routes, '# guarded setup'),
             lineOf(routes, '# guarded write'),
@@ -1793,7 +1808,7 @@ def looped():
             lineOf(routes, '# before loop'),
             lineOf(routes, '# in loop'),
         ] as Set
-        found.size() == 40
+        found.size() == 41
 
         cleanup:
         sourceDir?.deleteDir()

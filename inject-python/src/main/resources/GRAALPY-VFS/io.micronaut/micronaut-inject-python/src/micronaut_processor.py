@@ -5464,8 +5464,10 @@ def _all_changed_in_functions(tree, guard=lambda test: False):
     """
     comprehensions = (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)
     guard = _guard_in_functions(tree, guard)
-    # from __future__ import annotations keeps the annotations of variables as strings, never evaluated
+    # from __future__ import annotations keeps the annotations of variables as strings, never evaluated, and those
+    # of a function's own variables are never evaluated either
     postponed = _postpones_annotations(tree)
+    unevaluated = set()
 
     changes = _changes_all
 
@@ -5495,6 +5497,8 @@ def _all_changed_in_functions(tree, guard=lambda test: False):
             else:
                 inner = closure and "__all__" not in _scope_locals(node)
             body = [node.body] if isinstance(node, ast.Lambda) else node.body
+            if not isinstance(node, ast.Lambda):
+                unevaluated.update(id(own) for own in _scope_own_nodes(node.body) if isinstance(own, ast.AnnAssign))
             return any(visit(child, inner, inner, True) for child in body)
         if isinstance(node, comprehensions):
             if visit(node.generators[0].iter, here, closure, counted, node.generators[0]):
@@ -5522,7 +5526,7 @@ def _all_changed_in_functions(tree, guard=lambda test: False):
             return False
         if isinstance(node, ast.If) and guard(node.test):
             return any(visit(child, here, closure, counted, node) for child in [node.test] + node.orelse)
-        if isinstance(node, ast.AnnAssign) and postponed:
+        if isinstance(node, ast.AnnAssign) and (postponed or id(node) in unevaluated):
             return any(visit(child, here, closure, counted, node) for child in [node.target, node.value]
                        if child is not None)
         if here and counted and changes(node, parent):
