@@ -22,6 +22,7 @@ import io.micronaut.http.ByteBodyHttpResponse;
 import io.micronaut.http.HttpResponse;
 import io.micronaut.http.HttpResponseWrapper;
 import io.micronaut.http.client.ProxyHttpClient;
+import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -98,11 +99,11 @@ public final class ProxyResponses {
      * it is released, so that discarding the response again, e.g. from a Reactor discard hook as
      * well, releases nothing twice, even if the calls overlap. Never throws.
      *
-     * @param response     The response that will not be relayed
+     * @param response     The response that will not be relayed. Null is left alone
      * @param log          The logger of failures
      * @param bodyReleaser Releases an object body of a type of the runtime, e.g. a Netty buffer
      */
-    public static void discard(HttpResponse<?> response, Logger log, BodyReleaser bodyReleaser) {
+    public static void discard(@Nullable HttpResponse<?> response, Logger log, BodyReleaser bodyReleaser) {
         if (response == null) {
             return;
         }
