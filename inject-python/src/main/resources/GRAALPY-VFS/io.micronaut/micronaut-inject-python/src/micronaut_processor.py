@@ -5443,7 +5443,9 @@ def _guard_in_functions(tree, guard):
     flags, modules = set(), set()
     for statement in tree.body:
         if isinstance(statement, ast.ImportFrom) and statement.module in typing_modules and not statement.level:
-            flags.update(alias.asname or alias.name for alias in statement.names if alias.name == "TYPE_CHECKING")
+            # by name, or by a star import, which binds it as typing and typing_extensions both list it
+            flags.update("TYPE_CHECKING" if alias.name == "*" else alias.asname or alias.name
+                         for alias in statement.names if alias.name in ("TYPE_CHECKING", "*"))
         elif isinstance(statement, ast.Import):
             modules.update(alias.asname or alias.name for alias in statement.names if alias.name in typing_modules)
 
@@ -5476,8 +5478,15 @@ def _guard_in_functions(tree, guard):
             bound = [node.rest]
         elif isinstance(node, (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)):
             bound = list(_assignment_expression_targets(node))
+        typing_star = (isinstance(node, ast.ImportFrom) and node.module in typing_modules and not node.level)
         for name in bound:
-            if name == "*":
+            if name == "*" and typing_star:
+                # a star import of typing binds its flag, and of the other names what it lists, where that is known
+                listed = _typing_star_names(node.module)
+                bindings = {key: count + 1 if key == "TYPE_CHECKING" else
+                            count if listed is not None and key not in listed else 2
+                            for key, count in bindings.items()}
+            elif name == "*":
                 # a star import may bind any name
                 bindings = {key: 2 for key in bindings}
             elif name in bindings:

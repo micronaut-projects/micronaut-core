@@ -1424,6 +1424,18 @@ def setup():
 
 setup()
 '''
+        // as does a flag a star import of typing binds
+        new File(packageDir, "guardedstarwrite.py").text = '''\
+from .markers import Mark
+from typing import *
+
+def setup():
+    global Mark
+    if TYPE_CHECKING:
+        Mark = None
+
+setup()
+'''
         new File(packageDir, "localguard.py").text = '''\
 from .markers import Mark
 
@@ -1767,6 +1779,7 @@ from .annotationcopied import Mark as annotationcopied
 from .annotationdropped import Mark as annotationdropped
 from .guardedsetup import Mark as guardedsetup
 from .guardedwrite import Mark as guardedwrite
+from .guardedstarwrite import Mark as guardedstarwrite
 from .localguard import Mark as localguard
 from .nonlocalflag import Mark as nonlocalflag
 from .shadowedflag import Mark as shadowedflag
@@ -1864,6 +1877,7 @@ typingafter()(handler)  # typing after
 annotationdropped()(handler)  # annotation dropped
 guardedsetup()(handler)  # guarded setup
 guardedwrite()(handler)  # guarded write
+guardedstarwrite()(handler)  # guarded star write
 localguard()(handler)  # local guard
 nonlocalflag()(handler)
 shadowedflag()(handler)  # shadowed flag
@@ -1935,6 +1949,7 @@ def looped():
             lineOf(routes, '# kept list'),
             lineOf(routes, '# typing facade'),
             lineOf(routes, '# typing after'),
+            lineOf(routes, '# guarded star write'),
             lineOf(routes, '# annotation dropped'),
             lineOf(routes, '# guarded setup'),
             lineOf(routes, '# guarded write'),
@@ -1946,7 +1961,7 @@ def looped():
             lineOf(routes, '# before loop'),
             lineOf(routes, '# in loop'),
         ] as Set
-        found.size() == 48
+        found.size() == 49
 
         cleanup:
         sourceDir?.deleteDir()
