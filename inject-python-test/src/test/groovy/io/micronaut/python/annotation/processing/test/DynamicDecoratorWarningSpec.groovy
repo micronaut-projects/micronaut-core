@@ -768,6 +768,8 @@ from .markers import Mark
 
 __all__ = ["Mark"]
 
+field: __all__.clear()
+
 class Holder:
     field: __all__.clear()
 '''

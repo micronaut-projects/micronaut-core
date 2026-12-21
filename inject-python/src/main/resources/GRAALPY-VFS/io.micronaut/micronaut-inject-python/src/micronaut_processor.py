@@ -5296,6 +5296,10 @@ def _declared_all(tree):
     # what the module's own scope does with it, as it runs: a function's names of its own are its, and an if only
     # type checkers read does not run
     nodes = list(_module_scope_nodes(tree.body, guard))
+    if _postpones_annotations(tree):
+        # the annotations of a module that postpones them are kept as strings, never evaluated
+        postponed = {id(part) for node in nodes if isinstance(node, ast.AnnAssign) for part in ast.walk(node.annotation)}
+        nodes = [node for node in nodes if id(node) not in postponed]
     if any(isinstance(node, (ast.Import, ast.ImportFrom)) and any((alias.asname or alias.name.split('.')[0]) == "__all__"
                                                                 for alias in node.names) for node in nodes):
         # bound by an import: what it lists is another module's
