@@ -5457,8 +5457,12 @@ def _guard_in_functions(tree, guard):
         modules.clear()
     # a name of the builtins reads the builtin, which is true, where nothing has bound it yet: such a name is the flag
     # (or typing) only as the imports the module opens with bind it, before any of its code runs that may read it; a
-    # docstring, or a literal assigned to names, reads nothing
+    # docstring, or a literal assigned to names, reads nothing: a constant, or a tuple of literals
     builtin_names = set(dir(builtins))
+
+    def literal(node):
+        return isinstance(node, ast.Constant) or (isinstance(node, ast.Tuple) and all(map(literal, node.elts)))
+
     opening = set()
     for statement in tree.body:
         if isinstance(statement, ast.ImportFrom):
@@ -5469,7 +5473,7 @@ def _guard_in_functions(tree, guard):
             opening.update((alias.asname or alias.name, "module") for alias in statement.names
                            if alias.name in typing_modules)
         elif not ((isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Constant))
-                  or (isinstance(statement, ast.Assign) and isinstance(statement.value, ast.Constant)
+                  or (isinstance(statement, ast.Assign) and literal(statement.value)
                       and all(isinstance(target, ast.Name) for target in statement.targets))):
             break
 

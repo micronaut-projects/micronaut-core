@@ -1825,6 +1825,7 @@ setup()
         new File(packageDir, "builtinmodule.py").text = '''\
 """A module whose version comes before its imports."""
 __version__ = "1"
+__version_info__ = (1, (0, "final"))
 import typing as bool
 from .markers import Mark
 
