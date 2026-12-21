@@ -789,6 +789,19 @@ def clear(arg: __all__.clear()):
 Mark = lambda: (lambda target: target)
 from .annotatedlist import *
 '''
+        // while one that only reads an item of it leaves the list known: a star import binds the annotation
+        new File(packageDir, "annotatedreads.py").text = '''\
+from typing import Annotated
+from .markers import Mark
+
+__all__ = ["Mark"]
+
+def read() -> Annotated[str, __all__[0]]:
+    return ""
+'''
+        new File(packageDir, "annotatedreadexport.py").text = '''\
+from .annotatedreads import *
+'''
         // a function's own TYPE_CHECKING is not the module's: the module's block still only type checkers read
         new File(packageDir, "shadowed.py").text = '''\
 from typing import TYPE_CHECKING
@@ -1569,6 +1582,7 @@ from .relisted import Mark as relisted
 from .privexport import _Mark as private
 from .postponedexport import Mark as postponedexport
 from .annotatedexport import Mark as annotatedexport
+from .annotatedreadexport import Mark as annotatedread
 from .shadowed import Mark as shadowed
 from .defaulted import Mark as defaulted
 from .maybe import Mark as maybe
@@ -1701,6 +1715,7 @@ annotationunpacked()(handler)
 annotationcopied()(handler)  # annotation copied
 postponedexport()(handler)  # postponed export
 annotatedexport()(handler)
+annotatedread()(handler)  # annotated read
 annotationdropped()(handler)  # annotation dropped
 guardedsetup()(handler)  # guarded setup
 guardedwrite()(handler)  # guarded write
@@ -1766,6 +1781,7 @@ def looped():
             lineOf(routes, '# annotation dict'),
             lineOf(routes, '# annotation copied'),
             lineOf(routes, '# postponed export'),
+            lineOf(routes, '# annotated read'),
             lineOf(routes, '# annotation dropped'),
             lineOf(routes, '# guarded setup'),
             lineOf(routes, '# guarded write'),
@@ -1777,7 +1793,7 @@ def looped():
             lineOf(routes, '# before loop'),
             lineOf(routes, '# in loop'),
         ] as Set
-        found.size() == 39
+        found.size() == 40
 
         cleanup:
         sourceDir?.deleteDir()

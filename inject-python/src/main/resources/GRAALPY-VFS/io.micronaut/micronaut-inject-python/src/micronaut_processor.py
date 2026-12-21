@@ -5301,12 +5301,18 @@ def _declared_all(tree):
         postponed = {id(part) for node in nodes if isinstance(node, ast.AnnAssign) for part in ast.walk(node.annotation)}
         nodes = [node for node in nodes if id(node) not in postponed]
     else:
-        # the parameter and return annotations of a def run where it is defined, as its defaults do
+        # the parameter and return annotations of a def run where it is defined, as its defaults do: one that may
+        # change the list leaves what it lists unknown, while one that only reads it, as an item of it, does not
         definitions = [node for node in nodes if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))]
         while definitions:
-            annotations = list(_module_scope_nodes(_function_annotations(definitions.pop()), guard))
-            nodes += annotations
-            definitions += [node for node in annotations if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))]
+            for annotation in _function_annotations(definitions.pop()):
+                parents = {id(child): parent for parent in ast.walk(annotation)
+                           for child in ast.iter_child_nodes(parent)}
+                for node in _module_scope_nodes([annotation], guard):
+                    if _changes_all(node, parents.get(id(node))):
+                        return _UNKNOWN_ALL
+                    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        definitions.append(node)
     if any(isinstance(node, (ast.Import, ast.ImportFrom)) and any((alias.asname or alias.name.split('.')[0]) == "__all__"
                                                                 for alias in node.names) for node in nodes):
         # bound by an import: what it lists is another module's
@@ -5414,6 +5420,40 @@ def _guard_in_functions(tree, guard):
     return lambda test: guard(test) or (name_of(test) in once and id(test) not in shadowed)
 
 
+def _changes_all(node, parent):
+    """
+    Whether a node, whose parent is given, may change the list a bare ``__all__`` names there: a call of a method of
+    it, an item of it assigned or deleted, an addition to it in place, or a read of it that hands it on.
+    """
+    return ((isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Name) and node.target.id == "__all__")
+            or (isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == "__all__")
+            or (isinstance(node, ast.Subscript) and isinstance(node.ctx, (ast.Store, ast.Del))
+                and isinstance(node.value, ast.Name) and node.value.id == "__all__")
+            or _all_escapes(node, parent))
+
+
+def _all_escapes(node, parent):
+    """
+    Whether a read of ``__all__`` hands the list where it may be changed, as by another name: anything but a test of
+    whether it holds something, which compares its items, a test of whether it is empty, a loop over it or an item of
+    it. A call may be of a name the code binds to anything, and an object compared with it is handed it, as is the
+    value of an and or an or.
+    """
+    if not (isinstance(node, ast.Name) and node.id == "__all__" and isinstance(node.ctx, ast.Load)):
+        return False
+    if isinstance(parent, ast.Compare):
+        # the last operand of a test of whether it holds something: one before it is handed to the next test too
+        return not (parent.comparators[-1] is node and isinstance(parent.ops[-1], (ast.In, ast.NotIn)))
+    if isinstance(parent, (ast.For, ast.AsyncFor, ast.comprehension)) and parent.iter is node:
+        return False
+    if isinstance(parent, (ast.If, ast.While, ast.IfExp, ast.Assert)) and parent.test is node:
+        # whether it holds anything: the test, not the list, is what the code goes on with
+        return False
+    if isinstance(parent, ast.UnaryOp) and isinstance(parent.op, ast.Not):
+        return False
+    return not (isinstance(parent, ast.Subscript) and parent.value is node and isinstance(parent.ctx, ast.Load))
+
+
 def _all_changed_in_functions(tree, guard=lambda test: False):
     """
     Whether code that is not the module's own may change the module's ``__all__``: a function, a class body, a lambda
@@ -5427,31 +5467,7 @@ def _all_changed_in_functions(tree, guard=lambda test: False):
     # from __future__ import annotations keeps the annotations of variables as strings, never evaluated
     postponed = _postpones_annotations(tree)
 
-    def changes(node, parent):
-        return ((isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Name) and node.target.id == "__all__")
-                or (isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == "__all__")
-                or (isinstance(node, ast.Subscript) and isinstance(node.ctx, (ast.Store, ast.Del))
-                    and isinstance(node.value, ast.Name) and node.value.id == "__all__")
-                or escapes(node, parent))
-
-    def escapes(node, parent):
-        # the list read where it may be handed to code that changes it, as by another name: anything but a test of
-        # whether it holds something, which compares its items, a test of whether it is empty, a loop over it or an
-        # item of it. A call may be of a name the code binds to anything, and an object compared with it is handed
-        # it, as is the value of an and or an or
-        if not (isinstance(node, ast.Name) and node.id == "__all__" and isinstance(node.ctx, ast.Load)):
-            return False
-        if isinstance(parent, ast.Compare):
-            # the last operand of a test of whether it holds something: one before it is handed to the next test too
-            return not (parent.comparators[-1] is node and isinstance(parent.ops[-1], (ast.In, ast.NotIn)))
-        if isinstance(parent, (ast.For, ast.AsyncFor, ast.comprehension)) and parent.iter is node:
-            return False
-        if isinstance(parent, (ast.If, ast.While, ast.IfExp, ast.Assert)) and parent.test is node:
-            # whether it holds anything: the test, not the list, is what the code goes on with
-            return False
-        if isinstance(parent, ast.UnaryOp) and isinstance(parent.op, ast.Not):
-            return False
-        return not (isinstance(parent, ast.Subscript) and parent.value is node and isinstance(parent.ctx, ast.Load))
+    changes = _changes_all
 
     def declared(scope, kind):
         # a global or nonlocal statement of the scope itself, not of one nested in it
