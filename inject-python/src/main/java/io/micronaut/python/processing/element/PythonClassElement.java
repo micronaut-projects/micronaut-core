@@ -920,15 +920,6 @@ public sealed class PythonClassElement extends AbstractPythonClassElement permit
         return new BaseKinds(classBase, interfaceBase);
     }
 
-    /**
-     * The kinds of the direct bases of a class.
-     *
-     * @param classBase     Whether a base is a class
-     * @param interfaceBase Whether a base is an interface
-     */
-    private record BaseKinds(boolean classBase, boolean interfaceBase) {
-    }
-
     private static boolean isProtocolType(String typeName) {
         return typeName.equals("typing.Protocol")
             || typeName.equals("typing_extensions.Protocol")
@@ -1226,5 +1217,14 @@ public sealed class PythonClassElement extends AbstractPythonClassElement permit
             ClassElement pythonClass = findPythonClass(typeRef);
             return pythonClass != null && pythonClass.getName().equals(getName());
         });
+    }
+
+    /**
+     * The kinds of the direct bases of a class.
+     *
+     * @param classBase     Whether a base is a class
+     * @param interfaceBase Whether a base is an interface
+     */
+    private record BaseKinds(boolean classBase, boolean interfaceBase) {
     }
 }
