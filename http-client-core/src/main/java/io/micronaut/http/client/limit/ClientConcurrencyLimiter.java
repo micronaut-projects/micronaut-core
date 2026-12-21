@@ -25,7 +25,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.LongAdder;
 
 /**
- * Caps the exchanges in flight of a service client, whatever the connections and HTTP/2 streams
+ * Caps the exchanges in flight of clients sharing a configuration, whatever the connections and HTTP/2 streams
  * they use. An exchange over the cap fails at once with a
  * {@link io.micronaut.http.client.exceptions.ConcurrencyLimitExceededException} before it is
  * sent: there is no wait queue.

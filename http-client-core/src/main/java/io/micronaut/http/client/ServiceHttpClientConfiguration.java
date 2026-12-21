@@ -26,7 +26,6 @@ import io.micronaut.http.context.ClientContextPathProvider;
 import io.micronaut.http.ssl.AbstractClientSslConfiguration;
 import io.micronaut.http.ssl.SslConfiguration;
 import io.micronaut.http.client.loadbalance.OutlierDetectionConfiguration;
-import io.micronaut.http.client.limit.ClientConcurrencyLimiter;
 import io.micronaut.runtime.ApplicationConfiguration;
 import jakarta.inject.Inject;
 
@@ -36,7 +35,6 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.concurrent.atomic.AtomicReference;
 
 import static io.micronaut.http.client.ServiceHttpClientConfiguration.PREFIX;
 
@@ -88,9 +86,6 @@ public class ServiceHttpClientConfiguration extends HttpClientConfiguration impl
     private String loadBalancerStrategy;
     @Nullable
     private String loadBalancerKeyHeader;
-    private int maxConcurrentRequests;
-    private final AtomicReference<@Nullable ClientConcurrencyLimiter> concurrencyLimiter = new AtomicReference<>();
-    private boolean concurrencyLimitUsed;
 
     /**
      * Creates a new client configuration for the given service ID.
@@ -442,61 +437,9 @@ public class ServiceHttpClientConfiguration extends HttpClientConfiguration impl
         this.loadBalancerKeyHeader = loadBalancerKeyHeader;
     }
 
-    /**
-     * The maximum number of exchanges of this service in flight at once, across all its
-     * connections and HTTP/2 streams, counted from the selection of an instance until the response
-     * body is done, also through the redirects it follows. An exchange over the cap fails at once
-     * with a {@link io.micronaut.http.client.exceptions.ConcurrencyLimitExceededException}.
-     * {@code 0}, the default, disables the cap. Requests with an absolute URI are counted too.
-     *
-     * @return The maximum number of exchanges in flight, or {@code 0} for no cap
-     * @since 5.3.0
-     */
-    @Experimental
-    public int getMaxConcurrentRequests() {
-        return maxConcurrentRequests;
-    }
-
-    /**
-     * @param maxConcurrentRequests The maximum number of exchanges in flight, or {@code 0} for no cap
-     * @since 5.3.0
-     */
-    @Experimental
-    public void setMaxConcurrentRequests(int maxConcurrentRequests) {
-        if (maxConcurrentRequests < 0) {
-            throw new IllegalArgumentException("max-concurrent-requests must not be negative: " + maxConcurrentRequests);
-        }
-        synchronized (concurrencyLimiter) {
-            if (concurrencyLimitUsed && maxConcurrentRequests != this.maxConcurrentRequests) {
-                // clients hold the limiter: a different cap would not apply to all of them
-                throw new IllegalStateException("max-concurrent-requests cannot change once the clients of the service use it");
-            }
-            this.maxConcurrentRequests = maxConcurrentRequests;
-        }
-    }
-
-    /**
-     * The limiter of {@link #getMaxConcurrentRequests()}, shared by all the clients of this
-     * service, created on first use. Its state can be read by a metrics module. The maximum
-     * cannot change once it was looked up.
-     *
-     * @return The limiter, or {@code null} if there is no cap
-     * @since 5.3.0
-     */
-    @Experimental
-    public @Nullable ClientConcurrencyLimiter getConcurrencyLimiter() {
-        synchronized (concurrencyLimiter) {
-            concurrencyLimitUsed = true;
-            if (maxConcurrentRequests <= 0) {
-                return null;
-            }
-            ClientConcurrencyLimiter limiter = concurrencyLimiter.get();
-            if (limiter == null) {
-                limiter = new ClientConcurrencyLimiter(serviceId, maxConcurrentRequests);
-                concurrencyLimiter.set(limiter);
-            }
-            return limiter;
-        }
+    @Override
+    String concurrencyLimiterName() {
+        return serviceId;
     }
 
     /**

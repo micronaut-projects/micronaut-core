@@ -54,6 +54,7 @@ import io.micronaut.http.client.RawHttpClientRegistry;
 import io.micronaut.http.client.annotation.Client;
 import io.micronaut.http.client.exceptions.HttpClientException;
 import io.micronaut.http.client.filter.ClientFilterResolutionContext;
+import io.micronaut.http.client.limit.PermitHandOff;
 import io.micronaut.http.client.jdk.cookie.CompositeCookieDecoder;
 import io.micronaut.http.client.jdk.cookie.CookieDecoder;
 import io.micronaut.http.client.jdk.cookie.DefaultCookieDecoder;
@@ -383,10 +384,10 @@ public final class DefaultJdkHttpClientRegistry implements AutoCloseable, HttpCl
                 annotationMetadata
             );
             if (clientId != null) {
-                // the cap of a service is shared by all its clients, whatever their configuration
+                // the limit of a service applies to all its clients, whatever their configuration:
+                // a service that disables it (null) also disables that of an explicit configuration, with a log line
                 beanContext.findBean(ServiceHttpClientConfiguration.class, Qualifiers.byName(clientId))
-                    .map(ServiceHttpClientConfiguration::getConcurrencyLimiter)
-                    .ifPresent(client::useConcurrencyLimiter);
+                    .ifPresent(service -> client.useConcurrencyLimiter(PermitHandOff.serviceLimiter(service, configuration)));
             }
 
             final JsonFeatures jsonFeatures = clientKey.jsonFeatures;

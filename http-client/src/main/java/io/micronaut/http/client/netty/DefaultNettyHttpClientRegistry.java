@@ -59,6 +59,7 @@ import io.micronaut.http.client.StreamingHttpClientRegistry;
 import io.micronaut.http.client.annotation.Client;
 import io.micronaut.http.client.exceptions.HttpClientException;
 import io.micronaut.http.client.filter.ClientFilterResolutionContext;
+import io.micronaut.http.client.limit.PermitHandOff;
 import io.micronaut.http.client.netty.ssl.ClientSslBuilder;
 import io.micronaut.http.client.netty.ssl.NettyClientSslFactory;
 import io.micronaut.http.client.sse.SseClient;
@@ -658,10 +659,10 @@ class DefaultNettyHttpClientRegistry implements AutoCloseable,
             }
             DefaultHttpClient client = builder.build();
             if (clientId != null) {
-                // the cap of a service is shared by all its clients, whatever their configuration
+                // the limit of a service applies to all its clients, whatever their configuration:
+                // a service that disables it (null) also disables that of an explicit configuration, with a log line
                 beanContext.findBean(ServiceHttpClientConfiguration.class, Qualifiers.byName(clientId))
-                    .map(ServiceHttpClientConfiguration::getConcurrencyLimiter)
-                    .ifPresent(client::useConcurrencyLimiter);
+                    .ifPresent(service -> client.useConcurrencyLimiter(PermitHandOff.serviceLimiter(service, configuration)));
             }
             return client;
         });

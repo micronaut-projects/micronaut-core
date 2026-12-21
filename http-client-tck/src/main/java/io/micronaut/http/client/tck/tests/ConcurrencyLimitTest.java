@@ -16,8 +16,12 @@
 package io.micronaut.http.client.tck.tests;
 
 import io.micronaut.context.ApplicationContext;
+import io.micronaut.context.annotation.ConfigurationProperties;
 import io.micronaut.context.annotation.Requires;
+import io.micronaut.context.annotation.Value;
 import io.micronaut.core.io.buffer.ByteBuffer;
+import io.micronaut.discovery.ServiceInstance;
+import io.micronaut.discovery.ServiceInstanceList;
 import io.micronaut.http.HttpRequest;
 import io.micronaut.http.HttpResponse;
 import io.micronaut.http.MutableHttpRequest;
@@ -26,11 +30,14 @@ import io.micronaut.http.annotation.RequestFilter;
 import io.micronaut.http.MediaType;
 import io.micronaut.http.annotation.Controller;
 import io.micronaut.http.annotation.Get;
+import io.micronaut.http.client.DefaultHttpClientConfiguration;
 import io.micronaut.http.client.HttpClient;
+import io.micronaut.http.client.HttpClientConfiguration;
 import io.micronaut.http.client.HttpClientRegistry;
 import io.micronaut.http.client.HttpVersionSelection;
 import io.micronaut.http.client.ServiceHttpClientConfiguration;
 import io.micronaut.http.client.StreamingHttpClient;
+import io.micronaut.http.client.annotation.Client;
 import io.micronaut.http.client.exceptions.ConcurrencyLimitExceededException;
 import io.micronaut.http.client.limit.ClientConcurrencyLimiter;
 import io.micronaut.http.tck.ServerUnderTest;
@@ -46,6 +53,7 @@ import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
 import java.net.URI;
+import java.net.URL;
 import java.time.Duration;
 import java.util.HashMap;
 import java.util.List;
@@ -57,7 +65,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.LockSupport;
 
 /**
- * The cap of exchanges in flight of a service client: an exchange over it fails at once, and
+ * The cap of exchanges in flight of an HTTP client: an exchange over it fails at once, and
  * every permit is given back, whether the exchange completes, is cancelled, follows a redirect, or
  * streams its body.
  */
@@ -69,6 +77,227 @@ import java.util.concurrent.locks.LockSupport;
 class ConcurrencyLimitTest {
     static final String SPEC_NAME = "ConcurrencyLimitTest";
     private static final String SERVICE = "capped";
+    private static final String DISCOVERY_SPEC_NAME = SPEC_NAME + "-discovery";
+    private static final String CUSTOM_SPEC_NAME = SPEC_NAME + "-custom";
+
+    @Test
+    void programmaticClientsShareTheLimitOfTheirConfiguration() throws Exception {
+        DefaultHttpClientConfiguration configuration = new DefaultHttpClientConfiguration();
+        configuration.setMaxConcurrentRequests(1);
+        try (ServerUnderTest server = server()) {
+            int port = server.getPort().orElseThrow();
+            // two hosts of the same server: the permits are shared, not counted per host. The
+            // client keys its connection pools by host, so localhost and 127.0.0.1 are distinct
+            // hosts for it although they reach the same server
+            String absolute = "http://localhost:" + port + "/concurrency-limit/slow";
+            URL loopback = URI.create("http://127.0.0.1:" + port).toURL();
+            try (HttpClient first = HttpClient.create(null, configuration);
+                 HttpClient second = HttpClient.create(loopback, configuration)) {
+                ClientConcurrencyLimiter limiter = configuration.getConcurrencyLimiter();
+                Assertions.assertNotNull(limiter);
+                Gate gate = server.getApplicationContext().getBean(Gate.class);
+                gate.close();
+                CompletableFuture<String> pending = Mono.from(first.retrieve(HttpRequest.GET(absolute), String.class)).toFuture();
+                awaitInFlight(limiter, 1);
+                ConcurrencyLimitExceededException limit = Assertions.assertInstanceOf(ConcurrencyLimitExceededException.class,
+                    failure(Mono.from(second.retrieve(HttpRequest.GET("/concurrency-limit/slow"), String.class)).toFuture()));
+                Assertions.assertEquals("default", limit.getLimiterName());
+                Assertions.assertTrue(pending.cancel(true));
+                awaitInFlight(limiter, 0);
+                gate.open();
+                Assertions.assertEquals("open", second.toBlocking().retrieve("/concurrency-limit/slow"));
+                awaitInFlight(limiter, 0);
+                Assertions.assertEquals(2, limiter.getAcquiredCount());
+                Assertions.assertEquals(1, limiter.getRejectedCount());
+            }
+        }
+    }
+
+    @Test
+    void servicesInheritTheDefaultLimitWithIndependentPermits() throws Exception {
+        try (ServerUnderTest server = server();
+             ApplicationContext clients = ApplicationContext.run(Map.of(
+                 "micronaut.http.client.max-concurrent-requests", 2,
+                 "micronaut.http.services." + SERVICE + ".url", server.getURL().orElseThrow().toString(),
+                 "micronaut.http.services.unlimited.max-concurrent-requests", 0,
+                 "micronaut.http.services.wider.max-concurrent-requests", 5))) {
+            DefaultHttpClientConfiguration defaults = clients.getBean(DefaultHttpClientConfiguration.class);
+            ClientConcurrencyLimiter service = limiter(clients);
+            Assertions.assertEquals(2, service.getMaxConcurrent());
+            Assertions.assertEquals(SERVICE, service.getName());
+            Assertions.assertNotSame(defaults.getConcurrencyLimiter(), service);
+            Assertions.assertNull(clients.getBean(ServiceHttpClientConfiguration.class, Qualifiers.byName("unlimited")).getConcurrencyLimiter());
+            ClientConcurrencyLimiter wider = clients.getBean(ServiceHttpClientConfiguration.class, Qualifiers.byName("wider")).getConcurrencyLimiter();
+            Assertions.assertNotNull(wider);
+            Assertions.assertEquals(5, wider.getMaxConcurrent());
+
+            // the inherited limit of one service is used up, another service still has permits
+            Runnable first = service.tryAcquire();
+            Runnable second = service.tryAcquire();
+            Assertions.assertNotNull(first);
+            Assertions.assertNotNull(second);
+            Assertions.assertNull(service.tryAcquire());
+            Runnable other = wider.tryAcquire();
+            Assertions.assertNotNull(other);
+            first.run();
+            second.run();
+            other.run();
+        }
+    }
+
+    @Test
+    void aServiceWithALimitOfZeroIsNotLimitedByTheDefault() throws Exception {
+        try (ServerUnderTest server = server();
+             ApplicationContext clients = ApplicationContext.run(Map.of(
+                 "micronaut.http.client.max-concurrent-requests", 1,
+                 "micronaut.http.services.unlimited.url", server.getURL().orElseThrow().toString(),
+                 "micronaut.http.services.unlimited.read-timeout", "60s",
+                 "micronaut.http.services.unlimited.max-concurrent-requests", 0))) {
+            HttpClient client = client(clients, "unlimited");
+            Gate gate = server.getApplicationContext().getBean(Gate.class);
+            CompletableFuture<String> pending = gate.close();
+
+            CompletableFuture<String> first = Mono.from(client.retrieve(HttpRequest.GET("/concurrency-limit/slow"), String.class)).toFuture();
+            gate.arrived().get(30, TimeUnit.SECONDS);
+            // over the inherited limit of 1, but the service disabled it
+            CompletableFuture<String> second = Mono.from(client.retrieve(HttpRequest.GET("/concurrency-limit/slow"), String.class)).toFuture();
+            pending.complete("done");
+            Assertions.assertEquals("done", first.get(30, TimeUnit.SECONDS));
+            Assertions.assertEquals("done", second.get(30, TimeUnit.SECONDS));
+            gate.open();
+        }
+    }
+
+    @Test
+    void servicesInheritingTheDefaultLimitCountTheirRequestsSeparately() throws Exception {
+        try (ServerUnderTest server = server();
+             ApplicationContext clients = ApplicationContext.run(Map.of(
+                 "micronaut.http.client.max-concurrent-requests", 1,
+                 "micronaut.http.services." + SERVICE + ".url", server.getURL().orElseThrow().toString(),
+                 "micronaut.http.services." + SERVICE + ".read-timeout", "60s",
+                 "micronaut.http.services.other.url", server.getURL().orElseThrow().toString()))) {
+            HttpClient capped = client(clients, SERVICE);
+            HttpClient other = client(clients, "other");
+            Gate gate = server.getApplicationContext().getBean(Gate.class);
+            CompletableFuture<String> pending = gate.close();
+
+            CompletableFuture<String> first = Mono.from(capped.retrieve(HttpRequest.GET("/concurrency-limit/slow"), String.class)).toFuture();
+            gate.arrived().get(30, TimeUnit.SECONDS);
+            ConcurrencyLimitExceededException limit = Assertions.assertInstanceOf(ConcurrencyLimitExceededException.class,
+                failure(Mono.from(capped.retrieve(HttpRequest.GET("/concurrency-limit/fast"), String.class)).toFuture()));
+            Assertions.assertEquals(SERVICE, limit.getLimiterName());
+            // the other service inherited the same limit with a permit of its own
+            Assertions.assertEquals("fast", other.toBlocking().retrieve("/concurrency-limit/fast"));
+
+            pending.complete("done");
+            Assertions.assertEquals("done", first.get(30, TimeUnit.SECONDS));
+            gate.open();
+        }
+    }
+
+    @Test
+    void clientsOfACustomConfigurationShareItsLimit() throws Exception {
+        try (ServerUnderTest server = server();
+             ApplicationContext clients = ApplicationContext.run(Map.of(
+                 "spec.name", CUSTOM_SPEC_NAME,
+                 CustomClientConfiguration.URL_PROPERTY, server.getURL().orElseThrow().toString(),
+                 CustomClientConfiguration.PREFIX + ".max-concurrent-requests", 1,
+                 CustomClientConfiguration.PREFIX + ".read-timeout", "60s"))) {
+            CustomSlowClient slow = clients.getBean(CustomSlowClient.class);
+            CustomFastClient fast = clients.getBean(CustomFastClient.class);
+            Gate gate = server.getApplicationContext().getBean(Gate.class);
+            CompletableFuture<String> pending = gate.close();
+
+            CompletableFuture<String> first = slow.slow();
+            gate.arrived().get(30, TimeUnit.SECONDS);
+            ConcurrencyLimitExceededException limit = Assertions.assertInstanceOf(ConcurrencyLimitExceededException.class, failure(fast.fast()));
+            Assertions.assertEquals("default", limit.getLimiterName());
+
+            pending.complete("done");
+            Assertions.assertEquals("done", first.get(30, TimeUnit.SECONDS));
+            gate.open();
+            Assertions.assertEquals("fast", fast.fast().get(30, TimeUnit.SECONDS));
+        }
+    }
+
+    @Test
+    void aServiceThatDisablesTheLimitDisablesThatOfTheConfigurationOfItsClient() throws Exception {
+        try (ServerUnderTest server = server();
+             ApplicationContext clients = ApplicationContext.run(Map.of(
+                 "spec.name", CUSTOM_SPEC_NAME,
+                 CustomClientConfiguration.URL_PROPERTY, server.getURL().orElseThrow().toString(),
+                 CustomClientConfiguration.PREFIX + ".max-concurrent-requests", 1,
+                 CustomClientConfiguration.PREFIX + ".read-timeout", "60s",
+                 "micronaut.http.services." + CustomServiceClient.ID + ".url", server.getURL().orElseThrow().toString(),
+                 "micronaut.http.services." + CustomServiceClient.ID + ".max-concurrent-requests", 0))) {
+            // the client names a configuration limited to 1, but its service disables the limit
+            CustomServiceClient client = clients.getBean(CustomServiceClient.class);
+            Gate gate = server.getApplicationContext().getBean(Gate.class);
+            CompletableFuture<String> pending = gate.close();
+
+            CompletableFuture<String> first = client.slow();
+            gate.arrived().get(30, TimeUnit.SECONDS);
+            CompletableFuture<String> second = client.slow();
+            pending.complete("done");
+            Assertions.assertEquals("done", first.get(30, TimeUnit.SECONDS));
+            Assertions.assertEquals("done", second.get(30, TimeUnit.SECONDS));
+            gate.open();
+        }
+    }
+
+    @Test
+    void aServiceFoundOnlyThroughDiscoverySharesTheDefaultPermits() throws Exception {
+        try (ServerUnderTest server = server();
+             ApplicationContext clients = ApplicationContext.run(Map.of(
+                 "spec.name", DISCOVERY_SPEC_NAME,
+                 DiscoveredInstances.URL_PROPERTY, server.getURL().orElseThrow().toString(),
+                 "micronaut.http.client.max-concurrent-requests", 1))) {
+            // no micronaut.http.services entry: the client of the service uses the default configuration
+            Assertions.assertTrue(clients.findBean(ServiceHttpClientConfiguration.class, Qualifiers.byName(DiscoveredInstances.ID)).isEmpty());
+            HttpClient injected = clients.getBean(HttpClient.class);
+            HttpClient discovered = clients.getBean(HttpClientRegistry.class).getClient(
+                HttpVersionSelection.forClientConfiguration(clients.getBean(HttpClientConfiguration.class)), DiscoveredInstances.ID, null);
+            Gate gate = server.getApplicationContext().getBean(Gate.class);
+            CompletableFuture<String> pending = gate.close();
+
+            CompletableFuture<String> first = Mono.from(injected.retrieve(
+                HttpRequest.GET(server.getURL().orElseThrow() + "/concurrency-limit/slow"), String.class)).toFuture();
+            gate.arrived().get(30, TimeUnit.SECONDS);
+            ConcurrencyLimitExceededException limit = Assertions.assertInstanceOf(ConcurrencyLimitExceededException.class,
+                failure(Mono.from(discovered.retrieve(HttpRequest.GET("/concurrency-limit/slow"), String.class)).toFuture()));
+            Assertions.assertEquals("default", limit.getLimiterName());
+
+            pending.complete("done");
+            Assertions.assertEquals("done", first.get(30, TimeUnit.SECONDS));
+            gate.open();
+            Assertions.assertEquals("open", discovered.toBlocking().retrieve("/concurrency-limit/slow"));
+        }
+    }
+
+    @Test
+    void theDefaultLimitCapsTheClientsOfTheDefaultConfiguration() throws Exception {
+        try (ServerUnderTest server = server();
+             ApplicationContext clients = ApplicationContext.run(Map.of(
+                 "spec.name", SPEC_NAME + "-client",
+                 "micronaut.http.client.max-concurrent-requests", 1))) {
+            // the injected client, of the default configuration of the transport
+            HttpClient client = clients.getBean(HttpClient.class);
+            Gate gate = server.getApplicationContext().getBean(Gate.class);
+            CompletableFuture<String> pending = gate.close();
+            String absolute = server.getURL().orElseThrow() + "/concurrency-limit/slow";
+
+            CompletableFuture<String> first = Mono.from(client.retrieve(HttpRequest.GET(absolute), String.class)).toFuture();
+            gate.arrived().get(30, TimeUnit.SECONDS);
+            ConcurrencyLimitExceededException limit = Assertions.assertInstanceOf(ConcurrencyLimitExceededException.class,
+                failure(Mono.from(client.retrieve(HttpRequest.GET(absolute), String.class)).toFuture()));
+            Assertions.assertEquals("default", limit.getLimiterName());
+
+            pending.complete("done");
+            Assertions.assertEquals("done", first.get(30, TimeUnit.SECONDS));
+            gate.open();
+            Assertions.assertEquals("open", client.toBlocking().retrieve(absolute));
+        }
+    }
 
     @Test
     void anExchangeOverTheCapFails() throws Exception {
@@ -337,8 +566,12 @@ class ConcurrencyLimitTest {
     }
 
     private static HttpClient client(ApplicationContext context) {
-        ServiceHttpClientConfiguration configuration = context.getBean(ServiceHttpClientConfiguration.class, Qualifiers.byName(SERVICE));
-        return context.getBean(HttpClientRegistry.class).getClient(HttpVersionSelection.forClientConfiguration(configuration), SERVICE, null);
+        return client(context, SERVICE);
+    }
+
+    private static HttpClient client(ApplicationContext context, String serviceId) {
+        ServiceHttpClientConfiguration configuration = context.getBean(ServiceHttpClientConfiguration.class, Qualifiers.byName(serviceId));
+        return context.getBean(HttpClientRegistry.class).getClient(HttpVersionSelection.forClientConfiguration(configuration), serviceId, null);
     }
 
     private static ClientConcurrencyLimiter limiter(ApplicationContext context) {
@@ -349,6 +582,74 @@ class ConcurrencyLimitTest {
 
     private static ServerUnderTest server() {
         return ServerUnderTestProviderUtils.getServerUnderTestProvider().getServer(SPEC_NAME);
+    }
+
+    /**
+     * A configuration of its own, neither the default one nor that of a service, for clients
+     * that name it with {@code @Client(configuration = ...)}.
+     */
+    @ConfigurationProperties(CustomClientConfiguration.PREFIX)
+    @Requires(property = "spec.name", value = CUSTOM_SPEC_NAME)
+    static class CustomClientConfiguration extends HttpClientConfiguration {
+        static final String PREFIX = "concurrency-limit-custom";
+        static final String URL_PROPERTY = "concurrency-limit.custom-url";
+
+        private final ConnectionPoolConfiguration connectionPoolConfiguration = new ConnectionPoolConfiguration();
+
+        @Override
+        public ConnectionPoolConfiguration getConnectionPoolConfiguration() {
+            return connectionPoolConfiguration;
+        }
+    }
+
+    @Client(value = "${" + CustomClientConfiguration.URL_PROPERTY + "}", configuration = CustomClientConfiguration.class)
+    @Requires(property = "spec.name", value = CUSTOM_SPEC_NAME)
+    interface CustomSlowClient {
+        @Get(value = "/concurrency-limit/slow", consumes = MediaType.TEXT_PLAIN)
+        CompletableFuture<String> slow();
+    }
+
+    @Client(value = "${" + CustomClientConfiguration.URL_PROPERTY + "}", configuration = CustomClientConfiguration.class)
+    @Requires(property = "spec.name", value = CUSTOM_SPEC_NAME)
+    interface CustomFastClient {
+        @Get(value = "/concurrency-limit/fast", consumes = MediaType.TEXT_PLAIN)
+        CompletableFuture<String> fast();
+    }
+
+    @Client(id = CustomServiceClient.ID, configuration = CustomClientConfiguration.class)
+    @Requires(property = "spec.name", value = CUSTOM_SPEC_NAME)
+    interface CustomServiceClient {
+        String ID = "custom-service";
+
+        @Get(value = "/concurrency-limit/slow", consumes = MediaType.TEXT_PLAIN)
+        CompletableFuture<String> slow();
+    }
+
+    /**
+     * The instances of a service that has no {@code micronaut.http.services} entry, as a
+     * discovery client would find them.
+     */
+    @Singleton
+    @Requires(property = "spec.name", value = DISCOVERY_SPEC_NAME)
+    static class DiscoveredInstances implements ServiceInstanceList {
+        static final String ID = "discovered";
+        static final String URL_PROPERTY = "concurrency-limit.discovered-url";
+
+        private final URI uri;
+
+        DiscoveredInstances(@Value("${" + URL_PROPERTY + "}") URI uri) {
+            this.uri = uri;
+        }
+
+        @Override
+        public String getID() {
+            return ID;
+        }
+
+        @Override
+        public List<ServiceInstance> getInstances() {
+            return List.of(ServiceInstance.of(ID, uri));
+        }
     }
 
     @Singleton
@@ -393,6 +694,11 @@ class ConcurrencyLimitTest {
         CompletableFuture<String> slow() {
             gate.arrived().complete(true);
             return gate.get();
+        }
+
+        @Get(value = "/fast", produces = MediaType.TEXT_PLAIN)
+        String fast() {
+            return "fast";
         }
 
         @Get("/redirect")
