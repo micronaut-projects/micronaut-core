@@ -26,7 +26,10 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Set;
 
 /**
  * The runtime-neutral {@link ProxyHttpClient#discard discard} of a proxied response that is not
@@ -40,14 +43,13 @@ import java.util.List;
 public final class ProxyResponses {
     private static final Logger LOG = LoggerFactory.getLogger(ProxyResponses.class);
     /**
-     * The attribute that marks a response as discarded.
+     * The attribute that holds the {@link #claimed} objects.
      */
     private static final String DISCARDED_ATTRIBUTE = ProxyResponses.class.getName() + ".discarded";
     /**
-     * Guards the marker, so that only one of several overlapping discards releases the response.
-     * It is held for a lookup in the attributes only, never while something is released.
+     * Guards the creation of the attribute, so that overlapping discards share one set.
      */
-    private static final Object MARKER_LOCK = new Object();
+    private static final Object ATTRIBUTE_LOCK = new Object();
 
     private ProxyResponses() {
     }
@@ -92,9 +94,9 @@ public final class ProxyResponses {
 
     /**
      * Release what the given response holds, logging a failure at debug level with the given
-     * logger, e.g. the logger of the client. The response is marked as discarded first, so that
-     * discarding it again, e.g. from a Reactor discard hook as well, releases nothing twice. Never
-     * throws.
+     * logger, e.g. the logger of the client. Each response and each object body is claimed before
+     * it is released, so that discarding the response again, e.g. from a Reactor discard hook as
+     * well, releases nothing twice, even if the calls overlap. Never throws.
      *
      * @param response     The response that will not be relayed
      * @param log          The logger of failures
@@ -112,18 +114,19 @@ public final class ProxyResponses {
             return;
         }
         HttpResponse<?> current = layers.get(layers.size() - 1);
-        if (!markDiscarded(current, response, log)) {
-            return;
-        }
+        Set<Object> claimed = claimed(current, response, log);
         // the object bodies first, so that they are not read from a response that is already
         // closed. A wrapper, e.g. of a filter, may expose a body of its own instead of the body of
         // its delegate: the body of every layer is released, each object once
-        List<Object> released = new ArrayList<>(2);
+        boolean closeBytes = false;
         for (HttpResponse<?> layer : layers) {
+            if (!claimed.add(layer)) {
+                continue;
+            }
+            closeBytes = layer == current;
             try {
                 Object body = layer.getBody().orElse(null);
-                if (body != null && released.stream().noneMatch(other -> other == body)) {
-                    released.add(body);
+                if (body != null && claimed.add(body)) {
                     release(body, bodyReleaser, response, log);
                 }
             } catch (RuntimeException e) {
@@ -132,36 +135,42 @@ public final class ProxyResponses {
                 logFailure(log, response, e);
             }
         }
-        if (current instanceof ByteBodyHttpResponse<?> byteBodyResponse) {
+        if (closeBytes && current instanceof ByteBodyHttpResponse<?> byteBodyResponse) {
             close(byteBodyResponse, response, log);
         }
     }
 
     /**
-     * Mark the given response as discarded. The body is not detached from the response to make a
-     * second discard release nothing: a response may release its old body itself when it forgets
-     * it, as the Netty response does with a buffer, and only a marker says without doubt whether
-     * the reference of the response was released.
+     * The responses and object bodies that were already discarded, by identity. Adding an object
+     * claims it: only the caller that added it releases it.
      *
-     * @param current  The response that holds the body and the bytes
+     * <p>The set is an attribute of the response, so it lives as long as the response does.
+     * Responses that carry different bytes can share their attributes, which is why it holds the
+     * discarded objects and is not a mere flag. The body is not detached from the response
+     * instead, since a response may release its old body itself when it forgets it, as the Netty
+     * response does with a buffer.</p>
+     *
+     * @param current  The response that holds the attributes
      * @param response The response that was discarded, for logging
      * @param log      The logger of failures
-     * @return Whether the response was not discarded before, and its resources must be released
+     * @return The thread-safe set of claimed objects
      */
-    private static boolean markDiscarded(HttpResponse<?> current, HttpResponse<?> response, Logger log) {
+    @SuppressWarnings("unchecked")
+    private static Set<Object> claimed(HttpResponse<?> current, HttpResponse<?> response, Logger log) {
+        Set<Object> created = Collections.synchronizedSet(Collections.newSetFromMap(new IdentityHashMap<>(4)));
         try {
-            synchronized (MARKER_LOCK) {
+            synchronized (ATTRIBUTE_LOCK) {
                 MutableConvertibleValues<Object> attributes = current.getAttributes();
-                if (attributes.contains(DISCARDED_ATTRIBUTE)) {
-                    return false;
+                if (attributes.getValue(DISCARDED_ATTRIBUTE) instanceof Set<?> existing) {
+                    return (Set<Object>) existing;
                 }
-                attributes.put(DISCARDED_ATTRIBUTE, Boolean.TRUE);
+                attributes.put(DISCARDED_ATTRIBUTE, created);
             }
         } catch (RuntimeException e) {
             // a response without attributes is released all the same, at the cost of idempotency
             logFailure(log, response, e);
         }
-        return true;
+        return created;
     }
 
     private static void release(Object body, BodyReleaser bodyReleaser, HttpResponse<?> response, Logger log) {

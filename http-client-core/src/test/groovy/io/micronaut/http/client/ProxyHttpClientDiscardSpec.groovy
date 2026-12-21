@@ -318,6 +318,25 @@ class ProxyHttpClientDiscardSpec extends Specification {
         noExceptionThrown()
     }
 
+    void "responses that share their attributes have their own bytes closed, and a shared body closed once"() {
+        given: 'two responses with bytes of their own, made from the same status, headers and body'
+        AutoCloseable shared = Mock()
+        CloseableByteBody firstBytes = Mock()
+        CloseableByteBody secondBytes = Mock()
+        HttpResponse<?> metadata = HttpResponse.ok(shared)
+        HttpResponse<?> first = ByteBodyHttpResponseWrapper.wrap(metadata, firstBytes)
+        HttpResponse<?> second = ByteBodyHttpResponseWrapper.wrap(metadata, secondBytes)
+        ProxyHttpClient client = new ReactiveClient()
+
+        when: 'each is discarded twice'
+        [first, second, first, second].each { client.discard(it) }
+
+        then:
+        1 * firstBytes.close()
+        1 * secondBytes.close()
+        1 * shared.close()
+    }
+
     void "a reference-counted body is released and not also closed"() {
         given:
         ReferenceCounted body = Mock(ReferenceCounted, additionalInterfaces: [AutoCloseable])
