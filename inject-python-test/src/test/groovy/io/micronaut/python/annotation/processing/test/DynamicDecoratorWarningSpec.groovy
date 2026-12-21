@@ -816,6 +816,15 @@ def local():
         new File(packageDir, "localexport.py").text = '''\
 from .locallist import *
 '''
+        // an __all__ assigned with an annotation lists what it is assigned
+        new File(packageDir, "typedlist.py").text = '''\
+from .markers import Mark
+
+__all__: list[str] = ["Mark"]
+'''
+        new File(packageDir, "typedexport.py").text = '''\
+from .typedlist import *
+'''
         // a function's own TYPE_CHECKING is not the module's: the module's block still only type checkers read
         new File(packageDir, "shadowed.py").text = '''\
 from typing import TYPE_CHECKING
@@ -1598,6 +1607,7 @@ from .postponedexport import Mark as postponedexport
 from .annotatedexport import Mark as annotatedexport
 from .annotatedreadexport import Mark as annotatedread
 from .localexport import Mark as localexport
+from .typedexport import Mark as typedexport
 from .shadowed import Mark as shadowed
 from .defaulted import Mark as defaulted
 from .maybe import Mark as maybe
@@ -1732,6 +1742,7 @@ postponedexport()(handler)  # postponed export
 annotatedexport()(handler)
 annotatedread()(handler)  # annotated read
 localexport()(handler)  # local annotation
+typedexport()(handler)  # typed list
 annotationdropped()(handler)  # annotation dropped
 guardedsetup()(handler)  # guarded setup
 guardedwrite()(handler)  # guarded write
@@ -1799,6 +1810,7 @@ def looped():
             lineOf(routes, '# postponed export'),
             lineOf(routes, '# annotated read'),
             lineOf(routes, '# local annotation'),
+            lineOf(routes, '# typed list'),
             lineOf(routes, '# annotation dropped'),
             lineOf(routes, '# guarded setup'),
             lineOf(routes, '# guarded write'),
@@ -1810,7 +1822,7 @@ def looped():
             lineOf(routes, '# before loop'),
             lineOf(routes, '# in loop'),
         ] as Set
-        found.size() == 41
+        found.size() == 42
 
         cleanup:
         sourceDir?.deleteDir()

@@ -5286,9 +5286,8 @@ def _declared_all(tree):
         # bound by an assignment expression, as one in a comprehension of the module's binds it in the module
         return _UNKNOWN_ALL
     running = list(_statements_that_run(tree.body, guard))
-    tuple_assigned = any(isinstance(statement, ast.Assign) and len(statement.targets) == 1
-                         and isinstance(statement.targets[0], ast.Name) and statement.targets[0].id == "__all__"
-                         and isinstance(statement.value, ast.Tuple) for statement in running)
+    tuple_assigned = any(isinstance(_all_assignment(statement)[1], ast.Tuple) for statement in running
+                         if _all_assignment(statement))
     if not tuple_assigned and _all_changed_in_functions(tree, guard):
         # a function may change the list whenever it is called; a tuple it cannot change, and one the module binds
         # again, or more than once, is told below
@@ -5330,15 +5329,27 @@ def _declared_all(tree):
     uses = [node for node in nodes if isinstance(node, ast.Name) and node.id == "__all__"]
     if not uses:
         return None
-    assigned = [statement for statement in running
-                if isinstance(statement, ast.Assign) and len(statement.targets) == 1
-                and isinstance(statement.targets[0], ast.Name) and statement.targets[0].id == "__all__"]
-    if (len(uses) != 1 or len(assigned) != 1 or assigned[0].targets[0] is not uses[0]
-            or not isinstance(assigned[0].value, (ast.List, ast.Tuple))
+    assigned = [_all_assignment(statement) for statement in running if _all_assignment(statement)]
+    if (len(uses) != 1 or len(assigned) != 1 or assigned[0][0] is not uses[0]
+            or not isinstance(assigned[0][1], (ast.List, ast.Tuple))
             or not all(isinstance(element, ast.Constant) and isinstance(element.value, str)
-                       for element in assigned[0].value.elts)):
+                       for element in assigned[0][1].elts)):
         return _UNKNOWN_ALL
-    return {element.value for element in assigned[0].value.elts}
+    return {element.value for element in assigned[0][1].elts}
+
+
+def _all_assignment(statement):
+    """
+    The target and the value of a statement that assigns ``__all__`` alone, as ``__all__ = [...]`` or
+    ``__all__: list[str] = [...]`` does, or ``None``.
+    """
+    if (isinstance(statement, ast.Assign) and len(statement.targets) == 1
+            and isinstance(statement.targets[0], ast.Name) and statement.targets[0].id == "__all__"):
+        return statement.targets[0], statement.value
+    if (isinstance(statement, ast.AnnAssign) and statement.value is not None
+            and isinstance(statement.target, ast.Name) and statement.target.id == "__all__"):
+        return statement.target, statement.value
+    return None
 
 
 def _run_nodes(tree, guard):
