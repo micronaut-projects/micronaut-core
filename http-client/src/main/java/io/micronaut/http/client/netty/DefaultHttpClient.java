@@ -31,6 +31,7 @@ import io.micronaut.http.body.MessageBodyHandlerRegistry;
 import io.micronaut.http.client.AbstractHttpClient;
 import io.micronaut.http.client.BlockingHttpClient;
 import io.micronaut.http.client.HttpClient;
+import io.micronaut.http.client.limit.ClientConcurrencyLimiter;
 import io.micronaut.http.client.HttpClientConfiguration;
 import io.micronaut.http.client.HttpVersionSelection;
 import io.micronaut.http.client.LoadBalancer;
@@ -273,6 +274,16 @@ public class DefaultHttpClient implements
                 .loadBalancer(loadBalancer)
                 .configuration(configuration)
         );
+    }
+
+    /**
+     * Cap this client with the limit of its service, see
+     * {@link NettyHttpClient#useConcurrencyLimiter}.
+     *
+     * @param limiter The limiter of the service
+     */
+    void useConcurrencyLimiter(ClientConcurrencyLimiter limiter) {
+        nettyHttpClient.useConcurrencyLimiter(limiter);
     }
 
     /**
