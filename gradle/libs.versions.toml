@@ -12,7 +12,7 @@ ecj = "3.46.100"
 eclipsestore = "4.3.0"
 
 geb = "7.0"
-h2 = "2.5.252"
+h2 = "2.6.260"
 hikari = "7.1.0"
 hibernate = "5.5.9.Final"
 htmlunit = "2.70.0"
