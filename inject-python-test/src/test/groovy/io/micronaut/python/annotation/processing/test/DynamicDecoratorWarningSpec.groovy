@@ -776,6 +776,19 @@ class Holder:
         new File(packageDir, "postponedexport.py").text = '''\
 from .postponedlist import *
 '''
+        // but the annotation of a parameter is evaluated where the def runs: what a star import binds is not known
+        new File(packageDir, "annotatedlist.py").text = '''\
+from .markers import Mark
+
+__all__ = ["Mark"]
+
+def clear(arg: __all__.clear()):
+    pass
+'''
+        new File(packageDir, "annotatedexport.py").text = '''\
+Mark = lambda: (lambda target: target)
+from .annotatedlist import *
+'''
         // a function's own TYPE_CHECKING is not the module's: the module's block still only type checkers read
         new File(packageDir, "shadowed.py").text = '''\
 from typing import TYPE_CHECKING
@@ -1555,6 +1568,7 @@ from .reassigned import Mark as reassigned
 from .relisted import Mark as relisted
 from .privexport import _Mark as private
 from .postponedexport import Mark as postponedexport
+from .annotatedexport import Mark as annotatedexport
 from .shadowed import Mark as shadowed
 from .defaulted import Mark as defaulted
 from .maybe import Mark as maybe
@@ -1686,6 +1700,7 @@ annotationdict()(handler)  # annotation dict
 annotationunpacked()(handler)
 annotationcopied()(handler)  # annotation copied
 postponedexport()(handler)  # postponed export
+annotatedexport()(handler)
 annotationdropped()(handler)  # annotation dropped
 guardedsetup()(handler)  # guarded setup
 guardedwrite()(handler)  # guarded write

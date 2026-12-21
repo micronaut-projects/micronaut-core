@@ -5300,6 +5300,13 @@ def _declared_all(tree):
         # the annotations of a module that postpones them are kept as strings, never evaluated
         postponed = {id(part) for node in nodes if isinstance(node, ast.AnnAssign) for part in ast.walk(node.annotation)}
         nodes = [node for node in nodes if id(node) not in postponed]
+    else:
+        # the parameter and return annotations of a def run where it is defined, as its defaults do
+        definitions = [node for node in nodes if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))]
+        while definitions:
+            annotations = list(_module_scope_nodes(_function_annotations(definitions.pop()), guard))
+            nodes += annotations
+            definitions += [node for node in annotations if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))]
     if any(isinstance(node, (ast.Import, ast.ImportFrom)) and any((alias.asname or alias.name.split('.')[0]) == "__all__"
                                                                 for alias in node.names) for node in nodes):
         # bound by an import: what it lists is another module's
@@ -5460,6 +5467,9 @@ def _all_changed_in_functions(tree, guard=lambda test: False):
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
             arguments = node.args
             outer = list(getattr(node, "decorator_list", [])) + arguments.defaults + [d for d in arguments.kw_defaults if d is not None]
+            if not isinstance(node, ast.Lambda) and not postponed:
+                # its parameter and return annotations run where it is defined too, unless the module postpones them
+                outer += _function_annotations(node)
             if any(visit(child, here, closure, counted) for child in outer):
                 return True
             if not isinstance(node, ast.Lambda) and declared(node, ast.Global):
@@ -5665,6 +5675,15 @@ def _assignment_expression_targets(expression):
             names.append(node.target.id)
         pending.extend(ast.iter_child_nodes(node))
     return names
+
+
+def _function_annotations(function):
+    """The parameter and return annotations of a def."""
+    arguments = function.args
+    annotations = [argument.annotation for argument in (*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs,
+                                                        arguments.vararg, arguments.kwarg)
+                   if argument is not None and argument.annotation is not None]
+    return annotations + ([function.returns] if function.returns is not None else [])
 
 
 def _postpones_annotations(module):
