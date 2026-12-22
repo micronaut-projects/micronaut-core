@@ -22,10 +22,13 @@ import io.micronaut.discovery.exceptions.NoAvailableServiceException;
 import io.micronaut.health.HealthStatus;
 import io.micronaut.http.client.LoadBalancer;
 import org.jspecify.annotations.Nullable;
+import org.reactivestreams.Publisher;
 
+import java.net.URI;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -156,6 +159,12 @@ public abstract class AbstractRoundRobinLoadBalancer implements LoadBalancer {
      * @return The service ID
      */
     public abstract String getServiceID();
+
+    @Override
+    @Experimental
+    public Publisher<ServiceInstance> select(@Nullable Object discriminator, Set<URI> excluded) {
+        return excluded.isEmpty() ? select(discriminator) : select(new ExcludedInstances(Set.copyOf(excluded), discriminator));
+    }
 
     /**
      * Looks up the current instances of the service, from the same source as the selection,
