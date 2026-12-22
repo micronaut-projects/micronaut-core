@@ -68,7 +68,7 @@ class NettyWebSocketClientHandlerSpec extends Specification {
         channel.finishAndReleaseAll()
     }
 
-    void 'a handshake that cannot be written fails the connect'() {
+    void 'a handshake that cannot be written fails the connect and closes the channel'() {
         given: 'a pipeline without an HTTP encoder, so that the handshake request cannot be sent'
         NettyWebSocketClientHandler<EmbeddedClient> handler = handler()
 
@@ -77,7 +77,7 @@ class NettyWebSocketClientHandlerSpec extends Specification {
 
         then:
         handler.handshakeCompletedFlow.tryCompleteError() != null
-        channel.open
+        !channel.open
 
         cleanup:
         channel.finishAndReleaseAll()
