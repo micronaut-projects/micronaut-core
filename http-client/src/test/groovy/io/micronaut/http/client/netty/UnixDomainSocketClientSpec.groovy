@@ -28,8 +28,13 @@ import spock.lang.Issue
 import spock.lang.Shared
 import spock.lang.Specification
 
+import java.nio.ByteBuffer
+import java.nio.channels.ServerSocketChannel
+import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.Path
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
 
 @Issue('https://github.com/micronaut-projects/micronaut-core/issues/12201')
 class UnixDomainSocketClientSpec extends Specification {
@@ -124,6 +129,68 @@ class UnixDomainSocketClientSpec extends Specification {
         then:
         !host.contains('%2F')
         !host.contains(path.toString())
+
+        cleanup:
+        client.close()
+        ctx.close()
+    }
+
+    void 'the h2c upgrade request does not leak the socket path (#description)'() {
+        given:
+        def path = socketPath(name)
+        def server = ServerSocketChannel.open(StandardProtocolFamily.UNIX)
+        server.bind(UnixDomainSocketAddress.of(path))
+        def received = new CompletableFuture<String>()
+        Thread.startDaemon {
+            try (def channel = server.accept()) {
+                def buffer = ByteBuffer.allocate(4096)
+                channel.read(buffer)
+                received.complete(new String(buffer.array(), 0, buffer.position(), StandardCharsets.ISO_8859_1))
+            } catch (Exception e) {
+                received.completeExceptionally(e)
+            }
+        }
+        def ctx = ApplicationContext.run(['micronaut.http.client.plaintext-mode': 'h2c'] + proxy)
+        def client = ctx.createBean(HttpClient, new URI("unix://${encode(path)}"))
+
+        when: 'the server closes the connection after reading the upgrade request'
+        client.toBlocking().retrieve('/uds/hello')
+
+        then:
+        thrown(HttpClientException)
+
+        when:
+        def lines = received.get(10, TimeUnit.SECONDS).readLines()
+
+        then:
+        lines[0] == 'GET / HTTP/1.1'
+        lines.findAll { it.toLowerCase(Locale.ROOT).startsWith('host:') } == ['host: localhost']
+
+        cleanup:
+        client.close()
+        ctx.close()
+        server.close()
+
+        where:
+        description     | name        | proxy
+        'no proxy'      | 'h2c'       | [:]
+        'proxy ignored' | 'h2c-proxy' | ['micronaut.http.client.proxy-type': 'HTTP', 'micronaut.http.client.proxy-address': 'localhost:3128']
+    }
+
+    void 'a request over h2c gets a response'() {
+        given:
+        def path = socketPath('h2c-round-trip')
+        def ctx = ApplicationContext.run(EmbeddedServer, [
+                'spec.name'                                : 'UnixDomainSocketClientSpec',
+                'micronaut.server.http-version'            : '2.0',
+                'micronaut.server.netty.listeners.a.family': 'UNIX',
+                'micronaut.server.netty.listeners.a.path'  : path.toString(),
+                'micronaut.http.client.plaintext-mode'     : 'h2c',
+        ]).applicationContext
+        def client = ctx.createBean(HttpClient, new URI("unix://${encode(path)}"))
+
+        expect:
+        client.toBlocking().retrieve('/uds/hello') == 'hello'
 
         cleanup:
         client.close()

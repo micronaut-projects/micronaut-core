@@ -1879,7 +1879,7 @@ public class ConnectionManager {
 
             insertPcapLoggingHandlerLazy(ch, "outer");
 
-            configureProxy(ch.pipeline(), false, pool.requestKey.getHost(), pool.requestKey.getPort());
+            configureProxy(ch.pipeline(), false, pool.requestKey);
 
             Http2FrameCodec frameCodec = makeFrameCodec();
 
@@ -1907,7 +1907,10 @@ public class ConnectionManager {
                         new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/", Unpooled.EMPTY_BUFFER);
 
                     // Set HOST header as the remote peer may require it.
-                    upgradeRequest.headers().set(HttpHeaderNames.HOST, pool.requestKey.getHost() + ':' + pool.requestKey.getPort());
+                    // A UNIX domain socket has no host, and its path does not belong on the wire.
+                    String host = pool.requestKey.getSocketPath() == null ?
+                        pool.requestKey.getHost() + ':' + pool.requestKey.getPort() : "localhost";
+                    upgradeRequest.headers().set(HttpHeaderNames.HOST, host);
                     ctx.writeAndFlush(upgradeRequest);
                     ctx.pipeline().remove(ChannelPipelineCustomizer.HANDLER_HTTP2_UPGRADE_REQUEST);
                     // read the upgrade response
