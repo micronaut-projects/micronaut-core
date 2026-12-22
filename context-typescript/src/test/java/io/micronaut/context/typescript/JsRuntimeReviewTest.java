@@ -31,6 +31,7 @@ import org.slf4j.LoggerFactory;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -97,6 +98,19 @@ class JsRuntimeReviewTest extends AbstractJsApiTest {
     void anAssertionAsksAClassWhetherWhatWasThrownIsOneOfIts() throws Exception {
         assertReturns(bean, EXPECTED, "assertions");
         assertReturns(bean, EXPECTED, "rejections");
+    }
+
+    @Test
+    void aMapIsCopiedWithEveryKeyAsAPropertyOfTheObjectAndOfNoOther() throws Exception {
+        JsEventLoop loop = group.contexts().iterator().next();
+        Map<String, Object> body = Map.of("__proto__", Map.of("level", 1));
+        String seen = loop.submit(() -> {
+            Value look = loop.context().eval("js", "(o) => JSON.stringify([o, Object.keys(o), o.level ?? 'none', Object.getPrototypeOf(o) === Object.prototype])");
+            return look.execute(JsConversions.copyToJs(loop, body)).asString() + look.execute(JsConversions.copyToJs(loop, body, "R(.)")).asString();
+        }).get(30, TimeUnit.SECONDS);
+        String copied = """
+            [{"__proto__":{"level":1}},["__proto__"],"none",true]""";
+        assertEquals(copied + copied, seen);
     }
 
     @Test

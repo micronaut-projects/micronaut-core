@@ -90,6 +90,8 @@ public final class JsEventLoop implements AutoCloseable {
     // The contexts of an engine have the same options, so that they share the code it compiles
     static final String UNHANDLED_REJECTIONS = "js.unhandled-rejections";
     static final String HANDLER = "handler";
+    // the one name an object has no property of once it is assigned: the assignment gives it another prototype
+    private static final String PROTOTYPE_PROPERTY = "__proto__";
 
     // The loop a thread runs, for the life of the thread, or the worker it is in. It is no scoped value: a scoped
     // value is bound for the calls beneath a frame, and a thread of the server calls a bean with no frame of the run
@@ -151,6 +153,7 @@ public final class JsEventLoop implements AutoCloseable {
     private final Value asyncIterable;
     private final Value objectOf;
     private final Value instanceOf;
+    private final Value propertyDefinition;
     private final Value arrayFactory;
     private final Value undefined;
     private final Value objectFactory;
@@ -202,6 +205,7 @@ public final class JsEventLoop implements AutoCloseable {
             this.asyncIterable = values.getMember("asyncIterable");
             this.objectOf = values.getMember("objectOf");
             this.instanceOf = values.getMember("instanceOf");
+            this.propertyDefinition = values.getMember("define");
             this.arrayFactory = values.getMember("array");
             this.undefined = values.getMember("undefined").execute();
             this.objectFactory = values.getMember("object");
@@ -640,6 +644,22 @@ public final class JsEventLoop implements AutoCloseable {
      */
     public Value newObject() {
         return objectFactory.execute();
+    }
+
+    /**
+     * Gives an object of JavaScript a property of any name, as {@code JSON.parse} does. To be called on the loop's
+     * thread.
+     *
+     * @param object The object
+     * @param name The name
+     * @param value The value
+     */
+    void define(Value object, String name, @Nullable Object value) {
+        if (PROTOTYPE_PROPERTY.equals(name)) {
+            propertyDefinition.executeVoid(object, name, value);
+        } else {
+            object.putMember(name, value);
+        }
     }
 
     /**

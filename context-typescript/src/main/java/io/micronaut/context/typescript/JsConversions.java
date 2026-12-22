@@ -610,7 +610,7 @@ public final class JsConversions {
         if (value instanceof Map<?, ?> map && plan.kind() == 'R') {
             Value object = loop.newObject();
             for (Map.Entry<?, ?> entry : map.entrySet()) {
-                object.putMember(memberName(entry.getKey()), copyToJs(loop, entry.getValue(), held));
+                loop.define(object, memberName(entry.getKey()), copyToJs(loop, entry.getValue(), held));
             }
             return object;
         }
@@ -695,7 +695,7 @@ public final class JsConversions {
         if (value instanceof Map<?, ?> map) {
             Value object = loop.newObject();
             for (Map.Entry<?, ?> entry : map.entrySet()) {
-                object.putMember(memberName(entry.getKey()), copyToJs(loop, entry.getValue()));
+                loop.define(object, memberName(entry.getKey()), copyToJs(loop, entry.getValue()));
             }
             return object;
         }

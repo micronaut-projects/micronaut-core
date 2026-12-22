@@ -18,6 +18,9 @@
     asyncIterable: (value) => value != null && typeof value[Symbol.asyncIterator] === 'function',
     objectOf: (prototype) => Object.create(prototype),
     instanceOf: (value, type) => value instanceof type,
+    define: (object, key, value) => {
+        Object.defineProperty(object, key, { value, writable: true, enumerable: true, configurable: true });
+    },
     undefined: () => undefined,
     array: () => [],
     object: () => ({}),
