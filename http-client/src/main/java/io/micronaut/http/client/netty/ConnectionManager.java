@@ -348,6 +348,7 @@ public class ConnectionManager {
         this.domainSocketChannelFactory = from.domainSocketChannelFactory;
         this.bootstrap = from.bootstrap;
         this.udpBootstrap = from.udpBootstrap;
+        this.domainSocketBootstrap = from.domainSocketBootstrap;
         this.configuration = from.configuration;
         this.clientCustomizer = from.clientCustomizer;
         this.informationalServiceId = from.informationalServiceId;
