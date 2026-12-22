@@ -21,6 +21,7 @@ import io.micronaut.context.annotation.Prototype;
 import java.util.Deque;
 import java.util.List;
 import java.util.Map;
+import java.util.Properties;
 import java.util.SequencedSet;
 import java.util.Set;
 import java.util.SortedMap;
@@ -60,5 +61,21 @@ public final class CollectionParamBeans {
 
     @Prototype
     public record SortedMapParam(@Parameter SortedMap<String, Integer> value) {
+    }
+
+    @Prototype
+    public record RawMapParam(@Parameter Map value) {
+    }
+
+    @Prototype
+    public record ObjectMapParam(@Parameter Map<String, Object> value) {
+    }
+
+    @Prototype
+    public record ObjectListParam(@Parameter List<Object> value) {
+    }
+
+    @Prototype
+    public record PropertiesParam(@Parameter Properties value) {
     }
 }

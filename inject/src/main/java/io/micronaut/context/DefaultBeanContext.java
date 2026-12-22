@@ -151,6 +151,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Properties;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -2211,19 +2212,24 @@ public sealed class DefaultBeanContext implements ConfigurableBeanContext, Retai
             return true;
         }
         if (value instanceof Map<?, ?> map) {
+            if (type == Properties.class) {
+                return true;
+            }
+            // the same defaults as the map conversion
             Map<String, Argument<?>> typeVariables = argument.getTypeVariables();
-            return allMatchDeclaredType(map.keySet(), typeVariables.get("K"))
-                && allMatchDeclaredType(map.values(), typeVariables.get("V"));
+            return allMatchDeclaredType(map.keySet(), typeVariables.getOrDefault("K", Argument.STRING))
+                && allMatchDeclaredType(map.values(), typeVariables.getOrDefault("V", Argument.OBJECT_ARGUMENT));
         }
         // other iterables may only support a single iteration, so they are not inspected
-        return value instanceof Collection<?> collection
-            && allMatchDeclaredType(collection, argument.getFirstTypeVariable().orElse(null));
+        if (!(value instanceof Collection<?> collection)) {
+            return false;
+        }
+        Argument<?> elementArgument = argument.getFirstTypeVariable().orElse(Argument.OBJECT_ARGUMENT);
+        // the conversion keeps a collection of objects as it is, including null elements
+        return elementArgument.getType() == Object.class || allMatchDeclaredType(collection, elementArgument);
     }
 
-    private static boolean allMatchDeclaredType(Collection<?> values, @Nullable Argument<?> argument) {
-        if (argument == null || argument.getType() == Object.class) {
-            return true;
-        }
+    private static boolean allMatchDeclaredType(Collection<?> values, Argument<?> argument) {
         for (Object value : values) {
             if (!matchesDeclaredType(value, argument)) {
                 return false;

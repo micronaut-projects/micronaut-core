@@ -108,6 +108,10 @@ class ParametrizedFactorySpec extends Specification  {
         CollectionParamBeans.NestedListParam      | [new LinkedHashSet<>([20, 1])]
         CollectionParamBeans.MapParam             | new HashMap<>([a: 1])
         CollectionParamBeans.SortedMapParam       | new TreeMap<>([a: 1])
+        CollectionParamBeans.RawMapParam          | new HashMap<>([1: 1])
+        CollectionParamBeans.ObjectMapParam       | new HashMap<>([a: 1])
+        CollectionParamBeans.ObjectListParam      | [1, null, "a"]
+        CollectionParamBeans.PropertiesParam      | new Properties()
     }
 
     void "test createBean converts #input for #type.simpleName"() {
@@ -133,5 +137,6 @@ class ParametrizedFactorySpec extends Specification  {
         CollectionParamBeans.NestedListParam      | [new LinkedHashSet<>(["20", "1"])]   || [[20, 1] as Set]
         CollectionParamBeans.MapParam             | [a: "1"]                             || [a: 1]
         CollectionParamBeans.MapParam             | [1: 1]                               || ["1": 1]
+        CollectionParamBeans.ObjectMapParam       | [a: 1, b: null]                      || [a: 1]
     }
 }
