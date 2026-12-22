@@ -265,11 +265,8 @@ final class TypeScriptModelExtractor {
                     // the declaration of an annotation, not a type of the application
                     continue;
                 }
-                // an alias of an object type is a shape with a name, as an interface is, and one of a union of
-                // string literals is an enum
-                boolean shapeAlias = file.is(statement, "TypeAliasDeclaration") && file.is(file.child(statement, "type"), "TypeLiteral")
-                    && !types.isDictionary(file, file.child(statement, "type"));
-                if (file.is(statement, CLASS_DECLARATION) || file.is(statement, "InterfaceDeclaration") || file.is(statement, "EnumDeclaration") || shapeAlias
+                // an alias of a union of string literals is an enum
+                if (file.is(statement, CLASS_DECLARATION) || file.is(statement, "InterfaceDeclaration") || file.is(statement, "EnumDeclaration") || types.isShapeAlias(file, statement)
                     || types.stringUnion(file, statement) != null) {
                     declarations.add(statement);
                 }

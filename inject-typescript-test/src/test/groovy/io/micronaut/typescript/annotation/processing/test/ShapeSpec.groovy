@@ -18,6 +18,7 @@ package io.micronaut.typescript.annotation.processing.test
 import io.micronaut.context.ApplicationContext
 import io.micronaut.context.typescript.JsDataObject
 import io.micronaut.core.beans.BeanIntrospection
+import io.micronaut.core.type.Argument
 import jakarta.validation.ConstraintViolationException
 import io.micronaut.http.HttpRequest
 import io.micronaut.http.client.BlockingHttpClient
@@ -512,5 +513,88 @@ annotated<Book>({ title: NotBlank });
         then:
         def e = thrown(RuntimeException)
         e.message.contains("[Book] is a class, which carries its annotations as decorators")
+    }
+
+    void "an alias that writes object types inside another type is what that type is, exported or not: '#exported'"() {
+        given:
+        String source = """
+import { Body, Controller, Get, Post } from "java:io.micronaut.http.annotation";
+
+${exported}type Shape = { kind: "circle"; radius: number } | { kind: "square"; side: number };
+${exported}type Rows = { id: string }[];
+${exported}type Tagged = { id: string } & { tag: string };
+${exported}type Status = "OK" | (string & {});
+${exported}type ById = { [id: string]: { name: string } };
+
+@Controller("/shapes")
+export class Shapes {
+    @Get("/shape")
+    shape(): Shape {
+        return { kind: "circle", radius: 2 };
+    }
+
+    @Get("/rows")
+    rows(): Rows {
+        return [{ id: "a" }, { id: "b" }];
+    }
+
+    @Get("/tagged")
+    tagged(): Tagged {
+        return { id: "a", tag: "new" };
+    }
+
+    @Get("/by-id")
+    byId(): ById {
+        return { a: { name: "Ann" } };
+    }
+
+    @Get({ value: "/status/{status}", produces: "text/plain" })
+    status(status: Status): Status {
+        return status;
+    }
+
+    @Post("/area")
+    area(@Body shape: Shape): number {
+        return shape.kind === "circle" ? shape.radius * 3 : shape.side * shape.side;
+    }
+
+    @Post("/ids")
+    ids(@Body rows: Rows): string[] {
+        return rows.map(row => row.id);
+    }
+}
+"""
+
+        when:
+        String shapes = buildStubSources("app", source)["app.Shapes"]
+
+        then: "Java has no type for a union or an intersection, and has a list and a map"
+        shapes.contains("public Object shape()")
+        shapes.contains("public List<Object> rows()")
+        shapes.contains("public Object tagged()")
+        shapes.contains("public Map<String, Object> byId()")
+        shapes.contains("public Object status(Object status)")
+        shapes.contains("public double area(Object shape)")
+        shapes.contains("public List<String> ids(List<Object> rows)")
+
+        when:
+        ApplicationContext context = buildContext(source, ["micronaut.server.port": -1, "micronaut.netty.event-loops.default.num-threads": 1], true)
+        BlockingHttpClient client = context.createBean(HttpClient, context.getBean(EmbeddedServer).start().URL).toBlocking()
+
+        then:
+        client.retrieve(HttpRequest.GET("/shapes/shape"), Map) == [kind: "circle", radius: 2]
+        client.retrieve(HttpRequest.GET("/shapes/rows"), Argument.listOf(Map)) == [[id: "a"], [id: "b"]]
+        client.retrieve(HttpRequest.GET("/shapes/tagged"), Map) == [id: "a", tag: "new"]
+        client.retrieve(HttpRequest.GET("/shapes/by-id"), Map) == [a: [name: "Ann"]]
+        client.retrieve(HttpRequest.GET("/shapes/status/LATE").accept("text/plain")) == "LATE"
+        client.retrieve(HttpRequest.POST("/shapes/area", [kind: "square", side: 3]), Double) == 9
+        client.retrieve(HttpRequest.POST("/shapes/ids", [[id: "a"], [id: "b"]]), Argument.listOf(String)) == ["a", "b"]
+
+        cleanup:
+        client?.close()
+        context?.close()
+
+        where:
+        exported << ["export ", ""]
     }
 }

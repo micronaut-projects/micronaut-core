@@ -136,12 +136,13 @@ final class TscTypeReader {
     }
 
     // An alias of an object type is a shape, which has a Java type. Any other alias is another way to write a
-    // type, and stands for that type where a signature names it.
+    // type, and stands for that type where a signature names it. An object type that it writes inside that one, as in
+    // { id: string }[], has no name in Java, and is any object there.
     void findAliases(FileScope scope) {
         TscSourceFile file = scope.file();
         for (int statement : file.list(file.root(), "statements")) {
             String name = file.is(statement, TYPE_ALIAS_DECLARATION) ? file.text(file.child(statement, "name")) : null;
-            if (name != null && !writesObjectType(file, file.child(statement, "type")) && stringUnion(file, statement) == null) {
+            if (name != null && !isShapeAlias(file, statement) && stringUnion(file, statement) == null) {
                 aliases.put(new Declaration(file.fileName(), scope.qualify(name)), new Alias(scope, statement));
             }
         }
@@ -179,17 +180,14 @@ final class TscTypeReader {
         return members.size() == 1 && file.is(members.get(0), "IndexSignature");
     }
 
-    // An object type written in place is named after where it is written, which an alias is not
-    private boolean writesObjectType(TscSourceFile file, int node) {
-        if (file.is(node, TYPE_LITERAL) && !isDictionary(file, node)) {
-            return true;
-        }
-        for (int child : file.children(node)) {
-            if (writesObjectType(file, child)) {
-                return true;
-            }
-        }
-        return false;
+    /**
+     * @param file The source
+     * @param declaration A declaration of it
+     * @return Whether it is an alias of an object type, which is a shape with a name, as an interface is
+     */
+    boolean isShapeAlias(TscSourceFile file, int declaration) {
+        int type = file.is(declaration, TYPE_ALIAS_DECLARATION) ? file.child(declaration, "type") : 0;
+        return file.is(type, TYPE_LITERAL) && !isDictionary(file, type);
     }
 
     /** The type an alias stands for with the given type arguments, or null if the name is that of no alias. */
@@ -445,8 +443,9 @@ final class TscTypeReader {
      * An object type written in place, as in {@code find(): { title: string }}, is a shape as an interface or an
      * alias is: data with the properties it declares. It has no name, so it is given one, from where it is
      * written: the type that declares it, the method, then the parameter or {@code Result} for what the method
-     * returns, and the property for a type written inside another. A type with anything but properties, or one
-     * that names a type variable of what surrounds it, is left to be whatever the engine makes of it.
+     * returns, and the property for a type written inside another. A type with anything but properties, one
+     * that names a type variable of what surrounds it, or one that an alias writes inside another type, is left to
+     * be whatever the engine makes of it.
      */
     private TypeReference inlineShape(FileScope scope, int node) {
         TscSourceFile file = scope.file();
@@ -454,7 +453,7 @@ final class TscTypeReader {
         if (isDictionary(file, node)) {
             return TypeReference.of(JAVA_MAP, TypeReference.of(JAVA_STRING), type(scope, file.child(members.get(0), "type")));
         }
-        if (members.isEmpty()) {
+        if (members.isEmpty() || !expanding.isEmpty()) {
             return TypeReference.OBJECT;
         }
         for (int member : members) {
