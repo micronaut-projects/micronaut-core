@@ -2100,7 +2100,11 @@ public final class PipeliningServerHandler extends ChannelInboundHandlerAdapter 
                 case Unanswered _ -> {
                     state = new Queued(handler, null);
                     if (outboundQueue.peek() == this) {
-                        writeSome();
+                        if (handler instanceof ActionOutboundHandler action) {
+                            action.writeSomeOnOwnStack();
+                        } else {
+                            writeSome();
+                        }
                     }
                 }
                 case Queued _, Writing _, Finishing _, Written _ -> throw new IllegalStateException("Only one response per request");
@@ -2628,6 +2632,12 @@ public final class PipeliningServerHandler extends ChannelInboundHandlerAdapter 
         private final Runnable action;
         private final Runnable discard;
         private boolean done = false;
+        /**
+         * {@code true} while the action may run: not on the call stack of the write of another
+         * request, whose context would be visible to the action.
+         */
+        private boolean onOwnStack = false;
+        private boolean scheduled = false;
 
         ActionOutboundHandler(OutboundAccessImpl outboundAccess, Runnable action, Runnable discard) {
             super(outboundAccess);
@@ -2637,9 +2647,45 @@ public final class PipeliningServerHandler extends ChannelInboundHandlerAdapter 
 
         @Override
         void writeSome() {
-            if (!done) {
-                done = true;
-                action.run();
+            if (done) {
+                return;
+            }
+            if (shuttingDown) {
+                // the connection closes instead of being handed over: tell the client. Closing
+                // runs the discard callback
+                DefaultFullHttpResponse response = new DefaultFullHttpResponse(
+                    HttpVersion.HTTP_1_1, HttpResponseStatus.SERVICE_UNAVAILABLE, Unpooled.EMPTY_BUFFER);
+                response.headers().set(HttpHeaderNames.CONTENT_LENGTH, HttpHeaderValues.ZERO);
+                outboundAccess.closeAfterWrite = true;
+                outboundAccess.preprocess(response);
+                writePotentialEnd(response, true, false);
+                flushAndClose();
+                return;
+            }
+            if (!onOwnStack) {
+                if (!scheduled) {
+                    scheduled = true;
+                    connection.eventLoop().execute(() -> {
+                        scheduled = false;
+                        writeSomeOnOwnStack();
+                    });
+                }
+                return;
+            }
+            done = true;
+            action.run();
+        }
+
+        /**
+         * Write what is possible, including this action if it is its turn. Called from the request
+         * of the action or from a new event loop task, not from the write of another request.
+         */
+        void writeSomeOnOwnStack() {
+            onOwnStack = true;
+            try {
+                PipeliningServerHandler.this.writeSome();
+            } finally {
+                onOwnStack = false;
             }
         }
 
@@ -2651,6 +2697,10 @@ public final class PipeliningServerHandler extends ChannelInboundHandlerAdapter 
         @Override
         void discardOutbound() {
             super.discardOutbound();
+            if (outboundHandler == this) {
+                // nothing is in flight anymore, e.g. for a graceful shutdown
+                outboundHandler = null;
+            }
             if (!done) {
                 done = true;
                 discard.run();
