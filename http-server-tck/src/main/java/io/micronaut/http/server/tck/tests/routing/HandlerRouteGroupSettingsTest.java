@@ -134,27 +134,29 @@ public class HandlerRouteGroupSettingsTest {
         try (ServerUnderTest server = server()) {
             ExecutorService blocking = server.getApplicationContext().getBean(ExecutorService.class, Qualifiers.byName(TaskExecutors.BLOCKING));
             String blockingKind = blocking.submit(() -> kind(Thread.currentThread())).get();
-            String plainKind = body(server, "/group-threads-plain");
 
             assertEquals(blockingKind, body(server, "/group-threads/blocking"));
-            // the route runs where a route without an executor runs, e.g. on the event loop
-            String nonBlocking = body(server, "/group-threads/non-blocking");
-            assertEquals(plainKind, nonBlocking);
             // the nested group runs its routes on its executor
             assertEquals(EXECUTOR_THREAD, body(server, "/group-threads/named/route"));
-            assertEquals(plainKind, body(server, "/group-threads/named/non-blocking"));
+            // only the executor of the nested group has this thread. The kind of the thread the route runs on
+            // instead isn't compared with that of another request: a server may use more than one kind, e.g.
+            // Jetty runs most requests on virtual threads, but some on the threads of its own pool
+            assertNotEquals(EXECUTOR_THREAD, body(server, "/group-threads/named/non-blocking"));
         }
     }
 
     @Test
-    @Tag("non-blocking-threads") // a runner whose server runs a route without an executor on threads like those of the blocking executor, e.g. virtual threads, can exclude this tag
+    @Tag("non-blocking-threads") // a runner whose server runs a route without an executor on threads like those of the blocking executor, e.g. virtual threads, or on threads of more than one kind, can exclude this tag
     void aNonBlockingRouteOfAGroupDoesNotRunOnTheExecutorOfTheGroup() throws Exception {
         try (ServerUnderTest server = server()) {
             ExecutorService blocking = server.getApplicationContext().getBean(ExecutorService.class, Qualifiers.byName(TaskExecutors.BLOCKING));
             String blockingKind = blocking.submit(() -> kind(Thread.currentThread())).get();
+            String plainKind = body(server, "/group-threads-plain");
 
-            // e.g. on the event loop
-            assertNotEquals(blockingKind, body(server, "/group-threads/non-blocking"));
+            // the routes run where a route without an executor runs, e.g. on the event loop
+            assertNotEquals(blockingKind, plainKind);
+            assertEquals(plainKind, body(server, "/group-threads/non-blocking"));
+            assertEquals(plainKind, body(server, "/group-threads/named/non-blocking"));
         }
     }
 
