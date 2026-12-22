@@ -169,6 +169,36 @@ export class Main {
 ''') == 'module, module one, file, file one, older file, true'
     }
 
+    void "a file in the CommonJS format requires another package by a name of its own package as it does by the name of that one"() {
+        given: "packages of both formats, one at the top and one installed below, and a package that has names of its own for them"
+        write("dual/package.json", '{"name": "dual", "exports": {".": {"import": "./index.mjs", "require": "./index.cjs"}, "./sub/*": {"import": "./sub/*.mjs", "require": "./sub/*.cjs"}}}')
+        write("dual/index.mjs", 'export default function dual() { return "module"; }')
+        write("dual/index.cjs", 'module.exports = function dual() { return "file"; };')
+        write("dual/sub/one.mjs", 'export default "module one";')
+        write("dual/sub/one.cjs", 'module.exports = "file one";')
+        write("user/package.json", '''{"name": "user", "main": "index.js", "module": "index.mjs", "dependencies": {"dual": "1", "below": "1"},
+ "imports": {"#impl": "dual", "#sub/*": "dual/sub/*", "#below": "below", "#each": {"import": "./each.mjs", "require": "dual"}, "#round": "#round"}}''')
+        write("user/index.js", '''\
+exports.names = function () { return [require("dual")(), require("#impl")(), require("#sub/one"), require("#below")(), require("#each")(), require("#impl") === require("dual")].join(", "); };
+exports.round = function () { return require("#round"); };
+''')
+        write("user/index.mjs", 'import impl from "#impl";\nimport one from "#sub/one";\nimport below from "#below";\nimport user from "./index.js";\nexport const names = [impl(), one, below()].join(", ");\nexport default user;')
+        write("user/node_modules/below/package.json", '{"name": "below", "exports": {"import": "./index.mjs", "require": "./index.cjs"}}')
+        write("user/node_modules/below/index.mjs", 'export default () => "module below";')
+        write("user/node_modules/below/index.cjs", 'module.exports = () => "file below";')
+
+        expect: "the file is given what the other package has for a file, and the module what it has for a module"
+        call(["user", "dual"], '''
+import user, { names } from "user";
+
+export class Main {
+    run() {
+        return names + " / " + user.names();
+    }
+}
+''') == 'module, module one, module below / file, file, file one, file below, file, true'
+    }
+
     void "a module imports a file in the CommonJS format, and data, of its own package"() {
         given: "a module that hands on the file beside it, and one that imports data"
         write("wrap/package.json", '{"name": "wrap", "exports": {"import": "./lib/wrap.mjs", "require": "./lib/wrap.js"}, "dependencies": {"user": "1"}}')

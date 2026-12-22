@@ -339,7 +339,16 @@ public final class NpmPackages {
     private @Nullable String required(String base, String specifier, Map<CommonJsModules, Set<Path>> toConvert) {
         if (specifier.startsWith("#")) {
             String module = named(base, specifier, COMMON_JS_CONDITIONS, toConvert);
-            return module == null || module.startsWith("/") ? module : scope(base).getOrDefault(module, importPaths.get(module));
+            if (module == null || module.startsWith("/")) {
+                return module;
+            }
+            if (module.startsWith("#")) {
+                // such a name stands for a file or for another package, and not for another such name
+                return null;
+            }
+            // the name of another package, which the file is given as if it required that name itself
+            String other = required(base, module, toConvert);
+            return other != null ? other : scope(base).getOrDefault(module, importPaths.get(module));
         }
         String pkg = packageNamed(specifier);
         String copy = copies(base).getOrDefault(pkg, ROOT + pkg);
