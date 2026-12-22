@@ -3,7 +3,7 @@
 // nothing handles yet. That is before Java follows the promise the call returned, which it does next, in the same task
 // of the event loop. So a rejection is reported once that task has ended, unless the promise has been given a handler:
 // Java and JavaScript alike give it one through then, which tells of it, see rejection-handlers.js. One that is awaited
-// in a later task has been reported, as it has on Node.js.
+// in a later task has been reported, as it has on Node.js, and before the callback of any timer or immediate runs.
 //
 // It takes what reports a failure, and what calls a function once the task that runs has ended. It returns what is told
 // of each promise that is given a handler.

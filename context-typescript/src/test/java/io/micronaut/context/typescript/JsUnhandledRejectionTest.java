@@ -26,11 +26,13 @@ import org.reactivestreams.Publisher;
 import reactor.core.publisher.Flux;
 
 import java.util.List;
+import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
@@ -335,6 +337,35 @@ class JsUnhandledRejectionTest extends AbstractJsApiTest {
             assertEquals("turned", io.submit(() -> blocking.callAsync("turn", STRING)).get(10, TimeUnit.SECONDS).get(10, TimeUnit.SECONDS));
 
             assertEquals(List.of("worker Error: rejected"), uncaught);
+        } finally {
+            io.shutdownNow();
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"setTimeout(next, 1)", "setImmediate(next)"})
+    void aFailureIsReportedBeforeWhatTheTaskLeftForLaterRuns(String later) throws Exception {
+        // the timer is due by the time the task ends, however fast the machine is
+        String task = "(() => { const next = () => { throw new Error('next'); }; Promise.reject(new Error('rejected')); " + later
+            + "; const end = Date.now() + 20; while (Date.now() < end); })()";
+        ExecutorService io = Executors.newFixedThreadPool(2);
+        try {
+            group.workers(name -> io, 1);
+            JsBean blocking = new JsBean(group, MODULE, "Rejections").executedOn("io", "turn");
+            // the worker is created by the first call
+            assertEquals("turned", io.submit(() -> blocking.callAsync("turn", STRING)).get(10, TimeUnit.SECONDS).get(10, TimeUnit.SECONDS));
+            // each has an executor of its own kind, which orders its tasks in its own way
+            for (JsEventLoop loop : List.of(group.loops().get(0), group.isolated("rejections"), group.startedWorkers().get(0))) {
+                BlockingQueue<String> reported = new LinkedBlockingQueue<>();
+                loop.onUncaughtError(error -> reported.add(error.getMessage()));
+                loop.submit(() -> {
+                    loop.context().eval("js", task);
+                    return null;
+                }).get(10, TimeUnit.SECONDS);
+
+                assertEquals("Error: rejected", reported.poll(10, TimeUnit.SECONDS));
+                assertEquals("Error: next", reported.poll(10, TimeUnit.SECONDS));
+            }
         } finally {
             io.shutdownNow();
         }

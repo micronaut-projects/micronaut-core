@@ -30,7 +30,6 @@ import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.util.concurrent.CompletionStage;
-import java.util.concurrent.RejectedExecutionException;
 
 /**
  * Installs Java interop hooks and Web/Node platform globals into GraalJS contexts owned by a {@link JsEventLoop}.
@@ -135,7 +134,13 @@ final class JsPlatformInstaller {
             return null;
         };
         Value handled = target.eval(JsScript.UNHANDLED_REJECTIONS.source()).execute(report, (ProxyExecutable) arguments -> {
-            afterwards(loop, arguments[0]);
+            Value tell = arguments[0];
+            loop.afterTask(() -> {
+                // a loop that has closed meanwhile has no context left to call it in
+                if (loop.inEventLoop()) {
+                    tell.executeVoid();
+                }
+            });
             return null;
         });
         // A handler of a rejected promise is no catch block, which the build writes the call into: so that it is given the
@@ -229,21 +234,6 @@ final class JsPlatformInstaller {
                 arguments -> isPrimary ? loop.importModule(JsNodeModules.path("util").toString()) : target.eval(JsNodeModules.utilSource()), created);
         }
         return modulePatcher;
-    }
-
-    // Calls a function in a task of its own, behind the one the loop runs
-    private static void afterwards(JsEventLoop loop, Value function) {
-        try {
-            loop.execute(() -> {
-                // a loop that has closed meanwhile has no context left to call it in
-                if (loop.inEventLoop()) {
-                    function.executeVoid();
-                }
-            });
-        } catch (RejectedExecutionException e) {
-            // the loop runs nothing behind this task
-            function.executeVoid();
-        }
     }
 
     // The client that sends what this loop fetches, where the application has one

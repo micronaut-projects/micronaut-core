@@ -86,7 +86,12 @@ final class JsTimers {
             }
             callback.executeVoid(callbackArguments);
         });
-        Runnable task = () -> loop.guarded(run);
+        Runnable task = () -> {
+            // an executor that orders its tasks by the time they are due at runs a timer that came due during a task
+            // before what that task queued, and Node.js reports what a task left behind before it runs the next timer
+            loop.runAfterTask();
+            loop.guarded(run);
+        };
         timers.put(id, repeat
             ? executor.scheduleAtFixedRate(task, delay, delay, TimeUnit.MILLISECONDS)
             : executor.schedule(task, delay, TimeUnit.MILLISECONDS));
@@ -115,7 +120,11 @@ final class JsTimers {
     private @Nullable Object immediate(Value[] arguments) {
         Value callback = callback(arguments, "setImmediate");
         Object[] callbackArguments = arguments.length > 1 ? Arrays.copyOfRange(arguments, 1, arguments.length) : ArrayUtils.EMPTY_OBJECT_ARRAY;
-        loop.execute(() -> callback.executeVoid(callbackArguments));
+        loop.execute(() -> {
+            // queued while the task ran, and so before what the task left behind as it ended
+            loop.runAfterTask();
+            callback.executeVoid(callbackArguments);
+        });
         return null;
     }
 

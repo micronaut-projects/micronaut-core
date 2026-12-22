@@ -121,6 +121,8 @@ public final class JsEventLoop implements AutoCloseable {
     private final JsLoopMailbox mailbox;
     // the thread of the loop, or the one that is in the worker, for whoever asks from outside what it does
     private volatile @Nullable Thread thread;
+    // what the tasks that have ended left behind to run after them, see afterTask. Used on the loop's thread alone
+    private final ArrayDeque<Runnable> afterTask = new ArrayDeque<>();
     // the beans whose object this loop is to create, in the order they were created, until it has come to them. Used
     // on the loop's thread alone
     private final ArrayDeque<JsBean> toCreate = new ArrayDeque<>();
@@ -552,6 +554,34 @@ public final class JsEventLoop implements AutoCloseable {
     // the loop has come back
     void queue(Runnable task) {
         executor.execute(task);
+    }
+
+    /**
+     * Runs something once the task the loop runs has ended, and before the callback of any timer or immediate: a task of
+     * its own does, or that of the callback where it comes first. It runs with the propagated context of the caller. To
+     * be called on the loop's thread.
+     *
+     * @param left What the task leaves behind
+     */
+    void afterTask(Runnable left) {
+        afterTask.add(JsPropagation.carry(JsPropagation.current(), left));
+        try {
+            queue(this::runAfterTask);
+        } catch (RejectedExecutionException e) {
+            // the loop runs nothing behind this task
+            runAfterTask();
+        }
+    }
+
+    /**
+     * Runs what the tasks before this one left behind, where nothing has yet. To be called on the loop's thread, as a
+     * task begins.
+     */
+    void runAfterTask() {
+        // what one of them leaves behind in turn is for after this task
+        for (int waiting = afterTask.size(); waiting > 0; waiting--) {
+            guarded(afterTask.remove());
+        }
     }
 
     // Hands a task to the loop's thread, or to the loop as it waits where another thread hands it over
