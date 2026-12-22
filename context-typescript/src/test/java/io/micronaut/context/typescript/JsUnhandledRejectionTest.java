@@ -246,6 +246,23 @@ class JsUnhandledRejectionTest extends AbstractJsApiTest {
     }
 
     @Test
+    void aFailureOfAMethodCalledAsTheBeanIsCreatedIsNotReported() throws Exception {
+        // as a @PostConstruct method is called: whoever creates the bean is told, and where that is an event loop, which
+        // does not wait, the run time logs the failure with the name of the method
+        for (String method : List.of("fails", "failsLater")) {
+            RuntimeException failure = assertThrows(RuntimeException.class, () -> bean.callDuringCreation(method, new Object[0]));
+            assertEquals(method.equals("fails") ? "Error: told" : "Error: told later", failure.getMessage());
+            group.loops().get(0).submit(() -> {
+                bean.callDuringCreation(method, new Object[0]);
+                return null;
+            }).get(10, TimeUnit.SECONDS);
+        }
+        turn();
+
+        assertEquals(List.of(), uncaught);
+    }
+
+    @Test
     void aFailureThatAPublisherIsSubscribedToForLaterIsNotReported() throws Exception {
         JsEventLoop loop = group.loops().get(0);
         Publisher<String> publisher = loop.submit(() -> loop.toPublisher(bean.instance(loop).invokeMember("fails"), STRING)).get(10, TimeUnit.SECONDS);
