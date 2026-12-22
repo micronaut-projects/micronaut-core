@@ -1,10 +1,16 @@
 package io.micronaut.http.server.netty.websocket;
 
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import io.micronaut.context.ApplicationContext;
 import io.micronaut.context.annotation.Requires;
 import io.micronaut.http.MediaType;
+import io.micronaut.http.ServerHttpRequest;
 import io.micronaut.http.annotation.Controller;
 import io.micronaut.http.annotation.Get;
+import io.micronaut.http.annotation.RequestFilter;
+import io.micronaut.http.annotation.ServerFilter;
 import io.micronaut.runtime.graceful.GracefulShutdownManager;
 import io.micronaut.runtime.server.EmbeddedServer;
 import io.micronaut.websocket.WebSocketSession;
@@ -13,6 +19,7 @@ import io.micronaut.websocket.annotation.ServerWebSocket;
 import jakarta.annotation.PreDestroy;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import reactor.core.publisher.Sinks;
@@ -28,8 +35,12 @@ import java.net.SocketException;
 import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Predicate;
@@ -47,6 +58,8 @@ class WebSocketUpgradeResponseOrderTest {
         "Sec-WebSocket-Version: 13\r\n" +
         "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n" +
         "\r\n";
+    private static final String MALFORMED_OFFER = UPGRADE.replace("\r\n\r\n",
+        "\r\nSec-WebSocket-Extensions: permessage-deflate; client_max_window_bits=x\r\n\r\n");
     private static final String ECHO = "echo:hi";
 
     @Test
@@ -185,9 +198,11 @@ class WebSocketUpgradeResponseOrderTest {
             socket.setSoTimeout(5000);
             send(socket, "GET /order/gated HTTP/1.1\r\nHost: localhost\r\n\r\n" + UPGRADE);
             Routes routes = server.getApplicationContext().getBean(Routes.class);
-            // both requests arrive in one read, so the upgrade is waiting once the event loop is
-            // done with it
             Assertions.assertTrue(routes.gateReached.await(5, TimeUnit.SECONDS));
+            // the filter runs on the event loop, which queues the upgrade before it handles the
+            // shutdown
+            UpgradeFilter filter = server.getApplicationContext().getBean(UpgradeFilter.class);
+            Assertions.assertTrue(filter.reached.await(5, TimeUnit.SECONDS));
             CompletionStage<?> shutdown = server.getApplicationContext().getBean(GracefulShutdownManager.class)
                 .shutdownGracefully();
             Assertions.assertFalse(shutdown.toCompletableFuture().isDone());
@@ -205,11 +220,20 @@ class WebSocketUpgradeResponseOrderTest {
 
     @Test
     void malformedExtensionOfferIsRejectedAfterEarlierResponse() throws Exception {
-        try (EmbeddedServer server = ApplicationContext.run(EmbeddedServer.class, Map.of("spec.name", SPEC_NAME));
+        ListAppender<ILoggingEvent> accessLog = new ListAppender<>();
+        accessLog.list = new CopyOnWriteArrayList<>();
+        accessLog.start();
+        Logger accessLogger = (Logger) LoggerFactory.getLogger(SPEC_NAME);
+        accessLogger.addAppender(accessLog);
+        try (EmbeddedServer server = ApplicationContext.run(EmbeddedServer.class, Map.of(
+            "spec.name", SPEC_NAME,
+            "micronaut.server.netty.access-logger.enabled", true,
+            "micronaut.server.netty.access-logger.logger-name", SPEC_NAME,
+            "micronaut.server.netty.access-logger.log-format", "%s %{user}r"));
              Socket socket = new Socket("localhost", server.getPort())) {
             socket.setSoTimeout(5000);
             send(socket, "GET /order/slow HTTP/1.1\r\nHost: localhost\r\n\r\n"
-                + UPGRADE.replace("\r\n\r\n", "\r\nSec-WebSocket-Extensions: permessage-deflate; client_max_window_bits=x\r\n\r\n"));
+                + MALFORMED_OFFER);
             ByteArrayOutputStream received = new ByteArrayOutputStream();
             readUntil(socket, received, text -> false);
 
@@ -217,6 +241,29 @@ class WebSocketUpgradeResponseOrderTest {
             int slow = text.indexOf("SLOW-BODY");
             Assertions.assertTrue(slow > 0, text);
             Assertions.assertTrue(text.indexOf("HTTP/1.1 400 ") > slow, text);
+            UpgradeFilter filter = server.getApplicationContext().getBean(UpgradeFilter.class);
+            Assertions.assertEquals(Optional.empty(), filter.completed.get(5, TimeUnit.SECONDS));
+            Assertions.assertEquals(List.of("200 -", "400 alice"),
+                accessLog.list.stream().map(ILoggingEvent::getFormattedMessage).toList());
+        } finally {
+            accessLogger.detachAppender(accessLog);
+        }
+    }
+
+    @Test
+    void unsentRejectionIsReportedAsFailure() throws Exception {
+        try (EmbeddedServer server = ApplicationContext.run(EmbeddedServer.class, Map.of(
+            "spec.name", SPEC_NAME,
+            "micronaut.server.idle-timeout", "1s",
+            "micronaut.server.netty.child-options.SO_SNDBUF", 4096));
+             Socket socket = new Socket()) {
+            socket.setReceiveBufferSize(4096);
+            socket.connect(new InetSocketAddress("localhost", server.getPort()));
+            // the client never reads: the rejection is stuck behind the first response until the
+            // idle timeout closes the connection
+            send(socket, "GET /order/large HTTP/1.1\r\nHost: localhost\r\n\r\n" + MALFORMED_OFFER);
+            UpgradeFilter filter = server.getApplicationContext().getBean(UpgradeFilter.class);
+            Assertions.assertTrue(filter.completed.get(10, TimeUnit.SECONDS).isPresent());
         }
     }
 
@@ -230,6 +277,7 @@ class WebSocketUpgradeResponseOrderTest {
             send(socket, "GET /order/gated HTTP/1.1\r\nHost: localhost\r\n\r\n" + UPGRADE);
             Routes routes = server.getApplicationContext().getBean(Routes.class);
             Assertions.assertTrue(routes.gateReached.await(5, TimeUnit.SECONDS));
+            Assertions.assertTrue(server.getApplicationContext().getBean(UpgradeFilter.class).reached.await(5, TimeUnit.SECONDS));
             TimeUnit.MILLISECONDS.sleep(1500);
             routes.gate.tryEmitValue("SLOW-BODY");
             ByteArrayOutputStream received = new ByteArrayOutputStream();
@@ -327,6 +375,20 @@ class WebSocketUpgradeResponseOrderTest {
         @Get(value = "/stream", produces = MediaType.TEXT_PLAIN)
         Flux<String> stream() {
             return Flux.interval(Duration.ZERO, Duration.ofMillis(200), delays).take(4).map(i -> "chunk" + i + ";");
+        }
+    }
+
+    @ServerFilter("/order-ws")
+    @Requires(property = "spec.name", value = SPEC_NAME)
+    static class UpgradeFilter {
+        final CountDownLatch reached = new CountDownLatch(1);
+        final CompletableFuture<Optional<Throwable>> completed = new CompletableFuture<>();
+
+        @RequestFilter
+        void filter(ServerHttpRequest<?> request) {
+            request.setAttribute("user", "alice");
+            request.whenResponseCompleted(failure -> completed.complete(Optional.ofNullable(failure)));
+            reached.countDown();
         }
     }
 

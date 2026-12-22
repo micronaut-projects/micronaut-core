@@ -60,6 +60,7 @@ import io.micronaut.websocket.context.WebSocketBeanRegistry;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelFuture;
+import io.netty.channel.ChannelFutureListener;
 import io.netty.channel.ChannelHandler;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInboundHandlerAdapter;
@@ -373,10 +374,18 @@ public final class NettyServerWebSocketUpgradeHandler implements RequestHandler 
             rejection.headers()
                 .set(HttpHeaderNames.CONTENT_LENGTH, HttpHeaderValues.ZERO)
                 .set(HttpHeaderNames.CONNECTION, HttpHeaderValues.CLOSE);
-            ctx.channel().write(rejection);
+            // like the 101, this write bypasses the PipeliningServerHandler
+            Attribute<Object> responseRequest = ctx.channel().attr(HttpAccessLogHandler.RESPONSE_REQUEST);
+            responseRequest.set(msg);
             try {
-                releaseRequest.run();
+                ctx.channel().write(rejection).addListener((ChannelFutureListener) future -> {
+                    if (!future.isSuccess()) {
+                        msg.responseFailed(future.cause());
+                    }
+                    releaseRequest.run();
+                });
             } finally {
+                responseRequest.set(null);
                 // flushes the rejection and closes the connection
                 outboundAccess.abort();
             }
