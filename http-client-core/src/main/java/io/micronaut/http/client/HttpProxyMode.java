@@ -40,8 +40,8 @@ public enum HttpProxyMode {
      * Only {@code http} requests over HTTP/1.1 are supported. A request to an {@code https}
      * target, a {@code ws} or {@code wss} websocket, a request that asks to switch protocols, or
      * an {@code http} request over HTTP/2 without TLS (h2c) fails when it would go through an HTTP
-     * proxy in this mode. An {@code https} request of an HTTP/3 client does not go through a
-     * proxy, and is not affected.
+     * proxy in this mode. An HTTP/3 client rejects an {@code https} request to which a proxy
+     * applies in both proxy modes.
      * <p>
      * The proxy routes the request by the absolute URI, and replaces a {@code Host} header that
      * names another authority, e.g. one the caller set explicitly. The proxy credentials are
