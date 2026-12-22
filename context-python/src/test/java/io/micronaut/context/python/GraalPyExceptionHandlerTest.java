@@ -18,6 +18,7 @@ package io.micronaut.context.python;
 import org.graalvm.polyglot.Context;
 import org.graalvm.polyglot.Engine;
 import org.graalvm.polyglot.PolyglotException;
+import org.graalvm.polyglot.Source;
 import org.graalvm.polyglot.Value;
 import org.graalvm.polyglot.proxy.ProxyExecutable;
 import org.junit.jupiter.api.Test;
@@ -28,8 +29,8 @@ import static io.micronaut.context.python.PythonContextRuntime.PYTHON;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
-import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -115,6 +116,49 @@ class GraalPyExceptionHandlerTest {
             IllegalStateException exception = assertThrows(IllegalStateException.class, callback::execute);
 
             assertEquals("boom", exception.getMessage());
+        }
+    }
+
+    @Test
+    void aJavaExceptionThrownFromPythonNamesThePythonCallSite() throws Exception {
+        try (Engine engine = Engine.newBuilder()
+                 .exceptionHandler(GraalPyExceptionHandler.RETHROW_HOST_RUNTIME_EXCEPTION)
+                 .build();
+             Context context = Context.newBuilder(PYTHON)
+                 .allowAllAccess(true)
+                 .engine(engine)
+                 .exceptionHandler(GraalPyExceptionHandler.RETHROW_HOST_RUNTIME_EXCEPTION)
+                 .build()) {
+            Value handler = context.eval(Source.newBuilder(PYTHON, """
+                from java.util import ArrayList
+
+                def handle():
+                    return ArrayList().get(5)
+
+                handle
+                """, "routes.py").build());
+
+            IndexOutOfBoundsException exception = assertThrows(IndexOutOfBoundsException.class, handler::execute);
+
+            Throwable callSite = Arrays.stream(exception.getSuppressed())
+                .filter(GraalPyExceptionHandler.PythonCallSite.class::isInstance)
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("no Python call site in " + Arrays.toString(exception.getSuppressed())));
+            assertEquals("Python call site", callSite.getMessage());
+            StackTraceElement top = callSite.getStackTrace()[0];
+            assertEquals("routes.py", top.getFileName());
+            assertEquals(4, top.getLineNumber());
+            assertEquals("handle", top.getMethodName());
+            // the frames are not added a second time when the same exception passes through another Python call
+            Value again = context.eval(PYTHON, "lambda f: f()");
+            ProxyExecutable throwsItAgain = arguments -> {
+                throw exception;
+            };
+            IndexOutOfBoundsException rethrown = assertThrows(IndexOutOfBoundsException.class, () -> again.execute(throwsItAgain));
+            assertSame(exception, rethrown);
+            assertEquals(1, Arrays.stream(rethrown.getSuppressed()).filter(GraalPyExceptionHandler.PythonCallSite.class::isInstance).count());
+            // it is not reported as an exception the application suppressed
+            assertEquals(0, PythonExceptions.suppressed(rethrown).length);
         }
     }
 
@@ -270,10 +314,12 @@ class GraalPyExceptionHandlerTest {
             IllegalStateException exception = assertThrows(IllegalStateException.class, callback::execute);
 
             assertEquals("boom", exception.getMessage());
-            assertEquals(1, exception.getSuppressed().length,
-                "Truffle attaches its guest stack trace to the host throwable and it cannot be taken off again");
+            // Truffle attaches its guest stack trace to the host throwable and it cannot be taken off again;
+            // Micronaut adds the Python call site for logs
+            assertEquals(2, exception.getSuppressed().length, Arrays.toString(exception.getSuppressed()));
             assertTrue(PythonExceptions.isTruffleStackTrace(exception.getSuppressed()[0]),
                 "the attached entry: " + Arrays.toString(exception.getSuppressed()));
+            assertInstanceOf(GraalPyExceptionHandler.PythonCallSite.class, exception.getSuppressed()[1]);
             assertEquals(0, PythonExceptions.suppressed(exception).length,
                 "reported suppressed exceptions: " + Arrays.toString(PythonExceptions.suppressed(exception)));
         }

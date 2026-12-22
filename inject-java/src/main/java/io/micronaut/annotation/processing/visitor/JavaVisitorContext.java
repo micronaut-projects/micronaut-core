@@ -307,6 +307,7 @@ public final class JavaVisitorContext implements VisitorContext, BeanElementVisi
         resolvedTypeElements.clear();
         unresolvedTypeElements.clear();
         resolvedPackageElements.clear();
+        annotationMetadataBuilder.newRound();
     }
 
     /**

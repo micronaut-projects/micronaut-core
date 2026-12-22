@@ -104,7 +104,11 @@ public class CorsFilter implements Ordered, ConditionalFilter {
     public static final int CORS_FILTER_ORDER = ServerFilterPhase.METRICS.after();
 
     private static final Logger LOG = LoggerFactory.getLogger(CorsFilter.class);
-    private static final String X_FORWARDED_HOST = "X-Forwarded-Host";
+    /**
+     * The headers a proxy tells the host of a request with, whether or not the host resolution reads them: a replaced
+     * {@link HttpHostResolver} may read any of them.
+     */
+    private static final Set<String> FORWARDING_HEADERS = Set.of("forwarded", "x-forwarded-host", "x-forwarded-proto", "x-forwarded-port");
     private static final String SEC_FETCH_SITE = "Sec-Fetch-Site";
     private static final String SAME_ORIGIN = "same-origin";
     private static final String NULL_ORIGIN = "null";
@@ -116,6 +120,8 @@ public class CorsFilter implements Ordered, ConditionalFilter {
 
     @Nullable
     private final HttpHostResolver httpHostResolver;
+
+    private final HttpServerConfiguration.@Nullable HostResolutionConfiguration hostResolution;
 
     private final Router router;
 
@@ -142,16 +148,33 @@ public class CorsFilter implements Ordered, ConditionalFilter {
      * @param router  Router
      * @param httpHostResolver  HTTP Host resolver
      */
-    @Inject
     public CorsFilter(HttpServerConfiguration.CorsConfiguration corsConfiguration,
                       @Nullable
                       StaticResourceResolver staticResourceResolver,
                       Router router,
                       @Nullable HttpHostResolver httpHostResolver) {
+        this(corsConfiguration, staticResourceResolver, router, httpHostResolver, null);
+    }
+
+    /**
+     * @param corsConfiguration The {@link CorsOriginConfiguration} instance
+     * @param staticResourceResolver Static Resource Resolver
+     * @param router  Router
+     * @param httpHostResolver  HTTP Host resolver
+     * @param hostResolution The host resolution configuration
+     */
+    @Inject
+    CorsFilter(HttpServerConfiguration.CorsConfiguration corsConfiguration,
+                      @Nullable
+                      StaticResourceResolver staticResourceResolver,
+                      Router router,
+                      @Nullable HttpHostResolver httpHostResolver,
+                      HttpServerConfiguration.@Nullable HostResolutionConfiguration hostResolution) {
         this.corsConfiguration = corsConfiguration;
         this.httpHostResolver = httpHostResolver;
         this.router = router;
         this.staticResourceResolver = staticResourceResolver;
+        this.hostResolution = hostResolution;
     }
 
     @Override
@@ -193,7 +216,16 @@ public class CorsFilter implements Ordered, ConditionalFilter {
                 return next == null ? ExecutionFlow.empty() : next;
             }));
         }
-        CorsOriginConfiguration corsOriginConfiguration = getAnyConfiguration(request, routeMatches).orElse(null);
+        CorsOriginConfiguration corsOriginConfiguration;
+        if (requestsHostHeaderOfLocalTarget(request)) {
+            corsOriginConfiguration = getNamedConfiguration(request, routeMatches);
+            if (corsOriginConfiguration == null) {
+                // also when CORS is not configured here: another filter may answer the preflight
+                return ExecutionFlow.just(crossOriginForbidden());
+            }
+        } else {
+            corsOriginConfiguration = getAnyConfiguration(request, routeMatches).orElse(null);
+        }
         if (corsOriginConfiguration != null) {
             if (isAnyOrigin(corsOriginConfiguration) && shouldRejectCrossOriginPreflight(request, routeMatches)) {
                 return ExecutionFlow.just(crossOriginForbidden());
@@ -342,6 +374,39 @@ public class CorsFilter implements Ordered, ConditionalFilter {
     }
 
     /**
+     * Whether a preflight request to this machine, from an origin that is not local, asks to send a header that the
+     * host resolution may read. Only the proxy in front of the server sends those. The drive-by localhost protection
+     * trusts them, so a page must not get to send one and name another host with it, unless a configuration allows its
+     * origin by name or pattern.
+     *
+     * @param request The preflight request
+     * @return Whether only a configuration that names the origin can grant the preflight
+     */
+    private boolean requestsHostHeaderOfLocalTarget(HttpRequest<?> request) {
+        if (corsConfiguration.isLocalhostPassThrough() || httpHostResolver == null) {
+            return false;
+        }
+        String origin = request.getOrigin().orElse(null);
+        if (origin == null || isOriginLocal(origin) || !isSentToLocalHost(request)) {
+            return false;
+        }
+        for (String header : request.getHeaders().get(ACCESS_CONTROL_REQUEST_HEADERS, ConversionContext.LIST_OF_STRING).orElse(List.of())) {
+            if (isHostResolutionHeader(header.trim())) {
+                LOG.debug("The preflight from the origin {} asks to send {}, which the host is resolved from. Only a configuration that names the origin can allow it", origin, header);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean isHostResolutionHeader(String header) {
+        return FORWARDING_HEADERS.contains(header.toLowerCase(Locale.ROOT))
+            || (hostResolution != null && (header.equalsIgnoreCase(hostResolution.getHostHeader())
+                || header.equalsIgnoreCase(hostResolution.getProtocolHeader())
+                || header.equalsIgnoreCase(hostResolution.getPortHeader())));
+    }
+
+    /**
      * Whether a checked request is accepted from its origin: the origin names the host and the port of the request. A
      * CORS configuration that allows the origin by name or pattern is chosen over one of any origin for a checked
      * request, see {@link #preferNamed}, and is not checked here. The host match does not tell a scheme the server does
@@ -470,27 +535,26 @@ public class CorsFilter implements Ordered, ConditionalFilter {
     }
 
     /*
-     * The resolved host can come from forwarding headers (Forwarded, X-Forwarded-Host) that any client,
-     * including a script on a malicious page, can send. When the request carries them, the Host header the request
-     * was sent with is checked as well, so that such headers cannot switch the guard off.
+     * The resolved host comes from a forwarding header only when the host resolution is configured to read it. Such a
+     * header is trusted: a proxy on this machine may send a loopback Host with it. A page can only send it after a
+     * preflight, which requestsHostHeaderOfLocalTarget refuses when the Host is local.
      */
     static boolean isTargetLocal(HttpHostResolver hostResolver, HttpRequest<?> request) {
         // a host that cannot be told is taken to be local, as the fallback of host resolution is
         String requested = hostResolver.resolveRequested(request);
-        if (requested == null || isHostLocal(requested)) {
-            return true;
-        }
-        HttpHeaders headers = request.getHeaders();
-        if (!headers.contains(HttpHeaders.FORWARDED) && !headers.contains(X_FORWARDED_HOST)) {
-            return false;
-        }
-        String hostHeader = headers.get(HttpHeaders.HOST);
+        return requested == null || isHostLocal(requested);
+    }
+
+    /*
+     * Whether the Host the request was sent with, or the host of its URI if there is none, is this machine.
+     */
+    private static boolean isSentToLocalHost(HttpRequest<?> request) {
+        String hostHeader = request.getHeaders().get(HttpHeaders.HOST);
         if (hostHeader != null) {
             return isHostNameLocal(extractHostName(hostHeader));
         }
-        // URI.getHost keeps the brackets of an IPv6 literal
-        String uriHost = request.getUri().getHost();
         // URI.getHost() keeps the brackets of an IPv6 literal, like a Host header
+        String uriHost = request.getUri().getHost();
         return uriHost != null && isHostNameLocal(extractHostName(uriHost));
     }
 
@@ -711,6 +775,33 @@ public class CorsFilter implements Ordered, ConditionalFilter {
         }
         List<RouteMatch<?>> requested = requestedRoutes(request, routeMatches);
         return Optional.ofNullable(selectConfiguration(request, requestOrigin, requested));
+    }
+
+    /**
+     * The first configuration that allows the origin of a preflight request by name or pattern. As for other requests,
+     * the global configurations apply only if no configuration of the routes allows the origin.
+     */
+    private @Nullable CorsOriginConfiguration getNamedConfiguration(HttpRequest<?> request,
+                                                                    List<UriRouteMatch<Object, Object>> routeMatches) {
+        String origin = request.getOrigin().orElse(null);
+        if (origin == null) {
+            return null;
+        }
+        List<CorsOriginConfiguration> matching = requestedRoutes(request, routeMatches).stream()
+            .flatMap(routeMatch -> getCorsOriginConfiguration(routeMatch).stream())
+            .filter(configuration -> matchesOrigin(configuration, origin))
+            .toList();
+        if (matching.isEmpty() && corsConfiguration.isEnabled()) {
+            matching = corsConfiguration.getConfigurations().values().stream()
+                .filter(configuration -> matchesOrigin(configuration, origin))
+                .toList();
+        }
+        for (CorsOriginConfiguration configuration : matching) {
+            if (!isAnyOrigin(configuration)) {
+                return configuration;
+            }
+        }
+        return null;
     }
 
     /**

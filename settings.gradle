@@ -11,15 +11,23 @@ pluginManagement {
 }
 
 plugins {
-    id 'io.micronaut.build.shared.settings' version '8.2.5'
+    id 'io.micronaut.build.shared.settings' version '8.3.0'
 }
+
 enableFeaturePreview("TYPESAFE_PROJECT_ACCESSORS")
 
 dependencyResolutionManagement {
     repositories {
         // TEMPORARY: resolves the micronaut-sourcegen 2.2.4-SNAPSHOT built from
-        // micronaut-projects/micronaut-sourcegen#518, which the Java source generator needs.
-        mavenLocal()
+        // micronaut-projects/micronaut-sourcegen#518, which the Java source generator needs. Declaring
+        // these here leaves the shared settings plugin none to declare, so they repeat its own. Only
+        // sourcegen comes from the local repository: everything else it happens to hold is stale, and
+        // being the first repository it would serve that instead.
+        mavenLocal {
+            content {
+                includeGroup 'io.micronaut.sourcegen'
+            }
+        }
         maven {
             name = providers.gradleProperty('mavenCentralMirrorName').get()
             url = uri(providers.gradleProperty('mavenCentralMirrorUrl').get())

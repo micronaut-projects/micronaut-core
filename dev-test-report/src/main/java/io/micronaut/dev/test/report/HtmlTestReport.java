@@ -46,6 +46,7 @@ import java.nio.file.StandardCopyOption;
 import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.Deque;
 import java.util.LinkedHashMap;
@@ -103,8 +104,13 @@ public final class HtmlTestReport implements TestReportListener {
     private static final String TESTS = "tests";
     // the captured output kept per stream and test: the JUnit XML reports keep it all
     private static final int MAX_OUTPUT = 64 * 1024;
-    // a Java stack frame: at example.Type.method(Type.java:12)
-    private static final Pattern FRAME = Pattern.compile("at (?:[\\w.$/]+/)?([\\w.$]+)\\.[\\w$<>]+\\(([\\w$-]+\\.(?:java|kt|groovy|kts)):\\d+\\)");
+    // a stack frame: at example.Type.method(Type.java:12), or a Python one, whose module stands in for the
+    // class: at tests.test_app.test_index(test_app.py:12)
+    private static final Pattern FRAME = Pattern.compile("at (?:[\\w.$/]+/)?([\\w.$]+)\\.[\\w$<>]+\\(([\\w$-]+\\.(?:java|kt|groovy|kts|py)):\\d+\\)",
+        Pattern.UNICODE_CHARACTER_CLASS);
+    private static final String PYTHON_EXTENSION = ".py";
+    private static final String PYTHON_PACKAGE_INITIALIZER = "__init__.py";
+    private static final String PYTHON_INITIALIZER_MODULE = "__init__";
 
     private final TestResults results = new TestResults(MAX_OUTPUT);
     private final Deque<String> history = new ArrayDeque<>();
@@ -459,6 +465,7 @@ public final class HtmlTestReport implements TestReportListener {
             .field("durationMillis", outcome.duration().toMillis())
             .field("skipReason", outcome.skipReason())
             .field("type", failure == null ? null : failure.type())
+            .field("showType", failure == null || namesType(failure))
             .field("message", failure == null ? null : failure.message())
             .field("stackTrace", failure == null ? null : failure.stackTrace())
             .field("out", result.out())
@@ -480,17 +487,69 @@ public final class HtmlTestReport implements TestReportListener {
             }
             Matcher frame = FRAME.matcher(failure.stackTrace());
             while (frame.find()) {
-                String className = frame.group(1);
-                int dot = className.lastIndexOf('.');
-                String relative = (dot < 0 ? "" : className.substring(0, dot).replace('.', '/') + "/") + frame.group(2);
-                String source = sources.computeIfAbsent(relative, this::locate);
-                if (!source.isEmpty()) {
-                    found.put(relative, source);
+                for (String relative : relativeSources(frame.group(1), frame.group(2))) {
+                    String source = sources.computeIfAbsent(relative, this::locate);
+                    if (!source.isEmpty()) {
+                        found.put(relative, source);
+                        break;
+                    }
                 }
             }
         }
         found.forEach(json::field);
         json.endObject();
+    }
+
+    /**
+     * The paths the source of a frame may have in its package, the likeliest first: the package of the class, or
+     * for a Python frame the package of the module the file is, which a class may follow
+     * ({@code tests.test_app.TestApp}). The module of a package initializer is the package itself, so a frame of
+     * {@code app/tools/__init__.py} names {@code app.tools} or a class in it: each package of the frame, the
+     * innermost first, is a candidate, as is each segment naming a module, the last first, unless the file is imported as the module {@code __init__} itself. A
+     * malformed owner, such as one of dots alone in the text of a message, has none.
+     *
+     * @param owner The class or module of the frame, with the class of a Python function
+     * @param file  The file of the frame
+     * @return The paths, such as {@code example/Type.java} or {@code tests/test_app.py}
+     */
+    static List<String> relativeSources(String owner, String file) {
+        String[] segments = owner.split("\\.", -1);
+        if (Arrays.asList(segments).contains("")) {
+            return List.of();
+        }
+        if (file.equals(PYTHON_PACKAGE_INITIALIZER) && !Arrays.asList(segments).contains(PYTHON_INITIALIZER_MODULE)) {
+            List<String> candidates = new ArrayList<>();
+            for (int i = segments.length; i > 0; i--) {
+                candidates.add(String.join("/", Arrays.copyOf(segments, i)) + "/" + file);
+            }
+            return candidates;
+        }
+        List<String> candidates = new ArrayList<>();
+        if (file.endsWith(PYTHON_EXTENSION)) {
+            // a class may be named as its module is (pkg.Widget.Widget): each segment naming the module, the last first
+            String module = file.substring(0, file.length() - PYTHON_EXTENSION.length());
+            for (int i = segments.length - 1; i >= 0; i--) {
+                if (segments[i].equals(module)) {
+                    candidates.add(relativeSource(segments, i, file));
+                }
+            }
+        }
+        if (candidates.isEmpty()) {
+            candidates.add(relativeSource(segments, segments.length - 1, file));
+        }
+        return candidates;
+    }
+
+    private static String relativeSource(String[] segments, int end, String file) {
+        return (end == 0 ? "" : String.join("/", Arrays.copyOf(segments, end)) + "/") + file;
+    }
+
+    /**
+     * Whether the first line of the stack trace, the throwable's {@code toString()}, names its type: a Python
+     * failure reported as a Java throwable prints its message alone, which the page then shows without the type.
+     */
+    private static boolean namesType(TestFailure failure) {
+        return failure.stackTrace().isEmpty() || failure.stackTrace().startsWith(failure.type());
     }
 
     private String locate(String relative) {

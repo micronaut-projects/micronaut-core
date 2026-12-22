@@ -1,7 +1,7 @@
 import dataclasses
 from dataclasses import dataclass
 from enum import Enum
-from typing import Annotated, Protocol
+from typing import Annotated, Optional, Protocol
 
 from micronaut.context.annotation import Requires
 from micronaut.core.annotation import Introspected, ReflectiveAccess
@@ -37,10 +37,39 @@ class Shelf:
     tags: list[str]
 
 
+# a value with an attribute a Java Optional is assigned to
+@ReflectiveAccess
+@Introspected
+@dataclass
+class Loan:
+    reader: str
+    book: ShelvedBook | None
+
+
+# a DTO projection of the entity
+@Introspected
+@dataclass
+class ShelvedBookSummary:
+    title: str
+    pages: int
+
+
 @Requires(property="spec.name", value="HandedOverEntitySpec")
 @JdbcRepository(dialect=Dialect.H2)
 class ShelvedBookRepository(CrudRepository[ShelvedBook, int], Protocol):
     def findByTitle(self, title: str) -> ShelvedBook: ...
+
+    def findByPagesGreaterThan(self, pages: int) -> list[ShelvedBookSummary]: ...
+
+
+def _projection(repository) -> str:
+    summaries = repository.findByPagesGreaterThan(0)
+    return "|".join([
+        ",".join(sorted({type(s).__name__ for s in summaries})),
+        str(all(isinstance(s, ShelvedBookSummary) for s in summaries)),
+        str(sorted(dataclasses.asdict(s)["title"] for s in summaries)),
+        str(sum(s.pages for s in summaries)),
+    ])
 
 
 def _describe(books) -> str:
@@ -235,9 +264,38 @@ class HandedOverController:
     def optional(self, bookId: int) -> str:
         return _optional(self.books, bookId)
 
+    # the Java Optional of a repository method, returned as it is: its value, or a 404 when it is empty
+    @Get("/found/{bookId}")
+    def found(self, bookId: int) -> ShelvedBook | None:
+        return self.books.findById(bookId)
+
+    @Get("/found-optional/{bookId}")
+    def found_optional(self, bookId: int) -> Optional[ShelvedBook]:
+        return self.books.findById(bookId)
+
+    @Get("/found-unhinted/{bookId}")
+    def found_unhinted(self, bookId: int):
+        return self.books.findById(bookId)
+
+    @Get("/loan/{bookId}")
+    def loan(self, bookId: int) -> Loan:
+        return Loan("R", self.books.findById(bookId))
+
     @Get("/describe")
     def describe(self) -> str:
         return _describe(self.books.findAll())
+
+    @Get("/async-describe")
+    async def async_describe(self) -> str:
+        return _describe(self.books.findAll())
+
+    @Get("/projection")
+    def projection(self) -> str:
+        return _projection(self.books)
+
+    @Get("/async-projection")
+    async def async_projection(self) -> str:
+        return _projection(self.books)
 
     @Get("/edit-all")
     def edit_all(self) -> str:
@@ -296,9 +354,38 @@ class PooledHandedOverController:
     def optional(self, bookId: int) -> str:
         return _optional(self.books, bookId)
 
+    # the Java Optional of a repository method, returned as it is: its value, or a 404 when it is empty
+    @Get("/found/{bookId}")
+    def found(self, bookId: int) -> ShelvedBook | None:
+        return self.books.findById(bookId)
+
+    @Get("/found-optional/{bookId}")
+    def found_optional(self, bookId: int) -> Optional[ShelvedBook]:
+        return self.books.findById(bookId)
+
+    @Get("/found-unhinted/{bookId}")
+    def found_unhinted(self, bookId: int):
+        return self.books.findById(bookId)
+
+    @Get("/loan/{bookId}")
+    def loan(self, bookId: int) -> Loan:
+        return Loan("R", self.books.findById(bookId))
+
     @Get("/describe")
     def describe(self) -> str:
         return _describe(self.books.findAll())
+
+    @Get("/async-describe")
+    async def async_describe(self) -> str:
+        return _describe(self.books.findAll())
+
+    @Get("/projection")
+    def projection(self) -> str:
+        return _projection(self.books)
+
+    @Get("/async-projection")
+    async def async_projection(self) -> str:
+        return _projection(self.books)
 
     @Get("/edit-all")
     def edit_all(self) -> str:

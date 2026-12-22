@@ -8,20 +8,26 @@ different GraalPy lines, so the version is read from the repository. In order:
 1. python-ci-graalvm-version=<version> in gradle.properties
 2. the managed-graalpy version of the [versions] table of gradle/libs.versions.toml (Micronaut Core)
 3. the graalpy.version of the micronaut-core-bom named by the `micronaut` or `managed-micronaut-core` version of
-   that table, from Maven Central or, for a -SNAPSHOT, the Central snapshots repository
+   that table, from Maven Central or, for a -SNAPSHOT, the Central snapshots repository. Maven Central downloads go to
+   Google's Maven Central mirror first, as Central answers CI with HTTP 429 when it rate-limits, and fall back to
+   Central when the mirror fails or does not have the file yet
 
 Writes version=<GraalVM version> and java-version=<JDK feature version> to $GITHUB_OUTPUT when it is set, and
 prints them otherwise. Run from the root of the repository.
 """
+import http.client
 import os
 import re
 import sys
 import tomllib
+import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ElementTree
 
 PROPERTY = "python-ci-graalvm-version"
-RELEASES = "https://repo.maven.apache.org/maven2/io/micronaut/micronaut-core-bom"
+CENTRAL = "https://repo.maven.apache.org/maven2/"
+CENTRAL_MIRROR = "https://maven-central.storage-download.googleapis.com/maven2/"
+RELEASES = f"{CENTRAL}io/micronaut/micronaut-core-bom"
 SNAPSHOTS = "https://central.sonatype.com/repository/maven-snapshots/io/micronaut/micronaut-core-bom"
 VERSION = re.compile(r"[0-9]+\.[0-9]+(\.[0-9]+)*")
 
@@ -30,16 +36,32 @@ class ResolutionError(Exception):
     pass
 
 
-def fetch(url):
-    request = urllib.request.Request(url, headers={"User-Agent": "micronaut-python-ci"})
-    last = None
-    for _ in range(3):
-        try:
-            with urllib.request.urlopen(request, timeout=30) as response:
-                return response.read().decode("utf-8")
-        except OSError as e:
-            last = e
-    raise ResolutionError(f"Cannot download {url}: {last}. Set {PROPERTY} in gradle.properties.")
+def sources(url):
+    """The URLs to try for url, in order: Google's Maven Central mirror ahead of Maven Central itself."""
+    if url.startswith(CENTRAL):
+        return [CENTRAL_MIRROR + url[len(CENTRAL):], url]
+    return [url]
+
+
+def fetch(url, urlopen=urllib.request.urlopen):
+    errors = []
+    for source in sources(url):
+        request = urllib.request.Request(source, headers={"User-Agent": "micronaut-python-ci"})
+        last = None
+        for _ in range(3):
+            try:
+                with urlopen(request, timeout=30) as response:
+                    return response.read().decode("utf-8")
+            except urllib.error.HTTPError as e:
+                last = e
+                if e.code == 404:
+                    # Missing, or not on the mirror yet: asking the same server again will not change that
+                    break
+            except (OSError, http.client.HTTPException) as e:
+                # HTTPException covers a response cut short (IncompleteRead), which is not an OSError
+                last = e
+        errors.append(f"{source}: {last}")
+    raise ResolutionError(f"Cannot download {url} ({'; '.join(errors)}). Set {PROPERTY} in gradle.properties.")
 
 
 def gradle_property(path, key):

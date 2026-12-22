@@ -1,13 +1,19 @@
+import json
 from typing import Annotated
 
+import java
 from jakarta.inject import Inject
 from micronaut.context.annotation import Property
+from micronaut.http import HttpRequest
 from micronaut.http.client import HttpClient
 from micronaut.http.client.annotation import Client
+from micronaut.http.client.exceptions import HttpClientResponseException
 from micronaut.test.extensions.junit5.annotation import MicronautTest
 from org.junit.jupiter.api import Test
 
 from .HandedOverEntityRepository import ShelfStatus, ShelvedBook, ShelvedBookRepository
+
+HttpStatus = java.type("io.micronaut.http.HttpStatus")
 
 
 # The entities of a Java collection that Python iterates or indexes, the content of a Java Optional, and the
@@ -37,6 +43,18 @@ class HandedOverEntitySpec:
         for _ in range(3):
             description = self.client.toBlocking().retrieve(f"{path}/describe")
             assert description == "ShelvedBook|True|['A', 'B', 'C']|2|2", description
+
+    def _check_async_describe(self, path):
+        self._seed()
+        for _ in range(3):
+            description = self.client.toBlocking().retrieve(f"{path}/async-describe")
+            assert description == "ShelvedBook|True|['A', 'B', 'C']|2|2", description
+
+    def _check_projection(self, path, route):
+        self._seed()
+        for _ in range(3):
+            projected = self.client.toBlocking().retrieve(f"{path}/{route}")
+            assert projected == "ShelvedBookSummary|True|['A', 'B', 'C']|60", projected
 
     def _check_edit_all(self, path):
         self._seed()
@@ -99,6 +117,44 @@ class HandedOverEntitySpec:
         described = self.client.toBlocking().retrieve(f"{path}/optional/{book.id}")
         assert described == f"ShelvedBook|{book.pages + 100}|{book.title}?|True|True|empty", described
 
+    def _status(self, uri):
+        try:
+            return self.client.toBlocking().exchange(HttpRequest.GET(uri)).getStatus()
+        except HttpClientResponseException as e:
+            return e.getResponse().getStatus()
+
+    def _check_returned_optional(self, path):
+        self._seed()
+        book = self.books.findByTitle("A")
+        missing = book.id + 1000
+        # a route that returns the Java Optional of a repository method answers as a Java route does: the value
+        # of a present Optional, and a 404 for an empty one, never an empty entity
+        answered = []
+        for route in ("found", "found-optional", "found-unhinted"):
+            found = json.loads(self.client.toBlocking().retrieve(f"{path}/{route}/{book.id}"))
+            answered.append((route, found.get("id"), found.get("title"), found.get("pages")))
+            answered.append((route, self._status(f"{path}/{route}/{missing}").getCode()))
+        # an attribute of a Python object a Java Optional is assigned to holds its value, or None
+        loan = json.loads(self.client.toBlocking().retrieve(f"{path}/loan/{book.id}"))
+        loaned = loan.get("book") or {}
+        answered.append(("loan", loan.get("reader"), loaned.get("id"), loaned.get("title"), loaned.get("pages")))
+        answered.append(("loan", json.loads(self.client.toBlocking().retrieve(f"{path}/loan/{missing}"))))
+        expected = []
+        for route in ("found", "found-optional", "found-unhinted"):
+            expected.append((route, book.id, "A", 10))
+            expected.append((route, 404))
+        expected.append(("loan", "R", book.id, "A", 10))
+        expected.append(("loan", {"reader": "R"}))
+        assert answered == expected, answered
+
+    @Test
+    def aReturnedOptionalIsItsValueOrNotFound(self) -> None:
+        self._check_returned_optional("/handed-over")
+
+    @Test
+    def aReturnedOptionalIsItsValueOrNotFoundInAPooledContext(self) -> None:
+        self._check_returned_optional("/handed-over-pooled")
+
     @Test
     def optionalEntityIsAPythonObject(self) -> None:
         self._check_optional("/handed-over")
@@ -114,6 +170,30 @@ class HandedOverEntitySpec:
     @Test
     def iteratedEntitiesArePythonObjectsInAPooledContext(self) -> None:
         self._check_describe("/handed-over-pooled")
+
+    @Test
+    def entitiesIteratedInAnAsyncRouteArePythonObjects(self) -> None:
+        self._check_async_describe("/handed-over")
+
+    @Test
+    def entitiesIteratedInAnAsyncRouteArePythonObjectsInAPooledContext(self) -> None:
+        self._check_async_describe("/handed-over-pooled")
+
+    @Test
+    def projectedDtosArePythonObjects(self) -> None:
+        self._check_projection("/handed-over", "projection")
+
+    @Test
+    def projectedDtosArePythonObjectsInAPooledContext(self) -> None:
+        self._check_projection("/handed-over-pooled", "projection")
+
+    @Test
+    def projectedDtosArePythonObjectsInAnAsyncRoute(self) -> None:
+        self._check_projection("/handed-over", "async-projection")
+
+    @Test
+    def projectedDtosArePythonObjectsInAnAsyncRouteInAPooledContext(self) -> None:
+        self._check_projection("/handed-over-pooled", "async-projection")
 
     @Test
     def writesToIteratedEntitiesAreSaved(self) -> None:

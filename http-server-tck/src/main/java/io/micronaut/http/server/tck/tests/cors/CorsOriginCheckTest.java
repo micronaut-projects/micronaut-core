@@ -59,7 +59,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 public class CorsOriginCheckTest {
 
     private static final String SPECNAME = "CorsOriginCheckTest";
-    private static final String SERVER_ORIGIN = "https://micronautexample.com";
+    private static final String SERVER_HOST = "micronautexample.com";
+    private static final String SERVER_ORIGIN = "https://" + SERVER_HOST;
     private static final String ALLOWED_ORIGIN = "https://foo.com";
     private static final String DISALLOWED_ORIGIN = "https://bar.com";
     private static final String ORIGIN_CHECK = "micronaut.server.cors.origin-check";
@@ -227,6 +228,8 @@ public class CorsOriginCheckTest {
 
     private static HttpRequest<?> preflight(String path, String origin) {
         return HttpRequest.OPTIONS(path)
+            // a preflight to localhost that asks for this header would be denied
+            .header(HttpHeaders.HOST, SERVER_HOST)
             .header(HttpHeaders.ORIGIN, origin)
             .header(HttpHeaders.ACCESS_CONTROL_REQUEST_METHOD, "POST")
             .header(HttpHeaders.ACCESS_CONTROL_REQUEST_HEADERS, "x-forwarded-host");

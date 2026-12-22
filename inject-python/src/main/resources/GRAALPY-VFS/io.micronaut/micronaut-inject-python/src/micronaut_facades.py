@@ -148,6 +148,18 @@ def _bound_by(node: ast.AST, names: Set[str]):
         names.add(node.rest)
 
 
+def irrefutable_pattern(pattern: ast.AST) -> bool:
+    """Whether a match pattern matches every subject: a wildcard or a capture, alone or as an alternative."""
+    if isinstance(pattern, ast.MatchAs):
+        return pattern.pattern is None or irrefutable_pattern(pattern.pattern)
+    return isinstance(pattern, ast.MatchOr) and any(irrefutable_pattern(p) for p in pattern.patterns)
+
+
+def matches_every_subject(match: ast.Match) -> bool:
+    """Whether a case of a match always runs: one whose pattern is irrefutable, without a guard."""
+    return any(case.guard is None and irrefutable_pattern(case.pattern) for case in match.cases)
+
+
 def scope_bindings(body: List[ast.AST]) -> Set[str]:
     """The names the statements of one scope bind, minus those declared global or nonlocal."""
     return scope_declarations(body)[0]

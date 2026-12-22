@@ -25,6 +25,7 @@ import jakarta.inject.Named;
 import jakarta.inject.Singleton;
 import org.graalvm.polyglot.HostAccess;
 import org.graalvm.polyglot.HostAccess.TargetMappingPrecedence;
+import org.graalvm.polyglot.PolyglotException;
 import org.graalvm.polyglot.Value;
 import org.graalvm.polyglot.proxy.ProxyObject;
 import org.jspecify.annotations.Nullable;
@@ -511,19 +512,36 @@ public final class GraalPyHostAccessFactory {
 
     /**
      * @param value a Python {@code datetime}
-     * @return whether it has a Java counterpart: any naive value, and an aware one whose offset is an
-     * exact number of seconds
+     * @return whether it has a Java counterpart: a value without a {@code tzinfo}, and an aware one whose
+     * offset is an exact number of seconds within the range of {@link ZoneOffset}. A {@code tzinfo} whose
+     * {@code utcoffset} answers {@code None} or raises has none: {@link LocalDateTime} refuses any
+     * {@code tzinfo}, so such a value keeps the default mapping rather than failing the call
      */
     private static boolean isConvertibleDateTime(Value value) {
-        if (isNaive(value)) {
+        Value tzinfo = value.getMember("tzinfo");
+        if (tzinfo == null || tzinfo.isNull()) {
             return true;
         }
+        Value offset;
         try {
-            PythonConversion.convertDateTime(value);
-            return true;
-        } catch (RuntimeException e) {
+            offset = value.invokeMember("utcoffset");
+        } catch (PolyglotException e) {
             return false;
         }
+        if (offset == null || offset.isNull()) {
+            return false;
+        }
+        Value microseconds = offset.getMember("microseconds");
+        if (microseconds == null || !microseconds.fitsInLong() || microseconds.asLong() != 0L) {
+            return false;
+        }
+        Value days = offset.getMember("days");
+        Value seconds = offset.getMember("seconds");
+        if (days == null || seconds == null || !days.fitsInLong() || !seconds.fitsInLong()) {
+            return false;
+        }
+        long totalSeconds = days.asLong() * 86_400L + seconds.asLong();
+        return totalSeconds >= -18L * 3_600L && totalSeconds <= 18L * 3_600L;
     }
 
     /**
