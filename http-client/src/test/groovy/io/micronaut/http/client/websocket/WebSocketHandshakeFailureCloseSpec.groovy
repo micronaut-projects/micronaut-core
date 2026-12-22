@@ -23,7 +23,7 @@ class WebSocketHandshakeFailureCloseSpec extends Specification {
         given:
         def ctx = ApplicationContext.run(['spec.name': 'WebSocketHandshakeFailureCloseSpec'])
         def client = ctx.getBean(WebSocketClient)
-        def server = new ServerSocket(0, 50, InetAddress.getLoopbackAddress())
+        def server = new ServerSocket(0, 50, InetAddress.getByName('127.0.0.1'))
         server.soTimeout = 10000
 
         when:
@@ -54,7 +54,7 @@ class WebSocketHandshakeFailureCloseSpec extends Specification {
         given:
         def ctx = ApplicationContext.run(['spec.name': 'WebSocketHandshakeFailureCloseSpec'])
         def client = ctx.getBean(WebSocketClient)
-        def server = new ServerSocket(0, 50, InetAddress.getLoopbackAddress())
+        def server = new ServerSocket(0, 50, InetAddress.getByName('127.0.0.1'))
         server.soTimeout = 10000
         ON_ERROR_CALLS.set(0)
 
