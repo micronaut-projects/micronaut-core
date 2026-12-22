@@ -111,7 +111,7 @@ class ParametrizedFactorySpec extends Specification  {
         CollectionParamBeans.RawMapParam          | new HashMap<>([1: 1])
         CollectionParamBeans.ObjectMapParam       | new HashMap<>([a: 1])
         CollectionParamBeans.ObjectListParam      | [1, null, "a"]
-        CollectionParamBeans.PropertiesParam      | new Properties()
+        CollectionParamBeans.PropertiesParam      | new Properties().tap { put(1, 2) }
     }
 
     void "test createBean converts #input for #type.simpleName"() {
