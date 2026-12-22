@@ -76,7 +76,7 @@ The following table summarizes the parameter annotations and their purpose, and 
 
 IMPORTANT: Always use ann:http.annotation.Produces[] or ann:http.annotation.Consumes[] instead of supplying a header for `Content-Type` or `Accept`.
 
-NOTE: A reference-counted `@Body` argument, such as a Netty `ByteBuf`, belongs to the client once the method is called. Every attempt to send the request releases it once, also if the request cannot be created, for example because another argument is `null` or cannot be converted. To use the buffer afterwards, or to subscribe to a reactive method again, call `retain()` first. If an interceptor rejects the call before the client handles it, for example when validation fails, the body is not released and still belongs to the caller.
+NOTE: A client method takes over one reference of a reference-counted `@Body` argument, such as a Netty `ByteBuf`, for each request attempt. The attempt releases it, also if the request cannot be created, for example because another argument is `null` or cannot be converted. A method that returns a reactive type makes one attempt for each subscription, so if you never subscribe, you must release the body yourself. To use the body after an attempt, or to allow another attempt, call `retain()` before the first one starts. If an interceptor rejects the call before the client handles it, for example when validation fails, the body is not released and still belongs to the caller.
 
 == Query values formatting
 
