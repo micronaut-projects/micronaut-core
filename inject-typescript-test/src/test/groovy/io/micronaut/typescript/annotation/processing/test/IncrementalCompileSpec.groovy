@@ -27,7 +27,8 @@ import java.nio.file.Path
 
 /**
  * A compilation that keeps its output and compiles the sources that changed: which sources it compiles after an
- * edit, and that its output is then, byte for byte, what a compilation of every source writes.
+ * edit, and that its output is then, byte for byte, what a compilation of every source writes, and that every class of
+ * it loads.
  */
 @Requires({ System.getProperty("micronaut.typescript.tsc") })
 class IncrementalCompileSpec extends Specification {
@@ -912,7 +913,7 @@ export function hit(): number {
         System.getProperty("java.class.path").split(File.pathSeparator).collect { Path.of(it) }
     }
 
-    // Compiles every source into another directory, and compares the two outputs file by file
+    // Compiles every source into another directory, compares the two outputs file by file, and loads every class
     private boolean sameAsACompilationOfEverySource(List<String> options = [], List<Path> against = []) {
         Path all = directory.resolve("all-classes")
         all.toFile().deleteDir()
@@ -931,7 +932,29 @@ export function hit(): number {
         assert written.keySet() == expected.keySet()
         List<String> different = expected.keySet().findAll { !Arrays.equals(expected[it], written[it]) }.toList()
         assert different == []
+        everyClassLoads(against)
         return true
+    }
+
+    // Loads every class of the output and has the JVM verify it, which finds a class that names one that is gone or
+    // that no longer extends what it did, and every class an entry of an index names
+    private void everyClassLoads(List<Path> against) {
+        List<String> names = files(output).keySet().findAll { it.endsWith(".class") }.collect { it[0..<-6].replace((char) '/', (char) '.') }
+        Set<String> indexed = files(output).keySet().findAll { it ==~ "META-INF/micronaut/[^/]+[.][^/]+/[^/]+" }
+            .collect { it.substring(it.lastIndexOf("/") + 1) }.toSet()
+        URL[] urls = ([output] + against).collect { it.toUri().toURL() } as URL[]
+        new URLClassLoader(urls, getClass().classLoader).withCloseable { loader ->
+            List<String> broken = []
+            for (String name : names + indexed.findAll { !names.contains(it) }) {
+                try {
+                    // the JVM links a class, and so verifies it, before it says which methods it has
+                    Class.forName(name, false, loader).declaredMethods
+                } catch (ClassNotFoundException | LinkageError e) {
+                    broken << "$name: $e".toString()
+                }
+            }
+            assert broken == []
+        }
     }
 
     private static Map<String, byte[]> files(Path directory) {
