@@ -15,7 +15,7 @@ Additionally, the netty HTTP/3 codec needs to be present on the classpath:
 
 dependency:micronaut-http-netty-http3[]
 
-NOTE: HTTP/3 connections cannot be made through a proxy. If a proxy (`proxy-type`/`proxy-address` or a `proxy-selector`) applies to a request, a client configured with the `h3` ALPN mode fails the connection instead of connecting to the target directly.
+NOTE: HTTP/3 connections cannot be made through a proxy. If a proxy (`proxy-type`/`proxy-address` or a `proxy-selector`) applies to a request, a client configured with the `h3` ALPN mode fails the connection instead of connecting to the target directly. The client consults a `proxy-selector` when it opens a new connection, not for a request that reuses a pooled connection.
 
 [[clientHttp3AltSvc]]
 == Following Alt-Svc to HTTP/3
