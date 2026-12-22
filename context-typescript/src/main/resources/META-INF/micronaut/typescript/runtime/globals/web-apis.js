@@ -392,7 +392,9 @@
             seen.set(value, copy);
             if (members) {
                 for (const key of Object.keys(value)) {
-                    copy[key] = clone(value[key], seen);
+                    // defined and not assigned: an assignment to __proto__, which data may have as a member of its own,
+                    // gives the copy another prototype
+                    Object.defineProperty(copy, key, { value: clone(value[key], seen), writable: true, enumerable: true, configurable: true });
                 }
             }
             return copy;

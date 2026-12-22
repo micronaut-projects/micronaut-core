@@ -228,6 +228,18 @@ class JsWebApisTest {
                     });
                 }
 
+                clonedMembers() {
+                    const data = JSON.parse('{"__proto__":{"admin":true},"list":[{"__proto__":null,"a":1}],"toString":"text"}');
+                    const copy = structuredClone(data);
+                    return JSON.stringify({
+                        same: JSON.stringify(copy) === JSON.stringify(data),
+                        own: [Object.hasOwn(copy, "__proto__"), Object.hasOwn(copy.list[0], "__proto__")],
+                        prototypes: [copy, copy.list[0]].map((object) => Object.getPrototypeOf(object) === Object.prototype),
+                        inherited: String(copy.admin),
+                        member: Object.getOwnPropertyDescriptor(copy, "toString")
+                    });
+                }
+
                 headers() {
                     const refused = (run) => {
                         try {
@@ -384,6 +396,14 @@ class JsWebApisTest {
             + "\"sparse\":\"3 false\",\"nothing\":true,\"primitive\":\"plain\",\"fn\":\"DataCloneError true\","
             + "\"symbol\":\"DataCloneError true\",\"java\":\"DataCloneError true\",\"transfer\":\"DataCloneError true\"}",
             bean.call("cloned", STRING, new StringBuilder("java")));
+    }
+
+    @Test
+    void aStructuredCloneHasEveryMemberOfItsOwn() {
+        // a member named __proto__ is a member of the copy too, whose prototype stays that of an object
+        assertEquals("{\"same\":true,\"own\":[true,true],\"prototypes\":[true,true],\"inherited\":\"undefined\","
+            + "\"member\":{\"value\":\"text\",\"writable\":true,\"enumerable\":true,\"configurable\":true}}",
+            bean.call("clonedMembers", STRING));
     }
 
     @Test
