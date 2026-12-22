@@ -509,7 +509,7 @@ final class TypeScriptModelExtractor {
                 if (!file.is(member, "Constructor") && isHidden && annotations.isEmpty() && (isPrivate || !isMethod)) {
                     continue;
                 }
-                if (!annotations.isEmpty() && !file.is(file.child(member, "name"), IDENTIFIER)) {
+                if (!annotations.isEmpty() && !isNameOfJava(file.child(member, "name"))) {
                     throw failure(file, file.child(member, "name"), "the method " + written(file, file.child(member, "name")) + " of the class [" + scope.qualify(name)
                         + "] has annotations, and Java has no method of that name. Give it a name of letters and digits");
                 }
@@ -542,7 +542,7 @@ final class TypeScriptModelExtractor {
                     }
                 } else if (file.is(member, METHOD_DECLARATION) || file.is(member, "MethodSignature")) {
                     int methodName = file.child(member, "name");
-                    String text = file.is(methodName, IDENTIFIER) ? file.text(methodName) : null;
+                    String text = isNameOfJava(methodName) ? file.text(methodName) : null;
                     if (text != null) {
                         Method parsed = memberReader.method(scope, member, text, !isHidden && isInterface, this::javaNames);
                         methods.add(isHidden ? TscMemberReader.asProtected(parsed) : parsed);
@@ -553,7 +553,7 @@ final class TypeScriptModelExtractor {
                     // A property written as an accessor is a method to Java, named as Java names the getter or the
                     // setter of the property, which reads or writes the property of the JavaScript object
                     int accessorName = file.child(member, "name");
-                    String text = file.is(accessorName, IDENTIFIER) ? file.text(accessorName) : null;
+                    String text = isNameOfJava(accessorName) ? file.text(accessorName) : null;
                     if (text != null) {
                         boolean getter = file.is(member, "GetAccessor");
                         Method written = memberReader.method(scope, member, text, isInterface, this::javaNames);
@@ -672,6 +672,13 @@ final class TypeScriptModelExtractor {
                 javaNames = names;
             }
             return names;
+        }
+
+        // Whether Java may have a method of the name of a member: not of one written as a text or computed, nor of one with a
+        // character Java ignores, as the zero width non-joiner, which is another name to it
+        private boolean isNameOfJava(int name) {
+            String text = file.is(name, IDENTIFIER) ? file.text(name) : null;
+            return text != null && text.codePoints().noneMatch(Character::isIdentifierIgnorable);
         }
 
         private boolean has(int declaration, String modifierKind) {

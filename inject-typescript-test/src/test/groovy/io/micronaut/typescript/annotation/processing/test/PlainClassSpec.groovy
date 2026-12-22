@@ -380,35 +380,47 @@ import { Singleton } from "java:jakarta.inject";
 
 @Introspected
 export class Entry {
-    constructor(readonly $id: string, readonly _24_id: string, readonly _x24_id: string, readonly native: string, readonly native_: string) {
+    constructor(readonly $id: string, readonly _24_id: string, readonly _x24_id: string, readonly native: string, readonly native_: string,
+            readonly ab: string, readonly a\u200Cb: string) {
     }
 }
 
 @Singleton
 export class Names {
     @Executable
-    join($id: string, _24_id: string, _x24_id: string, _x24$id: string, _: string, __: string): string {
-        return [$id, _24_id, _x24_id, _x24$id, _, __].join(" ");
+    join($id: string, _24_id: string, _x24_id: string, _x24$id: string, _: string, __: string, ab: string, a\u200Cb: string): string {
+        return [$id, _24_id, _x24_id, _x24$id, _, __, ab, a\u200Cb].join(" ");
     }
 
     @Executable
     entry(): string {
-        const entry = new Entry("a", "b", "c", "d", "e");
-        return [entry.$id, entry._24_id, entry._x24_id, entry.native, entry.native_].join(" ");
+        const entry = new Entry("a", "b", "c", "d", "e", "f", "g");
+        return [entry.$id, entry._24_id, entry._x24_id, entry.native, entry.native_, entry.ab, entry.a\u200Cb].join(" ");
+    }
+
+    met\u200Chod(): string {
+        return "of TypeScript alone";
+    }
+
+    method(): string {
+        return "of both, and " + this.met\u200Chod();
     }
 }
 ''')
         def names = getBean(context, "app.Names")
 
         expect: "each argument is given to the parameter at its place"
-        names.join("a", "b", "c", "d", "e", "f") == "a b c d e f"
-        getBeanDefinition(context, "app.Names").getRequiredMethod("join", *([String] * 6)).argumentNames as List == ['$id', '_24_id', '_x24_id', '_x24$id', '_', '__']
+        names.join("a", "b", "c", "d", "e", "f", "g", "h") == "a b c d e f g h"
+        getBeanDefinition(context, "app.Names").getRequiredMethod("join", *([String] * 8)).argumentNames as List == ['$id', '_24_id', '_x24_id', '_x24$id', '_', '__', 'ab', 'a\u200Cb']
 
         and: "and so is each property"
-        names.entry() == "a b c d e"
+        names.entry() == "a b c d e f g"
         def introspection = getIntrospection(context, "app.Entry")
-        def entry = introspection.instantiate("a", "b", "c", "d", "e")
-        introspection.beanProperties.collect { it.get(entry) } == ["a", "b", "c", "d", "e"]
+        def entry = introspection.instantiate("a", "b", "c", "d", "e", "f", "g")
+        introspection.beanProperties.collect { it.get(entry) } == ["a", "b", "c", "d", "e", "f", "g"]
+
+        and: "a method whose name Java would read as that of another is one of TypeScript alone"
+        names.method() == "of both, and of TypeScript alone"
 
         cleanup:
         context.close()

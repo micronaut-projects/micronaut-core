@@ -361,7 +361,8 @@ final class TypeScriptStubs {
     /**
      * A property may have any name in TypeScript, as in {@code "event-type": string}, and a variable one that is a word of
      * Java. The dollar sign, which Java has too, is left out with the characters Java does not have: the generator of the
-     * sources reads it in the name of a variable as the start of a placeholder.
+     * sources reads it in the name of a variable as the start of a placeholder. So are those Java allows in a name and
+     * then ignores, as the zero width non-joiner is.
      *
      * <p>Two names are never the same in Java, or a method with a parameter of each would not compile: an underscore that
      * starts what reads as such a code is written as its code itself, and a name that is a word of Java but for the
@@ -393,7 +394,8 @@ final class TypeScriptStubs {
 
     // Whether a character is written into the name of a Java field or parameter as it is
     private static boolean isWritten(int character, boolean first) {
-        return character != '$' && (first ? Character.isJavaIdentifierStart(character) : Character.isJavaIdentifierPart(character));
+        return character != '$' && !Character.isIdentifierIgnorable(character)
+            && (first ? Character.isJavaIdentifierStart(character) : Character.isJavaIdentifierPart(character));
     }
 
     // Whether what follows an underscore in a name would read, with it, as the code of a character
@@ -418,7 +420,7 @@ final class TypeScriptStubs {
         StringBuilder accessor = new StringBuilder(field.name().length());
         boolean word = false;
         for (int character : field.name().codePoints().toArray()) {
-            if (Character.isJavaIdentifierPart(character)) {
+            if (Character.isJavaIdentifierPart(character) && !Character.isIdentifierIgnorable(character)) {
                 accessor.appendCodePoint(word ? Character.toUpperCase(character) : character);
                 word = false;
             } else {

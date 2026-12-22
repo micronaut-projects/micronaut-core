@@ -769,6 +769,25 @@ export class Names {
         "export class _Engine {}"            | "_Engine"
     }
 
+    void "a type with a character in its name that Java ignores is refused where it is declared"() {
+        when:
+        List<String> errors = buildErrors("app", """import { Singleton } from "java:jakarta.inject";
+
+@Singleton
+export class Engine {
+}
+
+@Singleton
+export class En\u200Cgine {
+}
+""")
+
+        then:
+        errors.size() == 1
+        errors[0].contains("app/source.ts:8: The type [En\u200Cgine] has a character in its name that does not show and that Java ignores, so the Java type that stands "
+            + "for it would have another name. Rename it")
+    }
+
     void "an interface that nothing names may have any name"() {
         expect:
         buildErrors("app", """import { Singleton } from "java:jakarta.inject";
@@ -817,6 +836,7 @@ export class Garage {
         "app/_private" | true
         "app/default"  | true
         "app/2fa"      | true
+        "app/a\u200Cb" | true
         "Models"       | false
         "app/v2_x"     | false
     }

@@ -115,6 +115,9 @@ final class TypeScriptModelValidator {
             String problem = null;
             if (referred && !Character.isUpperCase(type.name().codePointAt(0))) {
                 problem = "The type [" + type.name() + "] needs a name that starts with a capital letter, as the Java type that stands for it has the same. Rename it";
+            } else if (referred && isIgnoredInPart(type.name())) {
+                problem = "The type [" + type.name() + "] has a character in its name that does not show and that Java ignores, so the Java type that stands for it "
+                    + "would have another name. Rename it";
             } else if (!isPackage(directory, referred) && directories.add(directory)) {
                 problem = "The directory [" + directory.replace('.', '/') + "] is the package of the Java types that stand for what it declares, as [" + type.name()
                     + "], so each part of it needs a name that starts with a small letter, has only letters, digits and underscores, and is no word of Java. Rename it";
@@ -127,11 +130,16 @@ final class TypeScriptModelValidator {
         return valid;
     }
 
+    // Whether a name has a character Java allows there and ignores, as the zero width non-joiner
+    private static boolean isIgnoredInPart(String name) {
+        return name.codePoints().anyMatch(Character::isIdentifierIgnorable);
+    }
+
     private static boolean isPackage(String name, boolean referred) {
         if (name.isEmpty()) {
             return true;
         }
-        if (!SourceVersion.isName(name)) {
+        if (!SourceVersion.isName(name) || isIgnoredInPart(name)) {
             return false;
         }
         // one directory alone is told from the type where it starts with a capital letter too

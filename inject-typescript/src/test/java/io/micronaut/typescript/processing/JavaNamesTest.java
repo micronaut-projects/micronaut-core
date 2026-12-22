@@ -42,6 +42,9 @@ class JavaNamesTest {
         assertEquals("event_x2d_type", TypeScriptStubs.javaName("event-type"));
         assertEquals("_x31_st", TypeScriptStubs.javaName("1st"));
         assertEquals("native_", TypeScriptStubs.javaName("native"));
+        // Java has these in a name, where it ignores them
+        assertEquals("a_x200c_b", TypeScriptStubs.javaName("a\u200Cb"));
+        assertEquals("a_xad_b", TypeScriptStubs.javaName("a\u00ADb"));
     }
 
     @Test
@@ -51,7 +54,7 @@ class JavaNamesTest {
         for (int from = 0, length = 1; length <= 6; length++) {
             int to = names.size();
             for (; from < to; from++) {
-                for (String part : List.of("_", "x", "24", "5f", "$", "int")) {
+                for (String part : List.of("_", "x", "24", "5f", "$", "int", "\u200C")) {
                     names.add(names.get(from) + part);
                 }
             }
@@ -59,7 +62,7 @@ class JavaNamesTest {
         Map<String, String> written = new HashMap<>();
         for (String name : names) {
             String java = TypeScriptStubs.javaName(name);
-            assertTrue(SourceVersion.isName(java) && java.indexOf('$') < 0, () -> name + " is " + java);
+            assertTrue(SourceVersion.isName(java) && java.chars().noneMatch(c -> c == '$' || Character.isIdentifierIgnorable(c)), () -> name + " is " + java);
             assertNull(written.put(java, name), () -> name + " is " + java + " as another is");
         }
     }

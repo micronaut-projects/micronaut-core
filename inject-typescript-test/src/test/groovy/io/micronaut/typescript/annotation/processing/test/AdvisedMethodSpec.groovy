@@ -218,17 +218,20 @@ export class Vehicle {
         context.close()
     }
 
-    void "a method with annotations has a name Java can call it by"() {
+    void "a method with annotations has a name Java can call it by: #name"() {
         expect:
         buildErrors("test", """import { Get } from "java:io.micronaut.http.annotation";
 
 export class MyBean {
     @Get
-    "the-test"(): string {
+    $name(): string {
         return "never";
     }
 }
-""").any { it.contains('test/source.ts:5: the method "the-test" of the class [test.MyBean] has annotations, and Java has no method of that name') }
+""").any { it.contains("test/source.ts:5: the method $name of the class [test.MyBean] has annotations, and Java has no method of that name") }
+
+        where: "one is no name of Java, and one has a character that Java ignores"
+        name << ['"the-test"', 'the\u200Ctest']
     }
 
     // Java runs advice around a protected method, which the Java type of a class of TypeScript has only where it
