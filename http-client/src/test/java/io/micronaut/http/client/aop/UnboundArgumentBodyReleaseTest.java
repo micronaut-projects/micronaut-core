@@ -7,6 +7,7 @@ import io.micronaut.core.bind.annotation.Bindable;
 import io.micronaut.core.convert.ArgumentConversionContext;
 import io.micronaut.core.convert.exceptions.ConversionErrorException;
 import io.micronaut.core.io.buffer.ByteBuffer;
+import io.micronaut.http.HttpResponse;
 import io.micronaut.http.MediaType;
 import io.micronaut.http.MutableHttpRequest;
 import io.micronaut.http.annotation.Body;
@@ -16,6 +17,7 @@ import io.micronaut.http.annotation.Post;
 import io.micronaut.http.client.annotation.Client;
 import io.micronaut.http.client.bind.AnnotatedClientArgumentRequestBinder;
 import io.micronaut.http.client.bind.ClientRequestUriContext;
+import io.micronaut.http.client.exceptions.HttpClientResponseException;
 import io.micronaut.runtime.server.EmbeddedServer;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
@@ -96,6 +98,22 @@ class UnboundArgumentBodyReleaseTest {
         assertEquals(0, body.refCnt());
     }
 
+    /**
+     * Every attempt consumes one reference, whether it fails to bind or is sent.
+     */
+    @Test
+    void everyAttemptReleasesOneReference() {
+        body.retain();
+        Mono<String> unbound = client.mono(null, NettyByteBufferFactory.DEFAULT.wrap(body)).retry(1);
+        assertThrows(IllegalArgumentException.class, unbound::block);
+        assertEquals(0, body.refCnt());
+
+        ByteBuf sentBody = Unpooled.copiedBuffer("a", StandardCharsets.UTF_8).retain();
+        Mono<String> sent = client.error("t", NettyByteBufferFactory.DEFAULT.wrap(sentBody)).retry(1);
+        assertThrows(HttpClientResponseException.class, sent::block);
+        assertEquals(0, sentBody.refCnt());
+    }
+
     @Test
     void nullArgumentOfAsyncMethod() {
         ExecutionException e = assertThrows(ExecutionException.class, () -> client.future(null, body).get());
@@ -111,7 +129,8 @@ class UnboundArgumentBodyReleaseTest {
 
     @Test
     void conversionErrorOfAsyncMethod() {
-        client.conversionErrorFuture(body, "x");
+        ExecutionException e = assertThrows(ExecutionException.class, () -> client.conversionErrorFuture(body, "x").get());
+        assertInstanceOf(ConversionErrorException.class, e.getCause());
         assertEquals(0, body.refCnt());
     }
 
@@ -157,6 +176,9 @@ class UnboundArgumentBodyReleaseTest {
         @Post(uri = "/upload", processes = MediaType.TEXT_PLAIN)
         String optionalBody(@Header String token, @Body Optional<ByteBuf> body);
 
+        @Post(uri = "/error", processes = MediaType.TEXT_PLAIN)
+        Mono<String> error(@Header String token, @Body ByteBuffer<?> body);
+
         @Post(uri = "/upload", processes = MediaType.TEXT_PLAIN)
         Mono<String> mono(@Header String token, @Body ByteBuffer<?> body);
 
@@ -176,6 +198,11 @@ class UnboundArgumentBodyReleaseTest {
         @Post(uri = "/upload", processes = MediaType.TEXT_PLAIN)
         String upload(@Body String body) {
             return body;
+        }
+
+        @Post(uri = "/error", processes = MediaType.TEXT_PLAIN)
+        HttpResponse<String> error(@Body String body) {
+            return HttpResponse.badRequest(body);
         }
     }
 }

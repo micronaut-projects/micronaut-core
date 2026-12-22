@@ -76,6 +76,8 @@ The following table summarizes the parameter annotations and their purpose, and 
 
 IMPORTANT: Always use ann:http.annotation.Produces[] or ann:http.annotation.Consumes[] instead of supplying a header for `Content-Type` or `Accept`.
 
+NOTE: A reference-counted `@Body` argument, such as a Netty `ByteBuf`, belongs to the client once the method is called. Every attempt to send the request releases it once, also if the request cannot be created, for example because another argument is `null` or cannot be converted. To use the buffer afterwards, or to subscribe to a reactive method again, call `retain()` first. If an interceptor rejects the call before the client handles it, for example when validation fails, the body is not released and still belongs to the caller.
+
 == Query values formatting
 
 The link:{api}/io/micronaut/core/convert/format/Format.html[Format] annotation can be used together with `@QueryValue` annotation to format query values.

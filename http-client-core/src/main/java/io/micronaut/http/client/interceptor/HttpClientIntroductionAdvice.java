@@ -296,56 +296,56 @@ public class HttpClientIntroductionAdvice implements MethodInterceptor<Object, O
                                          Class<?> declaringType) {
         try {
             RequestBinderResult binderResult = bindRequest(context, httpMethod, httpMethodName, clientMethod, interceptedMethod);
-            CompletableFuture<@Nullable Object> future = new CompletableFuture<>();
             if (binderResult.isError()) {
-                future.complete(binderResult.errorResult());
-            } else {
-                MutableHttpRequest<?> request = Objects.requireNonNull(binderResult.request());
-                boolean bodyElements = isBodyElements(valueType);
-                CompletionStage<?> responseStage = bodyElements
-                    ? httpClientElementsStage(httpClient, request, valueType, errorType)
-                    : httpClientResponseStage(httpClient.toAsync(), request, returnType, errorType, valueType);
-                if (bodyElements) {
-                    // cancelling the future of the method, e.g. a cancelled coroutine, cancels the
-                    // exchange, and the elements of a response that arrives anyway are closed
-                    future.whenComplete((result, throwable) -> {
-                        if (throwable instanceof CancellationException) {
-                            cancel(responseStage);
-                        }
-                    });
-                }
-                responseStage.whenComplete((result, throwable) -> {
-                    if (throwable != null) {
-                        Throwable cause = (throwable instanceof CompletionException completionException && completionException.getCause() != null)
-                            ? completionException.getCause()
-                            : throwable;
-                        if (LOG.isDebugEnabled()) {
-                            LOG.debug(HTTP_ERROR_RESPONSE_LOG_MESSAGE, declaringType.getName(), cause.getMessage(), cause);
-                        }
-                        if (cause instanceof HttpClientResponseException e && e.code() == HttpStatus.NOT_FOUND.getCode()) {
-                            if (bodyElements) {
-                                // no element, as a streaming publisher emits none
-                                BodyElements<Object> none = BodyElements.of(() -> CompletableFuture.completedStage(Optional.empty()));
-                                future.complete(HttpResponse.class.isAssignableFrom(reactiveValueType) ? ElementsResponse.of(e.getResponse(), none) : none);
-                                return;
-                            } else if (reactiveValueType == Optional.class) {
-                                future.complete(Optional.empty());
-                                return;
-                            } else if (HttpResponse.class.isAssignableFrom(reactiveValueType)) {
-                                future.complete(e.getResponse());
-                                return;
-                            } else {
-                                future.complete(null);
-                                return;
-                            }
-                        }
-                        future.completeExceptionally(cause);
-                    } else if (!future.complete(result) && result != null && bodyElements) {
-                        // cancelled meanwhile: nobody reads the elements
-                        closeElements(result);
+                // already the failed stage that the method returns
+                return binderResult.errorResult();
+            }
+            CompletableFuture<@Nullable Object> future = new CompletableFuture<>();
+            MutableHttpRequest<?> request = Objects.requireNonNull(binderResult.request());
+            boolean bodyElements = isBodyElements(valueType);
+            CompletionStage<?> responseStage = bodyElements
+                ? httpClientElementsStage(httpClient, request, valueType, errorType)
+                : httpClientResponseStage(httpClient.toAsync(), request, returnType, errorType, valueType);
+            if (bodyElements) {
+                // cancelling the future of the method, e.g. a cancelled coroutine, cancels the
+                // exchange, and the elements of a response that arrives anyway are closed
+                future.whenComplete((result, throwable) -> {
+                    if (throwable instanceof CancellationException) {
+                        cancel(responseStage);
                     }
                 });
             }
+            responseStage.whenComplete((result, throwable) -> {
+                if (throwable != null) {
+                    Throwable cause = (throwable instanceof CompletionException completionException && completionException.getCause() != null)
+                        ? completionException.getCause()
+                        : throwable;
+                    if (LOG.isDebugEnabled()) {
+                        LOG.debug(HTTP_ERROR_RESPONSE_LOG_MESSAGE, declaringType.getName(), cause.getMessage(), cause);
+                    }
+                    if (cause instanceof HttpClientResponseException e && e.code() == HttpStatus.NOT_FOUND.getCode()) {
+                        if (bodyElements) {
+                            // no element, as a streaming publisher emits none
+                            BodyElements<Object> none = BodyElements.of(() -> CompletableFuture.completedStage(Optional.empty()));
+                            future.complete(HttpResponse.class.isAssignableFrom(reactiveValueType) ? ElementsResponse.of(e.getResponse(), none) : none);
+                            return;
+                        } else if (reactiveValueType == Optional.class) {
+                            future.complete(Optional.empty());
+                            return;
+                        } else if (HttpResponse.class.isAssignableFrom(reactiveValueType)) {
+                            future.complete(e.getResponse());
+                            return;
+                        } else {
+                            future.complete(null);
+                            return;
+                        }
+                    }
+                    future.completeExceptionally(cause);
+                } else if (!future.complete(result) && result != null && bodyElements) {
+                    // cancelled meanwhile: nobody reads the elements
+                    closeElements(result);
+                }
+            });
             return interceptedMethod.handleResult(future);
         } catch (Exception e) {
             return interceptedMethod.handleException(e);
