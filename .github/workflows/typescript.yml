@@ -43,16 +43,17 @@ jobs:
       # every platform and every part reports its own tests
       fail-fast: false
       matrix:
-        # Linux alone for now. The lock pins the compiler and esbuild for macOS on ARM, Linux on ARM and Windows too
-        # (the packages @typescript/typescript-<os>-<cpu> and @esbuild/<os>-<cpu> among the optionalDependencies of
-        # .github/typescript/package.json), so a platform comes back with an entry here:
-        #   {"name": "darwin-arm64", "os": "macos-latest", "experimental": false}
-        #   {"name": "linux-arm64", "os": "ubuntu-24.04-arm", "experimental": true}
-        #   {"name": "win32-x64", "os": "windows-latest", "experimental": true}
-        platform:
-          - name: linux-x64
-            os: ubuntu-latest
-            experimental: false
+        # A pull request runs on Linux alone, which is quick to get a runner of. A push to a branch and a manual run
+        # take the other platforms the lock pins the compiler and esbuild for as well (the packages
+        # @typescript/typescript-<os>-<cpu> and @esbuild/<os>-<cpu> among the optionalDependencies of
+        # .github/typescript/package.json).
+        platform: >-
+          ${{ fromJSON(github.event_name == 'pull_request'
+              && '[{"name": "linux-x64", "os": "ubuntu-latest", "experimental": false}]'
+              || '[{"name": "linux-x64", "os": "ubuntu-latest", "experimental": false},
+                   {"name": "darwin-arm64", "os": "macos-latest", "experimental": false},
+                   {"name": "linux-arm64", "os": "ubuntu-24.04-arm", "experimental": true},
+                   {"name": "win32-x64", "os": "windows-latest", "experimental": true}]') }}
         # The specifications of the compiler, and the run time with the test suites, in a job each
         part:
           - name: compiler
