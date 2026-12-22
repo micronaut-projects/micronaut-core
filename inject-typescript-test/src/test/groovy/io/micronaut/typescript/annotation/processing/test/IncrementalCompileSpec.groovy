@@ -425,6 +425,95 @@ test("an item has a price", () => {
         Files.exists(module)
     }
 
+    void "the source of a class is compiled when a class that extends it comes, goes or extends it no longer: #kind"() {
+        given: "a class, one that extends it and one that extends that, each in a source of its own"
+        write("shapes/shape.ts", shape)
+        write("shapes/circle.ts", circle)
+        write("shapes/ring.ts", ring)
+        compile()
+
+        when: "what a method of the class that extends the other does"
+        write("shapes/circle.ts", circle.replace('return "round";', 'return "very round";'))
+
+        then: "its source alone"
+        compile() == ["shapes/circle.ts"]
+        sameAsACompilationOfEverySource()
+
+        when: "another class extends the last"
+        write("shapes/disc.ts", ring.replace("Ring", "Disc"))
+
+        then: "with the sources of all it extends, whose Java types name it, and no other"
+        compile() == ["shapes/circle.ts", "shapes/disc.ts", "shapes/shape.ts"]
+        sameAsACompilationOfEverySource()
+
+        when: "it is gone"
+        Files.delete(source.resolve("shapes/disc.ts"))
+
+        then:
+        compile() == ["shapes/circle.ts", "shapes/shape.ts"]
+        !Files.exists(output.resolve("shapes/Disc.class"))
+        sameAsACompilationOfEverySource()
+
+        when: "a class extends no other any more"
+        write("shapes/ring.ts", alone)
+
+        then:
+        compile() == ["shapes/circle.ts", "shapes/ring.ts", "shapes/shape.ts"]
+        sameAsACompilationOfEverySource()
+
+        when: "and extends the first of them, past the one it extended"
+        write("shapes/ring.ts", ring.replace("Circle", "Shape").replace("./circle", "./shape"))
+
+        then:
+        compile() == ["shapes/ring.ts", "shapes/shape.ts"]
+        sameAsACompilationOfEverySource()
+
+        where:
+        kind | shape | circle | ring | alone
+        "an object of a class" | shapes("", "Shape", "") | shapes("", "Circle", "Shape") | shapes("", "Ring", "Circle") | shapes("", "Ring", "")
+        "data" | shapes("Introspected", "Shape", "") | shapes("Introspected", "Circle", "Shape") | shapes("Introspected", "Ring", "Circle") | shapes("Introspected", "Ring", "")
+        "a bean" | shapes("Singleton", "Shape", "") | shapes("Singleton", "Circle", "Shape") | shapes("Singleton", "Ring", "Circle") | shapes("Singleton", "Ring", "")
+        "an error" | shapes("", "Shape", "Error") | shapes("", "Circle", "Shape") | shapes("", "Ring", "Circle") | shapes("", "Ring", "Error")
+    }
+
+    private static String shapes(String annotation, String name, String extended) {
+        String text = ""
+        if (annotation) {
+            text += "import { $annotation } from \"java:${annotation == "Singleton" ? "jakarta.inject" : "io.micronaut.core.annotation"}\";\n"
+        }
+        if (extended && extended != "Error") {
+            text += "import { $extended } from \"./${extended.toLowerCase()}\";\n"
+        }
+        text += "\n" + (annotation ? "@$annotation\n" : "") + "export class $name${extended ? " extends $extended" : ""} {\n"
+        return text + "    look(): string {\n        return \"round\";\n    }\n}\n"
+    }
+
+    void "a class that is compiled again because of what it imports is written as it is with the class it extends"() {
+        given: "a class whose source imports another beside the one it extends"
+        write("shapes/shape.ts", 'export class Shape {\n    corners = 0;\n}\n')
+        write("shapes/ink.ts", 'export type Ink = string;\n')
+        write("shapes/circle.ts", '''\
+import { Ink } from "./ink";
+import { Shape } from "./shape";
+
+export class Circle extends Shape {
+    private ink?: Ink;
+
+    fill(): boolean {
+        return this.ink !== undefined;
+    }
+}
+''')
+        compile()
+
+        when: "the other declares something else, and the class what it did"
+        write("shapes/ink.ts", 'export type Ink = string;\nexport type Paint = string;\n')
+
+        then:
+        compile() == ["shapes/circle.ts", "shapes/ink.ts"]
+        sameAsACompilationOfEverySource()
+    }
+
     void "a source that is deleted while another imports it does not compile"() {
         given:
         compile()

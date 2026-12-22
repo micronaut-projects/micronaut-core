@@ -43,6 +43,7 @@ import io.micronaut.typescript.processing.TypeScriptMethodElement.Member;
 import javax.lang.model.SourceVersion;
 import javax.lang.model.element.Modifier;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
@@ -295,7 +296,8 @@ final class TypeScriptDataStubs {
         return builder.build();
     }
 
-    // The data classes that extend a class and can be created, the most derived first
+    // The data classes that extend a class and can be created, the most derived first and those as far from the class
+    // by their names: the order the types are in is another where some of the sources are compiled
     static List<TypeScriptClassElement> dataSubclasses(TypeScriptProcessingEnvironment environment, Type type) {
         Map<TypeScriptClassElement, Integer> depths = new LinkedHashMap<>();
         for (Type candidate : environment.types().values()) {
@@ -313,7 +315,7 @@ final class TypeScriptDataStubs {
             }
         }
         List<TypeScriptClassElement> subclasses = new ArrayList<>(depths.keySet());
-        subclasses.sort((left, right) -> depths.getOrDefault(right, 0) - depths.getOrDefault(left, 0));
+        subclasses.sort(Comparator.comparing((TypeScriptClassElement subclass) -> -depths.getOrDefault(subclass, 0)).thenComparing(TypeScriptClassElement::getName));
         return subclasses;
     }
 

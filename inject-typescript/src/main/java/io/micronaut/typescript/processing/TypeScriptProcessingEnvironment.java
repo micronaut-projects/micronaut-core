@@ -85,6 +85,8 @@ final class TypeScriptProcessingEnvironment {
     private final Set<String> unions = new HashSet<>();
     // the types of sources that were compiled before, whose Java types are on the class path
     private final Set<String> compiledBefore = new HashSet<>();
+    // those of them that are of the sources this compilation keeps the output of and does not compile again now
+    private final Set<String> kept = new HashSet<>();
     // what visitors annotated the type of a member with, by the member
     private final Map<String, ElementAnnotationMetadata> typeUses = new HashMap<>();
     private final TypeScriptStubs stubs;
@@ -222,11 +224,22 @@ final class TypeScriptProcessingEnvironment {
     }
 
     /**
-     * @param type A type
-     * @return Whether it is one of the sources compiled before, whose Java type is on the class path
+     * Says that some of the sources compiled before are of this compilation, which keeps its output and compiles
+     * some of its sources: their Java types were written knowing the types of the others.
+     *
+     * @param modules The model of the sources of the compilation
      */
-    boolean isCompiledBefore(Type type) {
-        return compiledBefore.contains(type.qualifiedName());
+    void keeps(Collection<Module> modules) {
+        modules.forEach(module -> module.types().forEach(type -> kept.add(type.qualifiedName())));
+    }
+
+    /**
+     * @param type A type
+     * @return Whether it is one of sources that were compiled before this compilation had any of its own, as those
+     *     of an application are for its tests: its Java type was written without knowing the types of these
+     */
+    boolean isOfEarlierCompilation(Type type) {
+        return compiledBefore.contains(type.qualifiedName()) && !kept.contains(type.qualifiedName());
     }
 
     /**

@@ -71,7 +71,7 @@ final class TypeScriptLaterSubclasses {
             if (current == null) {
                 break;
             }
-            if (environment.isCompiledBefore(current) && environment.hasJavaType(current)) {
+            if (environment.isOfEarlierCompilation(current) && environment.hasJavaType(current)) {
                 before.add(new ExpressionDef.Constant(CLASS, ClassTypeDef.of(current.qualifiedName())));
             }
         }

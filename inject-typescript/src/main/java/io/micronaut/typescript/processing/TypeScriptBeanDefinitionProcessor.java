@@ -224,6 +224,9 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
         if (current == null) {
             current = new TypeScriptProcessingEnvironment(javaVisitorContext, modules, library, extensions);
             environment = current;
+            if (increment != null) {
+                current.keeps(increment.sources().values());
+            }
             current.visitorContext().writeTo(output);
             if (!current.conflicts().isEmpty()) {
                 processed = true;

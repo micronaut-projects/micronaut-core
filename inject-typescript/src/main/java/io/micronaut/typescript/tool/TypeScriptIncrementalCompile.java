@@ -56,9 +56,10 @@ import java.util.stream.Stream;
  * lines it names. Where both are what they were, no other source can tell the difference, and no Java type or bean
  * definition changes: their modules alone are written again. Where they differ, the sources that import them and
  * those whose model names one of their types are compiled with them, and compared in turn, until nothing more
- * differs. A source whose declarations are written with those of one that differs, because it exports the other again
- * or declares something of a type of the other, counts as one that differs for the sources that import it, although
- * its own declarations read the same.</p>
+ * differs. So are the sources that declare what one of their types extends, or extended: the Java type of a class
+ * names every class that extends it. A source whose declarations are written with those of one that differs, because
+ * it exports the other again or declares something of a type of the other, counts as one that differs for the sources
+ * that import it, although its own declarations read the same.</p>
  *
  * <p>What the Java compiler and the processors write goes to a directory of its own first. Each file there belongs to
  * a source, by the name of a Java type that was written for the source, or is written from every source. A file that
@@ -360,13 +361,15 @@ final class TypeScriptIncrementalCompile {
                     }
                 }
             }
+            Set<String> extended = new LinkedHashSet<>(declaringExtended(types, keptModels));
+            extended.addAll(declaringExtended(types, own(batch, fresh, keptModels)));
             Set<String> more = new LinkedHashSet<>();
             for (String path : sources.keySet()) {
                 if (batch.contains(path)) {
                     continue;
                 }
                 TypeScriptModel.Module module = keptModels.get(path);
-                if (module == null || imports.getOrDefault(path, Set.of()).stream().anyMatch(affected::contains) || names(path, module, types)) {
+                if (module == null || extended.contains(path) || imports.getOrDefault(path, Set.of()).stream().anyMatch(affected::contains) || names(path, module, types)) {
                     more.add(path);
                 }
             }
@@ -376,17 +379,14 @@ final class TypeScriptIncrementalCompile {
             batch.addAll(more);
         }
         boolean modulesOnly = structural.isEmpty() && deleted.isEmpty();
-        Map<String, TypeScriptModel.Module> own = new LinkedHashMap<>();
+        Map<String, TypeScriptModel.Module> own = own(batch, fresh, keptModels);
+        if (!own.keySet().containsAll(sources.keySet())) {
+            return null;
+        }
         Map<String, TypeScriptIncrement.Facts> keptFacts = new HashMap<>();
         for (String path : sources.keySet()) {
             TypeScriptIncrementalRecord.Source kept = record.sources().get(path);
-            boolean compiling = batch.contains(path);
-            TypeScriptModel.Module module = compiling ? fresh.get(path) : keptModels.get(path);
-            if (module == null) {
-                return null;
-            }
-            own.put(path, module);
-            if (kept != null && (!compiling || modulesOnly)) {
+            if (kept != null && (!batch.contains(path) || modulesOnly)) {
                 keptFacts.put(path, kept.facts);
             }
         }
@@ -651,6 +651,43 @@ final class TypeScriptIncrementalCompile {
         TypeScriptModel.Module declared = new TypeScriptModel.Module(path, module.packageName(), module.types(), module.reassignedVariables(), module.javaImports(),
             Map.of(), module.superArguments(), module.documentation());
         return digest(declarations.getOrDefault(path, sources.getOrDefault(path, "")) + "\n" + TypeScriptModelFile.write(Map.of(path, declared)));
+    }
+
+    // The model of every source: of those being compiled as it is now, and of the others as it was kept
+    private Map<String, TypeScriptModel.Module> own(Set<String> batch, Map<String, TypeScriptModel.Module> fresh, Map<String, TypeScriptModel.Module> kept) {
+        Map<String, TypeScriptModel.Module> own = new LinkedHashMap<>();
+        for (String path : sources.keySet()) {
+            TypeScriptModel.Module module = batch.contains(path) ? fresh.get(path) : kept.get(path);
+            if (module != null) {
+                own.put(path, module);
+            }
+        }
+        return own;
+    }
+
+    // The sources that declare what the types extend, all the way up. The Java type of a class names every class that
+    // extends it, since it hands an object of one to Java as that class: where a class comes, goes, or is another,
+    // the Java types of all it extends are written again.
+    private static Set<String> declaringExtended(Set<String> types, Map<String, TypeScriptModel.Module> models) {
+        Map<String, String> declaring = new HashMap<>();
+        Map<String, String> superclasses = new HashMap<>();
+        models.forEach((path, module) -> module.types().forEach(type -> {
+            declaring.put(type.qualifiedName(), path);
+            if (type.superclass() != null) {
+                superclasses.put(type.qualifiedName(), type.superclass().name());
+            }
+        }));
+        Set<String> found = new LinkedHashSet<>();
+        for (String type : types) {
+            Set<String> seen = new LinkedHashSet<>();
+            for (String extended = superclasses.get(type); extended != null && seen.add(extended); extended = superclasses.get(extended)) {
+                String path = declaring.get(extended);
+                if (path != null) {
+                    found.add(path);
+                }
+            }
+        }
+        return found;
     }
 
     // The types a source declares, each as the model has it, by their qualified name
