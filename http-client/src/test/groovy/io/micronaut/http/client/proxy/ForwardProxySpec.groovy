@@ -24,6 +24,7 @@ import spock.lang.Specification
 
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -312,13 +313,13 @@ class ForwardProxySpec extends Specification {
         DefaultHttpClientConfiguration configuration = forwardConfiguration(proxy)
         // the upgrade reuses the connection of the first request
         configuration.connectionPoolConfiguration.maxConcurrentHttp1Connections = 1
-        AtomicInteger calls = new AtomicInteger()
+        AtomicBoolean direct = new AtomicBoolean()
         configuration.proxySelector = new ProxySelector() {
             @Override
             List<Proxy> select(URI uri) {
-                // the first request is checked and connected through the proxy; the upgrade is
-                // checked against a direct route
-                calls.incrementAndGet() == 3 ? [Proxy.NO_PROXY] : [new Proxy(Proxy.Type.HTTP, new InetSocketAddress('127.0.0.1', proxy.port))]
+                // the first request goes through the proxy. The upgrade is checked against a direct
+                // route, so only the pooled connection can reject it
+                direct.get() ? [Proxy.NO_PROXY] : [new Proxy(Proxy.Type.HTTP, new InetSocketAddress('127.0.0.1', proxy.port))]
             }
 
             @Override
@@ -331,6 +332,7 @@ class ForwardProxySpec extends Specification {
         ByteBodyHttpResponse<?> first = Mono.from(client.exchange(HttpRequest.GET('http://example.com/path'), null, null, RawRequestOptions.proxy())).cast(ByteBodyHttpResponse).block()
         first.byteBody().buffer().get().close()
         first.close()
+        direct.set(true)
         MutableHttpRequest<?> upgrade = HttpRequest.GET('http://example.com/ws')
                 .header('Connection', 'Upgrade')
                 .header('Upgrade', 'websocket')

@@ -23,7 +23,7 @@ package io.micronaut.http.client;
  * <p>
  * [available in the Netty HTTP client].
  *
- * @since 5.3.3
+ * @since 5.3.4
  */
 public enum HttpProxyMode {
     /**

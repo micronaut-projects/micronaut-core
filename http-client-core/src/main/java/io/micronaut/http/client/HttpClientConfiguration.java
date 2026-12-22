@@ -1172,7 +1172,7 @@ public abstract class HttpClientConfiguration {
      * {@link HttpProxyMode#TUNNEL}. [available in the Netty HTTP client].
      *
      * @return The proxy mode
-     * @since 5.3.3
+     * @since 5.3.4
      */
     public HttpProxyMode getProxyMode() {
         return proxyMode;
@@ -1182,7 +1182,7 @@ public abstract class HttpClientConfiguration {
      * Sets how the client sends requests through an HTTP proxy. See {@link #getProxyMode()}.
      *
      * @param proxyMode The proxy mode
-     * @since 5.3.3
+     * @since 5.3.4
      */
     public void setProxyMode(HttpProxyMode proxyMode) {
         this.proxyMode = Objects.requireNonNull(proxyMode, "proxyMode");

@@ -49,7 +49,7 @@ import org.jspecify.annotations.Nullable;
  * The request is copied rather than changed, because the client may send the same request
  * again, e.g. on a retry, and the credentials of the proxy must not end up on it.
  *
- * @since 5.3.3
+ * @since 5.3.4
  */
 @Internal
 final class ForwardProxyRequestHandler extends ChannelOutboundHandlerAdapter {
