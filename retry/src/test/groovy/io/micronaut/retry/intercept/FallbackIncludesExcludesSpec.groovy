@@ -176,7 +176,7 @@ class FallbackIncludesExcludesSpec extends Specification {
         // A dependent stage reports the exception to its callbacks in a CompletionException
         private static CompletableFuture<String> failedStage(RuntimeException exception) {
             CompletableFuture<String> stage = CompletableFuture.failedFuture(exception).thenApply { it.toString() }
-            stage.whenComplete { value, e -> assert e instanceof CompletionException }
+            assert stage.handle { value, e -> e }.join() instanceof CompletionException
             return stage
         }
     }
