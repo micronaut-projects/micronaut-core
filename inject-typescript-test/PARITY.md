@@ -14,7 +14,7 @@ spec that is in no entry, for an entry whose answer does not exist, and where th
 
 | Corpus | Specs | Features | covered | partial | candidate | by-reference | not-applicable | unsupported |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Java | 452 | 2386 | 310 | 26 | 2 | 0 | 103 | 11 |
+| Java | 452 | 2386 | 311 | 25 | 2 | 0 | 103 | 11 |
 | Groovy | 160 | 756 | 14 | 0 | 0 | 137 | 9 | 0 |
 | Kotlin | 88 | 448 | 8 | 0 | 0 | 62 | 18 | 0 |
 | Python | 206 | 1086 | 126 | 16 | 1 | 0 | 53 | 10 |
@@ -486,7 +486,7 @@ work, the spec says so: `pending` marks a feature that asserts what Java does.
 - `inject-java/src/test/groovy/io/micronaut/visitors/ClassImportGeneratedRoundSpec.groovy` (1, P3) - not-applicable. Class generated in a later processing round; TypeScript sources are one round.
 - `inject-java/src/test/groovy/io/micronaut/visitors/ClassImportOnlySpec.groovy` (1, P3) - covered: ClassImportSpec. "a class that is imported is annotated and processed as one of the sources".
 - `inject-java/src/test/groovy/io/micronaut/visitors/ImportTypeElementSpec.groovy` (7, P3) - covered: ClassImportSpec. Classes and interfaces, by class and by name, and visited once.
-- `inject-java/src/test/groovy/io/micronaut/visitors/InternalVisitor1Spec.groovy` (1, P3) - partial: ClassImportSpec. Pending there: a method inherited from a Java class is owned by the Java class, so the visitor takes it for one the class writes and warns.
+- `inject-java/src/test/groovy/io/micronaut/visitors/InternalVisitor1Spec.groovy` (1, P3) - covered: ClassImportSpec. "a class that inherits an internal method is not warned about".
 - `inject-java/src/test/groovy/io/micronaut/visitors/InternalVisitor2Spec.groovy` (1, P3) - covered: ClassImportSpec. "a class is warned about where it overrides an internal method of the framework".
 - `inject-java/src/test/groovy/io/micronaut/visitors/InternalVisitor3Spec.groovy` (1, P3) - covered: ClassImportSpec. An internal class is not declared to TypeScript, so the compiler refuses its name.
 - `inject-java/src/test/groovy/io/micronaut/visitors/PostponedVisitorsSpec.groovy` (6, P3) - not-applicable. Postponing to a later round for generated types; the Java round model.

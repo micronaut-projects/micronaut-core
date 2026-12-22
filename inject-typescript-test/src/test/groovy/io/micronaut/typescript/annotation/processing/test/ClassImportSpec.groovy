@@ -26,7 +26,6 @@ import io.micronaut.inject.ast.FieldElement
 import io.micronaut.inject.ast.MethodElement
 import io.micronaut.inject.visitor.TypeElementVisitor
 import io.micronaut.inject.visitor.VisitorContext
-import spock.lang.PendingFeature
 
 /**
  * Java classes a TypeScript source imports for processing, and classes it gives annotations: the counterpart of the
@@ -412,7 +411,6 @@ export class Extending extends AbstractInternalClass {
 ''').any { it.contains("TS2724") || it.contains("TS2305") }
     }
 
-    @PendingFeature(reason = "A method a class inherits from a Java class is owned by the Java class and not by the TypeScript one, so the visitor takes it for a method of the class")
     void "a class that inherits an internal method is not warned about"() {
         expect:
         internalWarnings("").empty
