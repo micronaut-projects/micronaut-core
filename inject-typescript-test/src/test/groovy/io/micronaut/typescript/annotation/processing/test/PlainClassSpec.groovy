@@ -370,4 +370,47 @@ export class Vehicle extends Repository<string> {
         cleanup:
         context.close()
     }
+
+    void "names that differ in TypeScript differ in Java, whatever stands for a character Java does not have"() {
+        given:
+        ApplicationContext context = buildContext('''
+import { Executable } from "java:io.micronaut.context.annotation";
+import { Introspected } from "java:io.micronaut.core.annotation";
+import { Singleton } from "java:jakarta.inject";
+
+@Introspected
+export class Entry {
+    constructor(readonly $id: string, readonly _24_id: string, readonly _x24_id: string, readonly native: string, readonly native_: string) {
+    }
+}
+
+@Singleton
+export class Names {
+    @Executable
+    join($id: string, _24_id: string, _x24_id: string, _x24$id: string, _: string, __: string): string {
+        return [$id, _24_id, _x24_id, _x24$id, _, __].join(" ");
+    }
+
+    @Executable
+    entry(): string {
+        const entry = new Entry("a", "b", "c", "d", "e");
+        return [entry.$id, entry._24_id, entry._x24_id, entry.native, entry.native_].join(" ");
+    }
+}
+''')
+        def names = getBean(context, "app.Names")
+
+        expect: "each argument is given to the parameter at its place"
+        names.join("a", "b", "c", "d", "e", "f") == "a b c d e f"
+        getBeanDefinition(context, "app.Names").getRequiredMethod("join", *([String] * 6)).argumentNames as List == ['$id', '_24_id', '_x24_id', '_x24$id', '_', '__']
+
+        and: "and so is each property"
+        names.entry() == "a b c d e"
+        def introspection = getIntrospection(context, "app.Entry")
+        def entry = introspection.instantiate("a", "b", "c", "d", "e")
+        introspection.beanProperties.collect { it.get(entry) } == ["a", "b", "c", "d", "e"]
+
+        cleanup:
+        context.close()
+    }
 }
