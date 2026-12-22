@@ -14,6 +14,11 @@ const source = (...chunks) => new ReadableStream({
     }
 });
 
+// chunks a pipe has passed on and sources it has read to their end, and what lets its destination go on
+let passed = [];
+let goOn;
+let ended;
+
 export class Streams {
     async writable() {
         const seen = [];
@@ -253,6 +258,109 @@ export class Streams {
         const through = new TransformStream();
         piping.pipeThrough(through);
         return JSON.stringify({ whole, kept, sourceFailure, failed, sinkFailure, cancelled, signalled, stopped, lockedPipe, lockedWhilePiped: [piping.locked, through.writable.locked] });
+    }
+
+    // what was read before the pipe ends is written, also where the destination takes several chunks at a time
+    async pipesInHand() {
+        const pipe = async (stop, options = {}) => {
+            const seen = [];
+            const controller = new AbortController();
+            let count = 0;
+            const from = new ReadableStream({
+                pull(streamController) {
+                    if (count === 4) {
+                        if (stop === "fails") {
+                            throw new Error("source broke");
+                        }
+                        // the signal says so while the destination has every chunk but the first in its queue
+                        setTimeout(() => controller.abort(new Error("enough")), 1);
+                        return new Promise(() => undefined);
+                    }
+                    streamController.enqueue(++count);
+                },
+                cancel(reason) {
+                    seen.push("cancelled " + reason.message);
+                }
+            }, { highWaterMark: 0 });
+            const to = new WritableStream({
+                async write(chunk) {
+                    await new Promise((resolve) => setTimeout(resolve, 5));
+                    if (chunk === options.refuse) {
+                        throw new Error("refused " + chunk);
+                    }
+                    seen.push(chunk);
+                },
+                abort(reason) {
+                    seen.push("aborted " + reason.message);
+                }
+            }, { highWaterMark: 10 });
+            seen.push(await settled(from.pipeTo(to, { signal: controller.signal, ...options })), from.locked, to.locked);
+            return seen;
+        };
+        return JSON.stringify({
+            fails: await pipe("fails"),
+            failsAndKeeps: await pipe("fails", { preventAbort: true }),
+            stopped: (await pipe("stops")).filter((seen) => typeof seen !== "string" || !seen.startsWith("cancelled")),
+            stoppedAndKept: await pipe("stops", { preventAbort: true, preventCancel: true }),
+            refused: await pipe("stops", { refuse: 2 })
+        });
+    }
+
+    // pipes chunks to a destination that takes 100 of them and then waits
+    async pipeMany(signalled) {
+        passed = [];
+        let count = 0;
+        const from = new ReadableStream({
+            pull(controller) {
+                if (count === 150) {
+                    controller.close();
+                    return;
+                }
+                const chunk = { number: count++ };
+                if (count <= 50) {
+                    passed.push(new WeakRef(chunk));
+                }
+                controller.enqueue(chunk);
+            }
+        }, { highWaterMark: 0 });
+        return new Promise((waits, fails) => {
+            let written = 0;
+            ended = from.pipeTo(new WritableStream({
+                async write() {
+                    if (++written === 100) {
+                        await new Promise((resolve) => {
+                            goOn = resolve;
+                            waits("waits");
+                        });
+                    }
+                }
+            }), signalled ? { signal: new AbortController().signal } : {}).then(() => "piped " + written);
+            ended.catch(fails);
+        });
+    }
+
+    // pipes streams one after the other to a destination that stays open
+    async pipeInTurn() {
+        passed = [];
+        const open = new WritableStream();
+        for (let i = 0; i < 20; i++) {
+            const from = source(i);
+            passed.push(new WeakRef(from));
+            await from.pipeTo(open, { preventClose: true });
+        }
+        goOn = () => open.close();
+        ended = open;
+        return "waits";
+    }
+
+    async held() {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        return String(passed.filter((reference) => reference.deref() !== undefined).length);
+    }
+
+    async finish() {
+        goOn();
+        return String(await ended);
     }
 
     strategies() {

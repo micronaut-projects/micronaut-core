@@ -579,64 +579,94 @@
         }
     }
 
+    // What ends a pipe, which is told of it once: the source, the destination or the signal, and the failure, or null
+    // where the source was read to its end. A step of the pipe waits for its promise or for the end. It is no race of
+    // the promise with one that lives as long as the pipe: what is pending keeps each race it was in, with the chunk
+    // that won it. Here there is one function, of the step that waits, which that of the next step replaces.
+    class Ending {
+        by = null;
+        failure = null;
+        #wake = null;
+
+        tell(by, failure) {
+            if (this.by === null) {
+                this.by = by;
+                this.failure = failure;
+                this.#wake?.();
+            }
+        }
+
+        // the promise is one that is not rejected
+        orOnce(promise) {
+            return this.by !== null ? undefined : new Promise((resolve) => {
+                this.#wake = resolve;
+                promise.then(() => resolve(undefined));
+            });
+        }
+    }
+
+    // A destination that stays open outlives the pipe, and holds what listens to its end: the ending, and no more of it
+    const endsWithDestination = (ending, closed) => {
+        closed.then(() => ending.tell("destination", { reason: new TypeError("The stream that is piped to is closed") }),
+            (reason) => ending.tell("destination", { reason }));
+    };
+
     // Reads a stream into another until one of them ends, fails, or a signal says to stop
     const pipe = async (reader, writer, options) => {
         const { preventClose = false, preventAbort = false, preventCancel = false, signal } = options ?? {};
-        const tagged = (side) => (reason) => {
-            throw { piped: side, reason };
-        };
-        const destination = writer.closed.then(() => tagged("destination")(new TypeError("The stream that is piped to is closed")), tagged("destination"));
-        destination.catch(() => undefined);
-        const racers = [destination];
+        const ending = new Ending();
+        endsWithDestination(ending, writer.closed);
         // what the signal is listened to with, let go of once the pipe ends, since a signal may outlive many pipes
-        let stop = null;
-        if (signal !== undefined) {
-            const stopped = new Promise((ignored, reject) => {
-                stop = () => reject({ piped: "signal", reason: signal.reason });
-                if (signal.aborted) {
-                    stop();
-                } else {
-                    signal.addEventListener("abort", stop, { once: true });
-                }
-            });
-            stopped.catch(() => undefined);
-            racers.push(stopped);
+        const stop = () => ending.tell("signal", { reason: signal.reason });
+        if (signal?.aborted) {
+            stop();
+        } else {
+            signal?.addEventListener("abort", stop, { once: true });
         }
-        const first = (promise) => Promise.race([promise, ...racers]);
         let last = Promise.resolve(undefined);
-        let failure = null;
-        try {
-            while (true) {
-                await first(writer.ready.catch(tagged("destination")));
-                const read = await first(reader.read().catch(tagged("source")));
-                if (read.done) {
-                    break;
-                }
+        // a chunk is written as it is read, whatever has ended the pipe meanwhile
+        const pass = (read) => {
+            if (read.done) {
+                ending.tell("source", null);
+            } else {
                 last = writer.write(read.value);
                 last.catch(() => undefined);
             }
-        } catch (e) {
-            failure = e !== null && typeof e === "object" && "piped" in e ? e : { piped: "destination", reason: e };
-        }
+        };
+        const refused = (reason) => ending.tell("destination", { reason });
+        const broken = (reason) => ending.tell("source", { reason });
         try {
+            while (ending.by === null) {
+                await ending.orOnce(writer.ready.catch(refused));
+                if (ending.by === null) {
+                    await ending.orOnce(reader.read().then(pass).catch(broken));
+                }
+            }
+            const { by, failure } = ending;
             if (failure === null) {
                 // the source has ended: what was written is awaited, and the destination closed
                 await (preventClose ? last : writer.close());
                 return;
             }
-            const actions = [];
-            if (failure.piped !== "destination") {
-                actions.push(preventAbort ? last.catch(() => undefined) : writer.abort(failure.reason));
+            if (by !== "destination") {
+                // what was read is written before the destination is told, as the standard has it
+                let awaited;
+                do {
+                    awaited = last;
+                    await awaited.catch(() => undefined);
+                } while (awaited !== last);
             }
-            if (failure.piped !== "source" && !preventCancel) {
+            const actions = [];
+            if (by !== "destination" && !preventAbort) {
+                actions.push(writer.abort(failure.reason));
+            }
+            if (by !== "source" && !preventCancel) {
                 actions.push(reader.cancel(failure.reason));
             }
             await Promise.allSettled(actions);
             throw failure.reason;
         } finally {
-            if (stop !== null) {
-                signal.removeEventListener("abort", stop);
-            }
+            signal?.removeEventListener("abort", stop);
             reader.releaseLock();
             writer.releaseLock();
         }

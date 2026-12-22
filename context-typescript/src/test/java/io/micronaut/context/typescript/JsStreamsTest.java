@@ -18,6 +18,10 @@ package io.micronaut.context.typescript;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.util.concurrent.TimeUnit;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
 /**
  * The streams that are written to and that transform, and a stream that is read piped into them.
  */
@@ -57,5 +61,36 @@ class JsStreamsTest extends AbstractJsApiTest {
     @Test
     void aStreamIsPipedUntilEitherSideEndsOrFails() throws Exception {
         assertReturns(bean, EXPECTED, "pipes");
+    }
+
+    @Test
+    void whatAPipeHasReadIsWrittenBeforeItEnds() throws Exception {
+        assertReturns(bean, EXPECTED, "pipesInHand");
+    }
+
+    @Test
+    void aPipeThatStillRunsHoldsNoChunkItHasPassedOn() throws Exception {
+        for (boolean signalled : new boolean[] {false, true}) {
+            assertEquals("waits", bean.callAsync("pipeMany", STRING, signalled).get(30, TimeUnit.SECONDS));
+            assertNothingHeld();
+            assertEquals("piped 150", bean.callAsync("finish", STRING).get(30, TimeUnit.SECONDS));
+        }
+    }
+
+    @Test
+    void aDestinationThatStaysOpenHoldsNoPipeThatHasEnded() throws Exception {
+        assertEquals("waits", bean.callAsync("pipeInTurn", STRING).get(30, TimeUnit.SECONDS));
+        assertNothingHeld();
+        assertEquals("[object WritableStream]", bean.callAsync("finish", STRING).get(30, TimeUnit.SECONDS));
+    }
+
+    // Collects garbage and lets the loop turn until nothing holds what the pipe has let go of, or the rounds are over
+    private void assertNothingHeld() throws Exception {
+        String held = null;
+        for (int round = 0; round < 50 && !"0".equals(held); round++) {
+            System.gc();
+            held = bean.callAsync("held", STRING).get(30, TimeUnit.SECONDS);
+        }
+        assertEquals("0", held);
     }
 }
