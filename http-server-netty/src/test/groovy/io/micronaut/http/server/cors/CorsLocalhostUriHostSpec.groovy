@@ -2,12 +2,13 @@ package io.micronaut.http.server.cors
 
 import io.micronaut.context.ApplicationContext
 import io.micronaut.http.HttpRequest
+import io.micronaut.http.HttpStatus
 import spock.lang.AutoCleanup
 import spock.lang.Shared
 import spock.lang.Specification
 
 /**
- * When a request has forwarding headers and no Host header, the drive-by-localhost guard reads the
+ * When a preflight asks for a forwarding header and has no Host header, the drive-by-localhost guard reads the
  * host of the request URI, which keeps the brackets of an IPv6 literal.
  */
 class CorsLocalhostUriHostSpec extends Specification {
@@ -22,12 +23,14 @@ class CorsLocalhostUriHostSpec extends Specification {
     void "a loopback URI host #host is local without a Host header"(String host) {
         given:
         CorsFilter filter = context.getBean(CorsFilter)
-        def request = HttpRequest.POST("http://${host}:8080/state", 'x')
-                .header('X-Forwarded-Host', 'public.example.com')
+        def request = HttpRequest.OPTIONS("http://${host}:8080/state")
+                .header('Origin', 'http://evil.example')
+                .header('Access-Control-Request-Method', 'POST')
+                .header('Access-Control-Request-Headers', 'x-forwarded-host')
 
         expect:
         !request.headers.contains('Host')
-        filter.shouldDenyToPreventDriveByLocalhostAttack('http://evil.example', request)
+        filter.filterPreFlightRequest(request).tryCompleteValue().status() == HttpStatus.FORBIDDEN
 
         where:
         host << ['localhost', '127.0.0.1', '[::1]', '[0:0:0:0:0:0:0:1]']

@@ -15,3 +15,5 @@ micronaut:
             - Content-Type
             - Authorization
 ----
+
+NOTE: A configuration that allows any origin never lets a page of another site send the headers that <<hostResolution, Host Resolution>> reads to a server on `localhost`: `Forwarded`, `X-Forwarded-Host`, `X-Forwarded-Proto`, `X-Forwarded-Port`, and the configured host, protocol and port headers. The preflight is answered with `403 Forbidden`, unless a configuration allows the origin by name or `micronaut.server.cors.localhost-pass-through` is set.
