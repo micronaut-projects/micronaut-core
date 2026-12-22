@@ -22,6 +22,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -121,8 +122,7 @@ final class ApplicationImports {
         String pkg = NpmPackages.packageNamed(specifier);
         Path installed = nodeModules;
         Set<String> names = null;
-        // a name with a scheme is no directory, and on Windows not even a path
-        if (installed != null && specifier.indexOf(':') < 0) {
+        if (installed != null && below(installed, pkg) != null) {
             if (!packages.containsKey(pkg)) {
                 packages.put(pkg, NpmPackages.names(installed, pkg));
             }
@@ -148,7 +148,8 @@ final class ApplicationImports {
         }
         // where declarations alone are installed there is nothing to load, and a module that the sources declare may be
         // one the application brings another way
-        boolean declared = Files.isDirectory(installed.resolve("@types").resolve(pkg.startsWith("@") ? pkg.substring(1).replace("/", "__") : pkg));
+        Path declarations = below(installed.resolve("@types"), pkg.startsWith("@") ? pkg.substring(1).replace("/", "__") : pkg);
+        boolean declared = declarations != null && Files.isDirectory(declarations);
         return new Missing(cannot + "the package " + pkg + " is not installed in " + installed, declared);
     }
 
@@ -171,18 +172,29 @@ final class ApplicationImports {
             }
         }
         for (Path directory : sourceDirectories) {
-            if (Files.isRegularFile(directory.resolve(specifier + ".ts"))) {
+            Path source = below(directory, specifier + ".ts");
+            if (source != null && Files.isRegularFile(source)) {
                 return true;
             }
         }
         return false;
     }
 
+    // What a name leads to from a directory, or null where the name is no path: a module may have any name, and on
+    // Windows no path has a colon, as node:fs does
+    private static @Nullable Path below(Path directory, String name) {
+        try {
+            return directory.resolve(name);
+        } catch (InvalidPathException e) {
+            return null;
+        }
+    }
+
     // A file of an entry of the class path, or nothing where the entry has none
     private static String read(Path entry, String file) throws IOException {
         if (Files.isDirectory(entry)) {
-            Path found = entry.resolve(file);
-            return Files.isRegularFile(found) ? new String(Files.readAllBytes(found), StandardCharsets.UTF_8) : "";
+            Path found = below(entry, file);
+            return found != null && Files.isRegularFile(found) ? new String(Files.readAllBytes(found), StandardCharsets.UTF_8) : "";
         }
         if (!Files.isRegularFile(entry) || !entry.toString().endsWith(".jar")) {
             return "";
