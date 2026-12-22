@@ -24,7 +24,6 @@ import io.micronaut.core.annotation.Generated;
 import io.micronaut.core.annotation.NextMajorVersion;
 import io.micronaut.core.io.service.SoftServiceLoader;
 import io.micronaut.core.order.OrderUtil;
-import io.micronaut.core.util.CollectionUtils;
 import io.micronaut.core.util.StringUtils;
 import io.micronaut.core.version.VersionUtils;
 import io.micronaut.inject.processing.definition.DefaultElementBeanDefinitionBuilderFactory;
@@ -298,6 +297,8 @@ public class TypeElementVisitorProcessor extends AbstractInjectAnnotationProcess
 
     private boolean processRound(Set<? extends TypeElement> annotations, RoundEnvironment roundEnv) {
         javaVisitorContext.newRound();
+        List<AbstractBeanDefinitionBuilder> visitedBeans = List.of();
+        List<AbstractBeanDefinitionBuilder> compilationBeans = List.of();
         if (loadedVisitors != null && !loadedVisitors.isEmpty() && !processingGeneratedAnnotation(annotations)) {
 
             TypeElement groovyObjectTypeElement = elementUtils.getTypeElement("groovy.lang.GroovyObject");
@@ -401,13 +402,15 @@ public class TypeElementVisitorProcessor extends AbstractInjectAnnotationProcess
                 finishVisitors("the round", TypeElementVisitor::finishRound);
             } else {
                 // every round is over: the beans registered now are written below, in the final round, as files that
-                // follow from the whole compilation
+                // follow from the whole compilation. They are kept apart from the beans of the types postponed to
+                // this round, and from the ones registered in finish, which may follow from a single class
+                visitedBeans = javaVisitorContext.getBeanElementBuilders();
                 classWriterOutputVisitor.finalRound();
-                classWriterOutputVisitor.setWholeCompilation(true);
                 javaVisitorContext.finalRound();
                 javaVisitorContext.setWholeCompilation(true);
                 finishVisitors("the compilation", TypeElementVisitor::finishCompilation);
                 javaVisitorContext.setWholeCompilation(false);
+                compilationBeans = javaVisitorContext.getBeanElementBuilders();
             }
 
             for (LoadedVisitor loadedVisitor : loadedVisitors) {
@@ -423,31 +426,82 @@ public class TypeElementVisitorProcessor extends AbstractInjectAnnotationProcess
             }
         }
 
-        final List<AbstractBeanDefinitionBuilder> beanDefinitionBuilders = javaVisitorContext.getBeanElementBuilders();
-        if (!roundEnv.processingOver() && !postponedTypes.isEmpty()) {
-            removeBeansOfPostponedTypes(beanDefinitionBuilders);
-        }
-        if (CollectionUtils.isNotEmpty(beanDefinitionBuilders)) {
-            DefaultElementBeanDefinitionBuilderFactory beanDefinitionBuilderFactory = new DefaultElementBeanDefinitionBuilderFactory(javaVisitorContext);
-            try {
-                // the beans of a round are numbered in the round, and the beans of the final round after every round
-                List<OutputObjectDef> outputObjectDefs = roundEnv.processingOver()
-                    ? AbstractBeanDefinitionBuilder.build(beanDefinitionBuilders, beanDefinitionBuilderFactory, beanNameCounts)
-                    : AbstractBeanDefinitionBuilder.buildRound(beanDefinitionBuilders, beanDefinitionBuilderFactory, beanNameCounts);
-                for (OutputObjectDef outputObjectDef : outputObjectDefs) {
-                    write(outputObjectDef, javaVisitorContext);
-                }
-            } catch (Exception e) {
-                // raise a compile error
-                String message = e.getMessage();
-                error("Unexpected error: %s", message != null ? message : e.getClass().getSimpleName());
-            }
-        }
-
+        List<AbstractBeanDefinitionBuilder> beanDefinitionBuilders = javaVisitorContext.getBeanElementBuilders();
         if (roundEnv.processingOver()) {
+            // in the order they were registered, which numbers the ones that would get the same name
+            writeFinalRoundBeans(visitedBeans, false);
+            writeFinalRoundBeans(compilationBeans, true);
+            writeFinalRoundBeans(beanDefinitionBuilders, false);
             javaVisitorContext.finish();
+        } else {
+            if (!postponedTypes.isEmpty()) {
+                removeBeansOfPostponedTypes(beanDefinitionBuilders);
+            }
+            writeRoundBeans(beanDefinitionBuilders);
         }
         return false;
+    }
+
+    /**
+     * Writes the beans registered during a round that is not the final one, numbered in the round.
+     *
+     * @param beanDefinitionBuilders The beans
+     */
+    private void writeRoundBeans(List<AbstractBeanDefinitionBuilder> beanDefinitionBuilders) {
+        if (beanDefinitionBuilders.isEmpty()) {
+            return;
+        }
+        var beanDefinitionBuilderFactory = new DefaultElementBeanDefinitionBuilderFactory(javaVisitorContext);
+        try {
+            for (OutputObjectDef outputObjectDef : AbstractBeanDefinitionBuilder.buildRound(beanDefinitionBuilders, beanDefinitionBuilderFactory, beanNameCounts)) {
+                write(outputObjectDef, javaVisitorContext);
+            }
+        } catch (Exception e) {
+            failWritingBeans(e);
+        }
+    }
+
+    /**
+     * Writes beans registered during the final round, numbered after the beans of every round.
+     *
+     * <p>Gradle tracks a file by a single top level type, so a bean registered for several of them is written as
+     * following from the whole compilation as well: written with the first one only, it would not be written again
+     * when another one changes.</p>
+     *
+     * @param beanDefinitionBuilders The beans
+     * @param wholeCompilation       Whether the beans follow from the whole compilation, whatever their originating
+     *                               elements
+     */
+    private void writeFinalRoundBeans(List<AbstractBeanDefinitionBuilder> beanDefinitionBuilders, boolean wholeCompilation) {
+        if (beanDefinitionBuilders.isEmpty()) {
+            return;
+        }
+        var beanDefinitionBuilderFactory = new DefaultElementBeanDefinitionBuilderFactory(javaVisitorContext);
+        try {
+            for (OutputObjectDef outputObjectDef : AbstractBeanDefinitionBuilder.build(beanDefinitionBuilders, beanDefinitionBuilderFactory, beanNameCounts)) {
+                classWriterOutputVisitor.setWholeCompilation(wholeCompilation || originatesFromSeveralTypes(outputObjectDef));
+                write(outputObjectDef, javaVisitorContext);
+            }
+        } catch (Exception e) {
+            failWritingBeans(e);
+        } finally {
+            classWriterOutputVisitor.setWholeCompilation(false);
+        }
+    }
+
+    private void failWritingBeans(Exception e) {
+        // raise a compile error
+        String message = e.getMessage();
+        error("Unexpected error: %s", message != null ? message : e.getClass().getSimpleName());
+    }
+
+    private boolean originatesFromSeveralTypes(OutputObjectDef outputObjectDef) {
+        return Arrays.stream(outputObjectDef.originatingElements().getOriginatingElements())
+            .map(io.micronaut.inject.ast.Element::getNativeType)
+            .filter(JavaNativeElement.class::isInstance)
+            .map(nativeType -> elementUtils.getOutermostTypeElement(((JavaNativeElement) nativeType).element()))
+            .distinct()
+            .count() > 1;
     }
 
     /**

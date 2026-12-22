@@ -454,8 +454,10 @@ public interface VisitorContext extends MutableConvertibleValues<Object>, ClassW
      * processor by the top level types of their originating elements, and disables incremental annotation processing
      * when a file has none or several of them, so that the subsequent affected compilations compile all sources: a
      * definition written during the rounds is therefore reported to Gradle with its first originating element only,
-     * and one written once every round is over without originating element, since it follows from the whole
-     * compilation, see {@link TypeElementVisitor#finishCompilation(VisitorContext)}.</p>
+     * and one registered from {@link TypeElementVisitor#finishCompilation(VisitorContext)} without originating element,
+     * since it follows from the whole compilation. One registered from
+     * {@link TypeElementVisitor#finish(VisitorContext)} in the final round is reported with its originating element if
+     * it follows from a single top level type, and without any if it follows from several.</p>
      *
      * <p>The definition is written with the beans of the current round, see
      * {@link TypeElementVisitor#finishRound(VisitorContext)}. To register a bean once every round is over, for what
