@@ -429,9 +429,10 @@ public class TypeElementVisitorProcessor extends AbstractInjectAnnotationProcess
         List<AbstractBeanDefinitionBuilder> beanDefinitionBuilders = javaVisitorContext.getBeanElementBuilders();
         if (roundEnv.processingOver()) {
             // in the order they were registered, which numbers the ones that would get the same name
-            writeFinalRoundBeans(visitedBeans, false);
-            writeFinalRoundBeans(compilationBeans, true);
-            writeFinalRoundBeans(beanDefinitionBuilders, false);
+            var beanDefinitionBuilderFactory = new DefaultElementBeanDefinitionBuilderFactory(javaVisitorContext);
+            writeFinalRoundBeans(visitedBeans, beanDefinitionBuilderFactory, false);
+            writeFinalRoundBeans(compilationBeans, beanDefinitionBuilderFactory, true);
+            writeFinalRoundBeans(beanDefinitionBuilders, beanDefinitionBuilderFactory, false);
             javaVisitorContext.finish();
         } else {
             if (!postponedTypes.isEmpty()) {
@@ -464,23 +465,27 @@ public class TypeElementVisitorProcessor extends AbstractInjectAnnotationProcess
     /**
      * Writes beans registered during the final round, numbered after the beans of every round.
      *
-     * <p>Gradle tracks a file by a single top level type, so a bean registered for several of them is written as
+     * <p>Gradle tracks a file by a single top level type, so a bean that follows from several of them is written as
      * following from the whole compilation as well: written with the first one only, it would not be written again
-     * when another one changes.</p>
+     * when another one changes. Everything written for the bean counts, since the beans a factory registered for
+     * another class produces follow from the factory, and from the class it is registered for.</p>
      *
-     * @param beanDefinitionBuilders The beans
-     * @param wholeCompilation       Whether the beans follow from the whole compilation, whatever their originating
-     *                               elements
+     * @param beanDefinitionBuilders       The beans
+     * @param beanDefinitionBuilderFactory The factory, the same for every bean of the round, since it numbers the
+     *                                     beans the factories produce
+     * @param wholeCompilation             Whether the beans follow from the whole compilation, whatever their
+     *                                     originating elements
      */
-    private void writeFinalRoundBeans(List<AbstractBeanDefinitionBuilder> beanDefinitionBuilders, boolean wholeCompilation) {
-        if (beanDefinitionBuilders.isEmpty()) {
-            return;
-        }
-        var beanDefinitionBuilderFactory = new DefaultElementBeanDefinitionBuilderFactory(javaVisitorContext);
+    private void writeFinalRoundBeans(List<AbstractBeanDefinitionBuilder> beanDefinitionBuilders,
+                                      DefaultElementBeanDefinitionBuilderFactory beanDefinitionBuilderFactory,
+                                      boolean wholeCompilation) {
         try {
-            for (OutputObjectDef outputObjectDef : AbstractBeanDefinitionBuilder.build(beanDefinitionBuilders, beanDefinitionBuilderFactory, beanNameCounts)) {
-                classWriterOutputVisitor.setWholeCompilation(wholeCompilation || originatesFromSeveralTypes(outputObjectDef));
-                write(outputObjectDef, javaVisitorContext);
+            for (AbstractBeanDefinitionBuilder beanDefinitionBuilder : beanDefinitionBuilders) {
+                List<OutputObjectDef> outputObjectDefs = AbstractBeanDefinitionBuilder.build(List.of(beanDefinitionBuilder), beanDefinitionBuilderFactory, beanNameCounts);
+                classWriterOutputVisitor.setWholeCompilation(wholeCompilation || originateFromSeveralTypes(outputObjectDefs));
+                for (OutputObjectDef outputObjectDef : outputObjectDefs) {
+                    write(outputObjectDef, javaVisitorContext);
+                }
             }
         } catch (Exception e) {
             failWritingBeans(e);
@@ -495,8 +500,9 @@ public class TypeElementVisitorProcessor extends AbstractInjectAnnotationProcess
         error("Unexpected error: %s", message != null ? message : e.getClass().getSimpleName());
     }
 
-    private boolean originatesFromSeveralTypes(OutputObjectDef outputObjectDef) {
-        return Arrays.stream(outputObjectDef.originatingElements().getOriginatingElements())
+    private boolean originateFromSeveralTypes(List<OutputObjectDef> outputObjectDefs) {
+        return outputObjectDefs.stream()
+            .flatMap(outputObjectDef -> Arrays.stream(outputObjectDef.originatingElements().getOriginatingElements()))
             .map(io.micronaut.inject.ast.Element::getNativeType)
             .filter(JavaNativeElement.class::isInstance)
             .map(nativeType -> elementUtils.getOutermostTypeElement(((JavaNativeElement) nativeType).element()))

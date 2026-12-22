@@ -457,7 +457,8 @@ public interface VisitorContext extends MutableConvertibleValues<Object>, ClassW
      * and one registered from {@link TypeElementVisitor#finishCompilation(VisitorContext)} without originating element,
      * since it follows from the whole compilation. One registered from
      * {@link TypeElementVisitor#finish(VisitorContext)} in the final round is reported with its originating element if
-     * it follows from a single top level type, and without any if it follows from several.</p>
+     * it, and the beans it produces, follow from a single top level type, and without any if they follow from
+     * several.</p>
      *
      * <p>The definition is written with the beans of the current round, see
      * {@link TypeElementVisitor#finishRound(VisitorContext)}. To register a bean once every round is over, for what

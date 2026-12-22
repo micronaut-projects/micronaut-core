@@ -18,6 +18,7 @@ package io.micronaut.inject.writer;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.util.CollectionUtils;
 import io.micronaut.inject.ast.Element;
+import io.micronaut.inject.ast.MemberElement;
 
 import java.util.Map;
 import java.util.Objects;
@@ -41,7 +42,7 @@ final class DefaultOriginatingElements implements OriginatingElements {
         if (originatingElements != null) {
             for (Element originatingElement : originatingElements) {
                 if (originatingElement != null) {
-                    this.originatingElements.put(originatingElement.getName(), originatingElement);
+                    addOriginatingElement(originatingElement);
                 }
             }
         }
@@ -51,7 +52,7 @@ final class DefaultOriginatingElements implements OriginatingElements {
     public void addOriginatingElement(Element element) {
         Objects.requireNonNull(element, "Element cannot be null");
         this.originatingElements.put(
-                element.getName(),
+                key(element),
                 element
         );
     }
@@ -59,5 +60,12 @@ final class DefaultOriginatingElements implements OriginatingElements {
     @Override
     public Element[] getOriginatingElements() {
         return this.originatingElements.values().toArray(Element.EMPTY_ELEMENT_ARRAY);
+    }
+
+    /**
+     * A member is identified with its declaring type, since members of several types may have the same name.
+     */
+    private static String key(Element element) {
+        return element instanceof MemberElement memberElement ? memberElement.getDeclaringType().getName() + '#' + element.getName() : element.getName();
     }
 }

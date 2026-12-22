@@ -2,6 +2,8 @@ package io.micronaut.inject.visitor.rounds
 
 import io.micronaut.annotation.processing.TypeElementVisitorProcessor
 import io.micronaut.inject.ast.ClassElement
+import io.micronaut.inject.ast.ElementQuery
+import io.micronaut.inject.ast.MethodElement
 import io.micronaut.inject.beanimport.naming.FilerRecordingProcessor
 import io.micronaut.inject.visitor.ElementPostponedToNextRoundException
 import io.micronaut.inject.visitor.TypeElementVisitor
@@ -94,6 +96,46 @@ class FinishOriginatingElementSpec extends Specification {
         serviceEntries(files) == definitions(files)
     }
 
+    void "a factory registered from finishCompilation and from finish produces its beans in both"() {
+        when:
+        Map<String, List<String>> files = compile(new FactoryVisitor(['Factory'], ['Factory']), true)
+
+        then:
+        definitions(files) == [
+                '$Factory$Factory0$Definition': [],
+                '$Factory$Create0$Definition' : [],
+                '$Factory$Factory1$Definition': ['registerbean.Factory'],
+                '$Factory$Create1$Definition' : ['registerbean.Factory']
+        ]
+        serviceEntries(files) == definitions(files)
+    }
+
+    void "the beans a factory registered for another class produces follow from both classes"() {
+        when:
+        Map<String, List<String>> files = compile(new FactoryVisitor([], ['A']), true)
+
+        then:"the definition of the product would otherwise outlive the class the factory is registered for"
+        definitions(files) == [
+                '$A$Factory0$Definition'     : [],
+                '$Factory$Create0$Definition': []
+        ]
+        serviceEntries(files) == definitions(files)
+    }
+
+    void "a bean registered for methods of the same name of several classes follows from every class"() {
+        when:
+        Map<String, List<String>> files = compile(new MethodOriginsVisitor(['A', 'B']), gradle)
+
+        then:
+        definitions(files) == ['$A$RegisteredRecord0$Definition': origins]
+        serviceEntries(files) == definitions(files)
+
+        where:
+        gradle | origins
+        true   | []
+        false  | ['registerbean.A', 'registerbean.B']
+    }
+
     private static Map<String, List<String>> definitions(Map<String, List<String>> files) {
         files.findAll { it.key.startsWith('registerbean/') }
                 .collectEntries { path, types -> [(path - 'registerbean/' - '.class'): types] }
@@ -115,11 +157,26 @@ class FinishOriginatingElementSpec extends Specification {
 package registerbean;
 
 public class $name {
+    static void create() {
+    }
+
     static class Nested {
     }
 }
 """)
         }
+        files.add(Files.writeString(sourceDir.resolve('Factory.java'), '''
+package registerbean;
+
+public class Factory {
+    public Product create() {
+        return new Product();
+    }
+
+    public static class Product {
+    }
+}
+'''))
         def compiler = ToolProvider.systemJavaCompiler
         def diagnostics = new DiagnosticCollector<JavaFileObject>()
         compiler.getStandardFileManager(diagnostics, null, StandardCharsets.UTF_8).withCloseable { fileManager ->
@@ -172,10 +229,52 @@ public class $name {
             }
         }
 
-        protected static void register(VisitorContext context, List<String> origins) {
+        protected void register(VisitorContext context, List<String> origins) {
             if (origins) {
                 ClassElement beanType = context.getRequiredClassElement(RegisteredRecord.name, context.elementAnnotationMetadataFactory)
-                context.registerBean(beanType, origins.collect { context.getClassElement('registerbean.' + it).orElseThrow() } as ClassElement[])
+                context.registerBean(beanType, classes(context, origins))
+            }
+        }
+
+        protected static ClassElement[] classes(VisitorContext context, List<String> names) {
+            return names.collect { context.getClassElement('registerbean.' + it).orElseThrow() } as ClassElement[]
+        }
+    }
+
+    /**
+     * Registers the factory, with the beans it produces, instead of a class that produces none.
+     */
+    static class FactoryVisitor extends FinalRoundVisitor {
+
+        FactoryVisitor(List<String> compilationOrigins, List<String> finishOrigins) {
+            super(compilationOrigins, finishOrigins)
+        }
+
+        @Override
+        protected void register(VisitorContext context, List<String> origins) {
+            if (origins) {
+                context.registerBean(context.getClassElement('registerbean.Factory').orElseThrow(), classes(context, origins))
+                        .produceBeans(ElementQuery.ALL_METHODS.onlyInstance().onlyDeclared())
+            }
+        }
+    }
+
+    /**
+     * Registers a bean from {@code finish} for the method {@code create} of each class.
+     */
+    static class MethodOriginsVisitor extends FinalRoundVisitor {
+
+        MethodOriginsVisitor(List<String> finishOrigins) {
+            super([], finishOrigins)
+        }
+
+        @Override
+        protected void register(VisitorContext context, List<String> origins) {
+            if (origins) {
+                ClassElement beanType = context.getRequiredClassElement(RegisteredRecord.name, context.elementAnnotationMetadataFactory)
+                context.registerBean(beanType, classes(context, origins).collect {
+                    it.getEnclosedElement(ElementQuery.ALL_METHODS.onlyDeclared().named('create')).orElseThrow()
+                } as MethodElement[])
             }
         }
     }
