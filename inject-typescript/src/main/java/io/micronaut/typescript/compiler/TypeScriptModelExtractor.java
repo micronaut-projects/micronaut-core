@@ -17,6 +17,7 @@ package io.micronaut.typescript.compiler;
 
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.naming.NameUtils;
+import io.micronaut.typescript.compiler.TypeScriptModel.Annotation;
 import io.micronaut.typescript.compiler.TypeScriptModel.JavaImport;
 import io.micronaut.typescript.compiler.TypeScriptModel.Method;
 import io.micronaut.typescript.compiler.TypeScriptModel.Module;
@@ -436,15 +437,23 @@ final class TypeScriptModelExtractor {
             List<Integer> constructorSignatures = new ArrayList<>();
             for (int member : file.list(declaration, "members")) {
                 // A protected method is kept for the case that it overrides a method of a Java class, which Java
-                // then calls. Nothing else that is private or protected is of interest to Java, but for the
-                // constructor: it says what an object of the class is created with, whoever may write new, and
-                // the object JavaScript has is created with that whether Micronaut or a static method asks for it.
+                // then calls, and a private or protected method or accessor that has annotations for the build to
+                // refuse one that asks to be called. Nothing else that is private or protected is of interest to Java,
+                // but for the constructor: it says what an object of the class is created with, whoever may write new,
+                // and the object JavaScript has is created with that whether Micronaut or a static method asks for it.
                 // A method Micronaut calls as it creates the object is called whoever else may, and Java has it public.
-                boolean calledAtCreation = file.is(member, METHOD_DECLARATION)
-                    && decorators.annotations(scope, member).stream().anyMatch(annotation -> CALLED_AT_CREATION.contains(annotation.name()));
-                boolean isProtected = !calledAtCreation && has(member, "ProtectedKeyword");
-                if (!file.is(member, "Constructor") && !calledAtCreation && (has(member, "PrivateKeyword") || isProtected && !file.is(member, METHOD_DECLARATION))) {
+                boolean isMethod = file.is(member, METHOD_DECLARATION);
+                boolean isAccessor = file.is(member, "GetAccessor") || file.is(member, "SetAccessor");
+                List<Annotation> annotations = isMethod || isAccessor ? decorators.annotations(scope, member) : List.of();
+                boolean calledAtCreation = isMethod && annotations.stream().anyMatch(annotation -> CALLED_AT_CREATION.contains(annotation.name()));
+                boolean isPrivate = has(member, "PrivateKeyword");
+                boolean isHidden = !calledAtCreation && (isPrivate || has(member, "ProtectedKeyword"));
+                if (!file.is(member, "Constructor") && isHidden && annotations.isEmpty() && (isPrivate || !isMethod)) {
                     continue;
+                }
+                if (!annotations.isEmpty() && !file.is(file.child(member, "name"), IDENTIFIER)) {
+                    throw failure(file, file.child(member, "name"), "the method " + written(file, file.child(member, "name")) + " of the class [" + scope.qualify(name)
+                        + "] has annotations, and Java has no method of that name. Give it a name of letters and digits");
                 }
                 if (!isInterface && file.is(member, METHOD_DECLARATION) && file.child(member, "body") == 0 && !has(member, "AbstractKeyword")) {
                     // an overload signature: what callers see of the method that follows it, which is the one the
@@ -477,12 +486,12 @@ final class TypeScriptModelExtractor {
                     int methodName = file.child(member, "name");
                     String text = file.is(methodName, IDENTIFIER) ? file.text(methodName) : null;
                     if (text != null) {
-                        Method parsed = memberReader.method(scope, member, text, !isProtected && isInterface, this::javaNames);
-                        methods.add(isProtected ? TscMemberReader.asProtected(parsed) : parsed);
+                        Method parsed = memberReader.method(scope, member, text, !isHidden && isInterface, this::javaNames);
+                        methods.add(isHidden ? TscMemberReader.asProtected(parsed) : parsed);
                         mark(file, scope.lines(), name + "." + text, methodName);
                         TscDecoratorReader.documentCallable(file, scope.documentation(), name + "." + text, member);
                     }
-                } else if (file.is(member, "GetAccessor") || file.is(member, "SetAccessor")) {
+                } else if (isAccessor) {
                     // A property written as an accessor is a method to Java, named as Java names the getter or the
                     // setter of the property, which reads or writes the property of the JavaScript object
                     int accessorName = file.child(member, "name");
@@ -493,7 +502,7 @@ final class TypeScriptModelExtractor {
                         TypeReference read = written.returnType();
                         String javaName = getter ? NameUtils.getterNameFor(text, read.name().equals("boolean") && !read.nullable()) : NameUtils.setterNameFor(text);
                         accessors.add(new Method(javaName, written.isStatic(), written.isAbstract(), List.of(), written.parameters(),
-                            getter ? read : TypeReference.VOID, written.annotations(), false, text));
+                            getter ? read : TypeReference.VOID, written.annotations(), isHidden, text));
                         mark(file, scope.lines(), name + "." + javaName, accessorName);
                         TscDecoratorReader.documentCallable(file, scope.documentation(), name + "." + javaName, member);
                     }

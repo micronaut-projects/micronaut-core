@@ -258,8 +258,8 @@ public final class TypeScriptModel {
      * @param parameters The parameters
      * @param returnType The return type
      * @param annotations The decorators that are Java annotations
-     * @param isProtected Whether it is declared {@code protected}. Such a method is one Java knows of only where it
-     *     overrides a method of a Java class.
+     * @param isProtected Whether it is declared {@code protected}, or {@code private} with annotations. Such a method is
+     *     one Java knows of only where it overrides a method of a Java class.
      * @param property The name of the property it reads or writes, where TypeScript writes it as an accessor:
      *     {@code get title()} is the method {@code getTitle} to Java, and reads the property {@code title}. Null
      *     for a method.

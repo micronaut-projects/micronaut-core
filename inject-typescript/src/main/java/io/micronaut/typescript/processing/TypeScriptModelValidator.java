@@ -29,6 +29,7 @@ import io.micronaut.typescript.compiler.TypeScriptModel.Module;
 import io.micronaut.typescript.compiler.TypeScriptModel.Parameter;
 import io.micronaut.typescript.compiler.TypeScriptModel.Type;
 import io.micronaut.typescript.compiler.TypeScriptModel.TypeReference;
+import io.micronaut.typescript.processing.TypeScriptMethodElement.Member;
 import org.jspecify.annotations.Nullable;
 
 import javax.lang.model.SourceVersion;
@@ -59,8 +60,12 @@ final class TypeScriptModelValidator {
     private static final String ONE_OBJECT = "io.micronaut.context.typescript.OneObject";
     private static final String REPEATABLE = "java.lang.annotation.Repeatable";
     // what makes Micronaut call a method, or put advice around it
-    private static final List<String> ADVISING = List.of("io.micronaut.context.annotation.Executable", "io.micronaut.aop.InterceptorBinding",
-        "io.micronaut.aop.InterceptorBindingDefinitions", "io.micronaut.aop.Around", "io.micronaut.aop.Introduction", "io.micronaut.aop.Adapter");
+    private static final Set<String> ADVISING = Set.of("io.micronaut.context.annotation.Executable", "io.micronaut.aop.InterceptorBinding",
+        "io.micronaut.aop.InterceptorBindingDefinitions", "io.micronaut.aop.Around", "io.micronaut.aop.Introduction", "io.micronaut.aop.Adapter",
+        AnnotationUtil.INJECT);
+    // and what makes it call a method of a factory
+    private static final Set<String> PRODUCING = Set.of("io.micronaut.context.annotation.Bean", AnnotationUtil.SCOPE);
+    private static final String FACTORY = "io.micronaut.context.annotation.Factory";
     private static final String SINGLETON = "jakarta.inject.Singleton";
     private static final String DEFAULT_SCOPE = "io.micronaut.context.annotation.DefaultScope";
     private static final String ADVICE = "Keep state that every request must see in a Java bean. The option "
@@ -331,29 +336,34 @@ final class TypeScriptModelValidator {
         }
     }
 
-    // A method that is protected is no method of the Java type, unless it overrides one of a Java class: what its
-    // decorators ask of Micronaut, advice around it, a route or a listener, would not happen, where Java has the
-    // method and Micronaut proxies it. A class says so with public.
-    static void checkProtected(TypeScriptClassElement classElement, Type type, TypeScriptVisitorContext visitorContext) {
+    // A method that is private or protected is no method of the Java type, unless it overrides one of a Java class: what
+    // its decorators ask of Micronaut, advice around it, a route or a listener, would not happen, where Java has a
+    // protected method and Micronaut proxies it. A class says so with public.
+    static void checkProtected(TypeScriptClassElement classElement, Type type, TypeScriptProcessingEnvironment current, TypeScriptVisitorContext visitorContext) {
+        boolean factory = classElement.hasStereotype(FACTORY);
         for (Method method : type.methods()) {
             if (!method.isProtected() || method.isStatic() || method.annotations().isEmpty()
                 || classElement.getEnclosedElement(ElementQuery.ALL_METHODS.onlyDeclared().named(method.name())).isPresent()) {
                 continue;
             }
             for (Annotation annotation : method.annotations()) {
-                if (asksMicronaut(annotation.name(), visitorContext)) {
-                    visitorContext.fail(THE_METHOD + method.name() + OF_THE_CLASS + classElement.getName() + "] is protected, and Java has no method for it, "
-                        + "so what @" + annotation.name() + " asks of Micronaut would not happen. Declare the method public", classElement);
+                if (asksMicronaut(annotation.name(), ADVISING, visitorContext) || factory && asksMicronaut(annotation.name(), PRODUCING, visitorContext)) {
+                    // the message is said where the method is written, which has no element of Java
+                    boolean accessor = method.property() != null;
+                    visitorContext.fail((accessor ? "The accessor [" + method.property() : THE_METHOD + method.name()) + OF_THE_CLASS + classElement.getName()
+                        + "] is private or protected, and Java has no method for it, so what @" + annotation.name() + " asks of Micronaut would not happen. Declare the "
+                        + (accessor ? "accessor" : "method") + " public", new TypeScriptMethodElement(current, new Member(type, method, false), classElement, classElement));
                     break;
                 }
             }
         }
     }
 
-    // Whether an annotation asks Micronaut to call a method or to put advice around it: an executable method, a
-    // route, a listener, an interceptor binding
-    private static boolean asksMicronaut(String annotationName, TypeScriptVisitorContext visitorContext) {
-        return visitorContext.getClassElement(annotationName).map(annotationType -> ADVISING.stream().anyMatch(annotationType::hasStereotype)).orElse(false);
+    // Whether an annotation is one of those that ask Micronaut to call a method or to put advice around it, or carries
+    // one: an executable method, a route, a listener, an interceptor binding
+    private static boolean asksMicronaut(String annotationName, Set<String> asking, TypeScriptVisitorContext visitorContext) {
+        return asking.contains(annotationName)
+            || visitorContext.getClassElement(annotationName).map(annotationType -> asking.stream().anyMatch(annotationType::hasStereotype)).orElse(false);
     }
 
     // A promise that is fulfilled with nothing, which a method that runs after injection may return: Micronaut waits

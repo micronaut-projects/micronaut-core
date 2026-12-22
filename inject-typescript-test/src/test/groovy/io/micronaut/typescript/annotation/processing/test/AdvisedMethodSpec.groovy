@@ -126,18 +126,109 @@ export class MyBean {
         context.close()
     }
 
-    @PendingFeature(reason = "The model leaves out a private method, and with it the decorator, so nothing says that the advice does not run")
-    void "advice on a private method is refused"() {
-        expect:
-        buildErrors("test", TX + '''
-@Singleton
+    void "a private method or accessor that asks Micronaut to call it is refused where it is written: @#annotation"() {
+        when:
+        List<String> errors = buildErrors("test", """import { InterceptorBinding } from "java:io.micronaut.aop";
+import { Bean, Executable, Factory, Prototype } from "java:io.micronaut.context.annotation";
+import { Get } from "java:io.micronaut.http.annotation";
+import { EventListener } from "java:io.micronaut.runtime.event.annotation";
+import { Inject, Singleton } from "java:jakarta.inject";
+import { annotation } from "micronaut";
+export const Tx = annotation(InterceptorBinding);
+export class Engine {
+}
+@$type
 export class MyBean {
-    @Tx
-    private test(): string {
+    plain(): void {
+        String(this.$member);
+    }
+
+    @$annotation
+    private $code
+}
+""")
+
+        then:
+        errors.size() == 1
+        errors[0].contains("test/source.ts:17: The ${accessor ? 'accessor' : 'method'} [$member] of the class [test.MyBean] is private or protected, and Java has no method for it")
+        errors[0].contains("Declare the ${accessor ? 'accessor' : 'method'} public")
+
+        where:
+        annotation           | type        | member   | accessor | code
+        "Tx"                 | "Singleton" | "test"   | false    | 'test(): string { return "never"; }'
+        "Get"                | "Singleton" | "test"   | false    | 'test(): string { return "never"; }'
+        "Executable"         | "Singleton" | "test"   | false    | 'test(): string { return "never"; }'
+        "EventListener"      | "Singleton" | "test"   | false    | 'test(event: Engine): void { }'
+        "Bean"               | "Factory"   | "engine" | false    | 'engine(): Engine { return new Engine(); }'
+        "Prototype"          | "Factory"   | "engine" | false    | 'engine(): Engine { return new Engine(); }'
+        "Executable"         | "Singleton" | "engine" | true     | 'get engine(): string { return "never"; }'
+        "Inject"             | "Singleton" | "engine" | true     | 'set engine(engine: Engine) { }'
+    }
+
+    void "a private method whose decorators ask nothing of Micronaut is the class's own"() {
+        given:
+        ApplicationContext context = buildContext('''
+import { Inject, Singleton } from "java:jakarta.inject";
+import { PostConstruct } from "java:jakarta.annotation";
+import { Nullable } from "java:io.micronaut.core.annotation";
+
+function shouted(target: object, name: string, descriptor: PropertyDescriptor): void {
+    const method = descriptor.value;
+    descriptor.value = function(this: object, ...args: unknown[]): unknown {
+        return `${method.apply(this, args)}!`;
+    };
+}
+
+@Singleton
+export class Engine {
+    readonly name = "V8";
+}
+
+@Singleton
+export class Vehicle {
+    private engine?: Engine;
+    private started = false;
+
+    @Inject
+    private install(engine: Engine): void {
+        this.engine = engine;
+    }
+
+    @PostConstruct
+    private start(): void {
+        this.started = true;
+    }
+
+    @Nullable
+    @shouted
+    private named(): string {
+        return `${this.engine?.name} ${this.started}`;
+    }
+
+    describe(): string {
+        return this.named();
+    }
+}
+''')
+
+        expect:
+        getBean(context, "app.Vehicle").describe() == "V8 true!"
+
+        cleanup:
+        context.close()
+    }
+
+    void "a method with annotations has a name Java can call it by"() {
+        expect:
+        buildErrors("test", """import { Get } from "java:io.micronaut.http.annotation";
+
+export class MyBean {
+    @Get
+    "the-test"(): string {
         return "never";
     }
 }
-''').any { it.contains("Method annotated as executable but is declared private") }
+""").any { it.contains('test/source.ts:5: the method "the-test" of the class [test.MyBean] has annotations, and Java has no method of that name') }
     }
 
     // Java runs advice around a protected method, which the Java type of a class of TypeScript has only where it
@@ -156,7 +247,7 @@ export class MyBean {
         return this.hidden();
     }
 }
-''').any { it.contains("The method [hidden] of the class [test.MyBean] is protected, and Java has no method for it") && it.contains("Declare the method public") }
+''').any { it.contains("The method [hidden] of the class [test.MyBean] is private or protected, and Java has no method for it") && it.contains("Declare the method public") }
 
         and:
         buildErrors("test", '''
@@ -169,7 +260,7 @@ export class HiddenController {
         return "hidden";
     }
 }
-''').any { it.contains("The method [index] of the class [test.HiddenController] is protected") }
+''').any { it.contains("The method [index] of the class [test.HiddenController] is private or protected") }
     }
 
     void "the protected methods of a class with advice are left alone"() {

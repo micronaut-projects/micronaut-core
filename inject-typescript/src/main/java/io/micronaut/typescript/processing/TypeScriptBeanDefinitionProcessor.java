@@ -357,7 +357,7 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
             if (bean && !classElement.isData()) {
                 TypeScriptModelValidator.checkCalledAtCreation(classElement, type, visitorContext);
             }
-            TypeScriptModelValidator.checkProtected(classElement, type, visitorContext);
+            TypeScriptModelValidator.checkProtected(classElement, type, current, visitorContext);
             TypeScriptModelValidator.reportShapeOnly(classElement, type, current, visitorContext);
             TypeScriptModelValidator.reportUnbound(classElement, type, current, visitorContext);
             if (stateMessages) {
