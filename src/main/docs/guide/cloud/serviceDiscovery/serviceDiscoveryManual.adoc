@@ -109,7 +109,7 @@ micronaut:
 - The key material is inherited if the service sets no `key-name` and no path in `key-store`.
 - With an inherited store, `password`, `type`, `provider` and the `key` settings of the service still take precedence.
 - `protocols`, `ciphers`, `key-exchange-groups` and `pqc-policy` are inherited together, if the service sets none of them.
-- A `trust-name` is not inherited by a service with a path-based key store, and a `key-name` is not inherited by a service with a path-based trust store or `insecure-trust-all-certificates`. A warning is logged, and you should configure the missing material on the service.
+- Certificate providers and path-based stores are not mixed. A service with a path-based key store does not inherit a `trust-name`, and a service with only a `key-name` does not inherit a `trust-store.path`. The same applies the other way round, where `insecure-trust-all-certificates` counts as a path-based trust store. A warning is logged, and you should configure the missing material on the service.
 - The other settings, such as `insecure-trust-all-certificates`, `endpoint-identification`, `handshake-timeout` and `prefer-openssl`, are not inherited.
 
 Set `inherit` to `false` in the `ssl` block to take nothing from `micronaut.http.client.ssl`, for example for a public service that is verified with the default trust store of the JVM.

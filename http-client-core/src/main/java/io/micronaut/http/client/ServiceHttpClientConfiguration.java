@@ -585,60 +585,78 @@ public class ServiceHttpClientConfiguration extends HttpClientConfiguration impl
             if (!inherit) {
                 return;
             }
-            KeyStoreConfiguration ownKeyStore = getKeyStore();
-            boolean ownTrustPath = getTrustStore().getPath().isPresent() || isInsecureTrustAllCertificates();
-            boolean ownTrust = ownTrustPath || getTrustName() != null;
-            boolean ownKeyPath = ownKeyStore.getPath().isPresent()
-                || ownKeyStore.getKeyPath() != null
-                || ownKeyStore.getCertificatePath() != null;
-            boolean ownKey = ownKeyPath || getKeyName() != null;
+            // a provider name takes precedence over paths
+            MaterialSource ownTrust = getTrustName() != null ? MaterialSource.PROVIDER
+                : getTrustStore().getPath().isPresent() || isInsecureTrustAllCertificates() ? MaterialSource.PATH
+                : MaterialSource.NONE;
+            MaterialSource ownKey = getKeyName() != null ? MaterialSource.PROVIDER
+                : hasPath(getKeyStore()) ? MaterialSource.PATH
+                : MaterialSource.NONE;
 
-            if (!ownTrust) {
-                inheritTrust(serviceId, global, ownKeyPath && getKeyName() == null);
+            // a ready context replaces all key and trust material
+            if (getSslContext() == null) {
+                if (ownTrust == MaterialSource.NONE) {
+                    inheritTrust(serviceId, global, ownKey);
+                }
+                if (ownKey == MaterialSource.NONE) {
+                    inheritKey(serviceId, global, ownTrust);
+                }
+                if (ownTrust == MaterialSource.NONE && ownKey == MaterialSource.NONE) {
+                    setSslContext(global.getSslContext());
+                }
             }
-            if (!ownKey) {
-                inheritKey(serviceId, global, ownTrustPath);
-            }
-            if (!ownTrust && !ownKey) {
-                // a ready context replaces all key and trust material
-                setSslContext(global.getSslContext());
-            }
-            if (global instanceof AbstractClientSslConfiguration globalClient) {
+            if (getHostnameVerifier() == null && global instanceof AbstractClientSslConfiguration globalClient) {
                 setHostnameVerifier(globalClient.getHostnameVerifier());
             }
             if (!pqcPolicySet && getProtocols().isEmpty() && getCiphers().isEmpty() && getKeyExchangeGroups().isEmpty()) {
-                global.getProtocols().ifPresent(this::setProtocols);
-                global.getCiphers().ifPresent(this::setCiphers);
-                global.getKeyExchangeGroups().ifPresent(this::setKeyExchangeGroups);
+                global.getProtocols().map(String[]::clone).ifPresent(this::setProtocols);
+                global.getCiphers().map(String[]::clone).ifPresent(this::setCiphers);
+                global.getKeyExchangeGroups().map(String[]::clone).ifPresent(this::setKeyExchangeGroups);
                 super.setPqcPolicy(global.getPqcPolicy());
             }
         }
 
-        private void inheritTrust(String serviceId, SslConfiguration global, boolean pathBasedKey) {
-            TrustStoreConfiguration globalTrustStore = global.getTrustStore();
-            if (globalTrustStore != null) {
-                setTrustStore(mergeTrustStore(getTrustStore(), globalTrustStore));
-            }
+        private static boolean hasPath(KeyStoreConfiguration keyStore) {
+            return keyStore.getPath().isPresent() || keyStore.getKeyPath() != null || keyStore.getCertificatePath() != null;
+        }
+
+        private void inheritTrust(String serviceId, SslConfiguration global, MaterialSource ownKey) {
+            // certificate providers and path-based stores are alternatives, don't mix them
             if (global.getTrustName() != null) {
-                // certificate providers and path-based stores are alternatives, don't mix them
-                if (pathBasedKey) {
+                if (ownKey == MaterialSource.PATH) {
                     LOG.warn("Service '{}' has its own path-based key store, so it does not inherit micronaut.http.client.ssl.trust-name. Configure the trust material of the service explicitly.", serviceId);
                 } else {
                     setTrustName(global.getTrustName());
                 }
             }
+            TrustStoreConfiguration globalTrustStore = global.getTrustStore();
+            if (globalTrustStore != null) {
+                if (ownKey == MaterialSource.PROVIDER && getTrustName() == null) {
+                    if (globalTrustStore.getPath().isPresent()) {
+                        LOG.warn("Service '{}' has its own key-name, so it does not inherit micronaut.http.client.ssl.trust-store. Configure a trust-name for the service.", serviceId);
+                    }
+                } else {
+                    setTrustStore(mergeTrustStore(getTrustStore(), globalTrustStore));
+                }
+            }
         }
 
-        private void inheritKey(String serviceId, SslConfiguration global, boolean pathBasedTrust) {
-            setKeyStore(mergeKeyStore(getKeyStore(), global.getKeyStore()));
+        private void inheritKey(String serviceId, SslConfiguration global, MaterialSource ownTrust) {
+            // see inheritTrust
             setKey(mergeKey(getKey(), global.getKey()));
             if (global.getKeyName() != null) {
-                // see inheritTrust
-                if (pathBasedTrust) {
+                if (ownTrust == MaterialSource.PATH) {
                     LOG.warn("Service '{}' has its own path-based trust settings, so it does not inherit micronaut.http.client.ssl.key-name. Configure the key material of the service explicitly.", serviceId);
                 } else {
                     setKeyName(global.getKeyName());
                 }
+            }
+            if (ownTrust == MaterialSource.PROVIDER && getKeyName() == null) {
+                if (hasPath(global.getKeyStore())) {
+                    LOG.warn("Service '{}' has its own trust-name, so it does not inherit micronaut.http.client.ssl.key-store. Configure a key-name for the service.", serviceId);
+                }
+            } else {
+                setKeyStore(mergeKeyStore(getKeyStore(), global.getKeyStore()));
             }
         }
 
@@ -667,6 +685,15 @@ public class ServiceHttpClientConfiguration extends HttpClientConfiguration impl
             own.getAlias().or(global::getAlias).ifPresent(merged::setAlias);
             own.getPassword().or(global::getPassword).ifPresent(merged::setPassword);
             return merged;
+        }
+
+        /**
+         * Where the service configures its own key or trust material.
+         */
+        private enum MaterialSource {
+            NONE,
+            PATH,
+            PROVIDER
         }
 
         /**

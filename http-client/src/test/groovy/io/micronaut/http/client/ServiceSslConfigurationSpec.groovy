@@ -330,6 +330,97 @@ class ServiceSslConfigurationSpec extends Specification {
         ctx.close()
     }
 
+    void "path-based stores are not mixed with the certificate provider of a service"() {
+        given:
+        ApplicationContext ctx = ApplicationContext.run([
+                'micronaut.http.client.ssl.trust-store.path'     : 'classpath:global-trust',
+                'micronaut.http.client.ssl.key-store.path'       : 'classpath:global-key',
+                'micronaut.http.services.keyname.url'            : 'https://example.com',
+                'micronaut.http.services.keyname.ssl.key-name'   : 'own-key-provider',
+                'micronaut.http.services.trustname.url'          : 'https://example.com',
+                'micronaut.http.services.trustname.ssl.trust-name': 'own-trust-provider',
+        ])
+
+        when:
+        def keyName = ctx.getBean(ServiceHttpClientConfiguration, Qualifiers.byName('keyname')).sslConfiguration
+        def trustName = ctx.getBean(ServiceHttpClientConfiguration, Qualifiers.byName('trustname')).sslConfiguration
+
+        then:
+        keyName.keyName == 'own-key-provider'
+        !keyName.trustStore.path.isPresent()
+        trustName.trustName == 'own-trust-provider'
+        !trustName.keyStore.path.isPresent()
+
+        cleanup:
+        ctx.close()
+    }
+
+    void "a trust-name of the service takes precedence over its trust store path"() {
+        given:
+        ApplicationContext ctx = ApplicationContext.run([
+                'micronaut.http.client.ssl.key-name'            : 'global-key-provider',
+                'micronaut.http.services.svc.url'               : 'https://example.com',
+                'micronaut.http.services.svc.ssl.trust-name'    : 'own-trust-provider',
+                'micronaut.http.services.svc.ssl.trust-store.path': 'classpath:own-trust',
+        ])
+
+        when:
+        SslConfiguration ssl = ctx.getBean(ServiceHttpClientConfiguration, Qualifiers.byName('svc')).sslConfiguration
+
+        then:
+        ssl.trustName == 'own-trust-provider'
+        ssl.keyName == 'global-key-provider'
+
+        cleanup:
+        ctx.close()
+    }
+
+    void "inherited arrays are not shared with the default client"() {
+        given:
+        ApplicationContext ctx = ApplicationContext.run([
+                'micronaut.http.client.ssl.protocols'             : ['TLSv1.3'],
+                'micronaut.http.client.ssl.ciphers'               : ['TLS_AES_128_GCM_SHA256'],
+                'micronaut.http.client.ssl.key-exchange-groups'   : ['x25519'],
+                'micronaut.http.services.svc.url'                 : 'https://example.com',
+                'micronaut.http.services.svc.ssl.handshake-timeout': '5s',
+        ])
+
+        when:
+        def global = ctx.getBean(DefaultHttpClientConfiguration).sslConfiguration
+        def ssl = ctx.getBean(ServiceHttpClientConfiguration, Qualifiers.byName('svc')).sslConfiguration
+
+        then:
+        [ssl.protocols, ssl.ciphers, ssl.keyExchangeGroups]*.get() == [global.protocols, global.ciphers, global.keyExchangeGroups]*.get()
+        !ssl.protocols.get().is(global.protocols.get())
+        !ssl.ciphers.get().is(global.ciphers.get())
+        !ssl.keyExchangeGroups.get().is(global.keyExchangeGroups.get())
+
+        cleanup:
+        ctx.close()
+    }
+
+    void "programmatic settings of a service are kept"() {
+        given:
+        ApplicationContext ctx = ApplicationContext.run([
+                'spec.name'                                       : specName,
+                'micronaut.http.services.svc.url'                 : 'https://example.com',
+                'micronaut.http.services.svc.ssl.handshake-timeout': '5s',
+        ])
+
+        when:
+        def ssl = ctx.getBean(ServiceHttpClientConfiguration, Qualifiers.byName('svc')).sslConfiguration
+
+        then:
+        ssl.sslContext.is(ProgrammaticServiceSsl.SSL_CONTEXT)
+        ssl.hostnameVerifier.is(ProgrammaticServiceSsl.VERIFIER)
+
+        cleanup:
+        ctx.close()
+
+        where:
+        specName << ['ServiceSslConfigurationSpec.programmatic.service', 'ServiceSslConfigurationSpec.programmatic.both']
+    }
+
     void "handshake settings are only inherited together"() {
         given:
         ApplicationContext ctx = ApplicationContext.run([
@@ -387,13 +478,27 @@ class ServiceSslConfigurationSpec extends Specification {
     }
 
     @Singleton
-    @Requires(property = 'spec.name', value = 'ServiceSslConfigurationSpec.programmatic')
+    @Requires(property = 'spec.name', pattern = /ServiceSslConfigurationSpec\.programmatic(\.both)?/)
     static class ProgrammaticSsl implements BeanCreatedEventListener<ClientSslConfiguration> {
         static final SSLContext SSL_CONTEXT = SSLContext.getDefault()
         static final HostnameVerifier VERIFIER = (host, session) -> true
 
         @Override
         ClientSslConfiguration onCreated(BeanCreatedEvent<ClientSslConfiguration> event) {
+            event.bean.sslContext = SSL_CONTEXT
+            event.bean.hostnameVerifier = VERIFIER
+            return event.bean
+        }
+    }
+
+    @Singleton
+    @Requires(property = 'spec.name', pattern = /ServiceSslConfigurationSpec\.programmatic\.(service|both)/)
+    static class ProgrammaticServiceSsl implements BeanCreatedEventListener<ServiceHttpClientConfiguration.ServiceSslClientConfiguration> {
+        static final SSLContext SSL_CONTEXT = SSLContext.getInstance("TLS")
+        static final HostnameVerifier VERIFIER = (host, session) -> false
+
+        @Override
+        ServiceHttpClientConfiguration.ServiceSslClientConfiguration onCreated(BeanCreatedEvent<ServiceHttpClientConfiguration.ServiceSslClientConfiguration> event) {
             event.bean.sslContext = SSL_CONTEXT
             event.bean.hostnameVerifier = VERIFIER
             return event.bean
