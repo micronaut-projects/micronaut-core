@@ -350,12 +350,7 @@ class JsUnhandledRejectionTest extends AbstractJsApiTest {
             + "; const end = Date.now() + 20; while (Date.now() < end); })()";
         ExecutorService io = Executors.newFixedThreadPool(2);
         try {
-            group.workers(name -> io, 1);
-            JsBean blocking = new JsBean(group, MODULE, "Rejections").executedOn("io", "turn");
-            // the worker is created by the first call
-            assertEquals("turned", io.submit(() -> blocking.callAsync("turn", STRING)).get(10, TimeUnit.SECONDS).get(10, TimeUnit.SECONDS));
-            // each has an executor of its own kind, which orders its tasks in its own way
-            for (JsEventLoop loop : List.of(group.loops().get(0), group.isolated("rejections"), group.startedWorkers().get(0))) {
+            for (JsEventLoop loop : everyKindOfLoop(io)) {
                 BlockingQueue<String> reported = new LinkedBlockingQueue<>();
                 loop.onUncaughtError(error -> reported.add(error.getMessage()));
                 loop.submit(() -> {
@@ -369,6 +364,41 @@ class JsUnhandledRejectionTest extends AbstractJsApiTest {
         } finally {
             io.shutdownNow();
         }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"setTimeout", "setInterval"})
+    void aTimerThatIsClearedAsAFailureIsReportedDoesNotRun(String start) throws Exception {
+        String task = "var due = " + start + "(() => { throw new Error('cleared'); }, 1); Promise.reject(new Error('rejected')); "
+            + "setTimeout(() => { throw new Error('last'); }, 60); { const end = Date.now() + 20; while (Date.now() < end); }";
+        ExecutorService io = Executors.newFixedThreadPool(2);
+        try {
+            for (JsEventLoop loop : everyKindOfLoop(io)) {
+                BlockingQueue<String> reported = new LinkedBlockingQueue<>();
+                loop.onUncaughtError(error -> {
+                    reported.add(error.getMessage());
+                    loop.context().eval("js", "clearTimeout(due)");
+                });
+                loop.submit(() -> {
+                    loop.context().eval("js", task);
+                    return null;
+                }).get(10, TimeUnit.SECONDS);
+
+                assertEquals("Error: rejected", reported.poll(10, TimeUnit.SECONDS));
+                assertEquals("Error: last", reported.poll(10, TimeUnit.SECONDS));
+            }
+        } finally {
+            io.shutdownNow();
+        }
+    }
+
+    // A loop of each kind: each has an executor of its own, which orders its tasks in its own way
+    private List<JsEventLoop> everyKindOfLoop(ExecutorService io) throws Exception {
+        group.workers(name -> io, 1);
+        JsBean blocking = new JsBean(group, MODULE, "Rejections").executedOn("io", "turn");
+        // the worker is created by the first call
+        assertEquals("turned", io.submit(() -> blocking.callAsync("turn", STRING)).get(10, TimeUnit.SECONDS).get(10, TimeUnit.SECONDS));
+        return List.of(group.loops().get(0), group.isolated("rejections"), group.startedWorkers().get(0));
     }
 
     @Test

@@ -90,7 +90,10 @@ final class JsTimers {
             // an executor that orders its tasks by the time they are due at runs a timer that came due during a task
             // before what that task queued, and Node.js reports what a task left behind before it runs the next timer
             loop.runAfterTask();
-            loop.guarded(run);
+            // the handler that is told of it may clear this timer, as any before its callback starts
+            if (timers.containsKey(id)) {
+                loop.guarded(run);
+            }
         };
         timers.put(id, repeat
             ? executor.scheduleAtFixedRate(task, delay, delay, TimeUnit.MILLISECONDS)
