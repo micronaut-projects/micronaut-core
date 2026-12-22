@@ -19,6 +19,7 @@ on:
     paths:
       - '**/io/micronaut/core/io/service/**'
       - 'core/src/main/java/io/micronaut/core/util/NativeImageUtils.java'
+      - 'core/src/main/java/io/micronaut/core/io/IOUtils.java'
       - 'core/src/main/resources/META-INF/native-image/**'
       - 'test-suite-crema-graalvm/**'
       - '.github/workflows/crema.yml'

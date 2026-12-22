@@ -91,22 +91,23 @@ class Person:
   }
 
   public static Person fromPolyglotValue(Value arg1) {
-    if (PythonConversion.isNone(arg1)) {
+    Value content = PythonConversion.optionalContent(arg1);
+    if (PythonConversion.isNone(content)) {
       return null;
     }
-    Object hostObject = ValueCoercibles.hostObject(arg1, Person.class);
+    Object hostObject = ValueCoercibles.hostObject(content, Person.class);
     if (hostObject != null) {
       return (Person) hostObject;
     }
-    Object converted = PythonConversion.converted(arg1, Person.class);
+    Object converted = PythonConversion.converted(content, Person.class);
     if (converted != null) {
       return (Person) converted;
     }
-    Person subclassWrapper = PythonConversion.subclassWrapper(arg1, Person.class);
+    Person subclassWrapper = PythonConversion.subclassWrapper(content, Person.class);
     if (subclassWrapper != null) {
       return subclassWrapper;
     }
-    return (Person) PythonConversion.wrapOnce(arg1, (\$mnValue) -> new python.Person(\$mnValue));
+    return (Person) PythonConversion.wrapOnce(content, (\$mnValue) -> new python.Person(\$mnValue));
   }
 
   public void setName(String arg1) {

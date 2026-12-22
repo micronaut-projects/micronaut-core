@@ -35,14 +35,13 @@ import io.micronaut.core.type.Argument;
 import io.micronaut.core.util.CollectionUtils;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
-import java.util.stream.Collectors;
 
 /**
  * A factory for creation of various {@link FormattingTypeConverter}s to and from {@link ConvertibleMultiValues} type.
@@ -118,7 +117,33 @@ public class MultiValuesConverterFactory {
      * Convert given string value to normalized format, so that it can be compared independent of case.
      */
     private static String normalizeFormatName(String value) {
-        return value.toLowerCase(Locale.ROOT).replaceAll("[-_]", "");
+        int len = value.length();
+        boolean needsTransform = false;
+        for (int i = 0; i < len; i++) {
+            char c = value.charAt(i);
+            if (c == '-' || c == '_' || (c >= 'A' && c <= 'Z') || c >= 128) {
+                needsTransform = true;
+                break;
+            }
+        }
+        if (!needsTransform) {
+            return value;
+        }
+        StringBuilder sb = new StringBuilder(len);
+        for (int i = 0; i < len; i++) {
+            char c = value.charAt(i);
+            if (c == '-' || c == '_') {
+                continue;
+            }
+            if (c >= 'A' && c <= 'Z') {
+                sb.append((char) (c + 32));
+            } else if (c < 128) {
+                sb.append(c);
+            } else {
+                sb.append(Character.toLowerCase(c));
+            }
+        }
+        return sb.toString();
     }
 
     /**
@@ -155,9 +180,18 @@ public class MultiValuesConverterFactory {
      */
     private static Map<String, String> getMultiMapParameters(ConvertibleMultiValues<String> parameters) {
         // Convert to map of strings - if multiple values are present, the first one is taken
-        return parameters.asMap().entrySet().stream()
-                .filter(v -> !v.getValue().isEmpty())
-                .collect(Collectors.toMap(Map.Entry::getKey, v -> v.getValue().get(0)));
+        Map<String, List<String>> paramMap = parameters.asMap();
+        if (paramMap.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        Map<String, String> result = HashMap.newHashMap(paramMap.size());
+        for (Map.Entry<String, List<String>> entry : paramMap.entrySet()) {
+            List<String> vals = entry.getValue();
+            if (!vals.isEmpty()) {
+                result.put(entry.getKey(), vals.get(0));
+            }
+        }
+        return result;
     }
 
     /**

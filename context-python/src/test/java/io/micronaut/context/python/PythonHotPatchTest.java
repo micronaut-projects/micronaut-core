@@ -6,7 +6,11 @@ import org.graalvm.polyglot.Value;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.Set;
 
@@ -145,6 +149,30 @@ final class PythonHotPatchTest {
             assert captured() == 'hi there', captured()
             assert captured.__doc__ == 'Greets.'
             """);
+    }
+
+    @Test
+    void aPatchedFunctionIsNamedAfterTheSourceFileOfTheModule(@TempDir Path sources) throws IOException {
+        String source = """
+            def greet():
+                return 'hi'
+            """;
+        Path file = sources.resolve("hot").resolve("named.py");
+        Files.createDirectories(file.getParent());
+        Files.writeString(file, source);
+        PythonContextRuntime.helper(context, "_micronaut_install_source_roots").execute("/graalpy_vfs/src", sources.toString());
+        run("""
+            m = define('hot.named', '''
+            def greet():
+                return 'hello'
+            ''')
+            captured = m.greet
+            edit('hot.named', '''%s''')
+            """.formatted(source));
+
+        hotPatch("hot/named.py");
+        assertEquals(file.toString(), context.eval(PYTHON, "captured.__code__.co_filename").asString());
+        assertEquals("hi", context.eval(PYTHON, "captured()").asString());
     }
 
     @Test

@@ -258,9 +258,11 @@ public sealed class DefaultBeanContext implements ConfigurableBeanContext, Retai
     private final Map<String, BeanConfiguration> beanConfigurations = new HashMap<>(10);
 
     final Map<BeanKey, Boolean> containsBeanCache = new ConcurrentHashMap<>(30);
+    private final Map<Class<?>, Boolean> containsBeanByClassCache = new ConcurrentHashMap<>(30);
     private final Map<CharSequence, Object> attributes = Collections.synchronizedMap(new HashMap<>(5));
 
     private final Map<BeanKey, CollectionHolder> singletonBeanRegistrations = new ConcurrentHashMap<>(50);
+    private final Map<Class<?>, CollectionHolder> singletonBeanRegistrationsByClass = new ConcurrentHashMap<>(32);
 
     /**
      * The most entries a candidate cache takes. The lookup keys are bounded by the lookup sites, but a caller can
@@ -655,12 +657,26 @@ public sealed class DefaultBeanContext implements ConfigurableBeanContext, Retai
     @Internal
     <C extends AnnotationMetadataProvider> void trackDisabledComponent(ConditionContext<C> conditionContext) {
         C component = conditionContext.getComponent();
-        List<String> reasons = conditionContext.getFailures().stream().map(Failure::getMessage).toList();
+        List<String> reasons = extractFailureReasons(conditionContext.getFailures());
         if (component instanceof QualifiedBeanType<?> beanType) {
             beanDefinitionProvider.trackDisabled(beanType, reasons);
         } else if (component instanceof BeanConfiguration configuration) {
             this.disabledConfigurations.put(configuration.getName(), reasons);
         }
+    }
+
+    private static List<String> extractFailureReasons(List<Failure> failures) {
+        if (failures.isEmpty()) {
+            return List.of();
+        }
+        if (failures.size() == 1) {
+            return List.of(failures.get(0).getMessage());
+        }
+        List<String> list = new ArrayList<>(failures.size());
+        for (Failure failure : failures) {
+            list.add(failure.getMessage());
+        }
+        return Collections.unmodifiableList(list);
     }
 
     /**
@@ -1629,7 +1645,9 @@ public sealed class DefaultBeanContext implements ConfigurableBeanContext, Retai
         singletonScope.clearLookups();
         eventPublishers.clear();
         singletonBeanRegistrations.entrySet().removeIf(entry -> affected.test(entry.getKey().beanType));
+        singletonBeanRegistrationsByClass.keySet().removeIf(cls -> affected.test(Argument.of(cls)));
         containsBeanCache.entrySet().removeIf(entry -> affected.test(entry.getKey().beanType));
+        containsBeanByClassCache.keySet().removeIf(cls -> affected.test(Argument.of(cls)));
     }
 
     final BeanResolutionContext newResolutionContext(BeanDefinition<?> beanDefinition, @Nullable BeanResolutionContext currentContext) {
@@ -1675,6 +1693,7 @@ public sealed class DefaultBeanContext implements ConfigurableBeanContext, Retai
         if (beanDefinition != null) {
             return Optional.of(beanDefinition);
         }
+        //noinspection resource
         BeanRegistration<T> lookedUp = isTraced() ? null : singletonScope.findLookedUpSingleton(new BeanKey<>(beanType, qualifier), beanDefinitionsEpoch.get());
         if (lookedUp != null) {
             // the singleton a full lookup of the key selected, under the definition it is registered with
@@ -1722,6 +1741,16 @@ public sealed class DefaultBeanContext implements ConfigurableBeanContext, Retai
 
     @Override
     public <T> boolean containsBean(Class<T> beanType, @Nullable Qualifier<T> qualifier) {
+        if (qualifier == null) {
+            Boolean cached = containsBeanByClassCache.get(beanType);
+            if (cached != null) {
+                return cached;
+            }
+            long epoch = beanDefinitionsEpoch.get();
+            boolean result = containsBean(Argument.of(beanType), null);
+            cacheCandidate(containsBeanByClassCache, beanType, result, epoch);
+            return result;
+        }
         return containsBean(Argument.of(beanType), qualifier);
     }
 
@@ -1748,12 +1777,26 @@ public sealed class DefaultBeanContext implements ConfigurableBeanContext, Retai
     @Override
     public <T> T getBean(Class<T> beanType, @Nullable Qualifier<T> qualifier) {
         Objects.requireNonNull(beanType, "Bean type cannot be null");
+        if (qualifier == null && !isTraced() && dependencyGraph == null) {
+            //noinspection resource
+            BeanRegistration<T> lookedUp = singletonScope.findLookedUpSingleton(beanType, beanDefinitionsEpoch.get());
+            if (lookedUp != null) {
+                return lookedUp.bean;
+            }
+        }
         return getBean(Argument.of(beanType), qualifier);
     }
 
     @Override
     public <T> T getBean(Class<T> beanType) {
         Objects.requireNonNull(beanType, "Bean type cannot be null");
+        if (!isTraced() && dependencyGraph == null) {
+            //noinspection resource
+            BeanRegistration<T> lookedUp = singletonScope.findLookedUpSingleton(beanType, beanDefinitionsEpoch.get());
+            if (lookedUp != null) {
+                return lookedUp.bean;
+            }
+        }
         return getBean(Argument.of(beanType), null);
     }
 
@@ -1777,6 +1820,19 @@ public sealed class DefaultBeanContext implements ConfigurableBeanContext, Retai
 
     @Override
     public <T> Optional<T> findBean(Class<T> beanType, @Nullable Qualifier<T> qualifier) {
+        if (qualifier == null && !isTraced() && dependencyGraph == null) {
+            long epoch = beanDefinitionsEpoch.get();
+            Object lookedUp = singletonScope.findLookedUpBeanOrMissing(beanType, epoch);
+            if (lookedUp != null) {
+                //noinspection unchecked
+                return lookedUp == SingletonScope.MISSING_SINGLETON ? Optional.empty() : Optional.of((T) lookedUp);
+            }
+            Optional<T> result = findBean(null, beanType, null);
+            if (result.isEmpty() && isRunning() && beanDefinitionsEpoch.get() == epoch && !containsBean(Argument.of(beanType), null)) {
+                singletonScope.indexMissing(beanType, epoch, MAX_CACHED_CANDIDATES);
+            }
+            return result;
+        }
         return findBean(null, beanType, qualifier);
     }
 
@@ -1786,7 +1842,17 @@ public sealed class DefaultBeanContext implements ConfigurableBeanContext, Retai
     }
 
     @Override
+    @SuppressWarnings("unchecked")
     public <T> Collection<T> getBeansOfType(Class<T> beanType) {
+        if (dependencyGraph == null) {
+            CollectionHolder<T> existing = singletonBeanRegistrationsByClass.get(beanType);
+            if (existing != null && existing.epoch >= beanDefinitionsEpoch.get()) {
+                Collection<BeanRegistration<T>> cached = existing.registrations.get();
+                if (cached != null) {
+                    return extractBeans(cached);
+                }
+            }
+        }
         return getBeansOfType(null, Argument.of(beanType));
     }
 
@@ -2748,9 +2814,23 @@ public sealed class DefaultBeanContext implements ConfigurableBeanContext, Retai
                                             Argument<T> beanType,
                                             @Nullable Qualifier<T> qualifier) {
         Collection<BeanRegistration<T>> beanRegistrations = getBeanRegistrations(resolutionContext, beanType, qualifier);
-        List<T> list = new ArrayList<>(beanRegistrations.size());
-        for (BeanRegistration<T> beanRegistration : beanRegistrations) {
-            list.add(beanRegistration.getBean());
+        return extractBeans(beanRegistrations);
+    }
+
+    private static <T> List<T> extractBeans(Collection<BeanRegistration<T>> beanRegistrations) {
+        int size = beanRegistrations.size();
+        if (size == 0) {
+            return new ArrayList<>(0);
+        }
+        List<T> list = new ArrayList<>(size);
+        if (beanRegistrations instanceof List<BeanRegistration<T>> regList) {
+            for (int i = 0; i < size; i++) {
+                list.add(regList.get(i).getBean());
+            }
+        } else {
+            for (BeanRegistration<T> beanRegistration : beanRegistrations) {
+                list.add(beanRegistration.getBean());
+            }
         }
         return list;
     }
@@ -3109,7 +3189,8 @@ public sealed class DefaultBeanContext implements ConfigurableBeanContext, Retai
 
     private void purgeCacheForBeanDefinition(RuntimeBeanDefinition<?> definition) {
         if (beanCandidateCache.isEmpty() && beanConcreteCandidateCache.isEmpty() && beanConcreteCandidateNonUniqueCache.isEmpty() &&
-            instanceCandidateCache.isEmpty() && singletonBeanRegistrations.isEmpty() && containsBeanCache.isEmpty()) {
+            instanceCandidateCache.isEmpty() && singletonBeanRegistrations.isEmpty() && singletonBeanRegistrationsByClass.isEmpty() &&
+            containsBeanCache.isEmpty() && containsBeanByClassCache.isEmpty()) {
             return;
         }
         Class<?> beanType = definition.getBeanType();
@@ -3329,8 +3410,10 @@ public sealed class DefaultBeanContext implements ConfigurableBeanContext, Retai
         singletonScope.clearLookups();
         eventPublishers.clear();
         singletonBeanRegistrations.clear();
+        singletonBeanRegistrationsByClass.clear();
         indexExhaustiveCache.clear();
         containsBeanCache.clear();
+        containsBeanByClassCache.clear();
         beanProxyTargetCache.clear();
     }
 
@@ -3445,15 +3528,26 @@ public sealed class DefaultBeanContext implements ConfigurableBeanContext, Retai
     }
 
     private void processExecutableMethodsProcessAtStartup() {
-        Map<Class<? extends Annotation>, Collection<ExecutableMethodProcessor>> processorsByAnnotation = CollectionUtils.newLinkedHashMap(10);
-        Map<ExecutableMethodProcessor<?>, Collection<BeanDefinition<Object>>> given = givenByLegacyListener;
-        List<BeanDefinition<Object>> processedBeans = new ArrayList<>(100);
-        beanDefinitionProvider.getProcessedBeans(this).forEach(processedBeans::add);
+        Iterator<BeanDefinition<Object>> processedIterator = beanDefinitionProvider.getProcessedBeans(this).iterator();
+        if (!processedIterator.hasNext()) {
+            givenByLegacyListener = null;
+            startupMethodsProcessed = true;
+            return;
+        }
+        List<BeanDefinition<Object>> processedBeans = new ArrayList<>(16);
+        do {
+            processedBeans.add(processedIterator.next());
+        } while (processedIterator.hasNext());
         filterReplacedBeans(processedBeans);
+        Map<Class<? extends Annotation>, Collection<ExecutableMethodProcessor>> processorsByAnnotation = null;
+        Map<ExecutableMethodProcessor<?>, Collection<BeanDefinition<Object>>> given = givenByLegacyListener;
         for (BeanDefinition<Object> definition : processedBeans) {
             for (ExecutableMethod<Object, ?> method : definition.getExecutableMethodsForProcessing()) {
                 AnnotationMetadata methodAnnotations = method.getAnnotationMetadata();
                 for (Class<? extends Annotation> annotation : methodAnnotations.getAnnotationTypesByStereotype(Executable.class)) {
+                    if (processorsByAnnotation == null) {
+                        processorsByAnnotation = CollectionUtils.newLinkedHashMap(4);
+                    }
                     Collection<ExecutableMethodProcessor> processors = processorsByAnnotation.get(annotation);
                     if (processors == null) {
                         processors = getBeansOfType(ExecutableMethodProcessor.class, Qualifiers.byTypeArguments(annotation));
@@ -3476,13 +3570,15 @@ public sealed class DefaultBeanContext implements ConfigurableBeanContext, Retai
         }
         givenByLegacyListener = null;
 
-        for (Map.Entry<Class<? extends Annotation>, Collection<ExecutableMethodProcessor>> entry : processorsByAnnotation.entrySet()) {
-            for (ExecutableMethodProcessor<?> processor : entry.getValue()) {
-                if (processor instanceof LifeCycle<?> cycle) {
-                    cycle.stop();
+        if (processorsByAnnotation != null) {
+            for (Map.Entry<Class<? extends Annotation>, Collection<ExecutableMethodProcessor>> entry : processorsByAnnotation.entrySet()) {
+                for (ExecutableMethodProcessor<?> processor : entry.getValue()) {
+                    if (processor instanceof LifeCycle<?> cycle) {
+                        cycle.stop();
+                    }
+                    // what is registered after startup reaches the processor through an adapter that sees additions only
+                    adaptProcessor(entry.getKey(), processor);
                 }
-                // what is registered after startup reaches the processor through an adapter that sees additions only
-                adaptProcessor(entry.getKey(), processor);
             }
         }
         startupMethodsProcessed = true;
@@ -3577,16 +3673,17 @@ public sealed class DefaultBeanContext implements ConfigurableBeanContext, Retai
     }
 
     private void initializeEagerBeans() {
-        Iterable<BeanDefinition<Object>> eagerInitBeans = beanDefinitionProvider.getEagerInitBeans(this);
-        if (eagerInitBeans.iterator().hasNext()) {
+        Iterator<BeanDefinition<Object>> iterator = beanDefinitionProvider.getEagerInitBeans(this).iterator();
+        if (iterator.hasNext()) {
             final List<BeanDefinition<Object>> eagerInit = new ArrayList<>(20);
-            for (BeanDefinition<Object> contextScopeBean : eagerInitBeans) {
+            do {
+                BeanDefinition<Object> contextScopeBean = iterator.next();
                 try {
                     loadEagerBeans(contextScopeBean, eagerInit);
                 } catch (Throwable e) {
                     throw new BeanInstantiationException(MSG_BEAN_DEFINITION + (contextScopeBean.getName()) + MSG_COULD_NOT_BE_LOADED + e.getMessage(), e);
                 }
-            }
+            } while (iterator.hasNext());
             filterReplacedBeans(eagerInit);
             OrderUtil.sortOrdered(eagerInit);
             for (BeanDefinition<Object> eagerInitDefinition : eagerInit) {
@@ -3851,7 +3948,10 @@ public sealed class DefaultBeanContext implements ConfigurableBeanContext, Retai
      * @param beanDefinition    The definition about to be instantiated
      */
     private void createDependsOnBeans(BeanResolutionContext resolutionContext, BeanDefinition<?> beanDefinition) {
-        if (!beanDefinition.hasAnnotation(DependsOn.class)) {
+        boolean hasDependsOn = beanDefinition instanceof AbstractInitializableBeanDefinition<?> abstractDef
+            ? abstractDef.hasDependsOnAnnotation()
+            : beanDefinition.hasAnnotation(DependsOn.class);
+        if (!hasDependsOn) {
             return;
         }
         for (Class<?> dependency : beanDefinition.classValues(DependsOn.class)) {
@@ -3989,7 +4089,7 @@ public sealed class DefaultBeanContext implements ConfigurableBeanContext, Retai
     }
 
     private void processParallelBeans() {
-        if (!eagerBeansEnabled) {
+        if (!eagerBeansEnabled || !beanDefinitionProvider.hasParallelBeans()) {
             return;
         }
         Thread thread = new Thread(this::discoverParallelBeans, PARALLEL_BEAN_DISCOVERY_THREAD);
@@ -4175,10 +4275,11 @@ public sealed class DefaultBeanContext implements ConfigurableBeanContext, Retai
             parallelInitializationTasks.remove(ownTask);
         }
         while (true) {
-            ParallelInitialization task = parallelInitializationTasks.stream().findFirst().orElse(null);
-            if (task == null) {
+            Iterator<ParallelInitialization> it = parallelInitializationTasks.iterator();
+            if (!it.hasNext()) {
                 return;
             }
+            ParallelInitialization task = it.next();
             long remaining = deadline - System.nanoTime();
             if (remaining <= 0 || !task.await(remaining)) {
                 if (LOG.isWarnEnabled()) {
@@ -4891,7 +4992,9 @@ public sealed class DefaultBeanContext implements ConfigurableBeanContext, Retai
                                                             @Nullable Qualifier<T> qualifier,
                                                             boolean heldRegistration) {
         assertContextState();
-        final boolean isScopedProxyDefinition = definition.hasStereotype(SCOPED_PROXY_ANN);
+        final boolean isScopedProxyDefinition = definition instanceof AbstractInitializableBeanDefinition<?> abstractDef
+            ? abstractDef.isScopedProxyDefinition(SCOPED_PROXY_ANN)
+            : definition.hasStereotype(SCOPED_PROXY_ANN);
 
         if (qualifier != null && AnyQualifier.INSTANCE.equals(definition.getDeclaredQualifier())) {
             // Any factory bean should be stored as a new bean definition with a qualifier
@@ -5909,6 +6012,9 @@ public sealed class DefaultBeanContext implements ConfigurableBeanContext, Retai
      * that their destruction is announced like any other.
      */
     private void destroyRejectedRetainedRegistrations() {
+        if (rejectedRetainedRegistrations.isEmpty() && adoptedRetainedBeans.isEmpty()) {
+            return;
+        }
         List<BeanRegistration<?>> rejected = List.copyOf(rejectedRetainedRegistrations);
         rejectedRetainedRegistrations.clear();
         Set<Object> adopted = adoptedRetainedBeans;
@@ -5989,6 +6095,7 @@ public sealed class DefaultBeanContext implements ConfigurableBeanContext, Retai
         if (replaced) {
             // a collection of beans resolved since the adoption holds the instances as they were adopted
             singletonBeanRegistrations.clear();
+            singletonBeanRegistrationsByClass.clear();
         }
     }
 
@@ -6599,8 +6706,17 @@ public sealed class DefaultBeanContext implements ConfigurableBeanContext, Retai
                     // only into a holder of the epoch the candidates were found at: a newer holder is not given an older answer
                     if (holder.epoch == epoch) {
                         holder.registrations.set(resolved);
+                        boolean plainClassKey = qualifier == null
+                            && beanType.getTypeParameters().length == 0
+                            && beanType.getAnnotationMetadata().isEmpty();
+                        if (plainClassKey && singletonBeanRegistrationsByClass.size() < MAX_CACHED_CANDIDATES) {
+                            singletonBeanRegistrationsByClass.put(beanType.getType(), holder);
+                        }
                         if (beanDefinitionsEpoch.get() != epoch || singletonInstancePurges.get() != instancePurges) {
                             singletonBeanRegistrations.remove(key, holder);
+                            if (plainClassKey) {
+                                singletonBeanRegistrationsByClass.remove(beanType.getType(), holder);
+                            }
                         }
                     }
                     return resolved;
@@ -6750,6 +6866,65 @@ public sealed class DefaultBeanContext implements ConfigurableBeanContext, Retai
         return beanType.getType() == Object.class || beanResolutionCustomizer.isCandidateBean(beanType, candidate);
     }
 
+    @Internal
+    public long beanDefinitionsEpoch() {
+        return beanDefinitionsEpoch.get();
+    }
+
+    @Internal
+    public boolean isFastSingletonLookupAllowed() {
+        return dependencyGraph == null && combinedTracer == null && customTracer == null && isRunning();
+    }
+
+    @Internal
+    public boolean isActiveRegistration(BeanRegistration<?> registration) {
+        return registration.active;
+    }
+
+    /**
+     * Finds the singleton registration a lookup of the type and qualifier would return when it is already created.
+     *
+     * @param beanType  The bean type
+     * @param qualifier The qualifier
+     * @param <T>       The bean type
+     * @return The created singleton registration or {@code null}
+     * @since 5.3.0
+     */
+    @Internal
+    public <T> @Nullable BeanRegistration<T> findCreatedSingletonRegistration(Argument<T> beanType, @Nullable Qualifier<T> qualifier) {
+        if (!isFastSingletonLookupAllowed()) {
+            return null;
+        }
+        Class<T> beanClass = beanType.getType();
+        if (isContextInterface(beanClass) || beanClass == BeanDependencyResolver.class
+            || beanClass == InterceptionTarget.class || InjectionPoint.class.isAssignableFrom(beanClass)) {
+            return null;
+        }
+        BeanKey<T> beanKey = new BeanKey<>(beanType, qualifier);
+        BeanRegistration<T> lookedUp = singletonScope.findLookedUpSingleton(beanKey, beanDefinitionsEpoch.get());
+        if (lookedUp != null) {
+            return lookedUp;
+        }
+        // only a candidate a full lookup selected, with its resolution context: selecting one here, without that
+        // context, could cache a different answer for the lookups that follow. Checked first, so that a provider of
+        // a prototype bails out before any singleton lookup
+        Object cached = beanConcreteCandidateCache.get(beanKey);
+        if (!(cached instanceof Optional<?> candidate) || candidate.isEmpty()) {
+            return null;
+        }
+        @SuppressWarnings("unchecked")
+        BeanDefinition<T> definition = (BeanDefinition<T>) candidate.get();
+        boolean isScopedProxy = definition instanceof AbstractInitializableBeanDefinition<?> abstractDef
+            ? abstractDef.isScopedProxyDefinition(SCOPED_PROXY_ANN)
+            : definition.hasStereotype(SCOPED_PROXY_ANN);
+        if (!definition.isSingleton() || definition.isContainerType() || isScopedProxy
+            || qualifier != null && AnyQualifier.INSTANCE.equals(definition.getDeclaredQualifier())
+            || resolveCandidateBeanType(beanType, definition) != beanType) {
+            return null;
+        }
+        return singletonScope.findBeanRegistration(definition, beanType, qualifier);
+    }
+
     /**
      * Finds the singleton a lookup of the type and qualifier would return when it is already created, so that a
      * provider can return it without copying the resolution context it retained. Returns {@code null} whenever the
@@ -6764,29 +6939,8 @@ public sealed class DefaultBeanContext implements ConfigurableBeanContext, Retai
      */
     @Internal
     public <T> @Nullable T findCreatedSingleton(Argument<T> beanType, @Nullable Qualifier<T> qualifier) {
-        if (dependencyGraph != null || combinedTracer != null || customTracer != null || !isRunning()) {
-            return null;
-        }
-        Class<T> beanClass = beanType.getType();
-        if (isContextInterface(beanClass) || beanClass == BeanDependencyResolver.class
-            || beanClass == InterceptionTarget.class || InjectionPoint.class.isAssignableFrom(beanClass)) {
-            return null;
-        }
-        // only a candidate a full lookup selected, with its resolution context: selecting one here, without that
-        // context, could cache a different answer for the lookups that follow. Checked first, so that a provider of
-        // a prototype bails out before any singleton lookup
-        Object cached = beanConcreteCandidateCache.get(new BeanKey<>(beanType, qualifier));
-        if (!(cached instanceof Optional<?> candidate) || candidate.isEmpty()) {
-            return null;
-        }
-        @SuppressWarnings("unchecked")
-        BeanDefinition<T> definition = (BeanDefinition<T>) candidate.get();
-        if (!definition.isSingleton() || definition.isContainerType() || definition.hasStereotype(SCOPED_PROXY_ANN)
-            || qualifier != null && AnyQualifier.INSTANCE.equals(definition.getDeclaredQualifier())
-            || resolveCandidateBeanType(beanType, definition) != beanType) {
-            return null;
-        }
-        BeanRegistration<T> registration = singletonScope.findBeanRegistration(definition, beanType, qualifier);
+        //noinspection resource
+        BeanRegistration<T> registration = findCreatedSingletonRegistration(beanType, qualifier);
         return registration != null ? registration.bean : null;
     }
 

@@ -27,9 +27,11 @@ import io.micronaut.core.util.StringUtils;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.Element;
 import io.micronaut.inject.ast.FieldElement;
+import io.micronaut.inject.ast.GenericPlaceholderElement;
 import io.micronaut.inject.ast.MethodElement;
 import io.micronaut.inject.ast.ParameterElement;
 import io.micronaut.inject.ast.PropertyElement;
+import io.micronaut.inject.ast.WildcardElement;
 import io.micronaut.inject.ast.ElementQuery;
 import io.micronaut.inject.ast.PropertyElementQuery;
 import io.micronaut.inject.utils.JsonWriter;
@@ -43,6 +45,7 @@ import java.io.Writer;
 import java.lang.annotation.Annotation;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -71,6 +74,7 @@ public final class JsonSchemaConfigurationMetadataWriter implements Configuratio
     private static final String ATTR_TYPE = "type";
     private static final String ATTR_ENUM = "enum";
     private static final String ATTR_PROPERTIES = "properties";
+    private static final String ATTR_ITEMS = "items";
     private static final String JV_NOT_NULL = "jakarta.validation.constraints.NotNull";
     private static final String JV_NOT_BLANK = "jakarta.validation.constraints.NotBlank";
     private static final String JV_ASSERT_TRUE = "jakarta.validation.constraints.AssertTrue";
@@ -106,6 +110,10 @@ public final class JsonSchemaConfigurationMetadataWriter implements Configuratio
      */
     private static final String READABLE_BYTES_PATTERN = "^[+-]?[0-9]+([kKmMgG][bB])?$";
     private static final String ATTR_ADDITIONAL_PROPERTIES = "additionalProperties";
+    /**
+     * The deepest nesting of maps, collections and arrays the schema of a builder property is written to.
+     */
+    private static final int MAX_GENERIC_TYPE_DEPTH = 16;
     private static final String BOOLEAN = "boolean";
     private static final String INTEGER = "integer";
     private static final String NUMBER = "number";
@@ -123,6 +131,7 @@ public final class JsonSchemaConfigurationMetadataWriter implements Configuratio
     private static final String DOUBLE_WRAPPER = "java.lang.Double";
     private static final String BIG_INTEGER = "java.math.BigInteger";
     private static final String BIG_DECIMAL = "java.math.BigDecimal";
+    private static final String NUMBER_WRAPPER = "java.lang.Number";
     private static final Set<String> INTEGRAL_TYPES = Set.of(
         BYTE, SHORT, INT, LONG, BYTE_WRAPPER, SHORT_WRAPPER, INTEGER_WRAPPER, LONG_WRAPPER, BIG_INTEGER
     );
@@ -207,7 +216,7 @@ public final class JsonSchemaConfigurationMetadataWriter implements Configuratio
             // type: array; minItems:1; items: $ref $defs.Entry
             out.name(ATTR_TYPE).value(ARRAY);
             out.name(ATTR_MIN_ITEMS).value(1);
-            out.name("items");
+            out.name(ATTR_ITEMS);
             refEntry(out);
             emitEntryDefs(cm, basePrefix, allProps, vc, out, false, vc.resolve(cm.getType()));
         } else {
@@ -417,7 +426,7 @@ public final class JsonSchemaConfigurationMetadataWriter implements Configuratio
             // Collection/Array
             if (t.isArray() || t.isIterable()) {
                 out.name(ATTR_TYPE).value(ARRAY);
-                out.name("items");
+                out.name(ATTR_ITEMS);
                 if (t.isArray()) {
                     ClassElement item = t.fromArray();
                     while (item.isArray()) {
@@ -455,7 +464,224 @@ public final class JsonSchemaConfigurationMetadataWriter implements Configuratio
             writeSimpleTypeSchema(out, t, allowed);
             return;
         }
-        // Fallback: map simple by name
+        // Fallback: no bean property describes it, as for a method of a @ConfigurationBuilder. The type the
+        // property was visited with still has its type arguments, which give the items of a collection and the
+        // values of a map; otherwise only the raw type is known.
+        ClassElement builder = pm.getBuilderMethod() == null ? null : builderType(pm, vc);
+        ClassElement genericType = builder == null ? null : builderParameterType(pm, builder);
+        if (genericType != null && !genericType.isArray() && fqcn.equals(genericType.getName())
+            && (genericType.isAssignable(Map.class) || genericType.isAssignable(Collection.class))) {
+            writeGenericTypeSchema(out, genericType, builder, 0);
+            return;
+        }
+        writeRawTypeSchema(out, fqcn, vc);
+    }
+
+    /**
+     * The schema of a type with its type arguments, written into the open schema object: a map is an object whose
+     * values have the schema of its value type, a collection or array an array whose items have the schema of its
+     * element type, each resolved as {@link Map} and {@link Collection} declare them, so a subtype that binds or
+     * reorders their variables is read right, and nested. Only a collection is an array, as configuration binds
+     * it: another {@link Iterable}, such as a {@link java.nio.file.Path}, which iterates over paths, is bound from
+     * its simple value. A type that is not known, an unbound variable, a wildcard or {@link Object}, accepts any
+     * value and writes nothing, as does a type nested deeper than {@value #MAX_GENERIC_TYPE_DEPTH} levels, which
+     * only a type that contains itself, such as a map of its own type, reaches.
+     *
+     * @param out   The writer, inside the schema object
+     * @param type  The type
+     * @param owner The type that owns the property, which binds the variables of the types it inherits from
+     * @param depth The nesting depth of the type
+     */
+    private void writeGenericTypeSchema(JsonWriter out, @Nullable ClassElement type, @Nullable ClassElement owner, int depth) {
+        if (type == null || depth > MAX_GENERIC_TYPE_DEPTH) {
+            return;
+        }
+        // an array first: the element of an array reports the name of its component, Object for an Object[], and
+        // an array of a variable, T[], keeps its dimensions only until the variable is resolved
+        if (type.isArray()) {
+            writeArraySchema(out, type, owner, depth);
+            return;
+        }
+        ClassElement t = resolvePlaceholder(type, owner);
+        if (t.isArray()) {
+            // a variable bound to an array type
+            writeArraySchema(out, t, owner, depth);
+            return;
+        }
+        if (t.isOptional()) {
+            writeGenericTypeSchema(out, t.getOptionalValueType().orElse(null), owner, depth + 1);
+            return;
+        }
+        if (isUnconstrained(t)) {
+            return;
+        }
+        if (t.isAssignable(Map.class)) {
+            out.name(ATTR_TYPE).value(OBJECT);
+            out.name(ATTR_ADDITIONAL_PROPERTIES).beginObject();
+            writeGenericTypeSchema(out, typeArgument(t, Map.class, "V"), owner, depth + 1);
+            out.endObject();
+        } else if (t.isAssignable(Collection.class)) {
+            out.name(ATTR_TYPE).value(ARRAY);
+            out.name(ATTR_ITEMS).beginObject();
+            writeGenericTypeSchema(out, typeArgument(t, Collection.class, "E"), owner, depth + 1);
+            out.endObject();
+        } else {
+            writeSimpleTypeSchema(out, t, null);
+        }
+    }
+
+    /**
+     * The type, with its type arguments, of the parameter of the configuration builder method that sets a property,
+     * found on the type that owns the property as it is resolved now, since an element kept from an earlier round
+     * of the compiler may no longer be read.
+     *
+     * @param pm      The property
+     * @param builder The builder type, as resolved now
+     * @return The parameter type, or {@code null} if no builder method of one parameter of the property's type sets it
+     */
+    private static @Nullable ClassElement builderParameterType(PropertyMetadata pm, ClassElement builder) {
+        for (MethodElement method : builder.getEnclosedElements(ElementQuery.ALL_METHODS.named(pm.getBuilderMethod()).onlyInstance())) {
+            ParameterElement[] parameters = method.getParameters();
+            // the element of an array reports the name of its component, so an overload taking an array of the
+            // type is told apart by its dimensions
+            if (parameters.length == 1 && !parameters[0].getType().isArray()
+                && pm.getType().equals(parameters[0].getType().getName())) {
+                return parameters[0].getGenericType();
+            }
+        }
+        return null;
+    }
+
+    /**
+     * The type of the configuration builder a property is set through, with the type arguments of the field or
+     * accessor method it is read from, as a {@code Builder<Integer>} field binds the variable of {@code Builder};
+     * or, when that is not found, the builder class.
+     *
+     * @param pm The property
+     * @param vc The type resolver
+     * @return The builder type, or {@code null} if it cannot be resolved
+     */
+    private static @Nullable ClassElement builderType(PropertyMetadata pm, TypeResolver vc) {
+        String member = pm.getBuilderMember();
+        ClassElement holder = pm.getBuilderOwner() == null || member == null ? null : vc.resolve(pm.getBuilderOwner());
+        if (holder != null) {
+            if (pm.isBuilderMemberMethod()) {
+                for (MethodElement accessor : holder.getEnclosedElements(ElementQuery.ALL_METHODS.named(member).onlyInstance())) {
+                    if (!accessor.hasParameters() && pm.getDeclaringType().equals(accessor.getReturnType().getName())) {
+                        return accessor.getGenericReturnType();
+                    }
+                }
+            } else {
+                FieldElement field = holder.getEnclosedElement(ElementQuery.ALL_FIELDS.named(member).onlyInstance()).orElse(null);
+                if (field != null && pm.getDeclaringType().equals(field.getType().getName())) {
+                    return field.getGenericType();
+                }
+            }
+        }
+        return vc.resolve(pm.getDeclaringType());
+    }
+
+    private void writeArraySchema(JsonWriter out, ClassElement array, @Nullable ClassElement owner, int depth) {
+        out.name(ATTR_TYPE).value(ARRAY);
+        out.name(ATTR_ITEMS).beginObject();
+        writeGenericTypeSchema(out, array.fromArray(), owner, depth + 1);
+        out.endObject();
+    }
+
+    /**
+     * The argument a type binds to a variable of one of its super types, resolved along the path that reaches it.
+     *
+     * @param type      The type
+     * @param superType The super type that declares the variable
+     * @param variable  The name of the variable
+     * @return The argument, or {@code null} if the type does not bind it
+     */
+    private static @Nullable ClassElement typeArgument(ClassElement type, Class<?> superType, String variable) {
+        for (ClassElement candidate : type.getAllSuperTypes()) {
+            if (superType.getName().equals(candidate.getName())) {
+                return candidate.getTypeArguments().get(variable);
+            }
+        }
+        return null;
+    }
+
+    /**
+     * The type a variable is bound to where it is used, or the variable itself when it is not bound. A variable of
+     * a class the owner inherits from, as the parameter of an inherited builder method may be, is bound as the
+     * owner binds the variables of that class.
+     *
+     * @param type  The type
+     * @param owner The type that owns the property
+     * @return The bound type
+     */
+    private static ClassElement resolvePlaceholder(ClassElement type, @Nullable ClassElement owner) {
+        ClassElement t = type;
+        for (int i = 0; i < MAX_GENERIC_TYPE_DEPTH && t instanceof GenericPlaceholderElement placeholder; i++) {
+            ClassElement resolved = placeholder.getResolved().orElse(null);
+            if (resolved == null && owner != null) {
+                ClassElement declaringClass = declaringClass(placeholder);
+                if (declaringClass != null) {
+                    resolved = owner.getTypeArguments(declaringClass.getName()).get(placeholder.getVariableName());
+                }
+            }
+            if (resolved == null || resolved == t) {
+                break;
+            }
+            t = resolved;
+        }
+        return t;
+    }
+
+    /**
+     * The class that declares a variable: the declaring class itself, or the class of the method it is used in
+     * unless the method declares the variable.
+     *
+     * @param placeholder The variable
+     * @return The class, or {@code null} if a method declares the variable or its declaration is not known
+     */
+    private static @Nullable ClassElement declaringClass(GenericPlaceholderElement placeholder) {
+        Element declaring = placeholder.getDeclaringElement().orElse(null);
+        if (declaring instanceof ClassElement classElement) {
+            return classElement;
+        }
+        if (declaring instanceof MethodElement method) {
+            String variable = placeholder.getVariableName();
+            boolean declaredByMethod = method.getDeclaredTypeVariables().stream()
+                .anyMatch(v -> v.getVariableName().equals(variable));
+            return declaredByMethod ? null : method.getDeclaringType();
+        }
+        return null;
+    }
+
+    private static boolean isUnconstrained(ClassElement type) {
+        return type instanceof GenericPlaceholderElement
+            || type instanceof WildcardElement
+            || Object.class.getName().equals(type.getName());
+    }
+
+    /**
+     * The schema of a type known only by its raw name: an array ({@code []} per dimension) is an array of its
+     * component, a map an object and a collection an array, whatever their elements, and anything else is mapped
+     * by name.
+     */
+    private void writeRawTypeSchema(JsonWriter out, String fqcn, TypeResolver vc) {
+        if (fqcn.endsWith("[]")) {
+            out.name(ATTR_TYPE).value(ARRAY);
+            out.name(ATTR_ITEMS);
+            out.beginObject();
+            writeRawTypeSchema(out, fqcn.substring(0, fqcn.length() - 2), vc);
+            out.endObject();
+            return;
+        }
+        ClassElement rawType = vc.resolve(fqcn);
+        if (rawType != null && rawType.isAssignable(Map.class)) {
+            out.name(ATTR_TYPE).value(OBJECT);
+            return;
+        }
+        if (rawType != null && rawType.isAssignable(Collection.class)) {
+            out.name(ATTR_TYPE).value(ARRAY);
+            return;
+        }
         writeSimpleTypeName(out, fqcn, null);
     }
 
@@ -564,7 +790,7 @@ public final class JsonSchemaConfigurationMetadataWriter implements Configuratio
     private void writeSimpleTypeName(JsonWriter out, String fqcn, @Nullable AllowedValuesSchema allowed) {
         String type = isIntegral(fqcn) ? INTEGER : switch (fqcn) {
             case BOOLEAN, "java.lang.Boolean" -> BOOLEAN;
-            case FLOAT, DOUBLE, FLOAT_WRAPPER, DOUBLE_WRAPPER, BIG_DECIMAL ->
+            case FLOAT, DOUBLE, FLOAT_WRAPPER, DOUBLE_WRAPPER, BIG_DECIMAL, NUMBER_WRAPPER ->
                 NUMBER;
             default -> STRING;
         };
@@ -582,7 +808,7 @@ public final class JsonSchemaConfigurationMetadataWriter implements Configuratio
             return switch (typeName) {
                 case BOOLEAN, "java.lang.Boolean" -> Boolean.parseBoolean(value);
                 case FLOAT, DOUBLE, FLOAT_WRAPPER, DOUBLE_WRAPPER,
-                     BIG_DECIMAL -> Double.parseDouble(value);
+                     BIG_DECIMAL, NUMBER_WRAPPER -> Double.parseDouble(value);
                 default -> value; // string/enum/uri fall back to string
             };
         } catch (Exception e) {

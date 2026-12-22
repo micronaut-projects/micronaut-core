@@ -24,7 +24,6 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashSet;
-import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -180,68 +179,77 @@ public abstract class NativeElementsHelper<C, M> {
         if (processedClasses.contains(classCacheKey)) {
             return List.of();
         }
-        List<MethodElement<M>> allElements = getAllElements(classNode);
-        for (MethodElement<M> method : allElements) {
-            if (method.overridden.isEmpty()) {
-                continue;
+        if (!isInterface(classNode)) {
+            C superClass = getSuperClass(classNode);
+            if ((superClass == null || excludeClass(superClass)) && getInterfaces(classNode).isEmpty()) {
+                processedClasses.add(classCacheKey);
+                return List.of();
             }
-            overridesCache.put(
-                new MethodCacheKey(
-                    classCacheKey,
-                    getMethodCacheKey(method.methodElement)
-                ),
-                method.overridden
-            );
+        }
+        Map<String, List<MethodElement<M>>> allElements = getAllElements(classNode);
+        for (List<MethodElement<M>> sameNameMethods : allElements.values()) {
+            for (MethodElement<M> method : sameNameMethods) {
+                if (method.overridden.isEmpty()) {
+                    continue;
+                }
+                overridesCache.put(
+                    new MethodCacheKey(
+                        classCacheKey,
+                        getMethodCacheKey(method.methodElement)
+                    ),
+                    method.overridden
+                );
+            }
         }
         processedClasses.add(classCacheKey);
         return overridesCache.getOrDefault(methodCacheKey, List.of());
     }
 
-    private List<MethodElement<M>> getAllElements(C classNode) {
-        List<MethodElement<M>> elements = new LinkedList<>();
+    private Map<String, List<MethodElement<M>>> getAllElements(C classNode) {
+        Map<String, List<MethodElement<M>>> elementsByName = new HashMap<>();
         List<MethodElement<M>> cache = new ArrayList<>(20);
         if (isInterface(classNode)) {
-            processInterfaceHierarchy(classNode, classNode, cache, elements, true);
+            processInterfaceHierarchy(classNode, classNode, cache, elementsByName, true);
         } else {
-            processClassHierarchy(classNode, classNode, cache, elements, true);
+            processClassHierarchy(classNode, classNode, cache, elementsByName, true);
         }
-        return elements;
+        return elementsByName;
     }
 
     private void processClassHierarchy(C owner,
                                        C classNode,
                                        List<MethodElement<M>> cache,
-                                       List<MethodElement<M>> collectedMethods,
+                                       Map<String, List<MethodElement<M>>> collectedMethodsByName,
                                        boolean includeAbstract) {
         if (excludeClass(classNode)) {
             return;
         }
         C superClass = getSuperClass(classNode);
         if (superClass != null) {
-            processClassHierarchy(owner, superClass, cache, collectedMethods, includeAbstract);
+            processClassHierarchy(owner, superClass, cache, collectedMethodsByName, includeAbstract);
         }
-        reduce(owner, collectedMethods, getMethods(classNode), cache, false, false);
+        reduce(owner, collectedMethodsByName, getMethods(classNode), cache, false, false);
         for (C anInterface : getInterfaces(classNode)) {
-            processInterfaceHierarchy(owner, anInterface, cache, collectedMethods, includeAbstract);
+            processInterfaceHierarchy(owner, anInterface, cache, collectedMethodsByName, includeAbstract);
         }
     }
 
     private void processInterfaceHierarchy(C owner,
                                            C classNode,
                                            List<MethodElement<M>> cache,
-                                           Collection<MethodElement<M>> collectedMethods,
+                                           Map<String, List<MethodElement<M>>> collectedMethodsByName,
                                            boolean includeAbstract) {
         if (excludeClass(classNode)) {
             return;
         }
         for (C anInterface : getInterfaces(classNode)) {
-            processInterfaceHierarchy(owner, anInterface, cache, collectedMethods, includeAbstract);
+            processInterfaceHierarchy(owner, anInterface, cache, collectedMethodsByName, includeAbstract);
         }
-        reduce(owner, collectedMethods, getMethods(classNode), cache, true, includeAbstract);
+        reduce(owner, collectedMethodsByName, getMethods(classNode), cache, true, includeAbstract);
     }
 
     private void reduce(C owner,
-                        Collection<MethodElement<M>> collectedMethods,
+                        Map<String, List<MethodElement<M>>> collectedMethodsByName,
                         List<M> newMethodElements,
                         List<MethodElement<M>> cache,
                         boolean isInterface,
@@ -249,38 +257,39 @@ public abstract class NativeElementsHelper<C, M> {
         cache.clear(); // Reusing this collection for all the calls
         classElements:
         for (M newElement : newMethodElements) {
-
-            for (Iterator<MethodElement<M>> iterator = collectedMethods.iterator(); iterator.hasNext(); ) {
-                MethodElement<M> existingEntry = iterator.next();
-                M existingElement = existingEntry.methodElement;
-                if (!getMethodName(existingElement).equals(getMethodName(newElement))) {
-                    continue;
-                }
-                LinkedHashSet<M> overridden = existingEntry.overridden;
-                if (isInterface) {
-                    if (existingElement == newElement) {
-                        continue classElements;
-                    }
-                    if (overrides(existingElement, newElement, owner)) {
-                        overridden.add(newElement);
-                        continue classElements;
-                    } else if (includesAbstract && overrides(newElement, existingElement, owner)) {
+            String methodName = getMethodName(newElement);
+            List<MethodElement<M>> sameNameMethods = collectedMethodsByName.get(methodName);
+            if (sameNameMethods != null) {
+                for (Iterator<MethodElement<M>> iterator = sameNameMethods.iterator(); iterator.hasNext(); ) {
+                    MethodElement<M> existingEntry = iterator.next();
+                    M existingElement = existingEntry.methodElement;
+                    LinkedHashSet<M> overridden = existingEntry.overridden;
+                    if (isInterface) {
+                        if (existingElement == newElement) {
+                            continue classElements;
+                        }
+                        if (overrides(existingElement, newElement, owner)) {
+                            overridden.add(newElement);
+                            continue classElements;
+                        } else if (includesAbstract && overrides(newElement, existingElement, owner)) {
+                            iterator.remove();
+                            overridden.add(existingElement);
+                            cache.add(new MethodElement<>(newElement, overridden));
+                            continue classElements;
+                        }
+                    } else if (overrides(newElement, existingElement, owner)) {
                         iterator.remove();
                         overridden.add(existingElement);
                         cache.add(new MethodElement<>(newElement, overridden));
                         continue classElements;
                     }
-                } else if (overrides(newElement, existingElement, owner)) {
-                    iterator.remove();
-                    overridden.add(existingElement);
-                    cache.add(new MethodElement<>(newElement, overridden));
-                    continue classElements;
                 }
-
             }
             cache.add(new MethodElement<>(newElement, new LinkedHashSet<>()));
         }
-        collectedMethods.addAll(cache);
+        for (MethodElement<M> entry : cache) {
+            collectedMethodsByName.computeIfAbsent(getMethodName(entry.methodElement), k -> new ArrayList<>(2)).add(entry);
+        }
     }
 
     /**

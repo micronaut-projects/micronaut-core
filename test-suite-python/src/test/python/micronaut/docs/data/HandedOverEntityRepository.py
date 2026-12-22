@@ -1,7 +1,7 @@
 import dataclasses
 from dataclasses import dataclass
 from enum import Enum
-from typing import Annotated, Protocol
+from typing import Annotated, Optional, Protocol
 
 from micronaut.context.annotation import Requires
 from micronaut.core.annotation import Introspected, ReflectiveAccess
@@ -35,6 +35,15 @@ class ShelvedBook:
 class Shelf:
     name: str
     tags: list[str]
+
+
+# a value with an attribute a Java Optional is assigned to
+@ReflectiveAccess
+@Introspected
+@dataclass
+class Loan:
+    reader: str
+    book: ShelvedBook | None
 
 
 # a DTO projection of the entity
@@ -255,6 +264,23 @@ class HandedOverController:
     def optional(self, bookId: int) -> str:
         return _optional(self.books, bookId)
 
+    # the Java Optional of a repository method, returned as it is: its value, or a 404 when it is empty
+    @Get("/found/{bookId}")
+    def found(self, bookId: int) -> ShelvedBook | None:
+        return self.books.findById(bookId)
+
+    @Get("/found-optional/{bookId}")
+    def found_optional(self, bookId: int) -> Optional[ShelvedBook]:
+        return self.books.findById(bookId)
+
+    @Get("/found-unhinted/{bookId}")
+    def found_unhinted(self, bookId: int):
+        return self.books.findById(bookId)
+
+    @Get("/loan/{bookId}")
+    def loan(self, bookId: int) -> Loan:
+        return Loan("R", self.books.findById(bookId))
+
     @Get("/describe")
     def describe(self) -> str:
         return _describe(self.books.findAll())
@@ -327,6 +353,23 @@ class PooledHandedOverController:
     @Get("/optional/{bookId}")
     def optional(self, bookId: int) -> str:
         return _optional(self.books, bookId)
+
+    # the Java Optional of a repository method, returned as it is: its value, or a 404 when it is empty
+    @Get("/found/{bookId}")
+    def found(self, bookId: int) -> ShelvedBook | None:
+        return self.books.findById(bookId)
+
+    @Get("/found-optional/{bookId}")
+    def found_optional(self, bookId: int) -> Optional[ShelvedBook]:
+        return self.books.findById(bookId)
+
+    @Get("/found-unhinted/{bookId}")
+    def found_unhinted(self, bookId: int):
+        return self.books.findById(bookId)
+
+    @Get("/loan/{bookId}")
+    def loan(self, bookId: int) -> Loan:
+        return Loan("R", self.books.findById(bookId))
 
     @Get("/describe")
     def describe(self) -> str:
