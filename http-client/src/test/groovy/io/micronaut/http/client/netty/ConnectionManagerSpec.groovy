@@ -841,11 +841,11 @@ class ConnectionManagerSpec extends Specification {
         response.headers().add('connection', 'upgrade')
         conn1.serverChannel.writeOutbound(response)
         conn1.advance()
-        upgradeFuture.handle((r, t) -> null).get()
 
         then:
         upgradeRequest.method() == HttpMethod.GET
         upgradeTail == null || upgradeTail instanceof LastHttpContent
+        upgradeFuture.get().status() == HttpStatus.SWITCHING_PROTOCOLS
         // the connection is closed instead of returned to the pool
         !conn1.clientChannel.isOpen()
 
