@@ -16,8 +16,7 @@ reason.lifecycle-advice = Advice around a constructor and around the lifecycle m
 reason.reactor = The operators of Reactor are not declared to TypeScript (limitation, Data and exceptions).
 reason.tracer = A tracer of bean resolution and its provider are written in Java (limitation, Run time).
 reason.package = TypeScript has no declaration of a package, so an annotation of a package cannot be written (limitation, Language).
-reason.dev-mode = Development mode does not compile TypeScript sources yet, and the harness of the test kit compiles Java (limitation, Tooling).
-reason.awaiting-client-filter = A gap to close: a client filter whose method awaits waits for micronaut-core#14563, in which a filter method that returns a CompletionStage of Void is awaited.
+reason.reload-harness = The harness of the test kit of development mode writes and compiles Java sources (limitation, Tooling).
 
 page:languageSupport/python/ = python-chapter
 page:languageSupport/kotlin/ = kotlin-chapter
@@ -39,7 +38,4 @@ io.micronaut.docs.inject.tracer.TimingTracerSpec = tracer
 
 io.micronaut.docs.ioc.introspection.pck.foobar.package-info = package
 
-io.micronaut.docs.devmode.tck.GreetingRegistryReloadTest = dev-mode
-
-
-io.micronaut.docs.client.filter.GoogleAuthFilter = awaiting-client-filter
+io.micronaut.docs.devmode.tck.GreetingRegistryReloadTest = reload-harness
