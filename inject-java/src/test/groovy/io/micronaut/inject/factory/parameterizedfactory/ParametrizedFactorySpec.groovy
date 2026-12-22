@@ -89,10 +89,12 @@ class ParametrizedFactorySpec extends Specification  {
         ApplicationContext context = ApplicationContext.run()
 
         when:
-        def bean = context.createBean(type, [input] as Object[])
+        def positional = context.createBean(type, [input] as Object[])
+        def named = context.createBean(type, [value: input] as Map<String, Object>)
 
         then:
-        bean.value().is(input)
+        positional.value().is(input)
+        named.value().is(input)
 
         cleanup:
         context.close()
@@ -112,6 +114,8 @@ class ParametrizedFactorySpec extends Specification  {
         CollectionParamBeans.ObjectMapParam       | new HashMap<>([a: 1])
         CollectionParamBeans.ObjectListParam      | [1, null, "a"]
         CollectionParamBeans.PropertiesParam      | new Properties().tap { put(1, 2) }
+        CollectionParamBeans.IntKeyMapParam       | new CollectionParamBeans.IntKeyMap().tap { put(1, "a") }
+        CollectionParamBeans.CustomIterableParam  | new CollectionParamBeans.CustomIterable<>([20, 1])
     }
 
     void "test createBean converts #input for #type.simpleName"() {
@@ -119,10 +123,12 @@ class ParametrizedFactorySpec extends Specification  {
         ApplicationContext context = ApplicationContext.run()
 
         when:
-        def bean = context.createBean(type, [input] as Object[])
+        def positional = context.createBean(type, [input] as Object[])
+        def named = context.createBean(type, [value: input] as Map<String, Object>)
 
         then:
-        bean.value() == expected
+        positional.value() == expected
+        named.value() == expected
 
         cleanup:
         context.close()
@@ -138,5 +144,27 @@ class ParametrizedFactorySpec extends Specification  {
         CollectionParamBeans.MapParam             | [a: "1"]                             || [a: 1]
         CollectionParamBeans.MapParam             | [1: 1]                               || ["1": 1]
         CollectionParamBeans.ObjectMapParam       | [a: 1, b: null]                      || [a: 1]
+        CollectionParamBeans.IterableParam        | new CollectionParamBeans.CustomIterable<>(["20", "1"]) || [20, 1]
+    }
+
+    void "test createBean rejects mismatching elements of a collection that cannot be converted"() {
+        given:
+        ApplicationContext context = ApplicationContext.run()
+        def input = new TreeSet<>(["20", "1"])
+
+        when:
+        context.createBean(CollectionParamBeans.SortedSetParam, [input] as Object[])
+
+        then:
+        thrown(BeanInstantiationException)
+
+        when:
+        context.createBean(CollectionParamBeans.SortedSetParam, [value: input] as Map<String, Object>)
+
+        then:
+        thrown(BeanInstantiationException)
+
+        cleanup:
+        context.close()
     }
 }

@@ -19,6 +19,8 @@ import io.micronaut.context.annotation.Parameter;
 import io.micronaut.context.annotation.Prototype;
 
 import java.util.Deque;
+import java.util.HashMap;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
@@ -77,5 +79,27 @@ public final class CollectionParamBeans {
 
     @Prototype
     public record PropertiesParam(@Parameter Properties value) {
+    }
+
+    @Prototype
+    public record IntKeyMapParam(@Parameter IntKeyMap value) {
+    }
+
+    @Prototype
+    public record CustomIterableParam(@Parameter CustomIterable<Integer> value) {
+    }
+
+    @Prototype
+    public record IterableParam(@Parameter Iterable<Integer> value) {
+    }
+
+    public static final class IntKeyMap extends HashMap<Integer, String> {
+    }
+
+    public record CustomIterable<T>(List<T> elements) implements Iterable<T> {
+        @Override
+        public Iterator<T> iterator() {
+            return elements.iterator();
+        }
     }
 }

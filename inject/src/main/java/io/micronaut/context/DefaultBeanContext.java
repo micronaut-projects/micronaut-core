@@ -151,7 +151,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.Properties;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -2208,28 +2207,28 @@ public sealed class DefaultBeanContext implements ConfigurableBeanContext, Retai
         if (!ReflectionUtils.getWrapperType(type).isInstance(value)) {
             return false;
         }
-        if (!CollectionUtils.isIterableOrMap(type)) {
+        Map<String, Argument<?>> typeVariables = argument.getTypeVariables();
+        if (!CollectionUtils.isIterableOrMap(type) || typeVariables.isEmpty()) {
             return true;
         }
         if (value instanceof Map<?, ?> map) {
-            if (type == Properties.class) {
-                return true;
-            }
-            // the same defaults as the map conversion
-            Map<String, Argument<?>> typeVariables = argument.getTypeVariables();
-            return allMatchDeclaredType(map.keySet(), typeVariables.getOrDefault("K", Argument.STRING))
-                && allMatchDeclaredType(map.values(), typeVariables.getOrDefault("V", Argument.OBJECT_ARGUMENT));
+            return allMatchDeclaredType(map.keySet(), typeVariables.get("K"))
+                && allMatchDeclaredType(map.values(), typeVariables.get("V"));
         }
-        // other iterables may only support a single iteration, so they are not inspected
-        if (!(value instanceof Collection<?> collection)) {
-            return false;
+        if (value instanceof Collection<?> collection) {
+            Argument<?> elementArgument = argument.getFirstTypeVariable().orElse(Argument.OBJECT_ARGUMENT);
+            // the conversion keeps a collection of objects as it is, including null elements
+            return elementArgument.getType() == Object.class || allMatchDeclaredType(collection, elementArgument);
         }
-        Argument<?> elementArgument = argument.getFirstTypeVariable().orElse(Argument.OBJECT_ARGUMENT);
-        // the conversion keeps a collection of objects as it is, including null elements
-        return elementArgument.getType() == Object.class || allMatchDeclaredType(collection, elementArgument);
+        // the elements are not inspected, since the iterable may only support a single iteration. The conversion
+        // collects them for an Iterable, but cannot create another iterable type
+        return type != Iterable.class;
     }
 
-    private static boolean allMatchDeclaredType(Collection<?> values, Argument<?> argument) {
+    private static boolean allMatchDeclaredType(Collection<?> values, @Nullable Argument<?> argument) {
+        if (argument == null) {
+            return true;
+        }
         for (Object value : values) {
             if (!matchesDeclaredType(value, argument)) {
                 return false;
@@ -4104,7 +4103,7 @@ public sealed class DefaultBeanContext implements ConfigurableBeanContext, Retai
                 }
             } else {
                 Object convertedValue;
-                if (requiredArgument.getType().isInstance(val)) {
+                if (matchesDeclaredType(val, requiredArgument)) {
                     convertedValue = val;
                 } else {
                     convertedValue = conversionService.convert(val, requiredArgument).orElseThrow(() ->
