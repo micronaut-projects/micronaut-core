@@ -184,6 +184,11 @@ final class JsPlatformInstaller {
             statics.callOnEveryLoop(arguments[2].asString(), given);
             return null;
         }));
+        // an error that nothing catches, as one a listener of an event throws
+        ProxyExecutable report = arguments -> {
+            loop.uncaught(JsEventLoop.rejection(arguments.length == 0 ? null : arguments[0]));
+            return null;
+        };
         long created = System.nanoTime();
         target.eval(JsScript.WEB_APIS.source()).executeVoid(
             (ProxyExecutable) arguments -> (System.nanoTime() - created) / 1_000_000d,
@@ -194,7 +199,8 @@ final class JsPlatformInstaller {
                 byte[] bytes = new byte[arguments[0].asInt()];
                 RANDOM.nextBytes(bytes);
                 return JsEventLoop.toJsBytes(bytes);
-            });
+            },
+            report);
         target.eval(JsScript.URL.source()).executeVoid(
             (ProxyExecutable) arguments -> IDN.toASCII(arguments[0].asString(), IDN.ALLOW_UNASSIGNED));
         target.eval(JsScript.FETCH.source()).executeVoid(
@@ -211,11 +217,7 @@ final class JsPlatformInstaller {
             (ProxyExecutable) arguments -> JsEventLoop.toJsBytes(arguments[0].asHostObject()));
         target.eval(JsScript.PROCESS.source()).executeVoid(
             (ProxyExecutable) arguments -> modules.access().environment(),
-            JsProcess.platform(), JsProcess.arch(), ProcessHandle.current().pid(), System.getProperty("user.dir", "/"),
-            (ProxyExecutable) arguments -> {
-                loop.uncaught(JsEventLoop.rejection(arguments.length == 0 ? null : arguments[0]));
-                return null;
-            });
+            JsProcess.platform(), JsProcess.arch(), ProcessHandle.current().pid(), System.getProperty("user.dir", "/"), report);
         if (JsConsole.isAvailable()) {
             // the context of the application imports the module; another context of the loop has no modules, and runs its text
             JsConsole.install(target.eval(JsScript.CONSOLE.source()),

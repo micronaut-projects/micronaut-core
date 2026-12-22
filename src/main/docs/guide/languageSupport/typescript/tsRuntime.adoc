@@ -47,7 +47,7 @@ NOTE: `host-class-lookup: declared` is defense-in-depth, not a sandbox. It preve
 Each event loop exposes the following standard Web APIs:
 
 * **Timers & microtasks**: `setTimeout`, `setInterval`, `clearTimeout`, `clearInterval`, `setImmediate`, and `queueMicrotask` (backed by the event loop's timers).
-* **Events & cancellation**: `Event`, `EventTarget`, `AbortController`, and `AbortSignal`.
+* **Events & cancellation**: `Event`, `EventTarget`, `AbortController`, and `AbortSignal`. An error thrown by a listener goes to the event loop's uncaught error handler, and the remaining listeners are still called.
 * **Performance**: `performance.now()` and `performance.timeOrigin`.
 * **Encoding & cloning**:
   ** `TextEncoder`, `TextDecoder`, `TextEncoderStream`, and `TextDecoderStream` (UTF-8, including streaming).

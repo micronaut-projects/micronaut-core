@@ -79,6 +79,16 @@ class JsFetchTest extends AbstractJsApiTest {
                     stopping.abort();
                     return kept === null ? "nothing kept" : kept.text().then(() => "read", (e) => e.name);
                 }
+                async abortWithAListenerThatThrows() {
+                    const controller = new AbortController();
+                    controller.signal.addEventListener("abort", () => {
+                        throw new Error("a listener failed");
+                    });
+                    const response = await fetch("http://localhost/", { signal: controller.signal });
+                    const read = response.text().then(() => "read", (e) => e.name);
+                    controller.abort();
+                    return read;
+                }
                 async turn() {
                     await new Promise((resolve) => setTimeout(resolve, 10));
                     return "turned";
@@ -122,6 +132,17 @@ class JsFetchTest extends AbstractJsApiTest {
         assertEquals(List.of("cancel"), asked);
         assertEquals("nothing kept", bean.callAsync("stop", STRING).get(10, TimeUnit.SECONDS));
         assertEquals(List.of("cancel"), asked);
+    }
+
+    @Test
+    void anAbortCancelsAResponseThoughAListenerBeforeItThrows() throws Exception {
+        List<String> uncaught = new CopyOnWriteArrayList<>();
+        group.loops().get(0).onUncaughtError(error -> uncaught.add(error.getMessage()));
+
+        assertEquals("AbortError", bean.callAsync("abortWithAListenerThatThrows", STRING).get(10, TimeUnit.SECONDS));
+
+        assertEquals(List.of("pull", "cancel"), asked);
+        assertEquals(List.of("Error: a listener failed"), uncaught);
     }
 
     // Collects garbage and lets the loop turn, until the client was asked for something or the rounds are over

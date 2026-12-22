@@ -12,9 +12,9 @@
 // A function that defines the APIs on the global object. It takes what returns the milliseconds since the context was
 // created, with fractions, what gives the bytes of a text in UTF-8, what reads such bytes, and gives null where they
 // are no UTF-8 and the second argument says to, what tells whether a value is an object of the host, which has no
-// structured clone, and what gives a number of bytes from a generator of random numbers fit for cryptography. The
-// bytes of Java come as a buffer of Java, which an ArrayBuffer is made over.
-(function (elapsed, encode, decode, foreign, random) {
+// structured clone, what gives a number of bytes from a generator of random numbers fit for cryptography, and what
+// reports an error that nothing catches. The bytes of Java come as a buffer of Java, which an ArrayBuffer is made over.
+(function (elapsed, encode, decode, foreign, random, report) {
     // the bytes of Java in a buffer of their own, copied in one piece: an array of Java is read a byte at a time
     const fromJava = (bytes) => {
         const view = new Uint8Array(new ArrayBuffer(bytes));
@@ -32,9 +32,25 @@
         };
     }
 
+    // Whether an event goes to no further listener, which cancelBubble does not say: that is so of one whose
+    // propagation is stopped too, and the other listeners of its target are still told of it. A dispatch that has
+    // ended says neither of the event any more.
+    let stopped = (event) => Boolean(event.cancelBubble);
+    let dispatched = () => undefined;
     if (typeof globalThis.Event === "undefined") {
         globalThis.Event = class Event {
+            #propagationStopped = false;
             #stopped = false;
+
+            static {
+                stopped = (event) => #stopped in event && event.#stopped;
+                dispatched = (event) => {
+                    if (#stopped in event) {
+                        event.#propagationStopped = false;
+                        event.#stopped = false;
+                    }
+                };
+            }
 
             constructor(type, init = {}) {
                 this.type = String(type);
@@ -53,17 +69,40 @@
             }
 
             stopPropagation() {
+                this.#propagationStopped = true;
             }
 
             stopImmediatePropagation() {
+                this.#propagationStopped = true;
                 this.#stopped = true;
             }
 
             get cancelBubble() {
-                return this.#stopped;
+                return this.#propagationStopped;
+            }
+
+            set cancelBubble(value) {
+                if (value) {
+                    this.#propagationStopped = true;
+                }
             }
         };
     }
+
+    // Calls a listener of an event. As the standard has it, what the listener throws is reported as any error that
+    // nothing catches is, and ends neither the dispatch nor the call that dispatched the event: the listeners after it
+    // are told, and controller.abort() returns.
+    const tell = (target, listener, event) => {
+        try {
+            if (typeof listener === "function") {
+                listener.call(target, event);
+            } else {
+                listener.handleEvent(event);
+            }
+        } catch (e) {
+            report(e);
+        }
+    };
 
     if (typeof globalThis.EventTarget === "undefined") {
         globalThis.EventTarget = class EventTarget {
@@ -81,7 +120,7 @@
                 const registered = this.#listeners.get(type) || [];
                 if (!registered.some((entry) => entry.listener === listener)) {
                     const once = typeof options === "object" && options !== null && Boolean(options.once);
-                    registered.push({ listener, once });
+                    registered.push({ listener, once, removed: false });
                     this.#listeners.set(type, registered);
                     if (signal) {
                         signal.addEventListener("abort", () => this.removeEventListener(type, listener), { once: true });
@@ -90,27 +129,35 @@
             }
 
             removeEventListener(type, listener) {
-                const registered = this.#listeners.get(type) || [];
-                this.#listeners.set(type, registered.filter((entry) => entry.listener !== listener));
+                const kept = [];
+                for (const entry of this.#listeners.get(type) || []) {
+                    if (entry.listener === listener) {
+                        // a dispatch that has not come to it yet passes over it
+                        entry.removed = true;
+                    } else {
+                        kept.push(entry);
+                    }
+                }
+                this.#listeners.set(type, kept);
             }
 
             dispatchEvent(event) {
                 event.target = this;
                 event.currentTarget = this;
                 for (const entry of [...(this.#listeners.get(event.type) || [])]) {
+                    if (entry.removed) {
+                        continue;
+                    }
                     if (entry.once) {
                         this.removeEventListener(event.type, entry.listener);
                     }
-                    if (typeof entry.listener === "function") {
-                        entry.listener.call(this, event);
-                    } else {
-                        entry.listener.handleEvent(event);
-                    }
-                    if (event.cancelBubble) {
+                    tell(this, entry.listener, event);
+                    if (stopped(event)) {
                         break;
                     }
                 }
                 event.currentTarget = null;
+                dispatched(event);
                 return !event.defaultPrevented;
             }
         };
@@ -125,7 +172,8 @@
             signal.reason = reason === undefined ? new DOMException("This operation was aborted", "AbortError") : reason;
             const event = new Event("abort");
             if (typeof signal.onabort === "function") {
-                signal.onabort(event);
+                event.target = signal;
+                tell(signal, signal.onabort, event);
             }
             signal.dispatchEvent(event);
         };

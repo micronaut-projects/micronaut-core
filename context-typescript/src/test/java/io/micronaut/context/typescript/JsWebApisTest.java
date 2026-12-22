@@ -26,6 +26,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -69,6 +70,74 @@ class JsWebApisTest {
                     target.addEventListener("ready", (event) => event.preventDefault());
                     const prevented = !target.dispatchEvent(new Named("second"));
                     return JSON.stringify({ seen, cancelled, prevented });
+                }
+
+                listenersThatThrow() {
+                    const seen = [];
+                    const target = new EventTarget();
+                    target.addEventListener("tick", () => {
+                        seen.push("first");
+                        throw new Error("a listener failed");
+                    }, { once: true });
+                    target.addEventListener("tick", { handleEvent: "no function" });
+                    target.addEventListener("tick", (event) => {
+                        seen.push("last " + (event.target === target) + " " + (event.currentTarget === target));
+                        event.preventDefault();
+                    });
+                    const tick = () => target.dispatchEvent(new Event("tick", { cancelable: true }));
+                    const dispatched = [tick(), tick()];
+                    const controller = new AbortController();
+                    controller.signal.onabort = (event) => {
+                        seen.push("onabort " + (event.target === controller.signal));
+                        throw new Error("onabort failed");
+                    };
+                    controller.signal.addEventListener("abort", () => {
+                        throw new TypeError("a listener of the signal failed");
+                    });
+                    const any = AbortSignal.any([controller.signal]);
+                    controller.signal.addEventListener("abort", () => seen.push("listener"));
+                    controller.abort("stop");
+                    return JSON.stringify({ seen, dispatched, reasons: [controller.signal.reason, any.reason] });
+                }
+
+                stoppedEvents() {
+                    const seen = [];
+                    const target = new EventTarget();
+                    const listen = (type, name, then, options) => target.addEventListener(type, (event) => {
+                        seen.push(type + " " + name);
+                        then?.(event);
+                    }, options);
+                    // stopped for other targets, of which there are none, and for the listeners that follow
+                    listen("bubbles", 1, (event) => event.stopPropagation());
+                    listen("bubbles", 2, (event) => seen.push(event.cancelBubble));
+                    listen("assigned", 1, (event) => {
+                        event.cancelBubble = false;
+                        seen.push(event.cancelBubble);
+                        event.cancelBubble = true;
+                    });
+                    listen("assigned", 2, (event) => seen.push(event.cancelBubble));
+                    listen("stops", 1, (event) => {
+                        event.stopImmediatePropagation();
+                        seen.push(event.cancelBubble);
+                    }, { once: true });
+                    listen("stops", 2);
+                    const stops = new Event("stops");
+                    [new Event("bubbles"), new Event("assigned"), stops, stops].forEach((event) => target.dispatchEvent(event));
+                    // one that is removed as the event is dispatched is not told, and one that is told once is told
+                    // once, also where the listener before it dispatches another event
+                    const removed = () => seen.push("removed");
+                    let nested = false;
+                    listen("nests", 1, () => {
+                        target.removeEventListener("nests", removed);
+                        if (!nested) {
+                            nested = true;
+                            target.dispatchEvent(new Event("nests"));
+                        }
+                    });
+                    target.addEventListener("nests", removed);
+                    listen("nests", "once", undefined, { once: true });
+                    target.dispatchEvent(new Event("nests"));
+                    return JSON.stringify(seen);
                 }
 
                 async aborts() {
@@ -343,6 +412,26 @@ class JsWebApisTest {
     void eventsReachTheirListeners() {
         assertEquals("{\"seen\":[\"twice ready true\",\"once\",\"object true\",\"object true\"],\"cancelled\":false,\"prevented\":true}",
             bean.call("events", STRING));
+    }
+
+    @Test
+    void whatAListenerThrowsIsReportedAndTheOthersAreTold() throws Exception {
+        List<String> uncaught = new CopyOnWriteArrayList<>();
+        group.loops().get(0).onUncaughtError(error -> uncaught.add(error.getMessage()));
+
+        // neither dispatchEvent nor abort throws what a listener does
+        assertEquals("{\"seen\":[\"first\",\"last true true\",\"last true true\",\"onabort true\",\"listener\"],\"dispatched\":[false,false],"
+            + "\"reasons\":[\"stop\",\"stop\"]}", bean.call("listenersThatThrow", STRING));
+        assertEquals(5, uncaught.size(), uncaught.toString());
+        assertEquals("Error: a listener failed", uncaught.get(0));
+        assertTrue(uncaught.get(1).startsWith("TypeError: ") && uncaught.get(2).equals(uncaught.get(1)), uncaught.toString());
+        assertEquals(List.of("Error: onabort failed", "TypeError: a listener of the signal failed"), uncaught.subList(3, 5));
+    }
+
+    @Test
+    void anEventThatIsStoppedGoesToNoFurtherListener() {
+        assertEquals("[\"bubbles 1\",\"bubbles 2\",true,\"assigned 1\",false,\"assigned 2\",true,\"stops 1\",true,\"stops 2\","
+            + "\"nests 1\",\"nests 1\",\"nests once\"]", bean.call("stoppedEvents", STRING));
     }
 
     @Test
