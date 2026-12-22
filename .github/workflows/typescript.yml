@@ -29,13 +29,15 @@ concurrency:
   cancel-in-progress: true
 permissions:
   contents: read
-  # the test reports are published as checks
-  checks: write
 jobs:
   build:
     name: build (${{ matrix.platform.name }}, ${{ matrix.part.name }})
     if: github.repository == 'micronaut-projects/micronaut-core' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
     runs-on: ${{ matrix.platform.os }}
+    permissions:
+      contents: read
+      # the test report is published as a check
+      checks: write
     timeout-minutes: 60
     # a platform that is experimental reports its tests without failing the run
     continue-on-error: ${{ matrix.platform.experimental }}
@@ -150,6 +152,10 @@ jobs:
     needs: build
     if: github.repository == 'micronaut-projects/micronaut-core' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # the test report is published as a check
+      checks: write
     timeout-minutes: 60
     env:
       ORG_GRADLE_PROJECT_cachePush: ${{ github.event_name == 'push' }}

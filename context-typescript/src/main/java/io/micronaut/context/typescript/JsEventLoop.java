@@ -120,7 +120,7 @@ public final class JsEventLoop implements AutoCloseable {
     private final ScheduledExecutorService executor;
     private final JsLoopMailbox mailbox;
     // the thread of the loop, or the one that is in the worker, for whoever asks from outside what it does
-    private volatile @Nullable Thread thread;
+    private volatile @Nullable Thread thread; // NOSONAR a thread, replaced whole: the volatile write publishes it
     // what the tasks that have ended left behind to run after them, see afterTask. Used on the loop's thread alone
     private final ArrayDeque<Runnable> afterTask = new ArrayDeque<>();
     // the beans whose object this loop is to create, in the order they were created, until it has come to them. Used

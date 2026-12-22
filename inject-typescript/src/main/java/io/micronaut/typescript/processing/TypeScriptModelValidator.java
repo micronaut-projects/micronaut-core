@@ -57,6 +57,7 @@ final class TypeScriptModelValidator {
     private static final String THE_CLASS = "The class [";
     private static final String THE_OBJECTS_OF = "The objects of [";
     private static final String THE_METHOD = "The method [";
+    private static final String THE_FIELD = "The field [";
     private static final String OF_NAME = "] of [";
     private static final String OF_THE_CLASS = "] of the class [";
     private static final String INTROSPECTED = "io.micronaut.core.annotation.Introspected";
@@ -142,7 +143,7 @@ final class TypeScriptModelValidator {
         for (TypeParameter parameter : parameters) {
             if (!JavaNames.isIdentifier(parameter.name()) || SourceVersion.isKeyword(parameter.name())) {
                 valid = false;
-                current.visitorContext().fail(current.position(type.qualifiedName(), method) + ": The type parameter [" + parameter.name() + "] of ["
+                current.visitorContext().fail(current.position(type.qualifiedName(), method) + ": The type parameter [" + parameter.name() + OF_NAME
                     + type.qualifiedName() + (method == null ? "" : "." + method) + "] needs a name that has only letters, digits and underscores, and is no word of Java, "
                     + "as the type parameter of Java that stands for it has the same. Rename it", null);
             }
@@ -418,11 +419,11 @@ final class TypeScriptModelValidator {
         }
         for (Field field : type.fields()) {
             if (field.readonly() && !field.parameter() && field.isPublic() && !field.isStatic()) {
-                visitorContext.warn("The field [" + field.name() + OF_NAME + classElement.getName() + "] is readonly, so the configuration is not bound to it. "
+                visitorContext.warn(THE_FIELD + field.name() + OF_NAME + classElement.getName() + "] is readonly, so the configuration is not bound to it. "
                     + "Declare it as a parameter of the constructor, which is given the configuration, or leave out readonly", classElement);
             }
             if (!field.isPublic() && field.annotations().stream().anyMatch(annotation -> annotation.name().equals(CONFIGURATION_BUILDER))) {
-                visitorContext.fail("The field [" + field.name() + OF_NAME + classElement.getName() + "] is a builder the configuration is bound to, but it is private or protected, "
+                visitorContext.fail(THE_FIELD + field.name() + OF_NAME + classElement.getName() + "] is a builder the configuration is bound to, but it is private or protected, "
                     + "so Java cannot reach it. Declare it public", classElement);
             }
         }
@@ -492,7 +493,7 @@ final class TypeScriptModelValidator {
         }
         for (Field field : type.fields()) {
             if (!field.isStatic() && isAnyObject(field.type()) && field.annotations().size() == 1 && field.annotations().get(0).name().equals(AnnotationUtil.INJECT)) {
-                failInjected("The field [" + field.name() + OF_NAME + classElement.getName() + "]", current.position(type.qualifiedName(), field.name()), visitorContext);
+                failInjected(THE_FIELD + field.name() + OF_NAME + classElement.getName() + "]", current.position(type.qualifiedName(), field.name()), visitorContext);
             }
         }
     }

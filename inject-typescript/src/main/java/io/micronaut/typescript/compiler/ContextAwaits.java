@@ -69,7 +69,8 @@ final class ContextAwaits {
     private static final String KEPT = "__micronautC";
     private static final String BOUND = "__micronautB";
     private static final String DECLARE = "const " + KEPT + "=" + CONTEXT + "();let " + BOUND + ";try{";
-    private static final String END = "}finally{" + BOUND + "&&" + BOUND + "()}";
+    private static final String FINALLY = "}finally{";
+    private static final String END = FINALLY + BOUND + "&&" + BOUND + "()}";
     private static final String LET_GO = BOUND + "&&(" + BOUND + "=" + BOUND + "())";
     private static final String BRING_BACK = BOUND + "=" + RESUME + "(" + KEPT + ")";
     private static final String BACK_UNLESS_HELD = BOUND + "||(" + BRING_BACK + ");";
@@ -144,7 +145,7 @@ final class ContextAwaits {
                 // begins by bringing the context back and ends by letting go of it
                 wraps.add(new Wrap(start(file, iterated), file.end(iterated), TURNS + "(", TURNS_WITH_CONTEXT, OPERAND));
                 String turn = BACK_UNLESS_HELD + "try{";
-                String turned = "}finally{" + LET_GO + "}";
+                String turned = FINALLY + LET_GO + "}";
                 if (file.is(body, "Block")) {
                     wraps.add(new Wrap(start(file, body) + 1, file.end(body) - 1, turn, turned, BODY));
                 } else {
@@ -156,7 +157,7 @@ final class ContextAwaits {
                 while (file.is(file.parent(statement), "LabeledStatement")) {
                     statement = file.parent(statement);
                 }
-                wraps.add(new Wrap(start(file, statement), file.end(statement), "try{", "}finally{" + BACK_UNLESS_HELD + "}", STATEMENT));
+                wraps.add(new Wrap(start(file, statement), file.end(statement), "try{", FINALLY + BACK_UNLESS_HELD + "}", STATEMENT));
             } else {
                 continue;
             }

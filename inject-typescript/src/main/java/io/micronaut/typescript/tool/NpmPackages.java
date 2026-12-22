@@ -37,6 +37,7 @@ import java.util.Deque;
 import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -433,10 +434,12 @@ public final class NpmPackages {
 
     // Whether what a package exports is written by name, and not as the conditions of its one entry
     private static boolean isNames(JsonNode exports) {
-        for (Map.Entry<String, JsonNode> export : exports.entries()) {
-            return export.getKey().startsWith(".") || export.getKey().startsWith("#");
+        Iterator<Map.Entry<String, JsonNode>> entries = exports.entries().iterator();
+        if (!entries.hasNext()) {
+            return false;
         }
-        return false;
+        String first = entries.next().getKey();
+        return first.startsWith(".") || first.startsWith("#");
     }
 
     // The path of the package that has a module
