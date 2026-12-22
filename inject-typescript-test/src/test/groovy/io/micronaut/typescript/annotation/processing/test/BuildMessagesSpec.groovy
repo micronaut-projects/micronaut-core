@@ -820,4 +820,44 @@ export class Garage {
         "Models"       | false
         "app/v2_x"     | false
     }
+
+    void "what is injected has a type in Java, or an annotation that says which bean it is: #member"() {
+        when:
+        List<String> errors = buildErrors("app", """import { Inject, Named, Singleton } from "java:jakarta.inject";
+
+export namespace Parts {
+    export class Engine {
+    }
+}
+
+@Singleton
+export class Petrol {
+}
+
+@Singleton
+export class Diesel {
+}
+
+@Singleton
+export class Vehicle {
+    $member
+}
+""")
+
+        then:
+        errors.size() == (message == null ? 0 : 1)
+        message == null || errors[0].contains("app/source.ts:18: $message is declared with a type that Java does not have, so Micronaut cannot tell the bean it is given. "
+            + "Declare a class or an interface at the top of a module for it, or name the bean with a qualifier")
+
+        where:
+        member                                                        | message
+        "constructor(readonly engine: Parts.Engine) {}"                                | "The parameter [engine] of the constructor of [app.Vehicle]"
+        "constructor(readonly engine: Petrol | Diesel) {}"                             | "The parameter [engine] of the constructor of [app.Vehicle]"
+        "@Inject install(engine: Parts.Engine): void {}"                               | "The parameter [engine] of the method [install] of [app.Vehicle]"
+        "@Inject engine!: Parts.Engine;"                                               | "The field [engine] of [app.Vehicle]"
+        "constructor(@Named('main') readonly engine: Parts.Engine) {}"                 | null
+        "@Inject @Named('main') engine!: Parts.Engine;"                                | null
+        "constructor(readonly engine: Petrol, readonly spare: Parts.Engine | null) {}" | null
+        "engine?: Parts.Engine;"                                                       | null
+    }
 }

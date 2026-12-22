@@ -76,7 +76,7 @@ At compile time, Micronaut maps TypeScript signature types to Java types:
 |Underlying aliased type
 |
 
-|Other unions, intersections, conditional/mapped types, object types with methods, object types written inside an alias (e.g., the elements of `type Rows = { id: string }[]`, which is a `List<Object>`)
+|Other unions, intersections, conditional/mapped types, object types with methods, types declared in a `namespace`, object types written inside an alias (e.g., the elements of `type Rows = { id: string }[]`, which is a `List<Object>`)
 |`Object` or `Map`
 |Build error where a precise type is required (such as an injection point).
 |===

@@ -760,4 +760,77 @@ export class Names {
         client.close()
         context.close()
     }
+
+    void "a type of a namespace is an object to Java, as any type it has none for is"() {
+        given:
+        String source = '''
+import { Executable } from "java:io.micronaut.context.annotation";
+import { Singleton } from "java:jakarta.inject";
+
+export namespace Parts {
+    export interface Wheel {
+        size: number;
+    }
+
+    export class Engine {
+        go(): string {
+            return "running";
+        }
+    }
+
+    export enum Fuel {
+        Gas = "gas"
+    }
+}
+
+export class Tank {
+    constructor(readonly options: Tank.Options) {
+    }
+}
+
+export namespace Tank {
+    export interface Options {
+        size: number;
+    }
+}
+
+@Singleton
+export class Garage extends Parts.Engine {
+    @Executable
+    wheels(size: number): Parts.Wheel[] {
+        return [{ size }];
+    }
+
+    @Executable
+    engine(): Parts.Engine {
+        return new Parts.Engine();
+    }
+
+    @Executable
+    start(fuel: Parts.Fuel): string {
+        return `${this.engine().go()} on ${fuel} of ${new Tank({ size: 5 }).options.size}`;
+    }
+}
+'''
+
+        when:
+        Map<String, String> sources = buildStubSources("app", source)
+
+        then:
+        sources["app.Garage"].contains("public List<Object> wheels(double size)")
+        sources["app.Garage"].contains("public Object engine()")
+        sources["app.Garage"].contains("public String start(Object fuel)")
+        sources["app.Tank"].contains("public Tank(Object options)")
+
+        when:
+        ApplicationContext context = buildContext(source)
+        def garage = getBean(context, "app.Garage")
+
+        then:
+        garage.wheels(2)*.size == [2]
+        garage.start("gas") == "running on gas of 5"
+
+        cleanup:
+        context?.close()
+    }
 }

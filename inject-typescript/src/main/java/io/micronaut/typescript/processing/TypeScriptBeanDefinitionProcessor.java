@@ -362,6 +362,7 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
             TypeScriptModelValidator.checkKeywordMethods(classElement, type, visitorContext);
             if (bean && !classElement.isData()) {
                 TypeScriptModelValidator.checkCalledAtCreation(classElement, type, visitorContext);
+                TypeScriptModelValidator.checkInjected(classElement, type, current, visitorContext);
             }
             TypeScriptModelValidator.checkProtected(classElement, type, current, visitorContext);
             TypeScriptModelValidator.reportShapeOnly(classElement, type, current, visitorContext);

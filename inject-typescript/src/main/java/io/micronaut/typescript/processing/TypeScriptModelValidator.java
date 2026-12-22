@@ -455,6 +455,44 @@ final class TypeScriptModelValidator {
         }
     }
 
+    // What a bean is given is found by its type. One Java has no type for, as a union or a type of a namespace, is any
+    // object to it, which every bean is: an annotation has to say which one is meant.
+    static void checkInjected(TypeScriptClassElement classElement, Type type, TypeScriptProcessingEnvironment current, TypeScriptVisitorContext visitorContext) {
+        Method constructor = TypeScriptModel.constructor(type, current.types());
+        if (constructor != null) {
+            checkInjected(classElement, constructor, "the constructor", current, visitorContext);
+        }
+        for (Method method : type.methods()) {
+            if (!method.isStatic() && method.annotations().stream().anyMatch(annotation -> annotation.name().equals(AnnotationUtil.INJECT))) {
+                checkInjected(classElement, method, "the method [" + method.name() + "]", current, visitorContext);
+            }
+        }
+        for (Field field : type.fields()) {
+            if (!field.isStatic() && isAnyObject(field.type()) && field.annotations().size() == 1 && field.annotations().get(0).name().equals(AnnotationUtil.INJECT)) {
+                failInjected("The field [" + field.name() + OF_NAME + classElement.getName() + "]", current.position(type.qualifiedName(), field.name()), visitorContext);
+            }
+        }
+    }
+
+    private static void checkInjected(TypeScriptClassElement classElement, Method method, String called, TypeScriptProcessingEnvironment current,
+                                      TypeScriptVisitorContext visitorContext) {
+        for (Parameter parameter : method.parameters()) {
+            if (isAnyObject(parameter.type()) && !parameter.defaulted() && parameter.annotations().isEmpty()) {
+                failInjected("The parameter [" + parameter.name() + "] of " + called + " of [" + classElement.getName() + "]",
+                    current.position(classElement.getName(), method.name()), visitorContext);
+            }
+        }
+    }
+
+    private static void failInjected(String injected, @Nullable String position, TypeScriptVisitorContext visitorContext) {
+        visitorContext.fail((position == null ? "" : position + ": ") + injected + " is declared with a type that Java does not have, so Micronaut cannot tell the bean it is given. "
+            + "Declare a class or an interface at the top of a module for it, or name the bean with a qualifier", null);
+    }
+
+    private static boolean isAnyObject(TypeReference type) {
+        return !type.typeVariable() && !type.nullable() && type.name().equals(TypeReference.OBJECT.name());
+    }
+
     // A method that is private or protected is no method of the Java type, unless it overrides one of a Java class: what
     // its decorators ask of Micronaut, advice around it, a route or a listener, would not happen, where Java has a
     // protected method and Micronaut proxies it. A class says so with public.
