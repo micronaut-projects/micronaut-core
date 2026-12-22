@@ -9,16 +9,12 @@ import io.micronaut.context.annotation.Requires
 import io.micronaut.http.annotation.Controller
 import io.micronaut.http.annotation.Get
 import io.micronaut.runtime.server.EmbeddedServer
-import jakarta.annotation.PreDestroy
+import io.netty.buffer.Unpooled
 import org.slf4j.LoggerFactory
 import reactor.core.publisher.Mono
-import reactor.core.scheduler.Scheduler
-import reactor.core.scheduler.Schedulers
 import spock.lang.Specification
-import spock.util.concurrent.PollingConditions
 
 import java.nio.charset.StandardCharsets
-import java.time.Duration
 import java.util.concurrent.CopyOnWriteArrayList
 
 class HttpPipelineDepthLogSpec extends Specification {
@@ -31,22 +27,21 @@ class HttpPipelineDepthLogSpec extends Specification {
         appender.start()
         logger.level = Level.DEBUG
         logger.addAppender(appender)
-        EmbeddedServer server = ApplicationContext.run(EmbeddedServer, ['spec.name': 'HttpPipelineDepthLogSpec'])
-        Socket socket = new Socket(server.host, server.port)
+        def ctx = ApplicationContext.run(['spec.name': 'HttpPipelineDepthLogSpec'])
+        def channel = ((NettyHttpServer) ctx.getBean(EmbeddedServer)).buildEmbeddedChannel(false)
 
-        when: "more requests than the codec accepts are sent without waiting for a response. They are short, so that a single read takes more than the limit"
-        socket.outputStream.write(("GET /d HTTP/1.1\r\n\r\n" * 1000).getBytes(StandardCharsets.US_ASCII))
-        socket.outputStream.flush()
+        when: "a single read contains more requests than the codec accepts without a response"
+        channel.writeInbound(Unpooled.copiedBuffer("GET /pipeline-depth HTTP/1.1\r\n\r\n" * 200, StandardCharsets.US_ASCII))
+        channel.runPendingTasks()
+        def events = appender.events.findAll { it.formattedMessage.contains("maxPipelineDepth exceeded") }
 
         then:
-        new PollingConditions(timeout: 10).eventually {
-            assert appender.events.any { it.formattedMessage.contains("maxPipelineDepth exceeded") }
-        }
-        appender.events.findAll { it.formattedMessage.contains("maxPipelineDepth exceeded") }.every { it.level == Level.DEBUG }
+        !events.isEmpty()
+        events.every { it.level == Level.DEBUG }
 
         cleanup:
-        socket?.close()
-        server?.close()
+        channel?.finishAndReleaseAll()
+        ctx?.close()
         logger.detachAppender(appender)
         logger.level = oldLevel
     }
@@ -60,20 +55,12 @@ class HttpPipelineDepthLogSpec extends Specification {
         }
     }
 
-    @Controller("/d")
+    @Controller("/pipeline-depth")
     @Requires(property = "spec.name", value = "HttpPipelineDepthLogSpec")
-    static class SlowController {
-        // not the shared scheduler, whose threads outlive this test
-        private final Scheduler delays = Schedulers.newSingle("pipeline-depth-delays")
-
-        @PreDestroy
-        void close() {
-            delays.dispose()
-        }
-
+    static class UnansweredController {
         @Get
-        Mono<String> slow() {
-            return Mono.delay(Duration.ofMillis(50), delays).map { "slow" }
+        Mono<String> unanswered() {
+            return Mono.never()
         }
     }
 }
