@@ -183,7 +183,7 @@ class JsWorkersShutdownTest {
         CountDownLatch release = new CountDownLatch(1);
         CompletableFuture<String> waited = worker.submit(() -> {
             waiting.countDown();
-            return JsEventLoop.waitFor(held);
+            return JsEventLoop.waitFor(() -> held);
         });
         assertTrue(waiting.await(20, TimeUnit.SECONDS));
         // handed to the worker as it waits: the first is run by it, and holds it while the second is handed over

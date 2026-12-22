@@ -511,7 +511,7 @@ public final class JsBean {
     @Nullable Object readElsewhere(String member) {
         JsEventLoop owner = Objects.requireNonNull(home.get());
         try {
-            return JsEventLoop.waitFor(owner.<@Nullable Object>submit(() -> {
+            return JsEventLoop.waitFor(() -> owner.<@Nullable Object>submit(() -> {
                 Value value = instance(owner).getMember(member);
                 return value == null || value.canExecute() ? null : JsFunctions.leaving(value);
             }));
@@ -639,7 +639,7 @@ public final class JsBean {
         JsEventLoop assigned = assigned(arguments);
         try {
             // what the converter did not copy is a view of a JavaScript object, which the caller cannot be handed
-            return JsEventLoop.waitFor(assigned.<@Nullable T>submit(() -> JsBeanArguments.leaving(converter.convert(invoke(assigned, method, arguments)), exportName, method)));
+            return JsEventLoop.waitFor(() -> assigned.<@Nullable T>submit(() -> JsBeanArguments.leaving(converter.convert(invoke(assigned, method, arguments)), exportName, method)));
         } catch (CompletionException e) {
             throw JsBeanArguments.rethrow(e);
         }

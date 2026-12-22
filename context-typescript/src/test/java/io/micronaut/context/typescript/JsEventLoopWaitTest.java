@@ -78,7 +78,7 @@ class JsEventLoopWaitTest {
     // thread needs the loop that waits.
     @Test
     void aWaitingLoopRunsWhatAThreadThatIsNoLoopHandsIt() throws Exception {
-        CompletableFuture<String> answered = waits.submit(() -> JsEventLoop.waitFor(other.submit(() -> {
+        CompletableFuture<String> answered = waits.submit(() -> JsEventLoop.waitFor(() -> other.submit(() -> {
             try {
                 return threads.submit(() -> waits.submit(() -> "answered by the waiting loop").get(5, TimeUnit.SECONDS)).get(10, TimeUnit.SECONDS);
             } catch (Exception e) {
@@ -94,7 +94,7 @@ class JsEventLoopWaitTest {
         CompletableFuture<String> held = new CompletableFuture<>();
         Supplier<String> named = () -> PropagatedContext.getOrEmpty().find(Named.class).map(Named::name).orElse("none");
         CompletableFuture<String> ended = PropagatedContext.empty().plus(new Named("the call that waits")).propagate(
-            () -> waits.submit(() -> JsEventLoop.waitFor(held) + " with " + named.get()));
+            () -> waits.submit(() -> JsEventLoop.waitFor(() -> held) + " with " + named.get()));
         try {
             awaitTheWait();
             // handed over by a thread that has no context, and by one that has another
@@ -122,7 +122,7 @@ class JsEventLoopWaitTest {
         ThreadLocal<String> kept = new ThreadLocal<>();
         Supplier<String> read = () -> String.valueOf(kept.get());
         CompletableFuture<String> ended = PropagatedContext.empty().plus(new Kept(kept, "of the call that waits")).propagate(
-            () -> waits.submit(() -> JsEventLoop.waitFor(held)));
+            () -> waits.submit(() -> JsEventLoop.waitFor(() -> held)));
         try {
             awaitTheWait();
             assertEquals("of the call that waits", waits.submit(read).get(10, TimeUnit.SECONDS));
@@ -163,7 +163,7 @@ class JsEventLoopWaitTest {
             CompletableFuture<String> ended = waits.submit(() -> {
                 thread.set(Thread.currentThread());
                 try {
-                    return JsEventLoop.waitFor(never);
+                    return JsEventLoop.waitFor(() -> never);
                 } catch (IllegalStateException e) {
                     // the thread is told again that it was interrupted, and the loop forgets it before its next task
                     return e.getMessage() + ", interrupted: " + Thread.interrupted();
@@ -186,7 +186,7 @@ class JsEventLoopWaitTest {
         List<String> order = new CopyOnWriteArrayList<>();
         CountDownLatch ran = new CountDownLatch(1);
         CompletableFuture<String> ended = waits.submit(() -> {
-            String value = JsEventLoop.waitFor(held);
+            String value = JsEventLoop.waitFor(() -> held);
             order.add("the wait ended");
             return value;
         });
@@ -244,7 +244,7 @@ class JsEventLoopWaitTest {
             } catch (InterruptedException e) {
                 throw new IllegalStateException(e);
             }
-            return JsEventLoop.waitFor(held);
+            return JsEventLoop.waitFor(() -> held);
         });
         try {
             assertTrue(busy.await(10, TimeUnit.SECONDS));

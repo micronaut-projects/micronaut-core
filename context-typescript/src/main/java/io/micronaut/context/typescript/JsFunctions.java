@@ -259,7 +259,7 @@ final class JsFunctions {
                     loop.execute(() -> loop.toPublisher(call(given), JsFunctions::leaving).subscribe(subscriber));
                 case NOTHING, VALUE, ANY -> {
                     try {
-                        yield JsEventLoop.waitFor(loop.<@Nullable Object>submit(() -> answer(call(given))));
+                        yield JsEventLoop.waitFor(() -> loop.<@Nullable Object>submit(() -> answer(call(given))));
                     } catch (CompletionException e) {
                         throw JsBean.rethrow(e);
                     }

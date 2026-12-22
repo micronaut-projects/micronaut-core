@@ -38,7 +38,6 @@ import org.slf4j.LoggerFactory;
 import java.lang.reflect.InvocationTargetException;
 import java.math.BigInteger;
 import java.nio.ByteBuffer;
-import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.IdentityHashMap;
@@ -112,12 +111,7 @@ public final class JsEventLoop implements AutoCloseable {
     private static final HostAccess DEFAULT_HOST_ACCESS = hostAccess(List.of());
 
     private final ScheduledExecutorService executor;
-    // what other threads hand this loop while it waits for another loop, which it runs as it waits
-    private final Object waiting = new Object();
-    private final ArrayDeque<Runnable> handedWhileWaiting = new ArrayDeque<>();
-    // how many waits the loop is in, one inside the other: written under the lock, and read without it by a thread
-    // that hands a task over, which takes the lock only where the loop waits
-    private volatile int waits;
+    private final JsLoopMailbox mailbox;
     // What the loop has begun and not finished: the calls of Java that wait for what JavaScript returned to settle,
     // and what JavaScript awaits of Java. Written on the loop's thread alone, and read by whoever reports it.
     private final AtomicInteger unfinished = new AtomicInteger();
@@ -163,6 +157,7 @@ public final class JsEventLoop implements AutoCloseable {
 
     private JsEventLoop(Engine engine, ScheduledExecutorService executor, JsModuleFileSystem modules, HostAccess hostAccess, int index, Executor blockingExecutor, @Nullable String name, @Nullable Runnable onClose) {
         this.executor = executor;
+        this.mailbox = new JsLoopMailbox(executor);
         this.modules = modules;
         this.index = index;
         this.blockingExecutor = blockingExecutor;
@@ -482,96 +477,31 @@ public final class JsEventLoop implements AutoCloseable {
         executor.execute(task);
     }
 
-    // Hands a task to the loop's thread. A loop that waits for a call it carried to another loop runs the task as
-    // it waits, whichever thread hands it over: the other loop may need it to answer, or a thread which that loop
-    // waits for in turn, as it does in a blocking call of Java. The task so runs before those queued before the wait
-    // began: the tasks of one source that are to run in order go through JsOrderedTasks.
+    // Hands a task to the loop's thread, or to the loop as it waits where another thread hands it over
     private void dispatch(Runnable task) {
-        if (waits > 0 && CURRENT.get() != this) {
-            synchronized (waiting) {
-                if (waits > 0) {
-                    handedWhileWaiting.add(task);
-                    waiting.notifyAll();
-                    return;
-                }
-            }
+        if (CURRENT.get() == this) {
+            executor.execute(task);
+        } else {
+            mailbox.hand(task);
         }
-        executor.execute(task);
     }
 
     /**
-     * Waits for what a call carried to another loop gives. An event loop that waits runs, as it waits, what other
+     * Hands a call to another loop and waits for what it gives. An event loop that waits runs, as it waits, what other
      * threads hand it, so that two loops that need each other to answer do not wait for ever: an object of one loop
      * is read on its loop by the call the other loop carried there. Any other thread just waits.
      *
      * <p>The wait of an event loop ends when its thread is interrupted, with an {@link IllegalStateException}: the
      * call goes on where it was carried to.</p>
      *
-     * @param future What the call gives
+     * @param handOver Hands the call over, and gives what it will give. The loop waits by the time it is called: a
+     *     call handed over before that could need this loop, and find it neither waiting nor free.
      * @param <T> The type of the value
      * @return The value
      */
-    static <T extends @Nullable Object> T waitFor(CompletableFuture<T> future) {
+    static <T extends @Nullable Object> T waitFor(Supplier<CompletableFuture<T>> handOver) {
         JsEventLoop current = CURRENT.get();
-        return current == null || future.isDone() ? future.join() : current.serving(future);
-    }
-
-    private <T> T serving(CompletableFuture<T> future) {
-        synchronized (waiting) {
-            waits++;
-        }
-        future.whenComplete((ignored, failure) -> {
-            synchronized (waiting) {
-                waiting.notifyAll();
-            }
-        });
-        try {
-            while (true) {
-                Runnable next;
-                synchronized (waiting) {
-                    while (!future.isDone() && handedWhileWaiting.isEmpty()) {
-                        waiting.wait();
-                    }
-                    // the loop goes on as soon as it has its answer: what it was handed since is left for later
-                    next = future.isDone() ? null : handedWhileWaiting.poll();
-                }
-                if (next == null) {
-                    break;
-                }
-                // no part of the call that waits: it runs without the context of that call, and with its own
-                // where it carries one. What an element of the waiting call's context put into the thread, as the
-                // diagnostic context of a logger, stays there: only what put it there can take it away
-                if (PropagatedContext.exists()) {
-                    PropagatedContext.empty().propagate(next);
-                } else {
-                    next.run();
-                }
-            }
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            if (!future.isDone()) {
-                // to wait on without running what is handed over could wait for ever
-                throw new IllegalStateException("Interrupted while waiting for a call that was carried to another event loop", e);
-            }
-        } finally {
-            List<Runnable> left = new ArrayList<>();
-            synchronized (waiting) {
-                waits--;
-                if (waits == 0) {
-                    left.addAll(handedWhileWaiting);
-                    handedWhileWaiting.clear();
-                }
-            }
-            // what was handed over as the wait ended runs as any task does, unless the loop has closed meanwhile
-            for (Runnable task : left) {
-                try {
-                    executor.execute(task);
-                } catch (RejectedExecutionException e) {
-                    refuse(task, String.valueOf(e.getMessage()));
-                }
-            }
-        }
-        return future.join();
+        return current == null ? handOver.get().join() : current.mailbox.waitFor(handOver);
     }
 
     /**

@@ -41,7 +41,7 @@ snippet::docs.eventloops.visits[tags="visits", indent=0, language="typescript"]
 A `@OneObject` bean has a single JavaScript instance pinned to one event loop—matching standard Java singleton semantics:
 
 * Calls from other event loops are dispatched to the owning loop, and the calling loop waits for the result. Beans on other loops receive the Java wrapper object that performs this dispatch.
-* **Deadlock-safe waiting:** While a loop waits for another loop to answer, it still services incoming requests from the target loop (for example, reading a field on an object passed from the waiting loop), so mutual calls between two loops do not deadlock.
+* **Deadlock-safe waiting:** While a loop waits for another loop to answer, it still services incoming requests from the target loop (for example, reading a field on an object passed from the waiting loop), so loops that call each other, however many there are, do not deadlock.
 * **Eager creation:** Unlike per-loop beans (which instantiate lazily on each loop), a `@OneObject` bean's JavaScript instance is created immediately when Micronaut creates the bean, respecting `@DependsOn` ordering.
 * **Performance trade-off:** Cross-loop waiting adds contention. Keep hot-path beans stateless and reserve `@OneObject` for beans whose shared state is essential.
 * Beans extending a Java class are implicitly `@OneObject`.
