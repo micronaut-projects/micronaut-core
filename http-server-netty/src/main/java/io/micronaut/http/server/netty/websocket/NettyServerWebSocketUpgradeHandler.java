@@ -15,6 +15,7 @@
  */
 package io.micronaut.http.server.netty.websocket;
 
+import io.micronaut.context.BeanContext;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.convert.ConversionService;
 import io.micronaut.core.execution.ExecutionFlow;
@@ -43,6 +44,9 @@ import io.micronaut.http.server.netty.RoutingInBoundHandler;
 import io.micronaut.http.server.netty.configuration.NettyHttpServerConfiguration;
 import io.micronaut.http.server.netty.handler.OutboundAccess;
 import io.micronaut.http.server.netty.handler.RequestHandler;
+import io.micronaut.inject.BeanDefinition;
+import io.micronaut.inject.ExecutableMethod;
+import io.micronaut.inject.qualifiers.Qualifiers;
 import io.micronaut.web.router.RouteAttributes;
 import io.micronaut.web.router.RouteMatch;
 import io.micronaut.web.router.Router;
@@ -63,6 +67,8 @@ import io.netty.handler.codec.http.HttpHeaderNames;
 import io.netty.handler.codec.http.HttpHeaderValues;
 import io.netty.handler.codec.http.HttpHeaders;
 import io.netty.handler.codec.http.websocketx.CloseWebSocketFrame;
+import io.netty.handler.codec.http.websocketx.WebSocketServerHandshakeException;
+import io.netty.handler.codec.http.websocketx.WebSocketVersion;
 import io.netty.handler.codec.http.websocketx.WebSocketServerHandshaker;
 import io.netty.handler.codec.http.websocketx.WebSocketServerHandshakerFactory;
 import io.netty.handler.ssl.SslHandler;
@@ -93,6 +99,7 @@ public final class NettyServerWebSocketUpgradeHandler implements RequestHandler 
     public static final String COMPRESSION_HANDLER = "WebSocketServerCompressionHandler";
 
     private static final Logger LOG = LoggerFactory.getLogger(NettyServerWebSocketUpgradeHandler.class);
+    private static final int DEFAULT_MAX_PAYLOAD_LENGTH = 65536;
     private static final AsciiString WEB_SOCKET_HEADER_VALUE = AsciiString.cached("websocket");
 
     private final Router router;
@@ -102,6 +109,7 @@ public final class NettyServerWebSocketUpgradeHandler implements RequestHandler 
     private final NettyEmbeddedServices nettyEmbeddedServices;
     private final ConversionService conversionService;
     private final NettyHttpServerConfiguration serverConfiguration;
+    private final int maxPayloadLength;
     @Nullable
     private WebSocketServerHandshaker handshaker;
     private boolean cancelUpgrade = false;
@@ -121,6 +129,16 @@ public final class NettyServerWebSocketUpgradeHandler implements RequestHandler 
                                               WebSocketSessionRepository webSocketSessionRepository,
                                               ConversionService conversionService,
                                               NettyHttpServerConfiguration serverConfiguration) {
+        this(embeddedServices, webSocketSessionRepository, conversionService, serverConfiguration,
+            maxPayloadLength(embeddedServices.getApplicationContext()));
+    }
+
+    NettyServerWebSocketUpgradeHandler(NettyEmbeddedServices embeddedServices,
+                                       WebSocketSessionRepository webSocketSessionRepository,
+                                       ConversionService conversionService,
+                                       NettyHttpServerConfiguration serverConfiguration,
+                                       int maxPayloadLength) {
+        this.maxPayloadLength = maxPayloadLength;
         this.router = embeddedServices.getRouter();
         this.webSocketBeanRegistry = WebSocketBeanRegistry.forServer(embeddedServices.getApplicationContext());
         this.webSocketSessionRepository = webSocketSessionRepository;
@@ -128,6 +146,35 @@ public final class NettyServerWebSocketUpgradeHandler implements RequestHandler 
         this.nettyEmbeddedServices = embeddedServices;
         this.conversionService = conversionService;
         this.serverConfiguration = serverConfiguration;
+    }
+
+    /**
+     * The largest {@link OnMessage#maxPayloadLength()} of the server WebSocket endpoints. A
+     * compressed frame must not inflate past it.
+     *
+     * @return The largest payload length
+     */
+    @Internal
+    public int getMaxPayloadLength() {
+        return maxPayloadLength;
+    }
+
+    /**
+     * Compute the largest {@link OnMessage#maxPayloadLength()} of the server WebSocket endpoints.
+     *
+     * @param beanContext The bean context
+     * @return The largest payload length
+     */
+    static int maxPayloadLength(BeanContext beanContext) {
+        int max = 0;
+        for (BeanDefinition<?> definition : beanContext.getBeanDefinitions(Qualifiers.byStereotype(ServerWebSocket.class))) {
+            for (ExecutableMethod<?, ?> method : definition.getExecutableMethods()) {
+                if (method.isAnnotationPresent(OnMessage.class)) {
+                    max = Math.max(max, method.intValue(OnMessage.class, "maxPayloadLength").orElse(DEFAULT_MAX_PAYLOAD_LENGTH));
+                }
+            }
+        }
+        return max == 0 ? DEFAULT_MAX_PAYLOAD_LENGTH : max;
     }
 
     static boolean isWebSocketUpgrade(io.netty.handler.codec.http. HttpRequest request) {
@@ -140,7 +187,8 @@ public final class NettyServerWebSocketUpgradeHandler implements RequestHandler 
 
     @Override
     public void accept(ChannelHandlerContext ctx, io.netty.handler.codec.http.HttpRequest request, CloseableByteBody body, OutboundAccess outboundAccess) {
-        if (isWebSocketUpgrade(request)) {
+        // a request whose head failed to decode is answered like any other request: 400 and close
+        if (isWebSocketUpgrade(request) && !request.decoderResult().isFailure()) {
             final NettyHttpRequest<?> msg;
             try {
                 msg = new NettyHttpRequest<>(request, body, ctx, conversionService, serverConfiguration);
@@ -174,17 +222,17 @@ public final class NettyServerWebSocketUpgradeHandler implements RequestHandler 
                 return;
             }
 
-            Optional<UriRouteMatch<Object, Object>> optionalRoute = router.find(HttpMethod.GET, msg.getPath(), msg)
-                .filter(rm -> rm.isAnnotationPresent(OnMessage.class) || rm.isAnnotationPresent(OnOpen.class))
-                .findFirst();
+            Optional<UriRouteMatch<Object, Object>> optionalRoute = findWebSocketRoute(router, msg);
 
-            WebsocketRequestLifecycle requestLifecycle = new WebsocketRequestLifecycle(routeExecutor, optionalRoute.orElse(null));
+            WebsocketRequestLifecycle requestLifecycle = new WebsocketRequestLifecycle(routeExecutor, router, optionalRoute.orElse(null));
             ExecutionFlow<HttpResponse<?>> responseFlow = ExecutionFlow.async(
                 ctx.channel().eventLoop(),
                 () -> PropagatedContext.getOrEmpty().plus(new ServerHttpRequestContext(msg))
                     .propagate(() -> requestLifecycle.handle(msg))
             );
             responseFlow.onComplete((response, throwable) -> {
+                // the upgrade does not read the body of its request
+                body.close();
                 if (response == null) {
                     return;
                 }
@@ -218,6 +266,7 @@ public final class NettyServerWebSocketUpgradeHandler implements RequestHandler 
             if (LOG.isDebugEnabled()) {
                 LOG.debug("Cancelling websocket upgrade, handler was removed while request was processing");
             }
+            Objects.requireNonNull(next).responseWritten(msg);
             return;
         }
 
@@ -228,7 +277,32 @@ public final class NettyServerWebSocketUpgradeHandler implements RequestHandler 
             //Adding new handler to the existing pipeline to handle WebSocket Messages
             WebSocketBean<?> webSocketBean = webSocketBeanRegistry.getWebSocket(routeMatch.getTarget().getClass());
 
-            handleHandshake(ctx, msg, webSocketBean, actualResponse);
+            if (!isSupportedVersion(msg)) {
+                // Hixie-75/76 or an unknown version: nothing is written to the channel directly
+                if (LOG.isDebugEnabled()) {
+                    LOG.debug("Rejecting websocket upgrade with an unsupported version: {}", msg.getHeaders().get(HttpHeaderNames.SEC_WEBSOCKET_VERSION));
+                }
+                outboundAccess.attachment(msg);
+                outboundAccess.closeAfterWrite();
+                Objects.requireNonNull(next).writeResponse(outboundAccess, msg,
+                    HttpResponse.status(HttpStatus.UPGRADE_REQUIRED)
+                        .header(HttpHeaderNames.SEC_WEBSOCKET_VERSION, WebSocketVersion.V13.toHttpHeaderValue()),
+                    null);
+                return;
+            }
+
+            try {
+                handleHandshake(ctx, msg, webSocketBean, actualResponse);
+            } catch (RuntimeException e) {
+                // rejected before anything was written: answered like a malformed request
+                if (LOG.isDebugEnabled()) {
+                    LOG.debug("Rejecting websocket upgrade: {}", e.getMessage());
+                }
+                outboundAccess.attachment(msg);
+                outboundAccess.closeAfterWrite();
+                Objects.requireNonNull(next).writeResponse(outboundAccess, msg, HttpResponse.badRequest(), null);
+                return;
+            }
 
             ChannelPipeline pipeline = ctx.pipeline();
 
@@ -253,8 +327,9 @@ public final class NettyServerWebSocketUpgradeHandler implements RequestHandler 
                 } catch (NoSuchElementException ignored) {
                 }
 
-                // websocket needs auto read for now
-                ctx.channel().config().setAutoRead(true);
+                // websocket needs auto read for now, once the open handler completed and did not
+                // close the session
+                ctx.channel().config().setAutoRead(webSocketHandler.readsFrames());
             } catch (Throwable e) {
                 if (LOG.isErrorEnabled()) {
                     LOG.error("Error opening WebSocket: {}", e.getMessage(), e);
@@ -262,8 +337,25 @@ public final class NettyServerWebSocketUpgradeHandler implements RequestHandler 
                 ctx.writeAndFlush(new CloseWebSocketFrame(CloseReason.INTERNAL_ERROR.getCode(), CloseReason.INTERNAL_ERROR.getReason()));
             }
         } else {
+            // the request is released once the response was written
+            outboundAccess.attachment(msg);
             Objects.requireNonNull(next).writeResponse(outboundAccess, msg, actualResponse, null);
         }
+    }
+
+    /**
+     * @param request The upgrade request
+     * @return Whether the request asks for a WebSocket version of RFC 6455 or its drafts 7 and 8
+     */
+    private static boolean isSupportedVersion(HttpRequest<?> request) {
+        String version = request.getHeaders().get(HttpHeaderNames.SEC_WEBSOCKET_VERSION);
+        if (version == null) {
+            return false;
+        }
+        String trimmed = version.trim();
+        return trimmed.equals(WebSocketVersion.V13.toHttpHeaderValue())
+            || trimmed.equals(WebSocketVersion.V08.toHttpHeaderValue())
+            || trimmed.equals(WebSocketVersion.V07.toHttpHeaderValue());
     }
 
     /**
@@ -302,15 +394,15 @@ public final class NettyServerWebSocketUpgradeHandler implements RequestHandler 
         }
         Channel channel = ctx.channel();
         if (handshaker == null) {
-            return WebSocketServerHandshakerFactory.sendUnsupportedVersionResponse(channel);
-        } else {
-            return handshaker.handshake(
-                    channel,
-                    req.toFullHttpRequest(),
-                    nettyHeaders,
-                    channel.newPromise()
-            );
+            // the version was checked before
+            throw new WebSocketServerHandshakeException("Unsupported WebSocket version");
         }
+        return handshaker.handshake(
+                channel,
+                req.toFullHttpRequest(),
+                nettyHeaders,
+                channel.newPromise()
+        );
     }
 
     /**
@@ -323,6 +415,14 @@ public final class NettyServerWebSocketUpgradeHandler implements RequestHandler 
     private String getWebSocketURL(ChannelHandlerContext ctx, HttpRequest req) {
         boolean isSecure = ctx.pipeline().get(SslHandler.class) != null;
         return (isSecure ? SCHEME_SECURE_WEBSOCKET : SCHEME_WEBSOCKET) + req.getHeaders().get(HttpHeaderNames.HOST) + req.getUri();
+    }
+
+    private static Optional<UriRouteMatch<Object, Object>> findWebSocketRoute(Router router, HttpRequest<?> request) {
+        return router.find(HttpMethod.GET, request.getPath(), request)
+            .filter(rm -> rm.isAnnotationPresent(OnMessage.class) || rm.isAnnotationPresent(OnOpen.class))
+            // WebSocket endpoints are default routes, not upgraded on a listener that does not expose them
+            .filter(rm -> rm.getRouteInfo().getPort() != null || router.exposesDefaultRoutes(request))
+            .findFirst();
     }
 
     @Override
@@ -340,8 +440,14 @@ public final class NettyServerWebSocketUpgradeHandler implements RequestHandler 
 
         boolean shouldProceedNormally;
 
-        WebsocketRequestLifecycle(RouteExecutor routeExecutor, @Nullable RouteMatch<?> route) {
+        @Nullable
+        RouteMatch<?> matchedRoute;
+
+        final Router router;
+
+        WebsocketRequestLifecycle(RouteExecutor routeExecutor, Router router, @Nullable RouteMatch<?> route) {
             super(routeExecutor);
+            this.router = router;
             this.route = route;
         }
 
@@ -357,7 +463,16 @@ public final class NettyServerWebSocketUpgradeHandler implements RequestHandler 
 
             ExecutionFlow<HttpResponse<?>> response;
             if (route != null) {
-                response = runWithFilters(request, (filteredRequest, propagatedContext) -> ExecutionFlow.just(proceed));
+                response = runWithPreMatchingFilters(request, this::matchRoute, (filteredRequest, propagatedContext) -> {
+                    // A pre-matching filter can rewrite the request, upgrade to the route the filters were selected for
+                    RouteMatch<?> matched = this.matchedRoute;
+                    if (matched == null) {
+                        return ExecutionFlow.error(new HttpStatusException(HttpStatus.NOT_FOUND, "WebSocket Not Found"));
+                    }
+                    RouteAttributes.setRouteMatch(proceed, matched);
+                    RouteAttributes.setRouteInfo(proceed, matched.getRouteInfo());
+                    return ExecutionFlow.just(proceed);
+                });
             } else {
                 response = onError(request, new HttpStatusException(HttpStatus.NOT_FOUND, "WebSocket Not Found"))
                     .putInContext(ServerRequestContext.KEY, request);
@@ -368,6 +483,15 @@ public final class NettyServerWebSocketUpgradeHandler implements RequestHandler 
                 }
                 return r;
             });
+        }
+
+        private void matchRoute(HttpRequest<?> request) {
+            UriRouteMatch<Object, Object> matched = findWebSocketRoute(router, request).orElse(null);
+            matchedRoute = matched;
+            if (matched != null) {
+                RouteAttributes.setRouteMatch(request, matched);
+                RouteAttributes.setRouteInfo(request, matched.getRouteInfo());
+            }
         }
     }
 }

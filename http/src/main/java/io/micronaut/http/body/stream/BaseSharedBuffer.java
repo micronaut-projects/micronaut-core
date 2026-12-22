@@ -32,6 +32,9 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Objects;
 import java.util.OptionalLong;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Base type for a shared buffer that distributes a single {@link BufferConsumer} input to multiple
@@ -265,12 +268,15 @@ public abstract class BaseSharedBuffer implements BufferConsumer {
 
         working = true;
         boolean last = --reserved == 0;
+        // A pending full subscriber still needs the buffered data, so the buffer may only be
+        // handed over or dropped once no full subscriber waits for it.
+        boolean dropBuffer = last && fullSubscribers == null;
         if (subscriber != null) {
             if (subscribers == null) {
                 subscribers = new ArrayList<>(1);
             }
             subscribers.add(subscriber);
-            forwardInitialBuffer(subscriber, last);
+            forwardInitialBuffer(subscriber, dropBuffer);
             if (error != null) {
                 subscriber.error(error);
             } else if (bufferSizeExceeded != null) {
@@ -281,7 +287,7 @@ public abstract class BaseSharedBuffer implements BufferConsumer {
                 subscriber.complete();
             }
         } else {
-            forwardInitialBuffer(null, last);
+            forwardInitialBuffer(null, dropBuffer);
         }
         afterSubscribe(last);
         working = false;
@@ -295,7 +301,8 @@ public abstract class BaseSharedBuffer implements BufferConsumer {
      * this method will SOMETIMES return an immediate ExecutionFlow instead as an optimization.
      *
      * @param targetFlow The delayed flow to use if {@code canReturnImmediate} is false and/or
-     *                   we have to wait for the result
+     *                   we have to wait for the result. Its subclass registers
+     *                   {@link #cancelFull0} to run when it is cancelled
      * @param specificUpstream The upstream for the subscriber. This is used to call allowDiscard if there was an error
      * @param canReturnImmediate Whether we can return an immediate ExecutionFlow instead of
      *                  {@code targetFlow}, when appropriate
@@ -309,6 +316,7 @@ public abstract class BaseSharedBuffer implements BufferConsumer {
         }
 
         ExecutionFlow<ReadBuffer> ret = targetFlow;
+        boolean cancelled = false;
 
         working = true;
         boolean last = --reserved == 0;
@@ -335,11 +343,42 @@ public abstract class BaseSharedBuffer implements BufferConsumer {
                 fullSubscribers = new ArrayList<>(1);
             }
             fullSubscribers.add(targetFlow);
+            // cancelFull0 can have run before a subscribe that was delayed
+            cancelled = targetFlow.isCancelled();
         }
         afterSubscribe(last);
         working = false;
+        if (cancelled) {
+            cancelFull0(targetFlow, specificUpstream);
+        }
 
         return ret;
+    }
+
+    /**
+     * Remove a subscriber of {@link #subscribeFull0} whose flow was cancelled before the input
+     * completed, e.g. by a request timeout while the body is still read. Like a cancelled
+     * {@link AsFlux} reader, it takes nothing anymore: the bytes buffered for it are dropped
+     * unless another reader still needs them, and its upstream does not have to send the rest.
+     * The flow never completes.
+     * <br>Not thread safe, caller must handle concurrency.
+     *
+     * @param targetFlow       The flow passed to {@link #subscribeFull0}
+     * @param specificUpstream The upstream for the subscriber
+     */
+    protected final void cancelFull0(DelayedExecutionFlow<ReadBuffer> targetFlow, BufferConsumer.Upstream specificUpstream) {
+        if (fullSubscribers == null || !fullSubscribers.remove(targetFlow)) {
+            // not subscribed yet, or already completed
+            return;
+        }
+        if (fullSubscribers.isEmpty()) {
+            fullSubscribers = null;
+            if (reserved == 0) {
+                discardBuffer();
+            }
+        }
+        specificUpstream.allowDiscard();
+        specificUpstream.disregardBackpressure();
     }
 
     /**
@@ -471,11 +510,18 @@ public abstract class BaseSharedBuffer implements BufferConsumer {
                         discardBuffer();
                         // new subscribers will recognize that the limit has been exceeded. Streaming
                         // subscribers can proceed normally. Need to notify buffering subscribers
-                        if (fullSubscribers != null) {
-                            for (DelayedExecutionFlow<?> fullSubscriber : fullSubscribers) {
+                        List<DelayedExecutionFlow<ReadBuffer>> full = fullSubscribers;
+                        if (full != null) {
+                            // first: the failure of one can cancel another reentrantly
+                            fullSubscribers = null;
+                            for (DelayedExecutionFlow<?> fullSubscriber : full) {
                                 fullSubscriber.completeExceptionally(bufferSizeExceeded);
                             }
-                            fullSubscribers = null;
+                        }
+                        if (subscribers == null && reserved <= 0) {
+                            // nobody can use the body anymore, let the upstream drop the rest
+                            // instead of reading it
+                            rootUpstream.allowDiscard();
                         }
                     }
                 }
@@ -483,7 +529,7 @@ public abstract class BaseSharedBuffer implements BufferConsumer {
                     if (buffer == null) {
                         buffer = new ArrayList<>();
                     }
-                    buffer.add(rb.move());
+                    ReadBufferCoalescing.add(buffer, rb.move(), readBufferFactory);
                 }
             }
             working = false;
@@ -506,18 +552,24 @@ public abstract class BaseSharedBuffer implements BufferConsumer {
         }
         complete = true;
         expectedLength = lengthSoFar;
-        if (notifySubscribers && subscribers != null) {
-            for (BufferConsumer subscriber : subscribers) {
-                subscriber.complete();
+        List<BufferConsumer> streaming = subscribers;
+        if (notifySubscribers && streaming != null) {
+            // by index, up to the subscribers there are now: a subscriber can claim another
+            // reservation of this buffer while it is completed, which appends to this list. That
+            // new subscriber is completed by subscribe0
+            for (int i = 0, n = streaming.size(); i < n; i++) {
+                streaming.get(i).complete();
             }
         }
-        if (fullSubscribers != null && bufferSizeExceeded == null) {
+        List<DelayedExecutionFlow<ReadBuffer>> full = fullSubscribers;
+        if (full != null && bufferSizeExceeded == null) {
+            // first: completing one can cancel another reentrantly
+            fullSubscribers = null;
             boolean last = reserved <= 0;
-            for (Iterator<DelayedExecutionFlow<ReadBuffer>> iterator = fullSubscribers.iterator(); iterator.hasNext(); ) {
+            for (Iterator<DelayedExecutionFlow<ReadBuffer>> iterator = full.iterator(); iterator.hasNext(); ) {
                 DelayedExecutionFlow<ReadBuffer> fullSubscriber = iterator.next();
                 fullSubscriber.complete(getBufferedData(last && !iterator.hasNext()));
             }
-            fullSubscribers = null;
         }
     }
 
@@ -530,24 +582,27 @@ public abstract class BaseSharedBuffer implements BufferConsumer {
     @Override
     public void error(Throwable e) {
         if (error != null) {
-            if (error != e) {
-                error.addSuppressed(e);
-            }
+            // keep the first failure as is: it is not owned by this buffer and may be shared
             return;
         }
 
         error = e;
         discardBuffer();
-        if (subscribers != null) {
-            for (BufferConsumer subscriber : subscribers) {
-                subscriber.error(e);
+        List<BufferConsumer> streaming = subscribers;
+        if (streaming != null) {
+            // by index, like in complete0: a subscriber added while another is failed gets the
+            // error from subscribe0
+            for (int i = 0, n = streaming.size(); i < n; i++) {
+                streaming.get(i).error(e);
             }
         }
-        if (fullSubscribers != null && bufferSizeExceeded == null) {
-            for (DelayedExecutionFlow<?> fullSubscriber : fullSubscribers) {
+        List<DelayedExecutionFlow<ReadBuffer>> full = fullSubscribers;
+        if (full != null && bufferSizeExceeded == null) {
+            // first: the failure of one can cancel another reentrantly
+            fullSubscribers = null;
+            for (DelayedExecutionFlow<?> fullSubscriber : full) {
                 fullSubscriber.completeExceptionally(e);
             }
-            fullSubscribers = null;
         }
     }
 
@@ -557,9 +612,37 @@ public abstract class BaseSharedBuffer implements BufferConsumer {
      * similar methods.
      */
     public static final class AsFlux implements BufferConsumer {
+        /**
+         * Value of {@link #outstanding} after the cancel. Far below zero, so that it stays
+         * negative whatever is added to it afterwards.
+         */
+        private static final long RELEASED = Long.MIN_VALUE / 2;
+
         private final BaseSharedBuffer sharedBuffer;
         private final Sinks.Many<ReadBuffer> sink = Sinks.many().unicast().onBackpressureBuffer();
         private boolean first = true;
+        /**
+         * Set when the flux is cancelled. This consumer stays subscribed to the shared buffer, so
+         * it still receives the data that follows.
+         */
+        private volatile boolean cancelled;
+        /**
+         * The bytes this consumer has counted against the buffer limit and that the flux has not
+         * passed on yet. {@link #RELEASED} once the flux is cancelled and those bytes are
+         * returned.
+         */
+        private final AtomicLong outstanding = new AtomicLong();
+        /**
+         * The number of {@link #returnToLimit} calls that are running. The cancel lets the
+         * upstream go on only once none is, so that no bytes it took from {@link #outstanding} are
+         * still counted against the limit.
+         */
+        private final AtomicInteger returning = new AtomicInteger();
+        /**
+         * The upstream to let go on, set by the cancel, and taken by whoever sees no
+         * {@link #returnToLimit} running any more.
+         */
+        private final AtomicReference<Upstream> pendingResume = new AtomicReference<>();
 
         public AsFlux(BaseSharedBuffer sharedBuffer) {
             this.sharedBuffer = sharedBuffer;
@@ -567,6 +650,11 @@ public abstract class BaseSharedBuffer implements BufferConsumer {
 
         @Override
         public void add(ReadBuffer buf) {
+            if (cancelled) {
+                // nobody consumes it, so it must not count as buffered either
+                buf.close();
+                return;
+            }
             if (first) {
                 // we need to upgrade to an atomic tracker so that we can properly subtract in doOnNext
                 sharedBuffer.sizeLimitTrackers = new SizeLimitTracker.TrackerPair(
@@ -574,12 +662,51 @@ public abstract class BaseSharedBuffer implements BufferConsumer {
                 );
                 first = false;
             }
-            Exception bufferExceededExc = sharedBuffer.sizeLimitTrackers.bufferedSize().add(buf.readable());
+            int size = buf.readable();
+            Exception bufferExceededExc = sharedBuffer.sizeLimitTrackers.bufferedSize().add(size);
             if (bufferExceededExc != null) {
                 sink.tryEmitError(bufferExceededExc);
                 buf.close();
-            } else if (sink.tryEmitNext(buf) != Sinks.EmitResult.OK) {
+            } else if (outstanding.addAndGet(size) < 0) {
+                // cancelled in the meantime: the cancel has not seen these bytes
+                sharedBuffer.sizeLimitTrackers.bufferedSize().subtract(size);
                 buf.close();
+            } else if (sink.tryEmitNext(buf) != Sinks.EmitResult.OK) {
+                // not handed to the flux, so doOnNext never returns what was just counted
+                returnToLimit(size);
+                buf.close();
+            }
+        }
+
+        /**
+         * Returns bytes to the buffer limit, unless the cancel already returned them.
+         */
+        private void returnToLimit(int size) {
+            returning.incrementAndGet();
+            try {
+                if (outstanding.addAndGet(-size) >= 0) {
+                    sharedBuffer.sizeLimitTrackers.bufferedSize().subtract(size);
+                }
+            } finally {
+                if (returning.decrementAndGet() == 0) {
+                    resumeIfCancelled();
+                }
+            }
+        }
+
+        /**
+         * Lets the upstream go on after the cancel, once no bytes of this consumer are counted
+         * against the buffer limit any more.
+         */
+        private void resumeIfCancelled() {
+            // Plain read first: this runs after almost every chunk, and only a cancel sets
+            // pendingResume, which it does before it checks returning.
+            if (pendingResume.get() == null) {
+                return;
+            }
+            Upstream upstream = pendingResume.getAndSet(null);
+            if (upstream != null) {
+                upstream.disregardBackpressure();
             }
         }
 
@@ -598,12 +725,25 @@ public abstract class BaseSharedBuffer implements BufferConsumer {
                 .doOnSubscribe(s -> upstream.start())
                 .doOnNext(bb -> {
                     int size = bb.readable();
-                    sharedBuffer.sizeLimitTrackers.bufferedSize().subtract(size);
+                    returnToLimit(size);
                     upstream.onBytesConsumed(size);
                 })
                 .doOnCancel(() -> {
+                    cancelled = true;
+                    // what is still queued for the flux is discarded by it. Return it to the limit
+                    // here, once and before the upstream is told to go on: the data that follows
+                    // is for the other readers and must not be counted on top of it
+                    long queued = outstanding.getAndSet(RELEASED);
+                    if (queued > 0) {
+                        sharedBuffer.sizeLimitTrackers.bufferedSize().subtract(queued);
+                    }
                     upstream.allowDiscard();
-                    upstream.disregardBackpressure();
+                    // a returnToLimit that took its bytes from outstanding before the getAndSet
+                    // may not have returned them to the limit yet: then it lets the upstream go on
+                    pendingResume.set(upstream);
+                    if (returning.get() == 0) {
+                        resumeIfCancelled();
+                    }
                 })
                 .doOnDiscard(ReadBuffer.class, ReadBuffer::close);
         }

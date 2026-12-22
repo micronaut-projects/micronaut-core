@@ -69,10 +69,12 @@ import reactor.core.scheduler.Schedulers;
 import reactor.util.context.Context;
 
 import java.security.Principal;
+import java.util.ArrayDeque;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Queue;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
@@ -93,6 +95,15 @@ public class NettyServerWebSocketHandler extends AbstractNettyWebSocketHandler {
      */
     public static final String ID = "websocket-handler";
 
+    /**
+     * How many messages of the largest size the frames held while the open handler runs may add up to.
+     */
+    private static final int MAX_MESSAGES_WHILE_OPENING = 4;
+    /**
+     * How many frames may be held while the open handler runs.
+     */
+    private static final int MAX_FRAMES_WHILE_OPENING = 256;
+
     private final NettyWebSocketSession serverSession;
     private final NettyEmbeddedServices nettyEmbeddedServices;
     @Nullable
@@ -104,6 +115,19 @@ public class NettyServerWebSocketHandler extends AbstractNettyWebSocketHandler {
     private final Argument<?> pongArgument;
     private final ThreadSelectionConfiguration threadSelection;
     private final ExecutorSelector executorSelector;
+    private final Channel channel;
+    /**
+     * The frames received while the open handler runs, handled once it completed. Event loop only.
+     */
+    private final Queue<WebSocketFrame> framesWhileOpening = new ArrayDeque<>();
+    /**
+     * Whether the open handler runs: the frames wait. Event loop only.
+     */
+    private boolean opening;
+    /**
+     * The payload bytes held in {@link #framesWhileOpening}. Event loop only.
+     */
+    private long bytesWhileOpening;
 
     /**
      * Default constructor.
@@ -191,7 +215,19 @@ public class NettyServerWebSocketHandler extends AbstractNettyWebSocketHandler {
         this.coroutineHelper = coroutineHelper;
         RouteAttributes.setRouteMatch(request, routeMatch);
 
-        callOpenMethod(ctx).onComplete((v, t) -> {
+        this.channel = ctx.channel();
+        ExecutionFlow<?> openFlow = callOpenMethod(ctx);
+        boolean openPending = openFlow.tryComplete() == null;
+        // the messages are handled once the open handler completed, which may reject the session
+        opening = openPending;
+        openFlow.onComplete((v, t) -> {
+            if (openPending) {
+                if (channel.eventLoop().inEventLoop()) {
+                    opened();
+                } else {
+                    channel.eventLoop().execute(this::opened);
+                }
+            }
             if (t != null) {
                 forwardErrorToUser(ctx, e -> {
                     if (LOG.isErrorEnabled()) {
@@ -409,9 +445,86 @@ public class NettyServerWebSocketHandler extends AbstractNettyWebSocketHandler {
         });
     }
 
+    /**
+     * @return Whether the open handler still runs, the frames wait
+     */
+    boolean isOpening() {
+        return opening;
+    }
+
+    /**
+     * @return The number of frames held while the open handler runs. Event loop only
+     */
+    int framesHeldWhileOpening() {
+        return framesWhileOpening.size();
+    }
+
+    /**
+     * @return Whether the frames can be read: the open handler completed and did not close the session
+     */
+    boolean readsFrames() {
+        return !opening && serverSession.isOpen();
+    }
+
+    @Override
+    protected void channelRead0(ChannelHandlerContext ctx, Object msg) {
+        if (msg instanceof WebSocketFrame && !serverSession.isOpen()) {
+            // the session was closed (e.g. by the open handler), no frame reaches the handlers
+            return;
+        }
+        if (opening && msg instanceof WebSocketFrame frame) {
+            // the frames are already inflated: hold a burst of a few messages, as a client may send
+            // them right after the upgrade, and bound the count too, as empty frames add no bytes
+            bytesWhileOpening += frame.content().readableBytes();
+            if (bytesWhileOpening > (long) MAX_MESSAGES_WHILE_OPENING * getMaxPayloadLength()
+                || framesWhileOpening.size() >= MAX_FRAMES_WHILE_OPENING) {
+                releaseFramesWhileOpening();
+                rejectTooLargeMessage(ctx);
+                return;
+            }
+            framesWhileOpening.add(frame.retain());
+        } else {
+            super.channelRead0(ctx, msg);
+        }
+    }
+
+    private void releaseFramesWhileOpening() {
+        WebSocketFrame frame;
+        while ((frame = framesWhileOpening.poll()) != null) {
+            frame.release();
+        }
+        bytesWhileOpening = 0;
+    }
+
+    /**
+     * Handles the frames received while the open handler ran, and reads the next.
+     */
+    private void opened() {
+        opening = false;
+        bytesWhileOpening = 0;
+        ChannelHandlerContext ctx = channel.pipeline().context(this);
+        WebSocketFrame frame;
+        while ((frame = framesWhileOpening.poll()) != null) {
+            try {
+                if (ctx != null) {
+                    super.channelRead0(ctx, frame);
+                }
+            } catch (Throwable t) {
+                // not called from the inbound pipeline, so handle the error as it would
+                exceptionCaught(ctx, t);
+            } finally {
+                frame.release();
+            }
+        }
+        // the replayed frames may wait for a message in flight: then completing it resumes reading
+        if (ctx != null && serverSession.isOpen() && !isReadPaused()) {
+            channel.config().setAutoRead(true);
+        }
+    }
+
     @Override
     public void handlerRemoved(ChannelHandlerContext ctx) throws Exception {
-        Channel channel = ctx.channel();
+        releaseFramesWhileOpening();
         channel.attr(NettyWebSocketSession.WEB_SOCKET_SESSION_KEY).set(null);
         if (LOG.isDebugEnabled()) {
             LOG.debug("Removing WebSocket Server session: {}", serverSession);

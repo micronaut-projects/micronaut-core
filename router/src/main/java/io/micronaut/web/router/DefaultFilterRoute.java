@@ -27,9 +27,12 @@ import io.micronaut.http.filter.GenericHttpFilter;
 import org.jspecify.annotations.Nullable;
 
 import java.net.URI;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -46,6 +49,8 @@ import java.util.function.Supplier;
 final class DefaultFilterRoute implements FilterRoute {
 
     private final List<String> patterns = new ArrayList<>(1);
+    private final List<String> contextPathPatterns = new ArrayList<>(0);
+    private @Nullable String contextPath;
     private final Supplier<GenericHttpFilter> filterSupplier;
     private final AnnotationMetadataResolver annotationMetadataResolver;
     private @Nullable Set<HttpMethod> httpMethods;
@@ -166,7 +171,51 @@ final class DefaultFilterRoute implements FilterRoute {
 
     @Override
     public String[] getPatterns() {
-        return patterns.toArray(StringUtils.EMPTY_STRING_ARRAY);
+        String contextPath = this.contextPath;
+        if (contextPath == null || contextPathPatterns.isEmpty()) {
+            return patterns.toArray(StringUtils.EMPTY_STRING_ARRAY);
+        }
+        List<String> all = new ArrayList<>(patterns.size() + contextPathPatterns.size());
+        all.addAll(patterns);
+        for (String pattern : contextPathPatterns) {
+            all.add(StringUtils.prependUri(contextPath, pattern));
+        }
+        return all.toArray(StringUtils.EMPTY_STRING_ARRAY);
+    }
+
+    /**
+     * Makes the patterns added so far relative to the server context path. A pattern that already starts
+     * with the context path segment is kept as is. A relative pattern matches the part of a request path
+     * after the context path, and the whole path of a request outside the context path (routes such as
+     * WebSocket or function routes that are not mounted under the context path).
+     * Must be called after the patterns and the pattern style are set.
+     *
+     * @param contextPath The server context path
+     */
+    void contextPath(@Nullable String contextPath) {
+        if (contextPath == null) {
+            return;
+        }
+        String normalized = contextPath.startsWith("/") ? contextPath : "/" + contextPath;
+        while (normalized.endsWith("/")) {
+            normalized = normalized.substring(0, normalized.length() - 1);
+        }
+        if (normalized.isEmpty()) {
+            return;
+        }
+        this.contextPath = normalized;
+        boolean ant = getPatternStyle() == FilterPatternStyle.ANT;
+        for (Iterator<String> i = patterns.iterator(); i.hasNext(); ) {
+            String pattern = i.next();
+            if (!isUnderContextPath(normalized, pattern)) {
+                i.remove();
+                contextPathPatterns.add(ant && !pattern.startsWith("/") ? "/" + pattern : pattern);
+            }
+        }
+    }
+
+    private static boolean isUnderContextPath(String contextPath, String path) {
+        return path.startsWith(contextPath) && (path.length() == contextPath.length() || path.charAt(contextPath.length()) == '/');
     }
 
     @Override
@@ -176,7 +225,7 @@ final class DefaultFilterRoute implements FilterRoute {
 
     @Override
     public Optional<GenericHttpFilter> match(HttpMethod method, URI uri) {
-        return match(method, uri.getPath());
+        return match(method, uri.getRawPath());
     }
 
     @Override
@@ -186,15 +235,76 @@ final class DefaultFilterRoute implements FilterRoute {
         }
         PathMatcher matcher = getPatternStyle().getPathMatcher();
         for (String pattern : patterns) {
-            if (matcher.matches(pattern, path)) {
-                GenericHttpFilter filter = getFilter();
-                if (!GenericHttpFilter.isEnabled(filter)) {
-                    return Optional.empty();
+            if (matches(matcher, pattern, path)) {
+                return enabledFilter();
+            }
+        }
+        String contextPath = this.contextPath;
+        if (contextPath != null && !contextPathPatterns.isEmpty()) {
+            String relativePath = path;
+            if (isUnderContextPath(contextPath, path)) {
+                relativePath = path.length() == contextPath.length() ? "/" : path.substring(contextPath.length());
+            }
+            for (String pattern : contextPathPatterns) {
+                if (matches(matcher, pattern, relativePath)) {
+                    return enabledFilter();
                 }
-                return Optional.of(filter);
             }
         }
         return Optional.empty();
+    }
+
+    private Optional<GenericHttpFilter> enabledFilter() {
+        GenericHttpFilter filter = getFilter();
+        if (!GenericHttpFilter.isEnabled(filter)) {
+            return Optional.empty();
+        }
+        return Optional.of(filter);
+    }
+
+    /**
+     * Match a filter pattern against the request path and against the forms of the path the
+     * router and the static resource resolver use: the path without its trailing slash, and the
+     * percent-decoded path.
+     *
+     * @param matcher The path matcher
+     * @param pattern The filter pattern
+     * @param path    The raw request path
+     * @return Whether any form of the path matches the pattern
+     */
+    static boolean matches(PathMatcher matcher, String pattern, String path) {
+        if (matcher.matches(pattern, path)) {
+            return true;
+        }
+        if (path.isEmpty()) {
+            return matcher.matches(pattern, "/");
+        }
+        String stripped = trimTrailingSlash(path);
+        if (stripped != null && matcher.matches(pattern, stripped)) {
+            return true;
+        }
+        if (path.indexOf('%') == -1) {
+            return false;
+        }
+        String decoded;
+        try {
+            decoded = URLDecoder.decode(path.replace("+", "%2B"), StandardCharsets.UTF_8);
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+        if (matcher.matches(pattern, decoded)) {
+            return true;
+        }
+        String decodedStripped = trimTrailingSlash(decoded);
+        return decodedStripped != null && matcher.matches(pattern, decodedStripped);
+    }
+
+    private static @Nullable String trimTrailingSlash(String path) {
+        int length = path.length();
+        if (length > 1 && path.charAt(length - 1) == '/') {
+            return path.substring(0, length - 1);
+        }
+        return null;
     }
 
     @Override

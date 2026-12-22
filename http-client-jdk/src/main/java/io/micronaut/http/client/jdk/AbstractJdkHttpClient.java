@@ -39,10 +39,12 @@ import io.micronaut.http.client.exceptions.HttpClientException;
 import io.micronaut.http.client.exceptions.HttpClientExceptionUtils;
 import io.micronaut.http.client.exceptions.HttpClientResponseException;
 import io.micronaut.http.client.exceptions.NoHostException;
+import io.micronaut.http.client.exceptions.ReadTimeoutException;
 import io.micronaut.http.client.filter.ClientFilterResolutionContext;
 import io.micronaut.http.client.jdk.cookie.CookieDecoder;
 import io.micronaut.http.codec.MediaTypeCodecRegistry;
 import io.micronaut.http.context.ContextPathUtils;
+import io.micronaut.http.cookie.ClientCookieEncoder;
 import io.micronaut.http.cookie.Cookie;
 import io.micronaut.http.filter.FilterRunner;
 import io.micronaut.http.filter.GenericHttpFilter;
@@ -63,7 +65,6 @@ import javax.net.ssl.SSLParameters;
 import java.io.IOException;
 import java.net.Authenticator;
 import java.net.CookieManager;
-import java.net.HttpCookie;
 import java.net.InetSocketAddress;
 import java.net.PasswordAuthentication;
 import java.net.ProxySelector;
@@ -72,10 +73,16 @@ import java.net.URI;
 import java.net.URISyntaxException;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
+import java.time.Duration;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
+import java.util.TreeSet;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
 import static io.micronaut.http.client.exceptions.HttpClientExceptionUtils.populateServiceId;
@@ -94,6 +101,15 @@ abstract class AbstractJdkHttpClient {
     public static final String H2C_ERROR_MESSAGE = "H2C is not supported by the JDK HTTP client";
     public static final String H3_ERROR_MESSAGE = "HTTP/3 is not supported by the JDK HTTP client";
     public static final String WEIRD_ALPN_ERROR_MESSAGE = "The only supported ALPN modes are [" + HttpVersionSelection.ALPN_HTTP_1 + "] or [" + HttpVersionSelection.ALPN_HTTP_1 + "," + HttpVersionSelection.ALPN_HTTP_2 + "]";
+    /**
+     * The headers that are never copied to a redirect to another origin.
+     */
+    private static final List<String> ALWAYS_CROSS_ORIGIN_FILTERED_HEADERS = List.of(
+        io.micronaut.http.HttpHeaders.AUTHORIZATION,
+        io.micronaut.http.HttpHeaders.COOKIE,
+        io.micronaut.http.HttpHeaders.ORIGIN,
+        io.micronaut.http.HttpHeaders.REFERER
+    );
     @Nullable
     protected final LoadBalancer loadBalancer;
     @Nullable
@@ -102,6 +118,11 @@ abstract class AbstractJdkHttpClient {
     @Nullable
     protected final String contextPath;
     protected final HttpClient client;
+    /**
+     * Not used by the client: the cookies of a request are sent in its {@code Cookie} header,
+     * and the cookies a response sets are not kept, because a client is shared by the requests
+     * of different users.
+     */
     protected final CookieManager cookieManager;
     protected final RequestBinderRegistry requestBinderRegistry;
     @Nullable
@@ -118,8 +139,7 @@ abstract class AbstractJdkHttpClient {
     @Nullable
     protected MessageBodyHandlerRegistry messageBodyHandlerRegistry;
     /**
-     * The client for raw exchanges: it keeps no cookies, because the exchanges a raw client
-     * relays belong to different users. Built on first use.
+     * The client for raw exchanges. Built on first use.
      */
     final Supplier<HttpClient> rawClient;
 
@@ -206,11 +226,11 @@ abstract class AbstractJdkHttpClient {
             this.contextPath = null;
         }
 
-        this.client = buildClient(true);
-        this.rawClient = SupplierUtil.memoized(() -> buildClient(false));
+        this.client = buildClient();
+        this.rawClient = SupplierUtil.memoized(this::buildClient);
     }
 
-    private HttpClient buildClient(boolean cookies) {
+    private HttpClient buildClient() {
         HttpClient.Builder builder = HttpClient.newBuilder();
         configuration.getConnectTimeout().ifPresent(builder::connectTimeout);
 
@@ -239,10 +259,8 @@ abstract class AbstractJdkHttpClient {
             builder.version(HttpClient.Version.HTTP_1_1);
         }
 
-        builder.followRedirects(configuration.isFollowRedirects() ? HttpClient.Redirect.NORMAL : HttpClient.Redirect.NEVER);
-        if (cookies) {
-            builder.cookieHandler(cookieManager);
-        }
+        // redirects are followed by sendAsync, so that the redirect settings of the configuration apply
+        builder.followRedirects(HttpClient.Redirect.NEVER);
 
         Optional<SocketAddress> proxyAddress = configuration.getProxyAddress();
         if (proxyAddress.isPresent()) {
@@ -270,16 +288,23 @@ abstract class AbstractJdkHttpClient {
         );
     }
 
-    private static HttpCookie toJdkCookie(Cookie cookie,
-                                          io.micronaut.http.HttpRequest<?> request,
-                                          String host) {
-        HttpCookie newCookie = new HttpCookie(cookie.getName(), cookie.getValue());
-        newCookie.setMaxAge(cookie.getMaxAge());
-        newCookie.setDomain(host);
-        newCookie.setHttpOnly(cookie.isHttpOnly());
-        newCookie.setSecure(cookie.isSecure());
-        newCookie.setPath(cookie.getPath() == null ? request.getPath() : cookie.getPath());
-        return newCookie;
+    private static String cookieHeader(@Nullable String existing, Collection<Cookie> cookies) {
+        StringBuilder value = new StringBuilder();
+        if (existing != null) {
+            // the cookies of the request replace those of the same name in the header
+            for (String pair : existing.split(";")) {
+                String trimmed = pair.trim();
+                int eq = trimmed.indexOf('=');
+                String name = eq < 0 ? trimmed : trimmed.substring(0, eq).trim();
+                if (!trimmed.isEmpty() && cookies.stream().noneMatch(c -> c.getName().equals(name))) {
+                    value.append(trimmed).append("; ");
+                }
+            }
+        }
+        for (Cookie cookie : cookies) {
+            value.append(ClientCookieEncoder.INSTANCE.encode(cookie)).append("; ");
+        }
+        return value.substring(0, value.length() - 2);
     }
 
     private HttpClient.Builder configureProxy(
@@ -296,7 +321,11 @@ abstract class AbstractJdkHttpClient {
             if (username != null && password != null) {
                 builder = builder.authenticator(new Authenticator() {
                     @Override
-                    protected PasswordAuthentication getPasswordAuthentication() {
+                    protected @Nullable PasswordAuthentication getPasswordAuthentication() {
+                        // the proxy credentials are only for the proxy, never for an origin server challenge
+                        if (getRequestorType() != RequestorType.PROXY) {
+                            return null;
+                        }
                         return new PasswordAuthentication(username, password.toCharArray());
                     }
                 });
@@ -363,12 +392,16 @@ abstract class AbstractJdkHttpClient {
     protected <I> Mono<HttpRequest> mapToHttpRequest(io.micronaut.http.HttpRequest<I> request, @Nullable Argument<?> bodyType) {
         return resolveRequestUri(request)
             .map(uri -> {
-                cookieDecoder.decode(request).ifPresent(cookies -> cookies.getAll().forEach(cookie -> {
-                    HttpCookie newCookie = toJdkCookie(cookie, request, uri.getHost());
-                    cookieManager.getCookieStore().add(uri, newCookie);
-                }));
-
-                return HttpRequestFactory.builder(uri, request, configuration, bodyType, mediaTypeCodecRegistry, messageBodyHandlerRegistry).build();
+                HttpRequest.Builder builder = HttpRequestFactory.builder(uri, request, configuration, bodyType, mediaTypeCodecRegistry, messageBodyHandlerRegistry);
+                // the cookies go in the Cookie header of this request only: a cookie store would
+                // send them, and the cookies a response sets, with the later requests of other users
+                cookieDecoder.decode(request).ifPresent(cookies -> {
+                    Set<Cookie> all = cookies.getAll();
+                    if (!all.isEmpty()) {
+                        builder.setHeader(io.micronaut.http.HttpHeaders.COOKIE, cookieHeader(request.getHeaders().get(io.micronaut.http.HttpHeaders.COOKIE), all));
+                    }
+                });
+                return builder.build();
             });
     }
 
@@ -457,6 +490,29 @@ abstract class AbstractJdkHttpClient {
         return (Publisher<R>) Mono.from(ReactiveExecutionFlow.fromFlow(runner.run(request)).toPublisher());
     }
 
+    /**
+     * The request timeout of {@link java.net.http.HttpRequest.Builder#timeout} ends when the
+     * response headers arrive. Apply the request timeout to the whole exchange, including the
+     * body, like the Netty client.
+     */
+    private <T> Mono<T> withRequestTimeout(CompletableFuture<T> future) {
+        Mono<T> mono = Mono.fromCompletionStage(future);
+        Duration requestTimeout = configuration.getRequestTimeout();
+        if (requestTimeout == null) {
+            // for compatibility, like the Netty client
+            requestTimeout = configuration.getReadTimeout()
+                .filter(d -> !d.isNegative())
+                .map(d -> d.plusSeconds(1)).orElse(null);
+        }
+        if (requestTimeout == null || requestTimeout.isNegative()) {
+            return mono;
+        }
+        return mono.timeout(requestTimeout, Mono.defer(() -> {
+            future.cancel(true);
+            return Mono.error(ReadTimeoutException.TIMEOUT_EXCEPTION);
+        }));
+    }
+
     protected <O> Publisher<io.micronaut.http.HttpResponse<O>> responsePublisher(
         io.micronaut.http.HttpRequest<?> request,
         @Nullable Argument<O> bodyType
@@ -473,9 +529,10 @@ abstract class AbstractJdkHttpClient {
                 HttpHeadersUtil.trace(log,
                     () -> httpRequest.headers().map().keySet(),
                     headerName -> httpRequest.headers().allValues(headerName));
-                return client.sendAsync(httpRequest, java.net.http.HttpResponse.BodyHandlers.ofByteArray());
+                int maxContentLength = configuration.getMaxContentLength();
+                return sendAsync(client, httpRequest, responseInfo -> new LimitedBodySubscriber<>(java.net.http.HttpResponse.BodySubscribers.ofByteArray(), maxContentLength));
             })
-            .flatMap(Mono::fromCompletionStage)
+            .flatMap(this::withRequestTimeout)
             .onErrorMap(IOException.class, e -> new HttpClientException("Error sending request: " + e.getMessage(), e))
             .onErrorMap(InterruptedException.class, e -> new HttpClientException("Error sending request: " + e.getMessage(), e))
             .handle((netResponse, sink) -> {
@@ -493,5 +550,185 @@ abstract class AbstractJdkHttpClient {
                     sink.next(response(netResponse, bodyType));
                 }
             });
+    }
+
+    /**
+     * Send a request, and follow the redirects of the response if the configuration says so.
+     * The JDK client does not follow redirects itself, because it would copy headers the
+     * configuration filters (e.g. {@link HttpClientConfiguration#getRedirectCrossOriginFilteredHeaders()})
+     * to the redirect target.
+     *
+     * @param httpClient  The JDK client to send the request with
+     * @param request     The request
+     * @param bodyHandler The handler of the body of the final response
+     * @param <T>         The body type
+     * @return The final response
+     */
+    final <T> CompletableFuture<java.net.http.HttpResponse<T>> sendAsync(
+        HttpClient httpClient,
+        HttpRequest request,
+        java.net.http.HttpResponse.BodyHandler<T> bodyHandler
+    ) {
+        if (!configuration.isFollowRedirects()) {
+            return httpClient.sendAsync(request, bodyHandler);
+        }
+        CompletableFuture<java.net.http.HttpResponse<T>> result = new CompletableFuture<>();
+        AtomicReference<CompletableFuture<?>> inFlight = new AtomicReference<>();
+        // cancelling the result cancels the exchange that is in flight
+        result.whenComplete((response, error) -> {
+            CompletableFuture<?> exchange = inFlight.get();
+            if (result.isCancelled() && exchange != null) {
+                exchange.cancel(true);
+            }
+        });
+        sendFollowingRedirects(httpClient, request, bodyHandler, 0, result, inFlight);
+        return result;
+    }
+
+    private <T> void sendFollowingRedirects(
+        HttpClient httpClient,
+        HttpRequest request,
+        java.net.http.HttpResponse.BodyHandler<T> bodyHandler,
+        int redirectCount,
+        CompletableFuture<java.net.http.HttpResponse<T>> result,
+        AtomicReference<CompletableFuture<?>> inFlight
+    ) {
+        if (result.isDone()) {
+            return;
+        }
+        CompletableFuture<java.net.http.HttpResponse<T>> exchange = httpClient.sendAsync(request, responseInfo -> redirectUri(request, responseInfo.statusCode(), responseInfo.headers()) == null
+            ? bodyHandler.apply(responseInfo)
+            // the body of a redirect that is followed is discarded
+            : java.net.http.HttpResponse.BodySubscribers.replacing(null));
+        inFlight.set(exchange);
+        if (result.isCancelled()) {
+            exchange.cancel(true);
+            return;
+        }
+        exchange.whenComplete((response, error) -> {
+            if (error != null) {
+                result.completeExceptionally(error);
+                return;
+            }
+            try {
+                URI location = redirectUri(request, response.statusCode(), response.headers());
+                if (location == null) {
+                    result.complete(response);
+                    return;
+                }
+                int nextRedirectCount = redirectCount + 1;
+                if (nextRedirectCount > configuration.getMaxRedirects()) {
+                    result.completeExceptionally(populateServiceId(
+                        new HttpClientException("Maximum number of redirects exceeded at redirect count: " + nextRedirectCount),
+                        clientId,
+                        configuration
+                    ));
+                    return;
+                }
+                HttpRequest redirectRequest = redirectRequest(request, response.statusCode(), location);
+                if (log.isDebugEnabled()) {
+                    log.debug("Client {} Following redirect {} to: {}", clientId, response.statusCode(), redirectRequest);
+                }
+                sendFollowingRedirects(httpClient, redirectRequest, bodyHandler, nextRedirectCount, result, inFlight);
+            } catch (Throwable t) {
+                // result must always complete, or the caller waits forever
+                result.completeExceptionally(t instanceof HttpClientException || !(t instanceof Exception) ? t : populateServiceId(
+                    new HttpClientException("Failed to follow the redirect: " + t.getMessage(), t),
+                    clientId,
+                    configuration
+                ));
+            }
+        });
+    }
+
+    /**
+     * The URI a response redirects to, if the redirect is followed.
+     *
+     * @param request    The request
+     * @param statusCode The status of the response
+     * @param headers    The headers of the response
+     * @return The redirect URI, or {@code null} if the response is not a redirect to follow
+     */
+    @Nullable
+    private URI redirectUri(HttpRequest request, int statusCode, java.net.http.HttpHeaders headers) {
+        if (statusCode != 301 && statusCode != 302 && statusCode != 303 && statusCode != 307 && statusCode != 308) {
+            return null;
+        }
+        Optional<String> location = headers.firstValue(io.micronaut.http.HttpHeaders.LOCATION);
+        if (location.isEmpty()) {
+            return null;
+        }
+        URI redirectUri;
+        try {
+            redirectUri = request.uri().resolve(new URI(location.get()));
+        } catch (URISyntaxException | IllegalArgumentException e) {
+            return null;
+        }
+        if (redirectUri.getHost() == null) {
+            if (log.isDebugEnabled()) {
+                log.debug("Client {} Not following redirect {} to a location without a host: {}", clientId, statusCode, location.get());
+            }
+            return null;
+        }
+        String scheme = redirectUri.getScheme();
+        // like HttpClient.Redirect.NORMAL: no redirects from https to http
+        if (scheme == null || !(scheme.equalsIgnoreCase(request.uri().getScheme()) || scheme.equalsIgnoreCase("https"))) {
+            return null;
+        }
+        return redirectUri;
+    }
+
+    /**
+     * Build the request that follows a redirect. The headers the configuration filters for
+     * this redirect are not copied.
+     *
+     * @param request    The request that was redirected
+     * @param statusCode The redirect status
+     * @param location   The redirect URI
+     * @return The request to the redirect URI
+     */
+    private HttpRequest redirectRequest(HttpRequest request, int statusCode, URI location) {
+        String method = request.method();
+        // a 303 changes the method to GET (but, unlike HttpClient.Redirect.NORMAL, keeps HEAD
+        // as RFC 9110 allows), a 301 or 302 only changes a POST to a GET like
+        // HttpClient.Redirect.NORMAL, and any other redirect keeps the method and body
+        boolean changeToGet = (statusCode == 303 && !method.equals(io.micronaut.http.HttpMethod.HEAD.name())) ||
+            ((statusCode == 301 || statusCode == 302) && method.equals(io.micronaut.http.HttpMethod.POST.name()));
+        // the body headers are kept for a 307 or 308 like in the Netty client, and for a
+        // 301 or 302 that sends the body again
+        boolean preserveBody = statusCode == 307 || statusCode == 308 ||
+            (!changeToGet && request.bodyPublisher().map(body -> body.contentLength() != 0).orElse(false));
+        Set<String> filteredHeaders = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+        filteredHeaders.addAll(configuration.getRedirectAlwaysFilteredHeaders());
+        if (!isSameOrigin(request.uri(), location)) {
+            filteredHeaders.addAll(configuration.getRedirectCrossOriginFilteredHeaders());
+            // HttpClient.Redirect.NORMAL never sends these to another origin, whatever the configuration
+            filteredHeaders.addAll(ALWAYS_CROSS_ORIGIN_FILTERED_HEADERS);
+        }
+        if (!preserveBody) {
+            filteredHeaders.addAll(configuration.getRedirectAdditionalNonPreserveBodyFilteredHeaders());
+        }
+        HttpRequest.Builder builder = HttpRequest.newBuilder(request, (name, value) -> !filteredHeaders.contains(name))
+            .uri(location);
+        if (changeToGet) {
+            builder.GET();
+        }
+        return builder.build();
+    }
+
+    private static boolean isSameOrigin(URI a, URI b) {
+        String hostA = a.getHost();
+        String hostB = b.getHost();
+        return hostA != null && hostB != null &&
+            a.getScheme().equalsIgnoreCase(b.getScheme()) &&
+            hostA.equalsIgnoreCase(hostB) &&
+            effectivePort(a) == effectivePort(b);
+    }
+
+    private static int effectivePort(URI uri) {
+        if (uri.getPort() != -1) {
+            return uri.getPort();
+        }
+        return "https".equalsIgnoreCase(uri.getScheme()) ? 443 : 80;
     }
 }

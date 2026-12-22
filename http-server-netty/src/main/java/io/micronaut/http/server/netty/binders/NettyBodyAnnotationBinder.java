@@ -25,7 +25,6 @@ import io.micronaut.core.convert.value.ConvertibleValues;
 import io.micronaut.core.execution.ExecutionFlow;
 import io.micronaut.core.io.buffer.ByteBuffer;
 import io.micronaut.core.io.buffer.ReferenceCounted;
-import io.micronaut.core.propagation.PropagatedContext;
 import io.micronaut.http.BasicHttpAttributes;
 import io.micronaut.http.HttpHeaders;
 import io.micronaut.http.HttpRequest;
@@ -40,11 +39,12 @@ import io.micronaut.http.body.InternalByteBody;
 import io.micronaut.http.body.MessageBodyHandlerRegistry;
 import io.micronaut.http.body.MessageBodyReader;
 import io.micronaut.http.codec.CodecException;
-import io.micronaut.http.context.ServerHttpRequestContext;
+import io.micronaut.http.context.ServerRequestContext;
 import io.micronaut.http.exceptions.HttpException;
 import io.micronaut.http.form.FormCapableHttpRequest;
 import io.micronaut.http.multipart.RawFormField;
 import io.micronaut.http.netty.body.NettyByteBodyFactory;
+import io.micronaut.http.server.binding.UnconsumedArgumentRelease;
 import io.micronaut.http.server.multipart.FormFactory;
 import io.micronaut.http.server.netty.NettyHttpRequest;
 import io.micronaut.http.server.netty.configuration.NettyHttpServerConfiguration;
@@ -62,6 +62,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.Supplier;
 
 @Internal
 final class NettyBodyAnnotationBinder<T> extends DefaultBodyAnnotationBinder<T> {
@@ -134,9 +135,10 @@ final class NettyBodyAnnotationBinder<T> extends DefaultBodyAnnotationBinder<T> 
                 // NettyRequestLifecycle will "subscribe" to the execution flow added to routeWaitsFor,
                 // so we can't subscribe directly ourselves. Instead, use the side effect of a map.
                 BasicHttpAttributes.addRouteWaitsFor(nhr, buffered.flatMap(imm ->
-                    PropagatedContext.getOrEmpty().plus(new ServerHttpRequestContext(nhr)).propagate(() -> {
+                    ServerRequestContext.with(nhr, (Supplier<ExecutionFlow<Object>>) () -> {
                         try {
                             result = transform(nhr, context, imm);
+                            releaseIfRouteNotInvoked(nhr, result.orElse(null));
                             return ExecutionFlow.just(null);
                         } catch (Throwable e) {
                             return ExecutionFlow.error(e);
@@ -160,6 +162,23 @@ final class NettyBodyAnnotationBinder<T> extends DefaultBodyAnnotationBinder<T> 
                 return context.getLastError().map(List::of).orElseGet(List::of);
             }
         };
+    }
+
+    /**
+     * A refcounted argument value is owned by the route. Release it with the request if the route
+     * is never invoked.
+     *
+     * @param nhr The request
+     * @param value The bound value
+     */
+    static void releaseIfRouteNotInvoked(NettyHttpRequest<?> nhr, @Nullable Object value) {
+        if (value instanceof io.netty.util.ReferenceCounted rc) {
+            UnconsumedArgumentRelease.add(nhr, () -> {
+                if (rc.refCnt() > 0) {
+                    rc.release();
+                }
+            });
+        }
     }
 
     Optional<T> transform(NettyHttpRequest<?> nhr, ArgumentConversionContext<T> context, AvailableByteBody imm) throws Throwable {

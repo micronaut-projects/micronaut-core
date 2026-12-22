@@ -84,6 +84,7 @@ import io.micronaut.http.client.multipart.MultipartBody;
 import io.micronaut.http.client.multipart.MultipartDataFactory;
 import io.micronaut.http.client.netty.websocket.NettyWebSocketClientHandler;
 import io.micronaut.http.client.sse.SseClient;
+import io.micronaut.http.codec.CodecException;
 import io.micronaut.http.codec.MediaTypeCodecRegistry;
 import io.micronaut.http.context.ContextPathUtils;
 import io.micronaut.http.exceptions.BufferLengthExceededException;
@@ -95,6 +96,7 @@ import io.micronaut.http.multipart.MultipartException;
 import io.micronaut.http.netty.NettyHttpHeaders;
 import io.micronaut.http.netty.NettyHttpRequestBuilder;
 import io.micronaut.http.netty.NettyHttpResponseBuilder;
+import io.micronaut.http.netty.body.JsonStreamElementLimit;
 import io.micronaut.http.netty.body.NettyByteBodyFactory;
 import io.micronaut.http.netty.body.NettyByteBufMessageBodyHandler;
 import io.micronaut.http.netty.body.NettyJsonHandler;
@@ -648,10 +650,13 @@ final class NettyHttpClient implements
         return new MicronautFlux<>(toMono(resolveRequestURI(request), propagatedContext)
             .flatMapMany(requestURI -> dataStreamImpl(toMutableRequest(request), errorType, propagatedContext, requestURI))
             .map(bb -> {
-                if (bb.asNativeBuffer() instanceof ByteBuf byteBuf && byteBuf.refCnt() > 1) {
-                    // if we aren't the exclusive owner of this buffer, we need to detect whether
-                    // the downstream consumer releases it or not. For that, we need our own
-                    // refCnt. A composite buffer provides that.
+                if (bb.asNativeBuffer() instanceof ByteBuf byteBuf) {
+                    // we need to detect whether the downstream consumer releases the buffer or
+                    // not. For that, we need our own refCnt: the refCnt of the received buffer
+                    // may be shared with other owners, and even when we are the exclusive owner
+                    // it is that of a pooled buffer, which can be recycled and handed out again
+                    // with a refCnt of 1 between the release by the consumer and our check. A
+                    // composite buffer is not pooled, so it provides that.
                     CompositeByteBuf composite = byteBuf.alloc().compositeBuffer(1);
                     composite.addComponent(true, byteBuf);
                     return byteBufferFactory.wrap(composite);
@@ -977,9 +982,33 @@ final class NettyHttpClient implements
 
             // could also be application/json, in which case we will stream an array
             MediaType mediaType = response.getContentType().orElse(MediaType.APPLICATION_JSON_STREAM_TYPE);
-            ChunkedMessageBodyReader<O> reader = (ChunkedMessageBodyReader<O>) handlerRegistry.getReader(type, List.of(mediaType));
-            return reader.readChunked(type, mediaType, response.getHeaders(), Flux.from(streamResponse).map(c -> NettyByteBufferFactory.DEFAULT.wrap(c.content())));
+            MessageBodyReader<O> found;
+            try {
+                found = handlerRegistry.getReader(type, List.of(mediaType));
+            } catch (RuntimeException e) {
+                discardBody(streamResponse);
+                throw e;
+            }
+            if (!(found instanceof ChunkedMessageBodyReader<O> reader)) {
+                discardBody(streamResponse);
+                throw new CodecException("No reader of the elements of a [" + mediaType + "] body");
+            }
+            // every element is buffered in memory before it is decoded
+            return JsonStreamElementLimit.limit(
+                reader.readChunked(type, mediaType, response.getHeaders(), Flux.from(streamResponse).map(c -> NettyByteBufferFactory.DEFAULT.wrap(c.content()))),
+                configuration.getMaxContentLength());
         });
+    }
+
+    /**
+     * Discard the body of a streamed response that nobody is going to read, e.g. because there is
+     * no reader for its content type: what has arrived already is released, and the rest is
+     * cancelled, so the buffers do not leak and the connection is not held until the read timeout.
+     *
+     * @param body The body of the streamed response
+     */
+    private static void discardBody(Publisher<HttpContent> body) {
+        Flux.from(body).subscribe(HttpContent::release, t -> { }).dispose();
     }
 
     private <I> Flux<ByteBuffer<?>> dataStreamImpl(MutableHttpRequest<I> request, @Nullable Argument<?> errorType, PropagatedContext propagatedContext, URI requestURI) {
@@ -1027,7 +1056,10 @@ final class NettyHttpClient implements
                             ByteBuf single = NettyByteBodyFactory.toByteBuf(anbb);
                             List<ByteBuf> parts = SseSplitter.split(single);
                             parts.get(parts.size() - 1).release();
-                            body = Flux.fromIterable(parts.subList(0, parts.size() - 1)).map(DefaultHttpContent::new);
+                            // lines that are not delivered because the subscriber cancels are discarded
+                            body = Flux.fromIterable(parts.subList(0, parts.size() - 1))
+                                .doOnDiscard(ByteBuf.class, ByteBuf::release)
+                                .map(DefaultHttpContent::new);
                         } else {
                             body = SseSplitter.split(NettyByteBodyFactory.toByteBufs(bb), sizeLimits()).map(DefaultHttpContent::new);
                         }
@@ -1266,9 +1298,11 @@ final class NettyHttpClient implements
                         DelayedExecutionFlow<HttpResponse<?>> delayed = DelayedExecutionFlow.create();
                         final StreamedHttpResponse nettyResponse = streamedResponse.getNettyResponse();
                         nettyResponse.subscribe(new Subscriber<>() {
-                            final CompositeByteBuf buffer = byteBufferFactory.getNativeAllocator().compositeBuffer();
+                            final int maxContentLength = configuration.getMaxContentLength();
+                            final ErrorBodyBuffer buffer = new ErrorBodyBuffer(byteBufferFactory.getNativeAllocator(), maxContentLength);
                             @Nullable
                             Subscription s;
+                            boolean done;
 
                             @Override
                             public void onSubscribe(Subscription s) {
@@ -1278,36 +1312,62 @@ final class NettyHttpClient implements
 
                             @Override
                             public void onNext(HttpContent httpContent) {
-                                buffer.addComponent(true, httpContent.content());
+                                if (done) {
+                                    httpContent.release();
+                                    return;
+                                }
+                                ByteBuf content = httpContent.content();
+                                long newSize = buffer.sizeWith(content);
+                                if (!buffer.add(content)) {
+                                    done = true;
+                                    Objects.requireNonNull(s).cancel();
+                                    buffer.release();
+                                    // keep the upstream status, without the body that is too large
+                                    completeExceptionallySafe(delayed, responseException(Unpooled.EMPTY_BUFFER,
+                                        new ContentLengthExceededException(maxContentLength, newSize)));
+                                    return;
+                                }
                                 Objects.requireNonNull(s).request(1);
                             }
 
                             @Override
                             public void onError(Throwable t) {
+                                if (done) {
+                                    return;
+                                }
+                                done = true;
                                 buffer.release();
                                 completeExceptionallySafe(delayed, t);
                             }
 
                             @Override
                             public void onComplete() {
+                                if (done) {
+                                    return;
+                                }
+                                done = true;
                                 try {
-                                    FullHttpResponse fullHttpResponse = new DefaultFullHttpResponse(nettyResponse.protocolVersion(), nettyResponse.status(), buffer, nettyResponse.headers(), new DefaultHttpHeaders(true));
-                                    boolean hasErrorType = errorType != HttpClient.DEFAULT_ERROR_TYPE;
-                                    final FullNettyClientHttpResponse<Object> fullNettyClientHttpResponse = new FullNettyClientHttpResponse<>(fullHttpResponse, handlerRegistry, hasErrorType ? (Argument<Object>) errorType : null, hasErrorType, conversionService);
-                                    completeExceptionallySafe(delayed, decorate(new HttpClientResponseException(
-                                        fullHttpResponse.status().reasonPhrase(),
-                                        null,
-                                        fullNettyClientHttpResponse,
-                                        hasErrorType ? new HttpClientErrorDecoder() {
-                                            @Override
-                                            public Argument<?> getErrorType(MediaType mediaType) {
-                                                return errorType;
-                                            }
-                                        } : HttpClientErrorDecoder.DEFAULT
-                                    )));
+                                    completeExceptionallySafe(delayed, responseException(buffer.content(), null));
                                 } finally {
                                     buffer.release();
                                 }
+                            }
+
+                            private Throwable responseException(ByteBuf body, @Nullable Throwable cause) {
+                                FullHttpResponse fullHttpResponse = new DefaultFullHttpResponse(nettyResponse.protocolVersion(), nettyResponse.status(), body, nettyResponse.headers(), new DefaultHttpHeaders(true));
+                                boolean hasErrorType = errorType != HttpClient.DEFAULT_ERROR_TYPE;
+                                final FullNettyClientHttpResponse<Object> fullNettyClientHttpResponse = new FullNettyClientHttpResponse<>(fullHttpResponse, handlerRegistry, hasErrorType ? (Argument<Object>) errorType : null, hasErrorType, conversionService);
+                                return decorate(new HttpClientResponseException(
+                                    fullHttpResponse.status().reasonPhrase(),
+                                    cause,
+                                    fullNettyClientHttpResponse,
+                                    hasErrorType ? new HttpClientErrorDecoder() {
+                                        @Override
+                                        public Argument<?> getErrorType(MediaType mediaType) {
+                                            return errorType;
+                                        }
+                                    } : HttpClientErrorDecoder.DEFAULT
+                                ));
                             }
                         });
                         return delayed;
@@ -1499,8 +1559,10 @@ final class NettyHttpClient implements
                         permitsBody,
                         poolHandle.channel
                     );
-                } catch (HttpPostRequestEncoder.ErrorDataEncoderException e) {
-                    poolHandle.release();
+                } catch (HttpPostRequestEncoder.ErrorDataEncoderException | RuntimeException e) {
+                    // e.g. a body that no writer can encode. Nothing was sent, so the connection
+                    // is returned as it is
+                    releaseOnEventLoop(poolHandle);
                     return ExecutionFlow.error(e);
                 }
 
@@ -1562,7 +1624,9 @@ final class NettyHttpClient implements
     ) {
         poolHandle.touch();
         URI uri = request.getUri();
-        String uriWithoutHost = uri.getRawPath();
+        // RFC 9112 section 3.2.1: an empty path is sent as "/" in the origin-form request target
+        String rawPath = uri.getRawPath();
+        String uriWithoutHost = StringUtils.isEmpty(rawPath) ? "/" : rawPath;
         if (uri.getRawQuery() != null) {
             uriWithoutHost += "?" + uri.getRawQuery();
         }
@@ -1573,11 +1637,44 @@ final class NettyHttpClient implements
         DelayedExecutionFlow<NettyClientByteBodyResponse> flow = DelayedExecutionFlow.create();
         // need to run the create() on the event loop so that pipeline modification happens synchronously
         if (poolHandle.channel.eventLoop().inEventLoop()) {
-            sendRawRequest0(poolHandle, request, byteBody, flow, nettyRequest);
+            sendRawRequestGuarded(poolHandle, request, byteBody, flow, nettyRequest);
         } else {
-            poolHandle.channel.eventLoop().execute(() -> sendRawRequest0(poolHandle, request, byteBody, flow, nettyRequest));
+            poolHandle.channel.eventLoop().execute(() -> sendRawRequestGuarded(poolHandle, request, byteBody, flow, nettyRequest));
         }
         return flow;
+    }
+
+    /**
+     * Returns a connection to the pool on its event loop. The pool is only changed there, and a
+     * request can be built on another thread, e.g. when the connection was ready before the
+     * caller went on. On the event loop itself, the release runs after the current task, which
+     * is when the pool would see it anyway.
+     */
+    private static void releaseOnEventLoop(ConnectionManager.PoolHandle poolHandle) {
+        poolHandle.channel().eventLoop().execute(poolHandle::release);
+    }
+
+    /**
+     * Runs {@link #sendRawRequest0}, and gives up the connection if it fails, e.g. in a pipeline
+     * customizer. A failure would otherwise leave the exchange without a result and the connection
+     * taken forever.
+     */
+    private void sendRawRequestGuarded(ConnectionManager.PoolHandle poolHandle, io.micronaut.http.HttpRequest<?> request, CloseableByteBody byteBody, DelayedExecutionFlow<NettyClientByteBodyResponse> sink, HttpRequest nettyRequest) {
+        try {
+            sendRawRequest0(poolHandle, request, byteBody, sink, nettyRequest);
+        } catch (RuntimeException e) {
+            // handlers of this exchange may be in the pipeline and part of the request may be
+            // written: the connection cannot run another request
+            poolHandle.taint();
+            completeExceptionallySafe(sink, e);
+            Channel channel = poolHandle.channel();
+            if (channel.pipeline().get(ChannelPipelineCustomizer.HANDLER_MICRONAUT_HTTP_RESPONSE) == null) {
+                // the response handler would release the connection when it sees the close
+                byteBody.close();
+                poolHandle.release();
+            }
+            channel.close();
+        }
     }
 
     private void sendRawRequest0(ConnectionManager.PoolHandle poolHandle, io.micronaut.http.HttpRequest<?> request, CloseableByteBody byteBody, DelayedExecutionFlow<NettyClientByteBodyResponse> sink, HttpRequest nettyRequest) {
@@ -1644,12 +1741,19 @@ final class NettyHttpClient implements
                 if (!HttpUtil.isKeepAlive(response)) {
                     poolHandle.taint();
                 }
-                if (sink.isCancelled()) {
-                    // nobody takes the response of a cancelled exchange
+                if (sink.isCancelled() || !sink.tryComplete(new NettyClientByteBodyResponse(response, body, conversionService))) {
+                    // nobody takes the response of an exchange that was cancelled, or that
+                    // already failed because its streamed request body failed
                     body.close();
-                    return;
                 }
-                sink.complete(new NettyClientByteBodyResponse(response, body, conversionService));
+            }
+
+            @Override
+            public void bodyFailed(ChannelHandlerContext ctx, Throwable cause) {
+                // the rest of the body was not read, or can no longer be read, e.g. after an
+                // invalid chunk or content that cannot be decompressed: the connection cannot be
+                // reused
+                poolHandle.taint();
             }
 
             @Override
@@ -1696,13 +1800,26 @@ final class NettyHttpClient implements
                 poolHandle.channel().close();
             }
         }));
-        poolHandle.notifyRequestPipelineBuilt();
+        try {
+            poolHandle.notifyRequestPipelineBuilt();
+        } catch (RuntimeException e) {
+            if (byteBuf != null && !expectContinue) {
+                // not written yet, and the response handler only releases it while it waits
+                // for a 100 Continue
+                byteBuf.release();
+            }
+            throw e;
+        }
 
         HttpHeaders headers = nettyRequest.headers();
         if (length.isPresent()) {
             headers.remove(HttpHeaderNames.TRANSFER_ENCODING);
             if (length.getAsLong() != 0 || permitsRequestBody(nettyRequest.method())) {
                 headers.set(HttpHeaderNames.CONTENT_LENGTH, length.getAsLong());
+            } else {
+                // no body is sent, so a length among the request headers is stale, e.g. that of
+                // a relayed body that is not sent again after a redirect
+                headers.remove(HttpHeaderNames.CONTENT_LENGTH);
             }
         } else {
             headers.remove(HttpHeaderNames.CONTENT_LENGTH);

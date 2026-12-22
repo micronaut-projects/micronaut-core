@@ -51,7 +51,6 @@ import io.netty.handler.codec.compression.Brotli;
 import io.netty.handler.codec.compression.BrotliDecoder;
 import io.netty.handler.codec.compression.DecompressionException;
 import io.netty.handler.codec.compression.SnappyFrameDecoder;
-import io.netty.handler.codec.compression.ZlibCodecFactory;
 import io.netty.handler.codec.compression.ZlibWrapper;
 import io.netty.handler.codec.http.DefaultFullHttpResponse;
 import io.netty.handler.codec.http.DefaultHttpContent;
@@ -87,6 +86,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.OptionalLong;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.RejectedExecutionException;
 
 /**
  * Netty handler that handles incoming {@link HttpRequest}s and forwards them to a
@@ -124,6 +124,11 @@ public final class PipeliningServerHandler extends ChannelInboundHandlerAdapter 
      * Current handler for inbound messages.
      */
     private InboundHandler inboundHandler = baseInboundHandler;
+    /**
+     * Runs once the application discards the body of the current request it streamed.
+     */
+    @Nullable
+    private Runnable requestBodyDiscardListener;
 
     /**
      * Queue of outbound messages that can't be written yet.
@@ -195,6 +200,32 @@ public final class PipeliningServerHandler extends ChannelInboundHandlerAdapter 
      */
     public void setRequestDecompressionEnabled(boolean requestDecompressionEnabled) {
         this.requestDecompressionEnabled = requestDecompressionEnabled;
+    }
+
+    /**
+     * Whether the body of the current request is streamed to its consumer, which still reads it.
+     * Event loop only.
+     *
+     * @return {@code true} while the request body is read by the application
+     * @since 5.2.21
+     */
+    public boolean isStreamingRequestBody() {
+        InboundHandler handler = inboundHandler;
+        if (handler instanceof DecompressingInboundHandler dec) {
+            handler = dec.delegate;
+        }
+        return handler instanceof StreamingInboundHandler;
+    }
+
+    /**
+     * Run a task once the application discards the body of the current request, instead of
+     * reading it to the end. Event loop only.
+     *
+     * @param listener The task
+     * @since 5.2.21
+     */
+    public void onRequestBodyDiscarded(Runnable listener) {
+        requestBodyDiscardListener = listener;
     }
 
     public static boolean canHaveBody(HttpResponseStatus status) {
@@ -318,17 +349,31 @@ public final class PipeliningServerHandler extends ChannelInboundHandlerAdapter 
     @Override
     public void handlerRemoved(ChannelHandlerContext ctx) {
         removed = true;
+        // each step cleans up a different request. One that fails, e.g. in the cleanup of its
+        // request, must not keep the others from being cleaned up
         if (outboundHandler != null) {
-            outboundHandler.discardOutbound();
+            discardOnRemoval(outboundHandler);
         }
         for (OutboundAccessImpl queued : outboundQueue) {
             if (queued.handler != null) {
-                queued.handler.discardOutbound();
+                discardOnRemoval(queued.handler);
             }
         }
-        inboundHandler.discard();
+        try {
+            inboundHandler.discard();
+        } catch (RuntimeException e) {
+            LOG.warn("Failed to discard the request that was being read when the connection closed", e);
+        }
         outboundQueue.clear();
         requestHandler.removed();
+    }
+
+    private static void discardOnRemoval(OutboundHandler handler) {
+        try {
+            handler.discardOutbound();
+        } catch (RuntimeException e) {
+            LOG.warn("Failed to discard a response when the connection closed", e);
+        }
     }
 
     @Override
@@ -617,6 +662,7 @@ public final class PipeliningServerHandler extends ChannelInboundHandlerAdapter 
             outboundQueue.add(outboundAccess);
 
             EmbeddedChannel decompressionChannel;
+            ZlibBodyDecoder zlibDecoder = null;
             if (requestDecompressionEnabled) {
                 HttpHeaders headers = request.headers();
                 String contentEncoding = getContentEncoding(headers);
@@ -624,12 +670,12 @@ public final class PipeliningServerHandler extends ChannelInboundHandlerAdapter 
                     decompressionChannel = null;
                 } else if (HttpHeaderValues.GZIP.contentEqualsIgnoreCase(contentEncoding) ||
                     HttpHeaderValues.X_GZIP.contentEqualsIgnoreCase(contentEncoding)) {
-                    decompressionChannel = newDecompressionChannel(
-                        ZlibCodecFactory.newZlibDecoder(ZlibWrapper.GZIP, maxZlibAllocation()));
+                    zlibDecoder = new ZlibBodyDecoder(ZlibWrapper.GZIP, maxZlibAllocation());
+                    decompressionChannel = newDecompressionChannel(zlibDecoder);
                 } else if (HttpHeaderValues.DEFLATE.contentEqualsIgnoreCase(contentEncoding) ||
                     HttpHeaderValues.X_DEFLATE.contentEqualsIgnoreCase(contentEncoding)) {
-                    decompressionChannel = newDecompressionChannel(
-                        ZlibCodecFactory.newZlibDecoder(ZlibWrapper.ZLIB_OR_NONE, maxZlibAllocation()));
+                    zlibDecoder = new ZlibBodyDecoder(ZlibWrapper.ZLIB_OR_NONE, maxZlibAllocation());
+                    decompressionChannel = newDecompressionChannel(zlibDecoder);
                 } else if (Brotli.isAvailable() && HttpHeaderValues.BR.contentEqualsIgnoreCase(contentEncoding)) {
                     decompressionChannel = newDecompressionChannel(new BrotliDecoder());
                 } else if (HttpHeaderValues.SNAPPY.contentEqualsIgnoreCase(contentEncoding)) {
@@ -664,7 +710,7 @@ public final class PipeliningServerHandler extends ChannelInboundHandlerAdapter 
                 if (decompressionChannel == null) {
                     inboundHandler = optimisticBufferingInboundHandler;
                 } else {
-                    inboundHandler = new DecompressingInboundHandler(decompressionChannel, optimisticBufferingInboundHandler);
+                    inboundHandler = new DecompressingInboundHandler(decompressionChannel, zlibDecoder, optimisticBufferingInboundHandler);
                 }
                 if (full) {
                     inboundHandler.read(new DefaultLastHttpContent(((FullHttpRequest) request).content()));
@@ -884,6 +930,7 @@ public final class PipeliningServerHandler extends ChannelInboundHandlerAdapter 
             if (last) {
                 dest.complete();
                 inboundHandler = baseInboundHandler;
+                requestBodyDiscardListener = null;
             }
         }
 
@@ -949,15 +996,23 @@ public final class PipeliningServerHandler extends ChannelInboundHandlerAdapter 
             }
 
             sendContinue = false;
+            boolean discarded = false;
             if (inboundHandler == this) {
                 inboundHandler = droppingInboundHandler;
                 refreshNeedMore();
+                discarded = true;
             } else if (inboundHandler instanceof DecompressingInboundHandler dec && dec.delegate == this) {
                 dec.dispose();
                 inboundHandler = droppingInboundHandler;
                 refreshNeedMore();
+                discarded = true;
             }
             dest.discard();
+            Runnable listener = requestBodyDiscardListener;
+            if (discarded && listener != null) {
+                requestBodyDiscardListener = null;
+                listener.run();
+            }
         }
 
         @Override
@@ -975,10 +1030,13 @@ public final class PipeliningServerHandler extends ChannelInboundHandlerAdapter 
 
     private class DecompressingInboundHandler extends InboundHandler {
         private final EmbeddedChannel channel;
+        @Nullable
+        private final ZlibBodyDecoder zlibDecoder;
         private InboundHandler delegate;
 
-        public DecompressingInboundHandler(EmbeddedChannel channel, InboundHandler delegate) {
+        public DecompressingInboundHandler(EmbeddedChannel channel, @Nullable ZlibBodyDecoder zlibDecoder, InboundHandler delegate) {
             this.channel = channel;
+            this.zlibDecoder = zlibDecoder;
             this.delegate = delegate;
 
             channel.pipeline().addLast(new ChannelInboundHandlerAdapter() {
@@ -1012,6 +1070,9 @@ public final class PipeliningServerHandler extends ChannelInboundHandlerAdapter 
             try {
                 channel.writeInbound(compressed);
                 if (last) {
+                    if (zlibDecoder != null && zlibDecoder.isTruncated()) {
+                        throw new DecompressionException("Request body ended before the end of the compressed stream");
+                    }
                     if (channel.isOpen()) {
                         channel.finish();
                     }
@@ -1028,6 +1089,11 @@ public final class PipeliningServerHandler extends ChannelInboundHandlerAdapter 
             if (last) {
                 delegate.read(LastHttpContent.EMPTY_LAST_CONTENT);
             }
+        }
+
+        @Override
+        boolean needMore() {
+            return delegate.needMore();
         }
 
         void dispose() {
@@ -1223,7 +1289,16 @@ public final class PipeliningServerHandler extends ChannelInboundHandlerAdapter 
 
             EventLoop eventLoop = requiredCtx().channel().eventLoop();
             if (!eventLoop.inEventLoop()) {
-                eventLoop.execute(() -> write(handler));
+                try {
+                    eventLoop.execute(() -> write(handler));
+                } catch (RejectedExecutionException e) {
+                    if (eventLoop.isTerminated()) {
+                        discardOnRemoval(handler);
+                        return;
+                    }
+                    handler.discardRefused();
+                    throw e;
+                }
                 return;
             }
 
@@ -1547,9 +1622,13 @@ public final class PipeliningServerHandler extends ChannelInboundHandlerAdapter 
         void discardOutbound() {
             super.discardOutbound();
             outboundHandler = null;
-            // pretend we wrote to clean up resources
-            markResponseWritten();
-            message.release();
+            try {
+                // pretend we wrote to clean up resources
+                markResponseWritten();
+            } finally {
+                // the cleanup of the request may fail: the response is released anyway
+                message.release();
+            }
         }
 
         @Override
@@ -1713,7 +1792,8 @@ public final class PipeliningServerHandler extends ChannelInboundHandlerAdapter 
             outboundHandler = null;
             writeCompressing(new DefaultLastHttpContent(NettyReadBufferFactory.toByteBuf(buf)), true, true);
             writtenLast = true;
-            requestHandler.responseWritten(outboundAccess.attachment);
+            // like the other ways a response ends, so that it also counts as written for abort
+            markResponseWritten();
             PipeliningServerHandler.this.writeSome();
         }
 
@@ -1792,10 +1872,14 @@ public final class PipeliningServerHandler extends ChannelInboundHandlerAdapter 
             //   or no longer the current outbound handler, so they do not write anything
             // - markResponseWritten only forwards the first call, so a response that already
             //   reported an error is not cleaned up twice
-            markResponseWritten();
-            releaseEarlyData();
-            Objects.requireNonNull(upstream).allowDiscard();
-            outboundHandler = null;
+            try {
+                markResponseWritten();
+            } finally {
+                // the cleanup of the request may fail: the body is released and cancelled anyway
+                releaseEarlyData();
+                Objects.requireNonNull(upstream).allowDiscard();
+                outboundHandler = null;
+            }
         }
 
         @Override

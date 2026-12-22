@@ -21,6 +21,7 @@ import io.micronaut.core.async.subscriber.LazySendingSubscriber;
 import io.micronaut.core.convert.ConversionService;
 import io.micronaut.core.execution.ExecutionFlow;
 import io.micronaut.core.io.buffer.ByteBuffer;
+import io.micronaut.core.io.buffer.ReferenceCounted;
 import io.micronaut.core.type.Argument;
 import io.micronaut.core.convert.exceptions.ConversionErrorException;
 import io.micronaut.http.ByteBodyHttpResponse;
@@ -40,6 +41,7 @@ import io.micronaut.http.body.ConcatenatingSubscriber;
 import io.micronaut.http.body.MediaTypeProvider;
 import io.micronaut.http.body.MessageBodyHandlerRegistry;
 import io.micronaut.http.body.MessageBodyWriter;
+import io.micronaut.http.body.stream.InputStreamByteBody;
 import io.micronaut.http.body.ResponseBodyWriter;
 import io.micronaut.http.codec.CodecException;
 import io.micronaut.http.exceptions.ContentLengthExceededException;
@@ -63,6 +65,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.concurrent.Executor;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 
@@ -151,6 +154,13 @@ public abstract class ResponseLifecycle {
                 ((MutableHttpResponse<Object>) response).body(headBody);
                 return encodeBody(nettyRequest, response, headBody).map(this::discardContent);
             }
+            if (headBody instanceof CloseableByteBody byteBody) {
+                // the body is not written, release it as the writer of a GET response does
+                byteBody.close();
+            } else if (body instanceof ReferenceCounted referenceCounted) {
+                // the route executor releases the bodies it moves aside, but not one set later
+                referenceCounted.release();
+            }
             return encodeNoBody(response);
         } else if (body != null) {
             return encodeBody(nettyRequest, response, body);
@@ -158,6 +168,14 @@ public abstract class ResponseLifecycle {
             response.body(null);
 
             return encodeNoBody(response);
+        }
+    }
+
+    private void closeOnIoExecutor(ByteBodyHttpResponse<?> response) {
+        try {
+            ioExecutor().execute(response::close);
+        } catch (RejectedExecutionException e) {
+            response.close();
         }
     }
 
@@ -171,8 +189,13 @@ public abstract class ResponseLifecycle {
     private ByteBodyHttpResponse<?> discardContent(ByteBodyHttpResponse<?> response) {
         HttpResponse<?> delegate = response instanceof HttpResponseWrapper<?> wrapper ? wrapper.getDelegate() : response;
         OptionalLong length = response.byteBody().expectedLength();
-        // closes the file or stream of the body
-        response.close();
+        // closes the file or stream of the body. Closing a stream may block, and this can run on
+        // the event loop for an async route, so a stream body is closed on the io executor
+        if (response.byteBody() instanceof InputStreamByteBody) {
+            closeOnIoExecutor(response);
+        } else {
+            response.close();
+        }
         if (delegate instanceof MutableHttpResponse<?> mutable) {
             mutable.body(null);
             if (length.isPresent() && !mutable.getHeaders().contains(HttpHeaders.CONTENT_LENGTH)) {
@@ -229,7 +252,7 @@ public abstract class ResponseLifecycle {
                 .orElse(null);
         }
         if (messageBodyWriter == null || !responseBodyType.isInstance(body) || !messageBodyWriter.isWriteable(responseBodyType, responseMediaType)) {
-            responseBodyType = Argument.ofInstance(body);
+            responseBodyType = fallbackBodyType(responseBodyType, body);
             messageBodyWriter = messageBodyHandlerRegistry.getWriter(responseBodyType, List.of(responseMediaType));
         }
         return buildFinalResponse(nettyRequest, (MutableHttpResponse<Object>) response, responseBodyType, responseMediaType, body, messageBodyWriter, false);
@@ -274,7 +297,7 @@ public abstract class ResponseLifecycle {
                 Argument<Object> responseBodyType = (Argument<Object>) routeInfo.getResponseBodyType();
 
                 if (messageBodyWriter == null || !responseBodyType.isInstance(message) || !messageBodyWriter.isWriteable(responseBodyType, finalMediaType)) {
-                    responseBodyType = Argument.ofInstance(message);
+                    responseBodyType = fallbackBodyType(responseBodyType, message);
                     messageBodyWriter = wrap(messageBodyHandlerRegistry.getWriter(responseBodyType, List.of(finalMediaType)));
                 }
                 ExecutionFlow<CloseableByteBody> flow = writePieceAsync(
@@ -313,12 +336,27 @@ public abstract class ResponseLifecycle {
                 });
         }
 
-        httpContentPublisher = httpContentPublisher.doOnDiscard(CloseableByteBody.class, CloseableByteBody::close);
+        // items dropped after a cancel are released: the pieces that were written already, and the
+        // items of the body publisher that were not written yet
+        httpContentPublisher = httpContentPublisher.doOnDiscard(Object.class, this::discardItem);
 
         return LazySendingSubscriber.create(httpContentPublisher).map(items -> {
             CloseableByteBody byteBody = isJson.getAsBoolean() ? concatenateJson(items) : concatenate(items);
             return ByteBodyHttpResponseWrapper.wrap(response, byteBody);
         }).onErrorResume(t -> (ExecutionFlow) handleStreamingError(request, t));
+    }
+
+    /**
+     * Release an item of a streamed response body that is dropped without being written.
+     *
+     * @param item The item, either an item of the body publisher or a written piece
+     */
+    protected void discardItem(Object item) {
+        if (item instanceof CloseableByteBody byteBody) {
+            byteBody.close();
+        } else if (item instanceof ReferenceCounted referenceCounted) {
+            referenceCounted.release();
+        }
     }
 
     /**
@@ -328,6 +366,23 @@ public abstract class ResponseLifecycle {
      * @param type The item type
      * @return {@code true} if the items may be joined into a JSON array
      */
+    /**
+     * The type to look up a fallback writer with, when the writer of the route does not write the body
+     * in the selected media type. The annotations of the route (for example a JSON view) still apply
+     * to a body of the declared type.
+     *
+     * @param declaredType The declared response body type
+     * @param body The body
+     * @return The type of the body
+     */
+    private static Argument<Object> fallbackBodyType(Argument<Object> declaredType, Object body) {
+        Argument<Object> type = Argument.ofInstance(body);
+        if (declaredType.isInstance(body)) {
+            return type.withAnnotationMetadata(declaredType.getAnnotationMetadata());
+        }
+        return type;
+    }
+
     private static boolean isJsonFormattable(Argument<?> type) {
         // it would be nice to support netty ByteBuf here, but it's not clear how.
         // A ByteBody is raw bytes too: the writer passes it through unchanged, so framing it

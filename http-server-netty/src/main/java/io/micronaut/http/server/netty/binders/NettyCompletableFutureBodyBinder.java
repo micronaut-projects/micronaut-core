@@ -72,8 +72,7 @@ final class NettyCompletableFutureBodyBinder
                 return BindingResult.empty();
             }
 
-            Optional<Argument<?>> firstTypeParameter = context.getFirstTypeVariable();
-            Argument<?> targetType = firstTypeParameter.orElse(Argument.OBJECT_ARGUMENT);
+            Argument<?> targetType = NettyPublisherBodyBinder.valueType(context);
             CompletableFuture<Object> future = InternalByteBody.bufferFlow(rootBody)
                 .map(bytes -> {
                     Optional<Object> value;
@@ -85,7 +84,9 @@ final class NettyCompletableFutureBodyBinder
                     } catch (Throwable e) {
                         throw new RuntimeException(e);
                     }
-                    return value.orElseThrow(() -> NettyPublisherBodyBinder.extractError(null, context));
+                    Object result = value.orElseThrow(() -> NettyPublisherBodyBinder.extractError(null, context));
+                    NettyBodyAnnotationBinder.releaseIfRouteNotInvoked(nhr, result);
+                    return result;
                 }).toCompletableFuture();
             return () -> Optional.of(future);
         } else {

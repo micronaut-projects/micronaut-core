@@ -42,10 +42,12 @@ import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.nio.channels.ClosedChannelException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.OptionalLong;
+import java.util.concurrent.RejectedExecutionException;
 
 /**
  * Common handler implementation for multiplexed HTTP versions (HTTP/2 and HTTP/3).
@@ -95,9 +97,22 @@ abstract class MultiplexedServerHandler {
         private HttpRequest request;
         @Nullable
         private List<ByteBuf> bufferedContent;
+        /**
+         * Number of bytes in {@link #bufferedContent}.
+         */
+        private long bufferedLength;
         private BufferConsumer.@Nullable Upstream writerUpstream;
         @Nullable
         private InputStreamer streamer;
+        /**
+         * Whether the end of the request body was handed to {@link #streamer}.
+         */
+        private boolean inputEnded;
+        /**
+         * Whether the request body could not be decoded, see {@link #onRequestBodyError(Throwable)}.
+         * The rest of the body is dropped.
+         */
+        private boolean bodyFailed;
 
         @Nullable
         private Object attachment;
@@ -170,7 +185,12 @@ abstract class MultiplexedServerHandler {
          * {@link #notifyDataConsumed(int)})
          */
         final int onDataRead(ByteBuf data, boolean endOfStream) {
-            if (streamer == null && closed) {
+            if (bodyFailed) {
+                // the body was failed already, drop the rest and return it to flow control
+                int n = data.readableBytes();
+                data.release();
+                return n;
+            } else if (streamer == null && closed) {
                 // no request will be accepted for this stream anymore
                 data.release();
             } else if (streamer == null) {
@@ -180,34 +200,83 @@ abstract class MultiplexedServerHandler {
 
                 if (endOfStream) {
                     // we got the full message before readComplete
-                    ByteBuf fullBody;
-                    if (bufferedContent == null) {
-                        fullBody = data;
+                    acceptFullBody(data);
+                } else if (bufferedLength + data.readableBytes() > bodySizeLimits.maxBufferSize()) {
+                    // a decompressed body can grow far beyond the flow control window, so stop
+                    // buffering before the limit is exceeded and let the streaming buffer apply
+                    // the size limits and backpressure
+                    devolveToStreaming();
+                    InputStreamer s = streamer;
+                    if (s == null) {
+                        data.release();
                     } else {
-                        bufferedContent.add(data);
-                        List<ByteBuf> pieces = bufferedContent;
-                        // composeBody takes ownership of the pieces even when it fails
-                        bufferedContent = null;
-                        fullBody = PipeliningServerHandler.composeBody(requiredCtx().alloc(), pieces);
+                        s.add(byteBodyFactory().readBufferFactory().adapt(data));
                     }
-                    bufferedContent = null;
-
-                    requestAccepted = true;
-                    notifyDataConsumed(fullBody.readableBytes());
-                    requestHandler.accept(requiredCtx(), Objects.requireNonNull(request), byteBodyFactory().createChecked(bodySizeLimits, fullBody), this);
                 } else {
                     if (bufferedContent == null) {
                         bufferedContent = new ArrayList<>();
                     }
                     bufferedContent.add(data);
+                    bufferedLength += data.readableBytes();
                 }
             } else {
                 streamer.add(byteBodyFactory().readBufferFactory().adapt(data));
                 if (endOfStream) {
+                    inputEnded = true;
                     streamer.complete();
                 }
             }
             return 0;
+        }
+
+        /**
+         * Accept the request with the buffered content and the given last piece as its full body.
+         *
+         * @param data The last piece of the body. Release ownership is transferred to this method
+         */
+        private void acceptFullBody(ByteBuf data) {
+            ByteBuf fullBody;
+            if (bufferedContent == null) {
+                fullBody = data;
+            } else {
+                if (data.isReadable()) {
+                    bufferedContent.add(data);
+                } else {
+                    data.release();
+                }
+                List<ByteBuf> pieces = bufferedContent;
+                // composeBody takes ownership of the pieces even when it fails
+                bufferedContent = null;
+                fullBody = PipeliningServerHandler.composeBody(requiredCtx().alloc(), pieces);
+            }
+            bufferedLength = 0;
+
+            requestAccepted = true;
+            notifyDataConsumed(fullBody.readableBytes());
+            requestHandler.accept(requiredCtx(), Objects.requireNonNull(request), byteBodyFactory().createChecked(bodySizeLimits, fullBody), this);
+        }
+
+        /**
+         * Called when request trailers are read. The trailer values are not exposed to the
+         * application, but the END_STREAM flag they carry completes the request body.
+         *
+         * @param endOfStream Whether this is the last request packet
+         */
+        final void onTrailersRead(boolean endOfStream) {
+            if (!endOfStream || inputEnded || reset || closed || request == null) {
+                return;
+            }
+            if (streamer == null) {
+                if (requestAccepted) {
+                    // the request had no body and was accepted with the headers
+                    return;
+                }
+                // we got the full message before readComplete
+                acceptFullBody(Unpooled.EMPTY_BUFFER);
+            } else {
+                inputEnded = true;
+                streamer.complete();
+            }
         }
 
         /**
@@ -218,7 +287,10 @@ abstract class MultiplexedServerHandler {
             if (closed || requestAccepted || streamer != null || request == null) {
                 return;
             }
-            streamer = new InputStreamer(HttpUtil.is100ContinueExpected(request));
+            // a body that already failed to decode is not read, so do not ask the client to send
+            // it. This must be decided here: the request handler may subscribe to the body, and
+            // thus send the 100 Continue, before this method returns.
+            streamer = new InputStreamer(!bodyFailed && HttpUtil.is100ContinueExpected(request));
             // set the expected length before replaying the buffered frames, like the HTTP/1 path:
             // the declared Content-Length is charged to the size limit in full, and frames that
             // arrive without a known length are charged individually, so the buffered frames
@@ -229,9 +301,43 @@ abstract class MultiplexedServerHandler {
                     streamer.add(byteBodyFactory().readBufferFactory().adapt(buf));
                 }
                 bufferedContent = null;
+                bufferedLength = 0;
             }
             requestAccepted = true;
             requestHandler.accept(requiredCtx(), request, new StreamingNettyByteBody(streamer.dest), this);
+        }
+
+        /**
+         * Called when the request body cannot be decoded, e.g. because its content encoding is
+         * invalid. Like on HTTP/1, the request is accepted with a body that fails with the given
+         * error, so that the application can answer it. Further data of the stream is dropped,
+         * and the client is told to stop sending it once the response is complete.
+         *
+         * @param e The decoding error
+         */
+        final void onRequestBodyError(Throwable e) {
+            if (bodyFailed) {
+                return;
+            }
+            // set even if the body is not failed below: the decoder is removed regardless, so
+            // the data that follows is still compressed and must not reach the body
+            bodyFailed = true;
+            if (inputEnded || reset || closed) {
+                return;
+            }
+            devolveToStreaming();
+            InputStreamer s = streamer;
+            if (s != null) {
+                // the body is not read anymore, so it makes no sense to ask for it
+                s.sendContinue = false;
+                inputEnded = true;
+                s.error(e);
+                // the error discards what the body still buffers (e.g. a decoded prefix that was
+                // not read yet) without reporting it as consumed. The stream stays open until
+                // the response is complete, so return that data to flow control now.
+                s.releaseUnacknowledged();
+            }
+            closeInput();
         }
 
         /**
@@ -265,11 +371,29 @@ abstract class MultiplexedServerHandler {
          */
         final void discardBufferedContent() {
             closed = true;
+            if (streamer != null && !inputEnded && !reset) {
+                // the body is streaming and will not receive any more data: fail it, so that its
+                // consumer stops waiting and releases what it holds
+                onRstStreamRead(new ClosedChannelException());
+            }
+            if (!finished) {
+                if (writerUpstream != null) {
+                    // a streaming response is in progress, and it cannot be completed any more.
+                    // The body may never signal again (e.g. an idle event stream), so finish
+                    // here: that discards the body and cleans up the request.
+                    finish();
+                } else {
+                    // the response will never be written: let its body release what it holds.
+                    // A response that is written later finishes on the closed stream.
+                    disposeWriteSide();
+                }
+            }
             if (bufferedContent != null) {
                 for (ByteBuf buf : bufferedContent) {
                     buf.release();
                 }
                 bufferedContent = null;
+                bufferedLength = 0;
             }
         }
 
@@ -296,11 +420,8 @@ abstract class MultiplexedServerHandler {
         @Override
         public void write(HttpResponse response, ByteBody body) {
             body.touch();
-            if (finished) {
-                body.touch();
-                // stream reset
-                return;
-            }
+            // note: if the stream is already finished (e.g. reset by the peer), writeFull and
+            // writeStreaming release/cancel the body.
 
             // we do some preparation immediately on the calling thread, so that the ByteBody
             // primary operation happens here.
@@ -310,6 +431,9 @@ abstract class MultiplexedServerHandler {
                 OptionalLong length = body.expectedLength();
                 if (length.isPresent()) {
                     response.headers().set(HttpHeaderNames.CONTENT_LENGTH, length.getAsLong());
+                } else {
+                    // the length is unknown, a header set by the application may not match the data
+                    response.headers().remove(HttpHeaderNames.CONTENT_LENGTH);
                 }
             } else {
                 response.headers().remove(HttpHeaderNames.CONTENT_LENGTH);
@@ -333,6 +457,11 @@ abstract class MultiplexedServerHandler {
                     }
 
                     private void add0(ReadBuffer buf) {
+                        if (finished) {
+                            // the stream was closed while the response was streaming
+                            buf.close();
+                            return;
+                        }
                         int n = buf.readable();
                         writeData(NettyReadBufferFactory.toByteBuf(buf), false, requiredCtx().newPromise()
                             .addListener((ChannelFutureListener) future -> {
@@ -430,6 +559,19 @@ abstract class MultiplexedServerHandler {
         }
 
         private void writeFull(HttpResponse response, ByteBuf content) {
+            // first, so that the state of the stream is only read and changed on the event loop
+            if (!requiredCtx().executor().inEventLoop()) {
+                ByteBuf finalContent = content;
+                try {
+                    requiredCtx().executor().execute(() -> writeFull(response, finalContent));
+                } catch (RejectedExecutionException e) {
+                    // the event loop has shut down, so the connection is gone: nobody else
+                    // releases the content
+                    finalContent.release();
+                    throw e;
+                }
+                return;
+            }
             if (finished) {
                 content.release();
                 return;
@@ -438,11 +580,6 @@ abstract class MultiplexedServerHandler {
                 // netty has already closed would fail the whole connection.
                 content.release();
                 finish();
-                return;
-            }
-            if (!requiredCtx().executor().inEventLoop()) {
-                ByteBuf finalContent = content;
-                requiredCtx().executor().execute(() -> writeFull(response, finalContent));
                 return;
             }
             if (headersWritten) {
@@ -709,6 +846,20 @@ abstract class MultiplexedServerHandler {
                 dest.discard(); // signal discard
             }
 
+            /**
+             * Report all data that the downstream has not consumed yet as consumed, and any data
+             * that the downstream reports later as already consumed. For when the downstream will
+             * not consume the data it has been given, e.g. because the body failed.
+             */
+            void releaseUnacknowledged() {
+                assert requiredCtx().channel().eventLoop().inEventLoop();
+
+                if (unacknowledged > 0) {
+                    notifyDataConsumedLong(unacknowledged);
+                }
+                unacknowledged = Long.MIN_VALUE;
+            }
+
             @Override
             public void disregardBackpressure() {
                 EventLoop eventLoop = requiredCtx().channel().eventLoop();
@@ -717,7 +868,9 @@ abstract class MultiplexedServerHandler {
                     return;
                 }
 
-                unacknowledged = Long.MIN_VALUE;
+                // the data received so far counts as consumed too: e.g. when the body is closed,
+                // what it buffered is dropped without being reported to onBytesConsumed
+                releaseUnacknowledged();
             }
 
             @Override

@@ -22,6 +22,7 @@ import io.micronaut.core.async.propagation.ReactivePropagation;
 import io.micronaut.core.async.propagation.ReactorPropagation;
 import io.micronaut.core.async.publisher.Publishers;
 import io.micronaut.core.convert.ConversionService;
+import io.micronaut.core.convert.exceptions.ConversionErrorException;
 import io.micronaut.core.execution.CompletableFutureExecutionFlow;
 import io.micronaut.core.execution.ExecutionFlow;
 import io.micronaut.core.io.buffer.ReferenceCounted;
@@ -48,6 +49,7 @@ import io.micronaut.http.context.ServerRequestContext;
 import io.micronaut.http.exceptions.HttpStatusException;
 import io.micronaut.http.reactive.execution.ReactiveExecutionFlow;
 import io.micronaut.http.server.binding.RequestArgumentSatisfier;
+import io.micronaut.http.server.binding.UnconsumedArgumentRelease;
 import io.micronaut.http.server.exceptions.response.ErrorContext;
 import io.micronaut.http.server.exceptions.response.ErrorResponseProcessor;
 import io.micronaut.http.server.util.HttpDateHeader;
@@ -84,6 +86,7 @@ import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
@@ -446,29 +449,49 @@ public final class RouteExecutor {
 
     ExecutionFlow<HttpResponse<?>> callRoute(PropagatedContext propagatedContext, RouteMatch<?> routeMatch, HttpRequest<?> request) {
         RouteInfo<?> routeInfo = routeMatch.getRouteInfo();
-        ExecutorService executorService = routeInfo.getExecutor(serverConfiguration.getThreadSelection());
+        ExecutorService executorService;
+        try {
+            executorService = routeInfo.getExecutor(serverConfiguration.getThreadSelection());
+        } catch (RuntimeException e) {
+            // e.g. the executor the route names is not configured, so the route never runs
+            BasicHttpAttributes.discardUnconsumedBodies(request);
+            throw e;
+        }
         ExecutionFlow<HttpResponse<?>> executeMethodResponseFlow;
         if (executorService != null) {
-            if (routeInfo.isSuspended()) {
-                // a suspend function runs synchronously on the caller until its first suspension point, and its
-                // coroutine context decides where it resumes, so honouring the executor needs both: applying it to
-                // the publisher moves the body off the event loop, and passing it on to the coroutine context keeps
-                // the continuation there. publishOn is deliberate - it holds the same "the response is assembled off
-                // the event loop" invariant the blocking branch below gets from ExecutionFlow.async
-                executeMethodResponseFlow = ReactiveExecutionFlow.fromPublisher(
-                    applyExecutorToPublisher(
-                        Mono.deferContextual(contextView -> Mono.from(
-                            ReactiveExecutionFlow.fromFlow(executeRouteAndConvertBody(propagatedContext, routeMatch, request, true, contextView, executorService)).toPublisher()
-                        )),
-                        executorService,
-                        propagatedContext
-                    )
-                );
-            } else if (routeInfo.isReactive()) {
-                executeMethodResponseFlow = ReactiveExecutionFlow.async(executorService, () -> executeRouteAndConvertBody(propagatedContext, routeMatch, request, false, null, null));
-            } else {
-                executeMethodResponseFlow = ExecutionFlow.async(executorService, () -> executeRouteAndConvertBody(propagatedContext, routeMatch, request, false, null, null));
+            try {
+                if (routeInfo.isSuspended()) {
+                    // a suspend function runs synchronously on the caller until its first suspension point, and its
+                    // coroutine context decides where it resumes, so honouring the executor needs both: applying it to
+                    // the publisher moves the body off the event loop, and passing it on to the coroutine context keeps
+                    // the continuation there. publishOn is deliberate - it holds the same "the response is assembled off
+                    // the event loop" invariant the blocking branch below gets from ExecutionFlow.async
+                    executeMethodResponseFlow = ReactiveExecutionFlow.fromPublisher(
+                        applyExecutorToPublisher(
+                            Mono.deferContextual(contextView -> Mono.from(
+                                ReactiveExecutionFlow.fromFlow(executeRouteAndConvertBody(propagatedContext, routeMatch, request, true, contextView, executorService)).toPublisher()
+                            )),
+                            executorService,
+                            propagatedContext
+                        )
+                    );
+                } else if (routeInfo.isReactive()) {
+                    executeMethodResponseFlow = ReactiveExecutionFlow.async(executorService, () -> executeRouteAndConvertBody(propagatedContext, routeMatch, request, false, null, null));
+                } else {
+                    executeMethodResponseFlow = ExecutionFlow.async(executorService, () -> executeRouteAndConvertBody(propagatedContext, routeMatch, request, false, null, null));
+                }
+            } catch (RejectedExecutionException e) {
+                // the route never runs, so it can't consume a streaming body argument
+                BasicHttpAttributes.discardUnconsumedBodies(request);
+                throw e;
             }
+            executeMethodResponseFlow = executeMethodResponseFlow.onErrorResume(e -> {
+                if (e instanceof RejectedExecutionException) {
+                    // the route never runs, so it can't consume a streaming body argument
+                    BasicHttpAttributes.discardUnconsumedBodies(request);
+                }
+                return ExecutionFlow.error(e);
+            });
         } else {
             if (routeInfo.isSuspended()) {
                 executeMethodResponseFlow = ReactiveExecutionFlow.fromPublisher(Mono.deferContextual(contextView -> Mono.from(
@@ -489,14 +512,33 @@ public final class RouteExecutor {
                                                                       boolean isKotlinCoroutine,
                                                                       @Nullable ContextView contextView,
                                                                       @Nullable ExecutorService executorService) {
-        PropagatedContext routePropagatedContext = propagatedContext.plus(new ServerHttpRequestContext(httpRequest));
+        PropagatedContext routePropagatedContext = withRequest(propagatedContext, httpRequest);
         return routePropagatedContext.propagate(() -> {
             try {
-                if (isKotlinCoroutine && contextView != null) {
-                    coroutineHelper.ifPresent(helper -> helper.setupCoroutineContext(httpRequest, contextView, routePropagatedContext, executorService));
+                Object body;
+                try {
+                    if (isKotlinCoroutine && contextView != null) {
+                        coroutineHelper.ifPresent(helper -> helper.setupCoroutineContext(httpRequest, contextView, routePropagatedContext, executorService));
+                    }
+                    requestArgumentSatisfier.fulfillArgumentRequirementsAfterFilters(routeMatch, httpRequest);
+                    try {
+                        body = routeMatch.execute();
+                    } catch (UnsatisfiedRouteException | ConversionErrorException e) {
+                        // the arguments could not be bound, the route was not invoked
+                        throw e;
+                    } catch (Throwable e) {
+                        UnconsumedArgumentRelease.routeInvoked(httpRequest, routeMatch.getRouteInfo());
+                        throw e;
+                    }
+                } catch (Throwable e) {
+                    // either the route was never invoked (e.g. an argument failed to bind), or the
+                    // invocation threw (e.g. a @Valid violation). In both cases the request has
+                    // failed, so a streaming body argument is not consumed any more
+                    BasicHttpAttributes.discardUnconsumedBodies(httpRequest);
+                    throw e;
                 }
-                requestArgumentSatisfier.fulfillArgumentRequirementsAfterFilters(routeMatch, httpRequest);
-                Object body = routeMatch.execute();
+                // the route was invoked and owns its argument values
+                UnconsumedArgumentRelease.routeInvoked(httpRequest, routeMatch.getRouteInfo());
                 if (body instanceof Optional optional) {
                     body = optional.orElse(null);
                 }
@@ -505,6 +547,20 @@ public final class RouteExecutor {
                 return ExecutionFlow.error(e);
             }
         });
+    }
+
+    /**
+     * The context the route runs in: the given context with the request. Usually the request
+     * the server bound when it received it is still the current one (no filter replaced it), so
+     * the given context, which is then usually already bound, is reused instead of a copy with
+     * the same request added again.
+     */
+    private static PropagatedContext withRequest(PropagatedContext propagatedContext, HttpRequest<?> httpRequest) {
+        ServerHttpRequestContext current = propagatedContext.find(ServerHttpRequestContext.class).orElse(null);
+        if (current != null && current.httpRequest() == httpRequest) {
+            return propagatedContext;
+        }
+        return propagatedContext.plus(new ServerHttpRequestContext(httpRequest));
     }
 
     ExecutionFlow<HttpResponse<?>> createResponseForBody(PropagatedContext propagatedContext,

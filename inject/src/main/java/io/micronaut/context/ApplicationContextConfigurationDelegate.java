@@ -17,6 +17,7 @@ package io.micronaut.context;
 
 import io.micronaut.context.env.EnvironmentNamesDeducer;
 import io.micronaut.context.env.EnvironmentPackagesDeducer;
+import io.micronaut.context.env.PropertySourceLoader;
 import io.micronaut.context.env.PropertySourcesLocator;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.io.ResourceLoadStrategy;
@@ -79,6 +80,11 @@ class ApplicationContextConfigurationDelegate implements ApplicationContextConfi
     @Override
     public boolean isEnableDefaultPropertySources() {
         return delegate.isEnableDefaultPropertySources();
+    }
+
+    @Override
+    public boolean isPropertySourceLoaderAllowed(PropertySourceLoader loader) {
+        return delegate.isPropertySourceLoaderAllowed(loader);
     }
 
     @Override

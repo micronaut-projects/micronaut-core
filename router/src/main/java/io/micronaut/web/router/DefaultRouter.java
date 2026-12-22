@@ -219,6 +219,22 @@ public class DefaultRouter implements Router, HttpServerFilterResolver<RouteMatc
     }
 
     @Override
+    public boolean exposesDefaultRoutes(HttpRequest<?> request) {
+        Set<Integer> defaultPorts = ports;
+        if (defaultPorts == null) {
+            return true;
+        }
+        // the server tells the setting of the listener that received the request. That covers
+        // listeners without a port (UNIX domain sockets, QUIC streams) and listeners that share a
+        // port on different addresses
+        Optional<Boolean> listenerExposes = RouteAttributes.getListenerExposesDefaultRoutes(request);
+        if (listenerExposes.isPresent()) {
+            return listenerExposes.get();
+        }
+        return defaultPorts.contains(request.getServerAddress().getPort());
+    }
+
+    @Override
     public <T, R> Stream<UriRouteMatch<T, R>> find(HttpRequest<?> request, CharSequence uri) {
         return this.<T, R>toMatches(uri.toString(), findInternal(request)).stream();
     }
@@ -605,7 +621,7 @@ public class DefaultRouter implements Router, HttpServerFilterResolver<RouteMatc
                     continue;
                 }
             }
-            filterRoute.match(method, path).ifPresent(httpFilters::add);
+            matchFilter(filterRoute, method, path, routeMatch).ifPresent(httpFilters::add);
         }
         FilterRunner.sort(httpFilters);
         return Collections.unmodifiableList(httpFilters);
@@ -627,10 +643,24 @@ public class DefaultRouter implements Router, HttpServerFilterResolver<RouteMatc
             if (routeMatch != null && !matchesFilterMatcher(filterRoute, routeMatch)) {
                 continue;
             }
-            filterRoute.match(method, path).ifPresent(httpFilters::add);
+            matchFilter(filterRoute, method, path, routeMatch).ifPresent(httpFilters::add);
         }
         FilterRunner.sort(httpFilters);
         return Collections.unmodifiableList(httpFilters);
+    }
+
+    /**
+     * Match the filter route. An implicit {@code HEAD} route runs the {@code GET} handler, so the
+     * filters scoped to {@code GET} apply to it as well. Without a route (for example a static
+     * resource) a {@code HEAD} request is answered like a {@code GET}, so the same applies.
+     */
+    private static Optional<GenericHttpFilter> matchFilter(FilterRoute filterRoute, HttpMethod method, String path, @Nullable RouteMatch<?> routeMatch) {
+        Optional<GenericHttpFilter> filter = filterRoute.match(method, path);
+        if (filter.isEmpty() && method == HttpMethod.HEAD
+            && (routeMatch == null || routeMatch.getRouteInfo() instanceof UriRouteInfo<?, ?> uriRouteInfo && uriRouteInfo.isImplicitHead())) {
+            return filterRoute.match(HttpMethod.GET, path);
+        }
+        return filter;
     }
 
     @Override
@@ -646,7 +676,9 @@ public class DefaultRouter implements Router, HttpServerFilterResolver<RouteMatc
         HttpMethod method = request.getMethod();
         String path = request.getPath();
         for (FilterRoute filterRoute : preMatchingPreconditionFilterRoutes) {
-            filterRoute.match(method, path).ifPresent(httpFilters::add);
+            // the route is not matched yet, so a HEAD request may reach a GET handler: treat it as
+            // a GET for the filters scoped to GET
+            matchFilter(filterRoute, method, path, null).ifPresent(httpFilters::add);
         }
         FilterRunner.sort(httpFilters);
         return Collections.unmodifiableList(httpFilters);
@@ -742,10 +774,10 @@ public class DefaultRouter implements Router, HttpServerFilterResolver<RouteMatc
     }
 
     private boolean shouldSkipForPort(HttpRequest<?> request, UriRouteInfo<Object, Object> route) {
-        if (ports == null || route.getPort() != null) {
+        if (route.getPort() != null) {
             return false;
         }
-        return !ports.contains(request.getServerAddress().getPort());
+        return !exposesDefaultRoutes(request);
     }
 
     private UriRouteInfo<Object, Object>[] finalizeRoutes(List<UriRouteInfo<Object, Object>> routes) {
@@ -809,6 +841,11 @@ public class DefaultRouter implements Router, HttpServerFilterResolver<RouteMatc
             if (entry.hasMethods() && !entry.getFilterMethods().contains(request.getMethod())) {
                 continue;
             }
+            if (entry instanceof DefaultFilterRoute filterRoute) {
+                // context path relative patterns are only matched by the route itself
+                filterRoute.match(request.getMethod(), request.getPath()).ifPresent(httpFilters::add);
+                continue;
+            }
             if (entry.hasPatterns()) {
                 String path = request.getPath();
                 String[] patterns = entry.getPatterns();
@@ -820,7 +857,7 @@ public class DefaultRouter implements Router, HttpServerFilterResolver<RouteMatc
                     if (!matches) {
                         break;
                     }
-                    matches = Filter.MATCH_ALL_PATTERN.equals(pattern) || patternStyle.getPathMatcher().matches(pattern, path);
+                    matches = Filter.MATCH_ALL_PATTERN.equals(pattern) || DefaultFilterRoute.matches(patternStyle.getPathMatcher(), pattern, path);
                 }
                 if (!matches) {
                     continue;

@@ -17,11 +17,10 @@ package io.micronaut.context;
 
 import io.micronaut.context.annotation.Factory;
 import io.micronaut.context.env.CachedEnvironment;
-import io.micronaut.context.annotation.InjectScope;
 import io.micronaut.context.env.ConfigurationPath;
 import io.micronaut.context.exceptions.CircularDependencyException;
 import io.micronaut.context.exceptions.DependencyInjectionException;
-import io.micronaut.context.scope.CustomScope;
+import io.micronaut.context.scope.CreatedBean;
 import io.micronaut.core.annotation.AnnotationMetadata;
 import io.micronaut.core.annotation.Internal;
 import org.jspecify.annotations.Nullable;
@@ -69,10 +68,15 @@ public abstract class AbstractBeanResolutionContext implements BeanResolutionCon
     @Nullable
     private List<BeanRegistration<?>> dependentBeans;
     private boolean lazyProxyTarget;
+    /** What creates the runtime proxy this context is retained by, until a call finds that over; see {@link #copyForRuntimeProxyTarget}. */
+    @Nullable
+    private RuntimeProxyCreator runtimeProxyCreator;
     @Nullable
     private List<BeanRegistration<?>> dependentBeansToDestroyAfterResolution;
     @Nullable
     private Deque<List<BeanRegistration<?>>> dependentBeansToDestroyAfterResolutionStack;
+    @Nullable
+    private List<CreatedBean<?>> injectScopedBeans;
     @Nullable
     private BeanRegistration<?> dependentFactory;
     @Nullable
@@ -419,6 +423,67 @@ public abstract class AbstractBeanResolutionContext implements BeanResolutionCon
     }
 
     /**
+     * Copies this context for a runtime proxy, whose definition resolves a target through it for as long as the
+     * proxy lives. A proxy can do so from any thread, and on every call, so that only
+     * {@link #copyForLazyProxyTarget(BeanDefinition) a copy} that is never written to can be shared: each creation of
+     * a target happens in its own copy, and a call neither meets another call nor what a failed one left behind.
+     *
+     * <p>A call of a proxy comes when the resolution that created the proxy is over, so the copy starts from an empty
+     * path, whatever the path is now. The proxy creator can also resolve the one target it keeps while it creates the
+     * proxy: that one remains a part of the creation, see {@link #runtimeProxyTargetContext()}.</p>
+     *
+     * <p>A target that calls its own proxy while it is created is not reported as a circular dependency: the call
+     * resolves a further target, and without an end to it the thread runs out of stack.</p>
+     *
+     * @param targetDefinition The definition of the target of the proxy
+     * @return The context for the proxy to retain
+     * @since 5.2.23
+     */
+    @Internal
+    public final BeanResolutionContext copyForRuntimeProxyTarget(BeanDefinition<?> targetDefinition) {
+        BeanResolutionContext copy = copyForLazyProxyTarget(targetDefinition);
+        copy.getPath().clear();
+        // what creates a bean without a registration has no segment, and nothing to own the target through either
+        Segment<?, ?> creation = path.peek();
+        if (creation != null && copy instanceof AbstractBeanResolutionContext retained) {
+            retained.runtimeProxyCreator = new RuntimeProxyCreator(this, creation, Thread.currentThread().threadId());
+        }
+        return copy;
+    }
+
+    /**
+     * @return The context to resolve the target of a runtime proxy through at this moment: the one creating the proxy,
+     * on the thread creating it and for as long as it does, so that the target and what it receives are owned by the
+     * proxy; this context otherwise
+     * @since 5.2.23
+     */
+    @Internal
+    public final BeanResolutionContext runtimeProxyTargetContext() {
+        RuntimeProxyCreator creator = runtimeProxyCreator;
+        if (creator == null) {
+            return this;
+        }
+        // only the creating thread can read the path of its context
+        if (creator.thread == Thread.currentThread().threadId() && creator.context.path.peek() == creator.creation) {
+            return creator.context;
+        }
+        // the creation is over, or the proxy left it early and what it resolves from now on is not owned by it: the
+        // proxy can outlive what created it by far, and has no use for it any more
+        runtimeProxyCreator = null;
+        return this;
+    }
+
+    /**
+     * What creates a runtime proxy.
+     *
+     * @param context The context creating the proxy
+     * @param creation The segment on top of the path of that context when the proxy was being created
+     * @param thread The thread creating the proxy, the only one to which the other two mean anything
+     */
+    private record RuntimeProxyCreator(AbstractBeanResolutionContext context, Segment<?, ?> creation, long thread) {
+    }
+
+    /**
      * Whether this context was copied by {@link #copyForLazyProxyTarget(BeanDefinition)}. Such a context is retained
      * by the lazy proxy for its whole life and the proxy target is resolved through it on every intercepted call,
      * possibly from several threads at once, so a bean must not be created directly in it. Beans are created in a
@@ -452,11 +517,51 @@ public abstract class AbstractBeanResolutionContext implements BeanResolutionCon
 
     @Override
     public void destroyInjectScopedBeans() {
-        final CustomScope<?> injectScope = context.getCustomScopeRegistry()
-            .findScope(InjectScope.class.getName())
-            .orElse(null);
-        if (injectScope instanceof LifeCycle<?> cycle) {
-            cycle.stop();
+        List<CreatedBean<?>> beans = injectScopedBeans;
+        if (beans != null) {
+            injectScopedBeans = null;
+            for (CreatedBean<?> bean : beans) {
+                DefaultCustomScopeRegistry.destroyInjectScopedBean(context, bean);
+            }
+        }
+    }
+
+    /**
+     * Keeps a bean the inject scope created for the creation in progress, to be destroyed when that creation calls
+     * {@link #destroyInjectScopedBeans()}.
+     *
+     * @param createdBean The created bean
+     */
+    final void addInjectScopedBean(CreatedBean<?> createdBean) {
+        if (injectScopedBeans == null) {
+            injectScopedBeans = new ArrayList<>(2);
+        }
+        injectScopedBeans.add(createdBean);
+    }
+
+    /**
+     * Starts the inject scope of a creation. A creation nested in another one, which shares this context, keeps its
+     * own inject scoped beans apart from those of the outer creation.
+     *
+     * @return The inject scoped beans of the outer creation, to pass to {@link #endInjectScope(List)}
+     */
+    final @Nullable List<CreatedBean<?>> beginInjectScope() {
+        List<CreatedBean<?>> outer = injectScopedBeans;
+        injectScopedBeans = null;
+        return outer;
+    }
+
+    /**
+     * Ends the inject scope of a creation. The beans the creation did not destroy, such as those of a creation that
+     * failed, are destroyed, and the beans of the outer creation are restored.
+     *
+     * @param outer The inject scoped beans of the outer creation, as returned by {@link #beginInjectScope()}
+     */
+    final void endInjectScope(@Nullable List<CreatedBean<?>> outer) {
+        try {
+            destroyInjectScopedBeans();
+        } finally {
+            injectScopedBeans = outer;
         }
     }
 

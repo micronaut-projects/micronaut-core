@@ -48,8 +48,14 @@ import java.util.EnumSet;
 import java.util.Iterator;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Supplier;
 
 final class Compressor {
+    /**
+     * All algorithms, in order of preference when the client gives several the same weight.
+     */
+    private static final Algorithm[] ALGORITHMS = Algorithm.values();
+
     private final HttpCompressionStrategy strategy;
     @Nullable
     private final BrotliOptions brotliOptions;
@@ -109,14 +115,15 @@ final class Compressor {
             return null;
         }
         response.headers().add(HttpHeaderNames.CONTENT_ENCODING, encoding.contentEncoding);
-        ChannelHandler handler = switch (encoding) {
+        // the encoder (for gzip and deflate, a native zlib stream) is only created when the first
+        // data is written: a pipelined response may wait in the queue for a long time
+        return new Session(ctx, () -> switch (encoding) {
             case BR -> makeBrotliEncoder();
             case ZSTD -> new ZstdEncoder(Objects.requireNonNull(zstdOptions, "ZSTD not available").compressionLevel(), zstdOptions.blockSize(), strategy.getMaxZstdEncodeSize());
             case SNAPPY -> new SnappyFrameEncoder();
             case GZIP -> ZlibCodecFactory.newZlibEncoder(ZlibWrapper.GZIP, gzipOptions.compressionLevel(), gzipOptions.windowBits(), gzipOptions.memLevel());
             case DEFLATE -> ZlibCodecFactory.newZlibEncoder(ZlibWrapper.ZLIB, deflateOptions.compressionLevel(), deflateOptions.windowBits(), deflateOptions.memLevel());
-        };
-        return new Session(ctx, handler);
+        });
     }
 
     private BrotliEncoder makeBrotliEncoder() {
@@ -133,6 +140,40 @@ final class Compressor {
     @Nullable
     Algorithm determineEncoding(Iterator<String> acceptEncodingValues) {
         return determineEncoding(acceptEncodingValues, available);
+    }
+
+    /**
+     * Parse a weight without throwing for malformed input: an exception per malformed entry makes
+     * a long header expensive to examine.
+     *
+     * @param header The header
+     * @param start  The start of the weight, inclusive
+     * @param end    The end of the weight, exclusive
+     * @return The weight, or {@code 0} (ignore the encoding) if it is malformed
+     */
+    private static float parseWeight(String header, int start, int end) {
+        while (start < end && Character.isWhitespace(header.charAt(start))) {
+            start++;
+        }
+        while (end > start && Character.isWhitespace(header.charAt(end - 1))) {
+            end--;
+        }
+        boolean digits = false;
+        boolean dot = false;
+        for (int i = start; i < end; i++) {
+            char c = header.charAt(i);
+            if (c >= '0' && c <= '9') {
+                digits = true;
+            } else if (c == '.' && !dot) {
+                dot = true;
+            } else {
+                return 0.0f;
+            }
+        }
+        if (!digits) {
+            return 0.0f;
+        }
+        return Float.parseFloat(header.substring(start, end));
     }
 
     /**
@@ -166,12 +207,7 @@ final class Compressor {
                 float q = 1.0f;
                 int equalsPos = header.indexOf('=', start, end);
                 if (equalsPos != -1) {
-                    try {
-                        q = Float.parseFloat(header.substring(equalsPos + 1, end));
-                    } catch (NumberFormatException e) {
-                        // Ignore encoding
-                        q = 0.0f;
-                    }
+                    q = parseWeight(header, equalsPos + 1, end);
                 }
                 if (header.indexOf("*", start, end) != -1) {
                     starQ = q;
@@ -189,37 +225,28 @@ final class Compressor {
                 start = end + 1;
             }
         }
-        if (brQ > 0.0f || zstdQ > 0.0f || snappyQ > 0.0f || gzipQ > 0.0f || deflateQ > 0.0f) {
-            if (brQ != -1.0f && brQ >= zstdQ && available.contains(Algorithm.BR)) {
-                return Algorithm.BR;
-            } else if (zstdQ != -1.0f && zstdQ >= snappyQ && available.contains(Algorithm.ZSTD)) {
-                return Algorithm.ZSTD;
-            } else if (snappyQ != -1.0f && snappyQ >= gzipQ && available.contains(Algorithm.SNAPPY)) {
-                return Algorithm.SNAPPY;
-            } else if (gzipQ != -1.0f && gzipQ >= deflateQ && available.contains(Algorithm.GZIP)) {
-                return Algorithm.GZIP;
-            } else if (deflateQ != -1.0f && available.contains(Algorithm.DEFLATE)) {
-                return Algorithm.DEFLATE;
+        // RFC 9110 12.4.2: an encoding the client lists takes its own weight, any other the
+        // weight of "*"; a weight of 0 means "not acceptable". The highest weight wins and the
+        // order of the Algorithm constants (br, zstd, snappy, gzip, deflate) breaks ties.
+        Algorithm best = null;
+        float bestQ = 0.0f;
+        for (Algorithm algorithm : ALGORITHMS) {
+            float q = switch (algorithm) {
+                case BR -> brQ;
+                case ZSTD -> zstdQ;
+                case SNAPPY -> snappyQ;
+                case GZIP -> gzipQ;
+                case DEFLATE -> deflateQ;
+            };
+            if (q == -1.0f) {
+                q = starQ;
+            }
+            if (q > bestQ && available.contains(algorithm)) {
+                best = algorithm;
+                bestQ = q;
             }
         }
-        if (starQ > 0.0f) {
-            if (brQ == -1.0f && available.contains(Algorithm.BR)) {
-                return Algorithm.BR;
-            }
-            if (zstdQ == -1.0f && available.contains(Algorithm.ZSTD)) {
-                return Algorithm.ZSTD;
-            }
-            if (snappyQ == -1.0f && available.contains(Algorithm.SNAPPY)) {
-                return Algorithm.SNAPPY;
-            }
-            if (gzipQ == -1.0f && available.contains(Algorithm.GZIP)) {
-                return Algorithm.GZIP;
-            }
-            if (deflateQ == -1.0f && available.contains(Algorithm.DEFLATE)) {
-                return Algorithm.DEFLATE;
-            }
-        }
-        return null;
+        return best;
     }
 
     enum Algorithm {
@@ -237,16 +264,36 @@ final class Compressor {
     }
 
     static final class Session {
-        private final EmbeddedChannel compressionChannel;
+        private final ChannelHandlerContext ctx;
+        private final Supplier<ChannelHandler> handlerFactory;
+        @Nullable
+        private EmbeddedChannel compressionChannel;
         private boolean finished = false;
 
-        private Session(ChannelHandlerContext ctx, ChannelHandler handler) {
-            compressionChannel = new EmbeddedChannel(
-                ctx.channel().id(),
-                ctx.channel().metadata().hasDisconnect(),
-                ctx.channel().config(),
-                handler
-            );
+        private Session(ChannelHandlerContext ctx, Supplier<ChannelHandler> handlerFactory) {
+            this.ctx = ctx;
+            this.handlerFactory = handlerFactory;
+        }
+
+        /**
+         * @return {@code true} if the encoder has been created
+         */
+        boolean isEncoderCreated() {
+            return compressionChannel != null;
+        }
+
+        private EmbeddedChannel compressionChannel() {
+            EmbeddedChannel compressionChannel = this.compressionChannel;
+            if (compressionChannel == null) {
+                compressionChannel = new EmbeddedChannel(
+                    ctx.channel().id(),
+                    ctx.channel().metadata().hasDisconnect(),
+                    ctx.channel().config(),
+                    handlerFactory.get()
+                );
+                this.compressionChannel = compressionChannel;
+            }
+            return compressionChannel;
         }
 
         void push(ByteBuf data) {
@@ -254,7 +301,7 @@ final class Compressor {
                 throw new IllegalStateException("Compression already finished");
             }
             if (data.isReadable()) {
-                compressionChannel.writeOutbound(data);
+                compressionChannel().writeOutbound(data);
             } else {
                 data.release();
             }
@@ -262,16 +309,19 @@ final class Compressor {
 
         void finish() {
             if (!finished) {
-                compressionChannel.finish();
+                compressionChannel().finish();
                 finished = true;
             }
         }
 
         void discard() {
             if (!finished) {
-                try {
-                    compressionChannel.finishAndReleaseAll();
-                } catch (DecompressionException ignored) {
+                EmbeddedChannel compressionChannel = this.compressionChannel;
+                if (compressionChannel != null) {
+                    try {
+                        compressionChannel.finishAndReleaseAll();
+                    } catch (DecompressionException ignored) {
+                    }
                 }
                 finished = true;
             }
@@ -284,7 +334,7 @@ final class Compressor {
             // fix content-length if necessary
             if (hr.headers().contains(HttpHeaderNames.CONTENT_LENGTH)) {
                 long newContentLength = 0;
-                for (Object outboundMessage : compressionChannel.outboundMessages()) {
+                for (Object outboundMessage : compressionChannel().outboundMessages()) {
                     newContentLength += ((ByteBuf) outboundMessage).readableBytes();
                 }
                 hr.headers().set(HttpHeaderNames.CONTENT_LENGTH, newContentLength);
@@ -293,6 +343,10 @@ final class Compressor {
 
         @Nullable
         ByteBuf poll() {
+            EmbeddedChannel compressionChannel = this.compressionChannel;
+            if (compressionChannel == null) {
+                return null;
+            }
             int n = compressionChannel.outboundMessages().size();
             if (n == 0) {
                 return null;

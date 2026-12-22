@@ -23,8 +23,12 @@ import io.micronaut.http.server.netty.handler.accesslog.Http2AccessLogConnection
 import io.micronaut.http.server.netty.handler.accesslog.Http2AccessLogFrameListener;
 import io.micronaut.http.server.netty.handler.accesslog.Http2AccessLogManager;
 import io.netty.buffer.ByteBuf;
+import io.netty.channel.ChannelHandler;
 import io.netty.channel.ChannelHandlerContext;
+import io.netty.channel.ChannelInboundHandlerAdapter;
 import io.netty.channel.ChannelPromise;
+import io.netty.channel.embedded.EmbeddedChannel;
+import io.netty.handler.codec.DecoderException;
 import io.netty.handler.codec.http.FullHttpRequest;
 import io.netty.handler.codec.http.HttpRequest;
 import io.netty.handler.codec.http.HttpResponse;
@@ -48,6 +52,7 @@ import io.netty.handler.codec.http2.Http2Settings;
 import io.netty.handler.codec.http2.HttpConversionUtil;
 import io.netty.handler.timeout.IdleState;
 import io.netty.handler.timeout.IdleStateEvent;
+import io.netty.handler.timeout.IdleStateHandler;
 import org.jspecify.annotations.Nullable;
 
 import java.nio.channels.ClosedChannelException;
@@ -56,6 +61,7 @@ import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.TimeUnit;
 
 /**
  * HTTP/2-specific server handler.
@@ -68,10 +74,15 @@ public final class Http2ServerHandler extends MultiplexedServerHandler implement
     private static final Map<Http2Error, Exception> HTTP2_ERRORS = new EnumMap<>(Http2Error.class);
 
     @Nullable
-    private Http2ConnectionHandler connectionHandler;
+    private ConnectionHandler connectionHandler;
     private Http2Connection. @Nullable PropertyKey streamKey;
     private boolean reading = false;
     private boolean upgradedFromHttp1 = false;
+    /**
+     * {@link System#nanoTime()} of the last frame that makes progress on a stream: a request
+     * frame read or a response frame written. PING and SETTINGS frames do not count.
+     */
+    private long lastStreamActivity = System.nanoTime();
     /**
      * Streams whose request headers were read since the last read complete, without the end of
      * the stream. These are the only streams that can still need {@link MultiplexedStream#devolveToStreaming()}
@@ -95,7 +106,7 @@ public final class Http2ServerHandler extends MultiplexedServerHandler implement
         super(requestHandler);
     }
 
-    private void init(Http2ConnectionHandler connectionHandler) {
+    private void init(ConnectionHandler connectionHandler) {
         this.connectionHandler = connectionHandler;
         Http2Connection.PropertyKey key = connectionHandler.connection().newKey();
         streamKey = key;
@@ -129,11 +140,29 @@ public final class Http2ServerHandler extends MultiplexedServerHandler implement
 
     @Override
     public int onDataRead(ChannelHandlerContext ctx, int streamId, ByteBuf data, int padding, boolean endOfStream) throws Http2Exception {
-        MultiplexedStream stream = requiredConnectionHandler().connection().stream(streamId).getProperty(streamKey);
+        lastStreamActivity = System.nanoTime();
+        io.netty.handler.codec.http2.Http2Stream str = requiredConnectionHandler().connection().stream(streamId);
+        // the stream is gone when the decompressor of a stream that was closed before its end
+        // (e.g. reset) signals the end of the body in its cleanup
+        MultiplexedStream stream = str == null ? null : str.getProperty(streamKey);
         if (stream == null) {
             return padding; // data not consumed
         }
         return stream.onDataRead(data.retain(), endOfStream) + padding;
+    }
+
+    /**
+     * Called when the request body of a stream fails to decompress.
+     *
+     * @param streamId The stream ID
+     * @param cause    The decompression error
+     */
+    private void onRequestBodyError(int streamId, Throwable cause) {
+        io.netty.handler.codec.http2.Http2Stream str = requiredConnectionHandler().connection().stream(streamId);
+        MultiplexedStream stream = str == null ? null : str.getProperty(streamKey);
+        if (stream != null) {
+            stream.onRequestBodyError(cause);
+        }
     }
 
     @Override
@@ -143,14 +172,17 @@ public final class Http2ServerHandler extends MultiplexedServerHandler implement
 
     @Override
     public void onHeadersRead(ChannelHandlerContext ctx, int streamId, Http2Headers headers, int streamDependency, short weight, boolean exclusive, int padding, boolean endOfStream) throws Http2Exception {
+        lastStreamActivity = System.nanoTime();
         io.netty.handler.codec.http2.Http2Stream str = requiredConnectionHandler().connection().stream(streamId);
-        Http2Stream stream = new Http2Stream(str);
-        Http2Stream existing = str.setProperty(streamKey, stream);
+        Http2Stream existing = str.getProperty(streamKey);
         if (existing != null) {
-            // ignore trailer and revert the setProperty. should not be hot path
-            str.setProperty(streamKey, existing);
+            // second HEADERS frame on the stream: trailers. Netty only accepts these with
+            // END_STREAM set, so this completes the request body.
+            existing.onTrailersRead(endOfStream);
             return;
         }
+        Http2Stream stream = new Http2Stream(str);
+        str.setProperty(streamKey, stream);
         HttpRequest request;
         try {
             request = HttpConversionUtil.toHttpRequest(streamId, headers, true);
@@ -235,8 +267,21 @@ public final class Http2ServerHandler extends MultiplexedServerHandler implement
         if (http2Error == null) {
             http2Error = Http2Error.INTERNAL_ERROR;
         }
+        // RFC 9113 section 6.8: a graceful GOAWAY only forbids the receiver from opening new
+        // streams. The streams the client has already opened "might still complete
+        // successfully", so leave them alone. lastStreamId refers to streams initiated by the
+        // receiver, i.e. server push: pushed streams above it were rejected and Netty closes
+        // them, so abort their responses.
+        // GOAWAY with an error code: the peer has detected a connection error and MUST close
+        // the connection (section 5.4.1). Abort all in-flight streams now instead of waiting
+        // for the TCP close.
+        boolean graceful = http2Error == Http2Error.NO_ERROR;
         Exception e = HTTP2_ERRORS.get(http2Error);
-        requiredConnectionHandler().connection().forEachActiveStream(s -> {
+        Http2Connection connection = requiredConnectionHandler().connection();
+        connection.forEachActiveStream(s -> {
+            if (graceful && (s.id() <= lastStreamId || !connection.local().isValidStreamId(s.id()))) {
+                return true;
+            }
             Http2ServerHandler.Http2Stream stream = s.getProperty(streamKey);
             if (stream != null) {
                 stream.onGoAwayRead(Objects.requireNonNull(e));
@@ -247,7 +292,12 @@ public final class Http2ServerHandler extends MultiplexedServerHandler implement
 
     @Override
     public void onWindowUpdateRead(ChannelHandlerContext ctx, int streamId, int windowSizeIncrement) {
-        // handled by netty
+        // handled by netty. This is not activity by itself: a peer could send a connection
+        // WINDOW_UPDATE every idle period while all stream windows stay at zero. Response data
+        // that the update lets through is seen by the idle check as a smaller send window.
+        if (streamId == Http2CodecUtil.CONNECTION_STREAM_ID && connectionHandler != null) {
+            connectionHandler.outputProgress.onConnectionWindowUpdate(windowSizeIncrement);
+        }
     }
 
     @Override
@@ -264,6 +314,8 @@ public final class Http2ServerHandler extends MultiplexedServerHandler implement
         private final Http2AccessLogManager accessLogManager;
         private final int connectionWindowSize;
         private boolean connectionWindowRaised;
+        private long idleTimeoutNanos = -1;
+        private final Http2OutputProgress outputProgress = new Http2OutputProgress();
 
         private ConnectionHandler(Http2ConnectionDecoder decoder, Http2ConnectionEncoder encoder, Http2Settings initialSettings, boolean decoupleCloseAndGoAway, boolean flushPreface, ConnectionHandlerBuilder builder) {
             super(decoder, encoder, initialSettings, decoupleCloseAndGoAway, flushPreface);
@@ -275,6 +327,10 @@ public final class Http2ServerHandler extends MultiplexedServerHandler implement
         @Override
         public void handlerAdded(ChannelHandlerContext ctx) throws Exception {
             handler.ctx = ctx;
+            IdleStateHandler idleStateHandler = ctx.pipeline().get(IdleStateHandler.class);
+            if (idleStateHandler != null && idleStateHandler.getAllIdleTimeInMillis() > 0) {
+                idleTimeoutNanos = TimeUnit.MILLISECONDS.toNanos(idleStateHandler.getAllIdleTimeInMillis());
+            }
             super.handlerAdded(ctx);
             // the preface has been sent if the channel is active, the WINDOW_UPDATE must come after it
             raiseConnectionWindow(ctx);
@@ -304,6 +360,17 @@ public final class Http2ServerHandler extends MultiplexedServerHandler implement
             handler.devolvePendingStreams();
             handler.reading = false;
             super.channelReadComplete(ctx);
+            if (idleTimeoutNanos > 0) {
+                long now = System.nanoTime();
+                if (outputProgress.progressed(ctx.channel(), this)) {
+                    // a response is still being drained to the peer
+                    handler.lastStreamActivity = now;
+                } else if (now - handler.lastStreamActivity >= idleTimeoutNanos) {
+                    // only PING, SETTINGS and the like for the whole idle timeout. These reset the
+                    // idle state handler, but must not keep a stalled connection open.
+                    ctx.close();
+                }
+            }
         }
 
         @Override
@@ -436,7 +503,35 @@ public final class Http2ServerHandler extends MultiplexedServerHandler implement
         @Override
         public ConnectionHandler build() {
             connection(new DefaultHttp2Connection(isServer(), maxReservedStreams()));
-            Http2FrameListener fl = decompress ? new DelegatingDecompressorFrameListener(connection(), frameListener, false) : frameListener;
+            Http2FrameListener fl = decompress ? new DelegatingDecompressorFrameListener(connection(), frameListener, false) {
+                /**
+                 * The stream whose headers are read, for {@link #newContentDecompressor}.
+                 */
+                private int headersStreamId;
+
+                @Override
+                public void onHeadersRead(ChannelHandlerContext ctx, int streamId, Http2Headers headers, int padding, boolean endStream) throws Http2Exception {
+                    headersStreamId = streamId;
+                    super.onHeadersRead(ctx, streamId, headers, padding, endStream);
+                }
+
+                @Override
+                public void onHeadersRead(ChannelHandlerContext ctx, int streamId, Http2Headers headers, int streamDependency, short weight, boolean exclusive, int padding, boolean endStream) throws Http2Exception {
+                    headersStreamId = streamId;
+                    super.onHeadersRead(ctx, streamId, headers, streamDependency, weight, exclusive, padding, endStream);
+                }
+
+                @Override
+                protected EmbeddedChannel newContentDecompressor(ChannelHandlerContext ctx, CharSequence contentEncoding) throws Http2Exception {
+                    EmbeddedChannel channel = super.newContentDecompressor(ctx, contentEncoding);
+                    if (channel != null) {
+                        // the decoder is the only handler so far, netty adds its own reader behind ours
+                        ChannelHandler decoder = channel.pipeline().first();
+                        channel.pipeline().addLast(new DecompressionErrorHandler(frameListener, headersStreamId, decoder));
+                    }
+                    return channel;
+                }
+            } : frameListener;
             if (accessLogManagerFactory != null) {
                 accessLogManager = new Http2AccessLogManager(accessLogManagerFactory, connection());
                 fl = new Http2AccessLogFrameListener(fl, accessLogManager);
@@ -453,6 +548,51 @@ public final class Http2ServerHandler extends MultiplexedServerHandler implement
             ConnectionHandler ch = new ConnectionHandler(decoder, encoder, initialSettings, decoupleCloseAndGoAway(), flushPreface(), this);
             frameListener.init(ch);
             return ch;
+        }
+    }
+
+    /**
+     * Handler behind the decoder in the decompression channel of a stream. Netty's
+     * {@link DelegatingDecompressorFrameListener} turns a decoder failure into a stream reset
+     * with {@code INTERNAL_ERROR}. Instead, this hands the failure to the request body, like
+     * the HTTP/1 path does, so that the application can answer it (e.g. with a 400). The
+     * decoder is removed, so that the rest of the body passes through to the stream, which
+     * drops it and returns it to flow control.
+     */
+    private static final class DecompressionErrorHandler extends ChannelInboundHandlerAdapter {
+        private final Http2ServerHandler handler;
+        private final int streamId;
+        private final ChannelHandler decoder;
+        private boolean failed;
+
+        DecompressionErrorHandler(Http2ServerHandler handler, int streamId, ChannelHandler decoder) {
+            this.handler = handler;
+            this.streamId = streamId;
+            this.decoder = decoder;
+        }
+
+        @Override
+        public void exceptionCaught(ChannelHandlerContext ctx, Throwable cause) {
+            if (!(cause instanceof DecoderException)) {
+                ctx.fireExceptionCaught(cause);
+                return;
+            }
+            if (failed) {
+                return;
+            }
+            failed = true;
+            // Note: an error that a decoder raised only at the end of the stream would arrive
+            // after netty's reader already completed the body, and be lost here. None of the
+            // decoders in use fail on end of stream.
+            try {
+                handler.onRequestBodyError(streamId, cause);
+            } finally {
+                // the decoder is removed after the stream knows the body failed: removing it
+                // forwards the remaining compressed input, which the stream must drop
+                if (ctx.pipeline().context(decoder) != null) {
+                    ctx.pipeline().remove(decoder);
+                }
+            }
         }
     }
 
@@ -507,20 +647,40 @@ public final class Http2ServerHandler extends MultiplexedServerHandler implement
 
         @Override
         void writeHeaders(HttpResponse headers, boolean endStream, ChannelPromise promise) {
-            if (endStream && closeInput) {
-                promise = promise.unvoid();
-                promise.addListener(future -> closeInput());
+            lastStreamActivity = System.nanoTime();
+            if (endStream) {
+                promise = closeInputWhenWritten(promise);
             }
             requiredConnectionHandler().encoder().writeHeaders(requiredCtx(), stream.id(), HttpConversionUtil.toHttp2Headers(headers, true), 0, endStream, promise);
         }
 
         @Override
         void writeData0(ByteBuf data, boolean endStream, ChannelPromise promise) {
-            if (endStream && closeInput) {
-                promise = promise.unvoid();
-                promise.addListener(future -> closeInput());
+            lastStreamActivity = System.nanoTime();
+            if (endStream) {
+                promise = closeInputWhenWritten(promise);
             }
             requiredConnectionHandler().encoder().writeData(requiredCtx(), stream.id(), data, 0, endStream, promise);
+        }
+
+        /**
+         * The response is complete once the frame with the given promise has been written. If
+         * the application has discarded the request body by then, tell the client to stop
+         * sending it. The check happens on completion rather than up front because the body is
+         * usually closed after the response was written, while the final frame may still be
+         * queued in the flow controller.
+         *
+         * @param promise The promise of the END_STREAM frame
+         * @return The promise to use for the write
+         */
+        private ChannelPromise closeInputWhenWritten(ChannelPromise promise) {
+            ChannelPromise unvoided = promise.unvoid();
+            unvoided.addListener(future -> {
+                if (closeInput) {
+                    closeInput();
+                }
+            });
+            return unvoided;
         }
     }
 

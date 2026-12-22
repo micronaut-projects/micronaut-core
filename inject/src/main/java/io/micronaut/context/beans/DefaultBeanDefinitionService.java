@@ -50,6 +50,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.Iterator;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
@@ -60,7 +61,6 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicReferenceFieldUpdater;
 import java.util.function.Function;
 import java.util.function.Predicate;
-import java.util.stream.Collectors;
 
 /**
  * The default implementation of {@link BeanDefinitionService}.
@@ -87,10 +87,12 @@ public final class DefaultBeanDefinitionService implements BeanDefinitionService
     private final boolean eagerInitStereotypesPresent;
     private final boolean eagerInitSingletons;
 
-    // The collection should be modified only when new bean definition is added
-    // That shouldn't happen that often, so we can use CopyOnWriteArrayList
-
-    private final CopyOnWriteArrayList<BeanDefinitionProducer> disabledBeans = new CopyOnWriteArrayList<>();
+    /**
+     * The disabled beans with the reasons they are disabled, in the order they were first tracked. A set, as a
+     * condition that fails again, for a definition evaluated more than once, tracks the same bean with the same
+     * reasons again: appending those would grow this without bound. Guarded by itself.
+     */
+    private final Set<DisabledBean<?>> disabledBeans = new LinkedHashSet<>();
 
     private static final Function<Class<?>, List<BeanDefinitionProducer>> COMPUTE_INDEXES_FN = new Function<Class<?>, List<BeanDefinitionProducer>>() {
         // Keep an anonymous class for performance
@@ -404,7 +406,9 @@ public final class DefaultBeanDefinitionService implements BeanDefinitionService
     @Override
     public void reset() {
         beans = null;
-        disabledBeans.clear();
+        synchronized (disabledBeans) {
+            disabledBeans.clear();
+        }
         additionalBeanDefinitions.clear();
         additionalBeanConfigurations.clear();
     }
@@ -434,11 +438,14 @@ public final class DefaultBeanDefinitionService implements BeanDefinitionService
             Argument<Object> argument = (Argument<Object>) beanType.getGenericBeanType();
             @SuppressWarnings("unchecked")
             Qualifier<Object> declaredQualifier = (Qualifier<Object>) beanType.getDeclaredQualifier();
-            this.disabledBeans.add(new BeanDefinitionProducer(new DisabledBean<>(
+            DisabledBean<Object> disabledBean = new DisabledBean<>(
                 argument,
                 declaredQualifier,
                 reasons
-            )));
+            );
+            synchronized (disabledBeans) {
+                disabledBeans.add(disabledBean);
+            }
         } catch (Exception | NoClassDefFoundError e) {
             // it is theoretically possible that resolving the generic type results in an error
             // in this case just ignore this as the maps built here are purely to aid error diagnosis
@@ -467,10 +474,9 @@ public final class DefaultBeanDefinitionService implements BeanDefinitionService
 
     @Override
     public List<DisabledBean<?>> getDisabledBeans(BeanContext beanContext) {
-        return disabledBeans.stream()
-            .map(producer -> (DisabledBean<?>) producer.reference)
-            .filter(Objects::nonNull)
-            .collect(Collectors.toList());
+        synchronized (disabledBeans) {
+            return new ArrayList<>(disabledBeans);
+        }
     }
 
     private Collection<BeanDefinitionProducer> resolveTypeIndex(Class<?> indexedType) {
@@ -762,7 +768,12 @@ public final class DefaultBeanDefinitionService implements BeanDefinitionService
                                                      @Nullable Predicate<BeanDefinitionReference<T>> refPredicate,
                                                      @Nullable Predicate<BeanDefinition<T>> defPredicate) {
             Object defObject = this.definition;
-            if (defObject != DEFINITION_DISABLED_SENTINEL && defObject != null) {
+            if (defObject == DEFINITION_DISABLED_SENTINEL) {
+                // Disabled for good, nothing replaces the sentinel: evaluating the conditions again could not
+                // enable the definition, and would track it as disabled once more on every lookup
+                return null;
+            }
+            if (defObject != null) {
                 if (refPredicate != null) {
                     BeanDefinitionReference<T> ref = (BeanDefinitionReference<T>) reference;
                     if (ref == null || !refPredicate.test(ref)) {

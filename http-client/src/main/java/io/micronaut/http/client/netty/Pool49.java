@@ -20,6 +20,7 @@ import org.jspecify.annotations.NullUnmarked;
 import org.jspecify.annotations.Nullable;
 import io.micronaut.core.execution.DelayedExecutionFlow;
 import io.micronaut.core.execution.ExecutionFlow;
+import io.micronaut.core.propagation.PropagatedContext;
 import io.micronaut.http.client.HttpClientConfiguration;
 import io.micronaut.http.client.exceptions.HttpClientException;
 import io.micronaut.http.netty.channel.loom.EventLoopVirtualThreadScheduler;
@@ -470,7 +471,7 @@ final class Pool49 implements Pool {
          */
         void openConnectionStep2() {
             localPendingConnections++;
-            needPendingConnection = localPendingRequests.size() < localPendingConnections;
+            needPendingConnection = localPendingConnections < localPendingRequests.size();
         }
 
         /**
@@ -790,6 +791,7 @@ final class Pool49 implements Pool {
 
         @Override
         public void markUnavailable() {
+            checkInEventLoop();
             if (poolPair.http1.removeAvailable(this)) {
                 if (log.isTraceEnabled()) {
                     log.trace("{} became unavailable", this);
@@ -925,6 +927,11 @@ final class Pool49 implements Pool {
          * {@link ExecutionFlow} that completes with the connection.
          */
         private final DelayedExecutionFlow<ConnectionManager.PoolHandle> sink = DelayedExecutionFlow.create();
+        /**
+         * Context of the caller, the flow continuations must run in it rather than in the context
+         * of whoever hands over the connection.
+         */
+        private final transient PropagatedContext propagatedContext = PropagatedContext.getOrEmpty();
         /**
          * Pool that we prefer based on the caller.
          */
@@ -1162,7 +1169,9 @@ final class Pool49 implements Pool {
         boolean tryCompleteExceptionally(Throwable t) {
             if (compareAndSet(false, true)) {
                 releasePermit();
-                sink.completeExceptionally(t);
+                // a client event loop, not the single JVM-wide GlobalEventExecutor thread
+                EventExecutor loop = likelyEventLoop();
+                WaiterCompletion.complete(propagatedContext, loop == null ? localPools.get(0).loop : loop, () -> sink.completeExceptionally(t));
                 return true;
             } else {
                 return false;
@@ -1176,7 +1185,7 @@ final class Pool49 implements Pool {
                 if (sink.isCancelled()) {
                     return false;
                 }
-                sink.complete(value);
+                WaiterCompletion.complete(propagatedContext, value.channel().eventLoop(), () -> sink.complete(value));
                 return true;
             } else {
                 return false;

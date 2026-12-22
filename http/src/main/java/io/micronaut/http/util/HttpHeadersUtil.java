@@ -27,6 +27,7 @@ import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.nio.charset.UnsupportedCharsetException;
 import java.util.List;
+import java.util.Locale;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
@@ -41,6 +42,11 @@ import java.util.regex.Pattern;
  */
 public final class HttpHeadersUtil {
     private static final Charset DEFAULT_CHARSET = StandardCharsets.UTF_8;
+    /**
+     * The longest Accept-Language tag that is resolved to a {@link Locale}. Longer tags are
+     * ignored, since the JDK caches per-locale data for every distinct tag it resolves.
+     */
+    private static final int MAX_LANGUAGE_TAG_LENGTH = 64;
     private static final Supplier<Pattern> HEADER_MASK_PATTERNS = SupplierUtil.memoized(() ->
         Pattern.compile(".*(password|cred|cert|key|secret|token|auth|signat).*", Pattern.CASE_INSENSITIVE)
     );
@@ -135,11 +141,11 @@ public final class HttpHeadersUtil {
     }
 
     /**
-     * Split an accept-x header and get the first component. If the header is {@code *}, return
-     * null.
+     * Split an accept-x header and get the first component. If the header is {@code *} or its
+     * first component is empty, return null.
      *
      * @param text The input header
-     * @return The first part of the header, or {@code null} if the header is {@code *}
+     * @return The first part of the header, or {@code null} if the header is {@code *} or the first part is empty
      * @since 4.0.0
      */
     @Internal
@@ -149,13 +155,33 @@ public final class HttpHeadersUtil {
         if (len == 0 || (len == 1 && text.charAt(0) == '*')) {
             return null;
         }
-        if (text.indexOf(';') > -1) {
-            text = text.split(";")[0];
+        int end = 0;
+        while (end < len && text.charAt(end) != ';' && text.charAt(end) != ',') {
+            end++;
         }
-        if (text.indexOf(',') > -1) {
-            text = text.split(",")[0];
+        return end == 0 ? null : text.substring(0, end);
+    }
+
+    /**
+     * Resolve the locale of an {@code Accept-Language} header. The default locale is returned if
+     * the header is {@code *} or its first language tag is longer than the supported maximum.
+     * The number of distinct locales is bounded: once many locales the JDK does not provide have
+     * been seen, a new one resolves to the closest available locale.
+     *
+     * @param text The Accept-Language header value
+     * @return The locale
+     * @since 5.2.21
+     */
+    @Internal
+    public static Locale parseAcceptLanguage(String text) {
+        String part = splitAcceptHeader(text);
+        if (part == null) {
+            return Locale.getDefault();
         }
-        return text;
+        if (part.length() > MAX_LANGUAGE_TAG_LENGTH) {
+            return Locale.getDefault();
+        }
+        return BoundedLocales.INSTANCE.resolve(Locale.forLanguageTag(part));
     }
 
     /**

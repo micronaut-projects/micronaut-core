@@ -43,6 +43,8 @@ dependencies {
     testImplementation(projects.micronautAop)
     testImplementation(projects.micronautHttp)
     testImplementation(libs.managed.reactor)
+    // captures the startup warnings of the pool
+    testImplementation(libs.logback.classic)
     testImplementation("com.graphql-java:java-dataloader:6.0.0")
 }
 
