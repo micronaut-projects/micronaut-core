@@ -66,7 +66,9 @@
         const SPECIAL_QUERY = QUERY + "'";
         const PATH = QUERY + "?^`{}";
         const USERINFO = PATH + "/:;=@[\\]|";
-        const FORBIDDEN_HOST = /[\u0000\t\n\r #/:<>?@[\\\]^|%]/;
+        // what no host has, and what the name of a special scheme has not either once its percent-encoding is read
+        const FORBIDDEN_HOST = /[\u0000\t\n\r #/:<>?@[\\\]^|]/;
+        const FORBIDDEN_NAME = /[\u0000-\u0020#%/:<>?@[\\\]^|\u007F]/;
         const SPECIAL = { "ftp:": "21", "file:": "", "http:": "80", "https:": "443", "ws:": "80", "wss:": "443" };
         const invalid = (input) => new TypeError("Invalid URL: " + input);
 
@@ -241,13 +243,13 @@
 
         const parseHost = (host, special, input) => {
             if (host.startsWith("[")) {
-                if (!host.endsWith("]") || !/^\[[0-9A-Fa-f:.]+]$/.test(host)) {
+                if (!host.endsWith("]")) {
                     throw invalid(input);
                 }
-                return host.toLowerCase();
+                return "[" + ipv6(host.slice(1, -1), input) + "]";
             }
             if (!special) {
-                if (/[\u0000\t\n\r #/:<>?@[\\\]^|]/.test(host)) {
+                if (FORBIDDEN_HOST.test(host)) {
                     throw invalid(input);
                 }
                 return encode(host, "");
@@ -261,7 +263,7 @@
                 }
             }
             name = name.toLowerCase();
-            if (name === "" || FORBIDDEN_HOST.test(name)) {
+            if (name === "" || FORBIDDEN_NAME.test(name)) {
                 throw invalid(input);
             }
             return ipv4(name, input);
@@ -289,6 +291,42 @@
                 address += value * 256 ** (3 - i);
             });
             return [24, 16, 8, 0].map((shift) => Math.floor(address / 2 ** shift) % 256).join(".");
+        };
+
+        // An IPv6 address is eight pieces of 16 bits: :: stands for one or more that are zero, and the last two may be
+        // written as an IPv4 address, in its strict form. It is written in hexadecimal without leading zeros, with ::
+        // for the first of the longest runs of two or more pieces that are zero.
+        const ipv6 = (text, input) => {
+            const halves = text.split("::").map((half, i, all) => half === "" ? [] : half.split(":").flatMap((part, j, parts) => {
+                if (/^[0-9A-Fa-f]{1,4}$/.test(part)) {
+                    return parseInt(part, 16);
+                }
+                const bytes = part.split(".");
+                if (i < all.length - 1 || j < parts.length - 1 || bytes.length !== 4 || !bytes.every((byte) => /^(0|[1-9][0-9]{0,2})$/.test(byte) && Number(byte) < 256)) {
+                    throw invalid(input);
+                }
+                return [Number(bytes[0]) * 256 + Number(bytes[1]), Number(bytes[2]) * 256 + Number(bytes[3])];
+            }));
+            const zeros = 8 - halves.flat().length;
+            if (halves.length > 2 || (halves.length === 2 ? zeros < 1 : zeros !== 0)) {
+                throw invalid(input);
+            }
+            const pieces = halves.length === 2 ? [...halves[0], ...new Array(zeros).fill(0), ...halves[1]] : halves[0];
+            let start = -1;
+            let longest = 1;
+            for (let i = 0; i < pieces.length; i++) {
+                let end = i;
+                while (pieces[end] === 0) {
+                    end++;
+                }
+                if (end - i > longest) {
+                    start = i;
+                    longest = end - i;
+                }
+                i = Math.max(i, end);
+            }
+            const written = (list) => list.map((piece) => piece.toString(16)).join(":");
+            return start < 0 ? written(pieces) : written(pieces.slice(0, start)) + "::" + written(pieces.slice(start + longest));
         };
 
         // the parts of an absolute URL, or of a reference resolved against the parts of its base
