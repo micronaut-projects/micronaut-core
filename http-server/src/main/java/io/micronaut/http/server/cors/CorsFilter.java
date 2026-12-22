@@ -162,10 +162,9 @@ public class CorsFilter implements Ordered, ConditionalFilter {
      * @param router  Router
      * @param httpHostResolver  HTTP Host resolver
      * @param hostResolution The host resolution configuration
-     * @since 5.3.4
      */
     @Inject
-    public CorsFilter(HttpServerConfiguration.CorsConfiguration corsConfiguration,
+    CorsFilter(HttpServerConfiguration.CorsConfiguration corsConfiguration,
                       @Nullable
                       StaticResourceResolver staticResourceResolver,
                       Router router,
@@ -217,10 +216,18 @@ public class CorsFilter implements Ordered, ConditionalFilter {
                 return next == null ? ExecutionFlow.empty() : next;
             }));
         }
-        CorsOriginConfiguration corsOriginConfiguration = getAnyConfiguration(request, routeMatches).orElse(null);
+        CorsOriginConfiguration corsOriginConfiguration;
+        if (requestsHostHeaderOfLocalTarget(request)) {
+            corsOriginConfiguration = getNamedConfiguration(request, routeMatches);
+            if (corsOriginConfiguration == null) {
+                // also when CORS is not configured here: another filter may answer the preflight
+                return ExecutionFlow.just(crossOriginForbidden());
+            }
+        } else {
+            corsOriginConfiguration = getAnyConfiguration(request, routeMatches).orElse(null);
+        }
         if (corsOriginConfiguration != null) {
-            if (isAnyOrigin(corsOriginConfiguration)
-                && (requestsHostHeaderOfLocalTarget(request) || shouldRejectCrossOriginPreflight(request, routeMatches))) {
+            if (isAnyOrigin(corsOriginConfiguration) && shouldRejectCrossOriginPreflight(request, routeMatches)) {
                 return ExecutionFlow.just(crossOriginForbidden());
             }
             return ExecutionFlow.just(handlePreflightRequest(request, corsOriginConfiguration, routeMatches));
@@ -369,10 +376,11 @@ public class CorsFilter implements Ordered, ConditionalFilter {
     /**
      * Whether a preflight request to this machine, from an origin that is not local, asks to send a header that the
      * host resolution may read. Only the proxy in front of the server sends those. The drive-by localhost protection
-     * trusts them, so a configuration of any origin must not let a page send one and name another host with it.
+     * trusts them, so a page must not get to send one and name another host with it, unless a configuration allows its
+     * origin by name or pattern.
      *
      * @param request The preflight request
-     * @return Whether to answer with 403
+     * @return Whether only a configuration that names the origin can grant the preflight
      */
     private boolean requestsHostHeaderOfLocalTarget(HttpRequest<?> request) {
         if (corsConfiguration.isLocalhostPassThrough() || httpHostResolver == null) {
@@ -767,6 +775,33 @@ public class CorsFilter implements Ordered, ConditionalFilter {
         }
         List<RouteMatch<?>> requested = requestedRoutes(request, routeMatches);
         return Optional.ofNullable(selectConfiguration(request, requestOrigin, requested));
+    }
+
+    /**
+     * The first configuration that allows the origin of a preflight request by name or pattern. As for other requests,
+     * the global configurations apply only if no configuration of the routes allows the origin.
+     */
+    private @Nullable CorsOriginConfiguration getNamedConfiguration(HttpRequest<?> request,
+                                                                    List<UriRouteMatch<Object, Object>> routeMatches) {
+        String origin = request.getOrigin().orElse(null);
+        if (origin == null) {
+            return null;
+        }
+        List<CorsOriginConfiguration> matching = requestedRoutes(request, routeMatches).stream()
+            .flatMap(routeMatch -> getCorsOriginConfiguration(routeMatch).stream())
+            .filter(configuration -> matchesOrigin(configuration, origin))
+            .toList();
+        if (matching.isEmpty() && corsConfiguration.isEnabled()) {
+            matching = corsConfiguration.getConfigurations().values().stream()
+                .filter(configuration -> matchesOrigin(configuration, origin))
+                .toList();
+        }
+        for (CorsOriginConfiguration configuration : matching) {
+            if (!isAnyOrigin(configuration)) {
+                return configuration;
+            }
+        }
+        return null;
     }
 
     /**

@@ -95,6 +95,46 @@ class CorsHostResolutionSpec extends Specification {
         'localhost:PORT'  | 'https://other.example' | 'x-original-host'                 | true        | 200
     }
 
+    void "a configuration that names the origin grants the preflight after one of any origin, origin check #originCheck"() {
+        given:
+        Map<String, Object> configurations = [:]
+        configurations['any'] = [:]
+        configurations['named'] = ['allowed-origins': ['https://app.example.com'], 'allowed-headers': ['X-Original-Host']]
+        EmbeddedServer server = run([
+                (RESOLUTION + 'host-header')         : 'X-Original-Host',
+                'micronaut.server.cors.enabled'      : true,
+                'micronaut.server.cors.origin-check' : originCheck,
+                'micronaut.server.cors.configurations': configurations,
+        ])
+        def preflight = { String origin, String header ->
+            send(server, 'OPTIONS', "localhost:${server.port}", origin,
+                    ['Access-Control-Request-Method': 'POST', 'Access-Control-Request-Headers': header])
+        }
+
+        expect:
+        preflight('https://app.example.com', 'x-original-host').contains(' 200 ')
+        preflight('https://app.example.com', 'x-forwarded-host').contains(' 403 ')
+        preflight('https://other.example', 'x-original-host').contains(' 403 ')
+
+        cleanup:
+        server.close()
+
+        where:
+        originCheck << ['none', 'localhost', 'all']
+    }
+
+    void "the preflight that asks for a header of a proxy is refused when CORS is disabled"() {
+        given:
+        EmbeddedServer server = run([(RESOLUTION + 'host-header'): 'X-Original-Host'])
+
+        expect:
+        send(server, 'OPTIONS', "localhost:${server.port}", 'https://other.example',
+                ['Access-Control-Request-Method': 'POST', 'Access-Control-Request-Headers': 'x-original-host']).contains(' 403 ')
+
+        cleanup:
+        server.close()
+    }
+
     private static EmbeddedServer run(Map<String, Object> config) {
         return ApplicationContext.run(EmbeddedServer, ['spec.name': 'CorsHostResolutionSpec'] + config)
     }
