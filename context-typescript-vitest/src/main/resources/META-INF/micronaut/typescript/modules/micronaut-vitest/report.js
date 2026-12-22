@@ -96,6 +96,18 @@ export function reportOf(files) {
     return tests;
 }
 
+// What nothing caught as files ran, written as Vitest writes the errors of a test: under the name Vitest gives them, as
+// a file that fails as a whole is reported
+export function unhandledReport(files, errors) {
+    return errors.length === 0 ? [] : [{
+        id: undefined,
+        name: files.map((file) => file.filepath).join(", ") + " > Unhandled Errors",
+        suites: [],
+        state: "fail",
+        errors: errorsOf({ errors })
+    }];
+}
+
 // What the runner is configured with. Vitest's own configuration has many more settings; these are the ones its
 // runner reads.
 export function configuration() {

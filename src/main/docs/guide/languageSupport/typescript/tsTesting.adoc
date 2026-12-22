@@ -23,6 +23,7 @@ Keep these runtime details in mind:
 * **Per-file isolation**: Each Vitest test file runs in its own Micronaut application context and its own isolated JavaScript context, so `vi.mock` replacements, module caches, and globals never leak from one test file to another.
 * **Filtering tests**: JUnit executes an entire test file at a time. To run specific tests, set the system property `micronaut.typescript.vitest.name` to a regular expression matching suite and test names (equivalent to `vitest -t`). Each test is reported individually as it finishes, along with its duration.
 * **Concurrent tests**: `it.concurrent` runs tests within a file concurrently on that file's event loop.
+* **Unhandled errors**: An uncaught error or a promise rejection that nothing handles while a file runs fails the file even if its tests pass, as in Vitest on Node.js. It is reported as an additional test named `<file path> > Unhandled Errors`.
 * **Inline snapshots**: Not supported; use file-based snapshots instead (see <<tsSnapshots, Snapshots>> below).
 * **Vitest version**: The runtime targets Vitest 5; the build warns if a different major version is installed.
 

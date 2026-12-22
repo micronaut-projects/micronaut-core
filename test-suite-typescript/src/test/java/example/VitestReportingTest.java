@@ -104,6 +104,20 @@ class VitestReportingTest {
     }
 
     @Test
+    void aFailureThatNothingHandlesFailsTheFile() {
+        Events tests = run("example.failing.unhandled_test");
+
+        // as with Vitest on Node, the tests pass and the file does not: it says so in a test of its own
+        tests.assertStatistics(statistics -> statistics.succeeded(4).failed(1));
+        MultipleFailuresError unhandled = assertInstanceOf(MultipleFailuresError.class, failure(tests, "/example/failing/unhandled.test.js > Unhandled Errors"));
+        assertEquals(List.of("Error: not awaited", "TypeError: thrown by a timer", "Error: left at the end"),
+            unhandled.getFailures().stream().map(Throwable::getMessage).toList());
+        Throwable notAwaited = unhandled.getFailures().get(0);
+        assertTrue(Arrays.stream(notAwaited.getStackTrace())
+            .anyMatch(frame -> "example/failing/unhandled.test.ts".equals(frame.getFileName()) && frame.getLineNumber() == 6), Arrays.toString(notAwaited.getStackTrace()));
+    }
+
+    @Test
     void eachTestEndsWhenVitestEndsIt() {
         Events tests = run("example.timing_test");
 

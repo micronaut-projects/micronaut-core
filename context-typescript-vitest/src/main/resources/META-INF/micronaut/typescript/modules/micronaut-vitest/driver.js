@@ -3,9 +3,9 @@
 // The test files import the real `vitest` module. Java starts the run on an event loop and reads the report when
 // the promise settles.
 import "./process.js";
-import { startTests } from "vitest/internal/browser";
+import { processError, startTests } from "vitest/internal/browser";
 import { TestRunner } from "vitest";
-import { clearJavaThrown, collectedOf, configuration, javaThrown, reportOf, suitesOf, testReport } from "./report.js";
+import { clearJavaThrown, collectedOf, configuration, javaThrown, reportOf, suitesOf, testReport, unhandledReport } from "./report.js";
 import { installMocker } from "./mocker.js";
 
 // A Java exception thrown in a test is an Error to JavaScript. Vitest writes the error of a failed test by walking it
@@ -61,6 +61,10 @@ const snapshotEnvironment = {
     }
 };
 
+// Lets the event loop turn, also where a test has put timers of its own in the place of those of the loop
+const { setImmediate } = globalThis;
+const turn = () => new Promise((resolve) => setImmediate(resolve));
+
 // The run of the loop that the next one waits for: the runs of a loop share its globals, as the worker of Vitest and
 // its mocker, so one runs after the other, whether the one before passed or failed
 let running = Promise.resolve();
@@ -68,19 +72,20 @@ let running = Promise.resolve();
 export class Driver {
     // events, where Java gives them, is told of the tests of the files once they are collected, and of each test as it
     // ends, so that JUnit ends a test when Vitest does. name selects tests, as -t does on the command line of Vitest.
-    // modules, where Java gives it, is what a module is put in the place of another through, for vi.mock.
-    static run(files, beans, snapshots, events, name, modules) {
-        const run = running.then(() => runFiles(files, beans, snapshots, events, name, modules));
+    // modules, where Java gives it, is what a module is put in the place of another through, for vi.mock. uncaught
+    // gives the errors that nothing has caught on the event loop so far, and forgets them.
+    static run(files, beans, snapshots, events, name, modules, uncaught) {
+        const run = running.then(() => runFiles(files, beans, snapshots, events, name, modules, uncaught));
         running = run.then(() => undefined, () => undefined);
         return run;
     }
 }
 
-async function runFiles(files, beans, snapshots, events, name, modules) {
+async function runFiles(files, beans, snapshots, events, name, modules, uncaught) {
     clearJavaThrown();
     const mocker = modules ? installMocker(modules) : null;
     try {
-        return await runTests(files, beans, snapshots, events, name);
+        return await runTests(files, beans, snapshots, events, name, uncaught);
     } finally {
         // what the tests put in the place of modules is taken away, whether they passed or failed, so that the
         // files that run next on the loop, and its beans, are given the modules themselves
@@ -88,7 +93,7 @@ async function runFiles(files, beans, snapshots, events, name, modules) {
     }
 }
 
-async function runTests(files, beans, snapshots, events, name) {
+async function runTests(files, beans, snapshots, events, name, uncaught) {
     // what `inject` of micronaut/test asks, a module the test files import
     globalThis.__micronautTestBeans = beans;
     snapshotFiles.clear();
@@ -146,5 +151,11 @@ async function runTests(files, beans, snapshots, events, name) {
         };
     }
     const collected = await startTests(Array.from(files), runner);
-    return { tests: reportOf(collected), snapshots: Object.fromEntries(snapshotFiles), obsolete: Object.fromEntries(obsoleteSnapshots) };
+    // As Vitest does, what nothing caught as the files ran, a promise that was rejected or what a timer threw, fails
+    // them, though their tests passed. The event loop says that nothing handles a promise once the task that rejected
+    // it has ended, in a task behind it, which is the first turn or the second.
+    await turn();
+    await turn();
+    const tests = [...reportOf(collected), ...unhandledReport(collected, Array.from(uncaught(), (error) => processError(error)))];
+    return { tests, snapshots: Object.fromEntries(snapshotFiles), obsolete: Object.fromEntries(obsoleteSnapshots) };
 }

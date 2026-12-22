@@ -18,6 +18,7 @@ package io.micronaut.context.typescript.vitest;
 import io.micronaut.context.ApplicationContext;
 import io.micronaut.context.polyglot.PolyglotValueConverter;
 import io.micronaut.context.typescript.JsBeanHolder;
+import io.micronaut.context.typescript.JsConversions;
 import io.micronaut.context.typescript.JsEventLoop;
 import io.micronaut.context.typescript.JsModuleFileSystem;
 import io.micronaut.context.typescript.JsRuntime;
@@ -47,10 +48,12 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Queue;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -281,9 +284,19 @@ public final class VitestRun {
         ProxyObject store = snapshotStore(snapshots, update);
         String name = System.getProperty(NAME_PROPERTY);
         ProxyObject standIns = standIns(runtime.moduleFileSystem());
+        // what nothing catches as the files run, which the driver fails them with: the loop is one of the run alone
+        Queue<Throwable> failed = new ConcurrentLinkedQueue<>();
+        loop.onUncaughtError(failed::add);
+        ProxyExecutable uncaught = arguments -> {
+            List<@Nullable Object> errors = new ArrayList<>();
+            for (Throwable error = failed.poll(); error != null; error = failed.poll()) {
+                errors.add(JsConversions.toJs(loop, error));
+            }
+            return ProxyArray.fromList(errors);
+        };
         return loop.submit(() -> {
             Value driver = loop.exported(DRIVER_MODULE, DRIVER);
-            return loop.toCompletableFuture(driver.invokeMember("run", ProxyArray.fromList(new ArrayList<Object>(modules)), beans, store, events, name, standIns), read);
+            return loop.toCompletableFuture(driver.invokeMember("run", ProxyArray.fromList(new ArrayList<Object>(modules)), beans, store, events, name, standIns, uncaught), read);
         }).thenCompose(Function.identity());
     }
 
