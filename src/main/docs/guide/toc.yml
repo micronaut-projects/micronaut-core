@@ -382,6 +382,7 @@ languageSupport:
     title: Micronaut for Java
     java9: Using Micronaut with Java 9+
     incrementalannotationgradle: Incremental Annotation Processing with Gradle
+    javasourceoutput: Writing the Generated Classes as Java Source
     lombok: Using Project Lombok
     ide: Configuring an IDE
     retainparameternames: Retaining Parameter Names

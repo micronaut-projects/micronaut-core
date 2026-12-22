@@ -340,9 +340,11 @@ public final class AnnotationMetadataGenUtils {
         final MethodDef loadTypeGeneratorMethod = loadTypeMethods.computeIfAbsent(typeName, type -> {
 
             final String methodName = LOAD_CLASS_PREFIX + loadTypeMethods.size();
+            ClassElement classElement = visitorContext == null ? null : visitorContext.getClassElement(typeName).orElse(null);
 
-            if (!isAccessibleFrom(visitorContext, typeName, NameUtils.getPackageName(declaringType.getName()))) {
-                // The class literal of an inaccessible class fails at runtime anyway, and does not compile as source
+            if (nameOnly(classElement, visitorContext, NameUtils.getPackageName(declaringType.getName()))) {
+                // The class literal of an inaccessible class fails at runtime anyway, and neither it nor the literal
+                // of a class the compilation cannot resolve compiles as source
                 return MethodDef.builder(methodName)
                     .addModifiers(Modifier.PRIVATE, Modifier.FINAL, Modifier.STATIC)
                     .returns(TYPE_ANNOTATION_CLASS_VALUE)
@@ -368,7 +370,7 @@ public final class AnnotationMetadataGenUtils {
                 .buildStatic(methodParameters -> StatementDef.doTry(
                     TYPE_ANNOTATION_CLASS_VALUE.instantiate(
                         CONSTRUCTOR_CLASS_VALUE_WITH_CLASS,
-                        ExpressionDef.constant(classTypeDefOf(typeName))
+                        ExpressionDef.constant(classTypeDefOf(typeName, classElement))
                     ).returning()
                 ).doCatch(Throwable.class, exceptionVar -> TYPE_ANNOTATION_CLASS_VALUE.instantiate(
                     CONSTRUCTOR_CLASS_VALUE,
@@ -379,16 +381,36 @@ public final class AnnotationMetadataGenUtils {
         return declaringType.invokeStatic(loadTypeGeneratorMethod);
     }
 
-    private static boolean isAccessibleFrom(@Nullable VisitorContext visitorContext, String typeName, String packageName) {
+    /**
+     * Whether the class value is written by name alone, without the class literal that the method below falls back
+     * from at runtime.
+     *
+     * @param classElement   The class of the value, where the compilation resolves it
+     * @param visitorContext The visitor context, null where the writer has none
+     * @param packageName     The package of the class being written
+     * @return Whether the name alone is written
+     */
+    private static boolean nameOnly(@Nullable ClassElement classElement,
+                                    @Nullable VisitorContext visitorContext,
+                                    String packageName) {
         if (visitorContext == null) {
-            return true;
+            return false;
         }
-        ClassElement classElement = visitorContext.getClassElement(typeName).orElse(null);
-        while (classElement != null) {
-            if (!classElement.isPublic() && (classElement.isPrivate() || !classElement.getPackageName().equals(packageName))) {
+        if (classElement == null) {
+            // Not a class of the compilation or of its classpath: an optional class named by the metadata of a
+            // dependency, for one. Source does not compile with its literal, while bytecode falls back at runtime
+            return visitorContext.isWritingJavaSource();
+        }
+        return !isAccessibleFrom(classElement, packageName);
+    }
+
+    private static boolean isAccessibleFrom(ClassElement classElement, String packageName) {
+        ClassElement type = classElement;
+        while (type != null) {
+            if (!type.isPublic() && (type.isPrivate() || !type.getPackageName().equals(packageName))) {
                 return false;
             }
-            classElement = classElement.getEnclosingType().orElse(null);
+            type = type.getEnclosingType().orElse(null);
         }
         return true;
     }
@@ -400,10 +422,17 @@ public final class AnnotationMetadataGenUtils {
      * class separator - as opposed to a Micronaut-generated name, which always leads with {@code $}
      * (e.g. {@code $Foo$Bar}) despite denoting a single, flat top-level class.
      *
-     * @param typeName The fully qualified (binary) class name
+     * <p>Where the compilation resolves the class, the element says whether it is a member class, and the name is
+     * only read when it does not: a top-level class whose own name contains {@code $} is not a member class.</p>
+     *
+     * @param typeName     The fully qualified (binary) class name
+     * @param classElement The class, where the compilation resolves it
      * @return The class type definition
      */
-    private static ClassTypeDef classTypeDefOf(String typeName) {
+    private static ClassTypeDef classTypeDefOf(String typeName, @Nullable ClassElement classElement) {
+        if (classElement != null) {
+            return ClassTypeDef.of(typeName, classElement.getEnclosingType().isPresent());
+        }
         int simpleNameStart = typeName.lastIndexOf('.') + 1;
         boolean isInner = simpleNameStart < typeName.length()
             && typeName.charAt(simpleNameStart) != '$'

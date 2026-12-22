@@ -374,6 +374,7 @@ final class BeanIntrospectionWriter implements OriginatingElements, Buildable<Li
         this.dispatchWriter = new DispatchWriter(introspectionName);
         this.annotationMetadata = annotationMetadata.getTargetAnnotationMetadata();
         this.originatingElements = OriginatingElements.of(originatingElement);
+        this.visitorContext = visitorContext;
         evaluatedExpressionProcessor = new EvaluatedExpressionProcessor(visitorContext, beanClassElement);
         evaluatedExpressionProcessor.processEvaluatedExpressions(annotationMetadata, null);
         enumValueOfMethod = enumValueOfMethod(beanClassElement);

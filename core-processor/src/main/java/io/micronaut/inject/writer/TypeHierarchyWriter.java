@@ -147,16 +147,31 @@ public final class TypeHierarchyWriter {
         try {
             context.visitObjectDef(built.classDef, originatingElements);
         } catch (IOException e) {
-            if (e instanceof FileAlreadyExistsException || ALREADY_WRITTEN.contains(e.getClass().getName())) {
-                // recorded before in this compilation from the same top-level class, in this round or an earlier one:
-                // the record and its service entry are the same, and a compiler that does not refuse the second write
-                // has overwritten it with the same bytes
+            if (alreadyWritten(e)) {
                 return record;
             }
             throw new ProcessingException(origin, cannotBeRecorded(type, "the record could not be written: " + e.getMessage()), e);
+        } catch (ProcessingException e) {
+            // the source generators report the compiler's refusal as this, so the duplicate write is read from its cause
+            if (e.getCause() instanceof IOException cause && alreadyWritten(cause)) {
+                return record;
+            }
+            throw e;
         }
         context.visitServiceDescriptor(TypeHierarchy.class, plan.recordName, origin);
         return record;
+    }
+
+    /**
+     * Whether the class of the record was written before in this compilation, from the same top-level class, in this
+     * round or an earlier one: the record and its service entry are the same, and a compiler that does not refuse the
+     * second write has overwritten it with the same bytes.
+     *
+     * @param e The exception of the write
+     * @return Whether the class was written before
+     */
+    private static boolean alreadyWritten(IOException e) {
+        return e instanceof FileAlreadyExistsException || ALREADY_WRITTEN.contains(e.getClass().getName());
     }
 
     private static Plan plan(ClassElement type, Element origin) {

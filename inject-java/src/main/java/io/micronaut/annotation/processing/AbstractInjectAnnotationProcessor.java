@@ -25,6 +25,7 @@ import io.micronaut.core.util.CollectionUtils;
 import io.micronaut.inject.annotation.AbstractAnnotationMetadataBuilder;
 import io.micronaut.inject.processing.definition.OutputObjectDef;
 import io.micronaut.inject.visitor.TypeElementVisitor;
+import io.micronaut.inject.visitor.VisitorContext;
 import io.micronaut.inject.writer.ByteCodeWriterUtils;
 import io.micronaut.inject.writer.OriginatingElements;
 import io.micronaut.sourcegen.model.ObjectDef;
@@ -113,6 +114,8 @@ public abstract class AbstractInjectAnnotationProcessor extends AbstractProcesso
             options = new HashSet<>(5);
         }
         options.addAll(super.getSupportedOptions());
+        // Every processor of this module reads it through the visitor context, so javac recognizes the option
+        options.add(VisitorContext.MICRONAUT_PROCESSING_JAVA_SOURCE);
         return options;
     }
 

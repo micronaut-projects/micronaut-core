@@ -340,6 +340,7 @@ public final class JavaVisitorContext implements VisitorContext, BeanElementVisi
      * @since 5.3.0
      */
     @Internal
+    @Override
     public boolean isWritingJavaSource() {
         return writeJavaSource;
     }

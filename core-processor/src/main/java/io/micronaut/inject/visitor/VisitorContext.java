@@ -452,6 +452,19 @@ public interface VisitorContext extends MutableConvertibleValues<Object>, ClassW
     }
 
     /**
+     * Whether what the processors generate is written as the source of this context's language, which the compiler
+     * compiles in a later round, instead of as bytecode. Generation differs where source has to compile: a class
+     * literal, for one, needs a class the compilation can resolve, while bytecode can fall back at runtime.
+     *
+     * @return Whether source is written
+     * @see #MICRONAUT_PROCESSING_JAVA_SOURCE
+     * @since 5.3
+     */
+    default boolean isWritingJavaSource() {
+        return false;
+    }
+
+    /**
      * Writes the given object definition. The default implementation generates bytecode directly using
      * {@code sourcegen-bytecode-writer}. Language specific implementations may override this to use a different
      * {@code SourceGenerator}, for example one that writes actual source code.
