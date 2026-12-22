@@ -2601,8 +2601,11 @@ public class ConnectionManager {
                 configuration.getConnectionPoolIdleTimeout()
                     .filter(Duration::isPositive)
                     .ifPresent(dur -> {
+                        // same minimum as netty's idle handlers, so that a tiny timeout does not
+                        // keep the event loop busy with checks while a request is running
+                        long timeoutNanos = Math.max(dur.toNanos(), TimeUnit.MILLISECONDS.toNanos(1));
                         markIdle();
-                        scheduleIdleCheck(dur.toNanos(), dur.toNanos());
+                        scheduleIdleCheck(timeoutNanos, timeoutNanos);
                     });
                 configuration.getConnectTtl().ifPresent(ttl ->
                     ttlFuture = eventLoop.schedule(this::windDownConnection, ttl.toNanos(), TimeUnit.NANOSECONDS));
