@@ -84,7 +84,7 @@ At compile time, Micronaut maps TypeScript signature types to Java types:
 == Default parameter values and Java packages
 
 * **Optional/default parameters:** A bean constructor or method parameter with a default value is treated as optional by Micronaut—if an injected bean, configuration property, route parameter, or header is absent, Java passes `null` and JavaScript applies the default value. Parameters overriding a Java method inherit the Java method's type. Data class constructors follow separate rules (see <<tsDecorators, Multiple constructors>>).
-* **Package mapping:** A file's directory relative to the TypeScript source root becomes its Java package—for example, `Book` in `docs/books.ts` compiles to `docs.Book`.
+* **Package mapping:** A file's directory relative to the TypeScript source root becomes its Java package—for example, `Book` in `docs/books.ts` compiles to `docs.Book`. The type and its directories need names Java can have: a type starts with a capital letter, and a directory starts with a small letter and contains only letters, digits, and underscores. Other names are a build error.
 
 == Type inference
 

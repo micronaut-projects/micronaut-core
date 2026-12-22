@@ -739,4 +739,85 @@ export class Events {
         "name"         | "Name"      | "name"       | "Name"      | "getName"
         '"event-type"' | "eventType" | "event-type" | "eventType" | "getEventType"
     }
+
+    void "a type whose name the Java type cannot have is refused where it is declared: #declaration"() {
+        when:
+        List<String> errors = buildErrors("app", """import { Singleton } from "java:jakarta.inject";
+
+$declaration
+
+@Singleton
+export class Names {
+    find(): $name | null {
+        return null;
+    }
+}
+""")
+
+        then:
+        errors.size() == 1
+        errors[0].contains("app/source.ts:3: The type [$name] needs a name that starts with a capital letter, as the Java type that stands for it has the same. Rename it")
+
+        where:
+        declaration                          | name
+        "export interface point { x: number }" | "point"
+        "export class engine {}"             | "engine"
+        "class helper {}"                    | "helper"
+        "export enum color { Red }"          | "color"
+        'export type mode = "fast" | "slow"' | "mode"
+        "export class \$Engine {}"           | "\$Engine"
+        "export class _Engine {}"            | "_Engine"
+    }
+
+    void "an interface that nothing names may have any name"() {
+        expect:
+        buildErrors("app", """import { Singleton } from "java:jakarta.inject";
+
+interface greeter {
+    greet(): string;
+}
+
+@Singleton
+export class Names {
+    find(): string {
+        const greeting: greeter = { greet: () => "Hello" };
+        return greeting.greet();
+    }
+}
+""").empty
+    }
+
+    void "a directory that is no Java package is refused where it declares a type: #directory"() {
+        given:
+        String source = """import { Singleton } from "java:jakarta.inject";
+
+export class Engine {
+}
+
+@Singleton
+export class Garage {
+    engine(): Engine {
+        return new Engine();
+    }
+}
+"""
+
+        when:
+        List<String> errors = buildErrors(directory.replace('/', '.'), source)
+
+        then:
+        errors.size() == (refused ? 1 : 0)
+        !refused || errors[0].contains("$directory/source.ts:3: The directory [$directory] is the package of the Java types that stand for what it declares, as [Engine], "
+            + "so each part of it needs a name that starts with a small letter, has only letters, digits and underscores, and is no word of Java. Rename it")
+
+        where:
+        directory      | refused
+        "app/Models"   | true
+        "app/my-lib"   | true
+        "app/_private" | true
+        "app/default"  | true
+        "app/2fa"      | true
+        "Models"       | false
+        "app/v2_x"     | false
+    }
 }

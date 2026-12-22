@@ -255,7 +255,8 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
                 leaveFacts(some);
                 return false;
             }
-            if (!TypeScriptModelValidator.checkPropertyNames(current)) {
+            // each says what is wrong with the names it checks
+            if (!TypeScriptModelValidator.checkTypeNames(current) | !TypeScriptModelValidator.checkPropertyNames(current)) {
                 // the Java types would not compile, which the Java compiler could only say of what nobody wrote
                 processed = true;
                 return false;
@@ -542,8 +543,10 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
                 if (file.isPresent()) {
                     file.get().write(writer -> writer.write(text));
                 }
-            } catch (IOException e) {
-                javaVisitorContext.fail("Failed to write the Java type of " + definition.getName() + ": " + e.getMessage(), null);
+            } catch (IOException | IllegalArgumentException e) {
+                // the second is how what writes the source says that it cannot write what it was given
+                String position = current.position(stubs.owners().getOrDefault(definition.getName(), definition.getName()), null);
+                javaVisitorContext.fail((position == null ? "" : position + ": ") + "Failed to write the Java type of " + definition.getName() + ": " + e.getMessage(), null);
             }
         }
     }

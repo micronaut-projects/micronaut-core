@@ -28,6 +28,8 @@ import io.micronaut.typescript.compiler.TypeScriptModel.Method;
 import io.micronaut.typescript.compiler.TypeScriptModel.Module;
 import io.micronaut.typescript.compiler.TypeScriptModel.Parameter;
 import io.micronaut.typescript.compiler.TypeScriptModel.Type;
+import io.micronaut.typescript.compiler.TypeScriptModel.TypeKind;
+import io.micronaut.typescript.compiler.TypeScriptModel.TypeParameter;
 import io.micronaut.typescript.compiler.TypeScriptModel.TypeReference;
 import io.micronaut.typescript.processing.TypeScriptMethodElement.Member;
 import org.jspecify.annotations.Nullable;
@@ -36,6 +38,7 @@ import javax.lang.model.SourceVersion;
 import javax.lang.model.element.TypeElement;
 import java.lang.annotation.Repeatable;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
@@ -96,6 +99,79 @@ final class TypeScriptModelValidator {
                 }
             }
         }
+    }
+
+    // The Java type that stands for a type has its name, in the package its directory is. What writes a reference to it
+    // takes the first part of a name that starts with a capital letter for the type, and what comes before that for the
+    // package. The type of an interface that nothing names is written without one.
+    static boolean checkTypeNames(TypeScriptProcessingEnvironment current) {
+        boolean valid = true;
+        Set<String> named = namedTypes(current);
+        Set<String> directories = new HashSet<>();
+        for (TypeScriptClassElement element : current.classElements()) {
+            Type type = element.getNativeType();
+            String directory = type.packageName();
+            boolean referred = type.kind() != TypeKind.INTERFACE || element.isData() || named.contains(type.qualifiedName());
+            String problem = null;
+            if (referred && !Character.isUpperCase(type.name().codePointAt(0))) {
+                problem = "The type [" + type.name() + "] needs a name that starts with a capital letter, as the Java type that stands for it has the same. Rename it";
+            } else if (!isPackage(directory, referred) && directories.add(directory)) {
+                problem = "The directory [" + directory.replace('.', '/') + "] is the package of the Java types that stand for what it declares, as [" + type.name()
+                    + "], so each part of it needs a name that starts with a small letter, has only letters, digits and underscores, and is no word of Java. Rename it";
+            }
+            if (problem != null) {
+                valid = false;
+                current.visitorContext().fail(current.position(type.qualifiedName(), null) + ": " + problem, null);
+            }
+        }
+        return valid;
+    }
+
+    private static boolean isPackage(String name, boolean referred) {
+        if (name.isEmpty()) {
+            return true;
+        }
+        if (!SourceVersion.isName(name)) {
+            return false;
+        }
+        // one directory alone is told from the type where it starts with a capital letter too
+        return !referred || name.indexOf('.') < 0 && Character.isUpperCase(name.codePointAt(0))
+            || Arrays.stream(name.split("\\.")).allMatch(part -> Character.isLowerCase(part.codePointAt(0)));
+    }
+
+    // The types that a declaration of the sources names
+    private static Set<String> namedTypes(TypeScriptProcessingEnvironment current) {
+        Set<String> named = new HashSet<>();
+        for (Type type : current.types().values()) {
+            if (type.superclass() != null) {
+                addNamed(type.superclass(), named);
+            }
+            type.interfaces().forEach(extended -> addNamed(extended, named));
+            type.typeParameters().forEach(parameter -> addBound(parameter, named));
+            type.fields().forEach(field -> addNamed(field.type(), named));
+            List<Method> methods = new ArrayList<>(type.methods());
+            methods.addAll(type.otherConstructors());
+            if (type.constructor() != null) {
+                methods.add(type.constructor());
+            }
+            for (Method method : methods) {
+                addNamed(method.returnType(), named);
+                method.parameters().forEach(parameter -> addNamed(parameter.type(), named));
+                method.typeParameters().forEach(parameter -> addBound(parameter, named));
+            }
+        }
+        return named;
+    }
+
+    private static void addBound(TypeParameter parameter, Set<String> named) {
+        if (parameter.bound() != null) {
+            addNamed(parameter.bound(), named);
+        }
+    }
+
+    private static void addNamed(TypeReference type, Set<String> named) {
+        named.add(type.name());
+        type.arguments().forEach(argument -> addNamed(argument, named));
     }
 
     // The Java type of data has a field and a getter for each property, named after it: name and Name are both read with
