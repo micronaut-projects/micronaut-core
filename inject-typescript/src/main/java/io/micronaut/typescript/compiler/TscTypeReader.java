@@ -208,7 +208,7 @@ final class TscTypeReader {
             for (int i = 0; i < parameters.size(); i++) {
                 String parameter = declaring.file().text(declaring.file().child(parameters.get(i), "name"));
                 if (parameter != null) {
-                    bound.put(parameter, i < arguments.size() ? arguments.get(i) : TypeReference.OBJECT);
+                    bound.put(JavaNames.typeVariable(parameter), i < arguments.size() ? arguments.get(i) : TypeReference.OBJECT);
                 }
             }
             return bound.isEmpty() ? written : substituted(written, bound);
@@ -260,7 +260,7 @@ final class TscTypeReader {
             String name = file.text(file.child(parameter, "name"));
             int constraint = file.child(parameter, "constraint");
             if (name != null) {
-                parameters.add(new TypeParameter(name, constraint == 0 ? null : type(scope, constraint)));
+                parameters.add(new TypeParameter(JavaNames.typeVariable(name), constraint == 0 ? null : type(scope, constraint)));
             }
         }
         return parameters;
@@ -300,7 +300,7 @@ final class TscTypeReader {
         String declaredName = name.name();
         if ((name.flags() & TscSymbolResolver.SYMBOL_TYPE_PARAMETER) != 0) {
             // the checker qualifies a type parameter with the type that declares it
-            return new TypeReference(declaredName.substring(declaredName.lastIndexOf('.') + 1), List.of(), true, false);
+            return new TypeReference(JavaNames.typeVariable(declaredName.substring(declaredName.lastIndexOf('.') + 1)), List.of(), true, false);
         }
         List<TypeReference> arguments = new ArrayList<>();
         for (int argument : typeArguments) {

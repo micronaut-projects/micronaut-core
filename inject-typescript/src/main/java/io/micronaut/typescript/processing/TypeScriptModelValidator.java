@@ -127,26 +127,6 @@ final class TypeScriptModelValidator {
                 valid = false;
                 current.visitorContext().fail(current.position(type.qualifiedName(), null) + ": " + problem, null);
             }
-            if (referred) {
-                valid &= checkVariableNames(current, type, null, type.typeParameters());
-                for (Method method : type.methods()) {
-                    valid &= checkVariableNames(current, type, method.name(), method.typeParameters());
-                }
-            }
-        }
-        return valid;
-    }
-
-    // A type parameter of a type, or of the method of it that is named, is one of Java under the same name
-    private static boolean checkVariableNames(TypeScriptProcessingEnvironment current, Type type, @Nullable String method, List<TypeParameter> parameters) {
-        boolean valid = true;
-        for (TypeParameter parameter : parameters) {
-            if (!JavaNames.isIdentifier(parameter.name()) || SourceVersion.isKeyword(parameter.name())) {
-                valid = false;
-                current.visitorContext().fail(current.position(type.qualifiedName(), method) + ": The type parameter [" + parameter.name() + OF_NAME
-                    + type.qualifiedName() + (method == null ? "" : "." + method) + "] needs a name that has only letters, digits and underscores, and is no word of Java, "
-                    + "as the type parameter of Java that stands for it has the same. Rename it", null);
-            }
         }
         return valid;
     }

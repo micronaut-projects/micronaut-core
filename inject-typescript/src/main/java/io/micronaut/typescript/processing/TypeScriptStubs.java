@@ -25,7 +25,6 @@ import io.micronaut.typescript.compiler.TypeScriptModel.Parameter;
 import io.micronaut.typescript.compiler.TypeScriptModel.Type;
 import org.jspecify.annotations.Nullable;
 
-import javax.lang.model.SourceVersion;
 import javax.lang.model.element.Element;
 import javax.lang.model.element.ExecutableElement;
 import javax.lang.model.element.Modifier;
@@ -356,65 +355,13 @@ final class TypeScriptStubs {
      * @return The name of the Java field that keeps its value
      */
     static String javaFieldName(Field field) {
-        return javaName(field.name());
-    }
-
-    /**
-     * A property may have any name in TypeScript, as in {@code "event-type": string}, and a variable one that is a word of
-     * Java. The dollar sign, which Java has too, is left out with the characters Java does not have: the generator of the
-     * sources reads it in the name of a variable as the start of a placeholder. So are those Java allows in a name and
-     * then ignores, as the zero width non-joiner is.
-     *
-     * <p>Two names are never the same in Java, or a method with a parameter of each would not compile: an underscore that
-     * starts what reads as such a code is written as its code itself, and a name that is a word of Java but for the
-     * underscores it ends with has one more of them, as the word has.</p>
-     *
-     * @param name The name of a property or a parameter
-     * @return The name of the Java field or parameter that stands for it, with the code of each character it cannot have:
-     *     {@code _x2d_} for a hyphen
-     */
-    static String javaName(String name) {
-        int[] characters = name.codePoints().toArray();
-        if (characters.length == 0) {
-            return "_x_";
-        }
-        StringBuilder java = new StringBuilder(name.length() + 1);
-        for (int i = 0; i < characters.length; i++) {
-            if (isWritten(characters[i], i == 0) && (characters[i] != '_' || !isCode(characters, i + 1))) {
-                java.appendCodePoint(characters[i]);
-            } else {
-                java.append("_x").append(Integer.toHexString(characters[i])).append('_');
-            }
-        }
-        int end = java.length();
-        while (end > 0 && java.charAt(end - 1) == '_') {
-            end--;
-        }
-        return end == 0 || SourceVersion.isKeyword(java.substring(0, end)) ? java.append('_').toString() : java.toString();
-    }
-
-    // Whether a character is written into the name of a Java field or parameter as it is
-    private static boolean isWritten(int character, boolean first) {
-        return character != '$' && (first ? Character.isJavaIdentifierStart(character) : JavaNames.isPart(character));
-    }
-
-    // Whether what follows an underscore in a name would read, with it, as the code of a character
-    private static boolean isCode(int[] characters, int start) {
-        if (start == characters.length || characters[start] != 'x') {
-            return false;
-        }
-        int end = start + 1;
-        while (end < characters.length && (characters[end] >= '0' && characters[end] <= '9' || characters[end] >= 'a' && characters[end] <= 'f')) {
-            end++;
-        }
-        // the code of the character that comes next starts with the underscore this one would end with
-        return end < characters.length && (characters[end] == '_' || !isWritten(characters[end], false));
+        return JavaNames.variable(field.name());
     }
 
     /**
      * @param field A property
      * @return What the names of its accessors are made of: its name, or for {@code "event-type"}, which is no name of
-     *     Java, the words of it, {@code eventType}. A name without a letter or a digit is as {@link #javaName} has it
+     *     Java, the words of it, {@code eventType}. A name without a letter or a digit is as {@link JavaNames#variable} has it
      */
     static String accessorName(Field field) {
         StringBuilder accessor = new StringBuilder(field.name().length());
@@ -427,7 +374,7 @@ final class TypeScriptStubs {
                 word = !accessor.isEmpty();
             }
         }
-        return accessor.isEmpty() ? javaName(field.name()) : accessor.toString();
+        return accessor.isEmpty() ? JavaNames.variable(field.name()) : accessor.toString();
     }
 
     VariableElement field(Type type, Field field) {

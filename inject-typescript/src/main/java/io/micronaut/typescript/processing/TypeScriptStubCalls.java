@@ -28,6 +28,7 @@ import io.micronaut.sourcegen.model.ParameterDef;
 import io.micronaut.sourcegen.model.StatementDef;
 import io.micronaut.sourcegen.model.TypeDef;
 import io.micronaut.sourcegen.model.VariableDef;
+import io.micronaut.typescript.compiler.JavaNames;
 import io.micronaut.typescript.compiler.TypeScriptModel;
 import io.micronaut.typescript.compiler.TypeScriptModel.Method;
 import io.micronaut.typescript.compiler.TypeScriptModel.Parameter;
@@ -261,7 +262,7 @@ final class TypeScriptStubCalls {
         typeVariables(implemented).forEach(definition::addTypeVariable);
         addThrown(definition, method);
         for (ParameterElement parameter : method.getParameters()) {
-            definition.addParameter(TypeScriptStubs.javaName(parameter.getName()), JavaSignatures.sourceSignatureType(implemented.bound(parameter.getGenericType())));
+            definition.addParameter(JavaNames.variable(parameter.getName()), JavaSignatures.sourceSignatureType(implemented.bound(parameter.getGenericType())));
         }
         return definition;
     }
@@ -279,7 +280,7 @@ final class TypeScriptStubCalls {
 
     static void addParameters(MethodDef.MethodDefBuilder definition, MethodElement method, boolean annotated, TypeScriptAnnotationStubs annotations) {
         for (ParameterElement parameter : method.getParameters()) {
-            ParameterDef.ParameterDefBuilder written = ParameterDef.builder(TypeScriptStubs.javaName(parameter.getName()), JavaSignatures.sourceSignatureType(parameter.getGenericType()));
+            ParameterDef.ParameterDefBuilder written = ParameterDef.builder(JavaNames.variable(parameter.getName()), JavaSignatures.sourceSignatureType(parameter.getGenericType()));
             if (annotated && parameter.getNativeType() instanceof Parameter declared) {
                 declared.annotations().forEach(annotation -> written.addAnnotation(annotations.annotation(annotation)));
             }

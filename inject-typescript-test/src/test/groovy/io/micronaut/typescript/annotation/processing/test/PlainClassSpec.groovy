@@ -425,4 +425,59 @@ export class Names {
         cleanup:
         context.close()
     }
+
+    void "a type parameter may have a name that Java has not for a type"() {
+        given:
+        ApplicationContext context = buildContext('''
+import { Executable } from "java:io.micronaut.context.annotation";
+import { Introspected } from "java:io.micronaut.core.annotation";
+import { Singleton } from "java:jakarta.inject";
+
+type Named<record> = record;
+
+@Introspected
+export class Box<AB, A\u200CB, record, native> {
+    constructor(readonly first: AB, readonly second: A\u200CB, readonly third: record, readonly fourth: native) {
+    }
+}
+
+@Singleton
+export class Boxes {
+    @Executable
+    of<AB, A\u200CB, record extends AB, native extends string>(first: AB, second: A\u200CB, third: record, fourth: native): Box<AB, A\u200CB, record, native> {
+        return new Box(first, second, third, fourth);
+    }
+
+    @Executable
+    join(name: Named<string>): string {
+        const box = this.of("a", "b", "c", "d");
+        return [box.first, box.second, box.third, box.fourth, this.identity(name)].join(" ");
+    }
+
+    @Executable
+    same<record, item extends Box<record, string, string, string>>(value: item): item {
+        return value;
+    }
+
+    protected identity<native>(value: native): native {
+        return value;
+    }
+}
+''')
+        def boxes = getBean(context, "app.Boxes")
+
+        expect: "each is a type parameter of Java of its own, also in the bound of another"
+        boxes.join("e") == "a b c d e"
+        getBeanDefinition(context, "app.Boxes").getRequiredMethod("join", String).invoke(boxes, "e") == "a b c d e"
+        def box = boxes.of("a", "b", "c", "d")
+        [box.first, box.second, box.third, box.fourth] == ["a", "b", "c", "d"]
+        boxes.class.getMethod("of", Object, Object, Object, String).typeParameters*.name == ["AB", "A_x200c_B", "T_record", "T_native"]
+        boxes.same(box).third == "c"
+        def same = boxes.class.getMethod("same", box.class).typeParameters
+        same*.name == ["T_record", "T_item"]
+        same[1].bounds*.typeName == ["app.Box<T_record, java.lang.String, java.lang.String, java.lang.String>"]
+
+        cleanup:
+        context.close()
+    }
 }
