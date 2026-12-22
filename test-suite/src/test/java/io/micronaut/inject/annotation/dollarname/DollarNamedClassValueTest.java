@@ -31,6 +31,18 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 class DollarNamedClassValueTest {
 
     @Test
+    void classValueOfAnArrayCarriesTheArrayClass() {
+        try (ApplicationContext context = ApplicationContext.run()) {
+            BeanDefinition<ArrayPricedBean> definition = context.getBeanDefinition(ArrayPricedBean.class);
+            AnnotationValue<PricedIn> annotation = definition.getAnnotation(PricedIn.class);
+            AnnotationClassValue<?> classValue = annotation.annotationClassValue("value").orElseThrow();
+
+            // the array type is not a class of the compilation, and its class is still on the value
+            assertEquals(String[].class, classValue.getType().orElseThrow());
+        }
+    }
+
+    @Test
     void classValueNamesTheTopLevelClass() {
         try (ApplicationContext context = ApplicationContext.run()) {
             BeanDefinition<DollarPricedBean> definition = context.getBeanDefinition(DollarPricedBean.class);

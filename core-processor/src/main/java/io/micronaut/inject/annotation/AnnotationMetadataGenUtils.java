@@ -26,6 +26,7 @@ import org.jspecify.annotations.NullUnmarked;
 import org.jspecify.annotations.Nullable;
 import io.micronaut.core.expressions.EvaluatedExpressionReference;
 import io.micronaut.core.naming.NameUtils;
+import io.micronaut.core.reflect.ClassUtils;
 import io.micronaut.core.reflect.ReflectionUtils;
 import io.micronaut.core.util.CollectionUtils;
 import io.micronaut.inject.ast.ClassElement;
@@ -82,6 +83,20 @@ public final class AnnotationMetadataGenUtils {
     private static final ClassTypeDef TYPE_ANNOTATION_CLASS_VALUE = ClassTypeDef.of(AnnotationClassValue.class);
 
     private static final String LOAD_CLASS_PREFIX = "$micronaut_load_class_value_";
+
+    // The binary name of an array type, as the annotation metadata records it, spells the array and its component in
+    // the descriptors of the JVM: `[[I` for `int[][]`, `[Ljava.lang.String;` for `String[]`
+    private static final char ARRAY_OF = '[';
+    private static final char COMPONENT_REFERENCE = 'L';
+    private static final char COMPONENT_REFERENCE_END = ';';
+    private static final char COMPONENT_BOOLEAN = 'Z';
+    private static final char COMPONENT_BYTE = 'B';
+    private static final char COMPONENT_SHORT = 'S';
+    private static final char COMPONENT_CHAR = 'C';
+    private static final char COMPONENT_INT = 'I';
+    private static final char COMPONENT_LONG = 'J';
+    private static final char COMPONENT_FLOAT = 'F';
+    private static final char COMPONENT_DOUBLE = 'D';
 
     private static final Method METHOD_REGISTER_ANNOTATION_DEFAULTS = ReflectionUtils.getRequiredInternalMethod(
         DefaultAnnotationMetadata.class,
@@ -340,9 +355,16 @@ public final class AnnotationMetadataGenUtils {
         final MethodDef loadTypeGeneratorMethod = loadTypeMethods.computeIfAbsent(typeName, type -> {
 
             final String methodName = LOAD_CLASS_PREFIX + loadTypeMethods.size();
-            ClassElement classElement = visitorContext == null ? null : visitorContext.getClassElement(typeName).orElse(null);
+            // The component of an array decides: its name is what the source of the literal spells, and whether the
+            // compilation reaches it is what the literal needs, the array type itself having no class of its own
+            String componentName = componentName(typeName);
+            boolean primitive = componentName != null && TypeDef.of(componentName) instanceof TypeDef.Primitive;
+            ClassElement classElement = visitorContext == null || componentName == null || primitive
+                ? null
+                : visitorContext.getClassElement(componentName).orElse(null);
 
-            if (nameOnly(classElement, visitorContext, NameUtils.getPackageName(declaringType.getName()))) {
+            if (componentName == null
+                || nameOnly(classElement, visitorContext, NameUtils.getPackageName(declaringType.getName()), primitive)) {
                 // The class literal of an inaccessible class fails at runtime anyway, and neither it nor the literal
                 // of a class the compilation cannot resolve compiles as source
                 return MethodDef.builder(methodName)
@@ -370,7 +392,7 @@ public final class AnnotationMetadataGenUtils {
                 .buildStatic(methodParameters -> StatementDef.doTry(
                     TYPE_ANNOTATION_CLASS_VALUE.instantiate(
                         CONSTRUCTOR_CLASS_VALUE_WITH_CLASS,
-                        ExpressionDef.constant(classTypeDefOf(typeName, classElement))
+                        ExpressionDef.constant(typeDefOf(typeName, componentName, primitive, classElement))
                     ).returning()
                 ).doCatch(Throwable.class, exceptionVar -> TYPE_ANNOTATION_CLASS_VALUE.instantiate(
                     CONSTRUCTOR_CLASS_VALUE,
@@ -385,15 +407,17 @@ public final class AnnotationMetadataGenUtils {
      * Whether the class value is written by name alone, without the class literal that the method below falls back
      * from at runtime.
      *
-     * @param classElement   The class of the value, where the compilation resolves it
+     * @param classElement   The class of the value, or of the component of an array, where the compilation resolves it
      * @param visitorContext The visitor context, null where the writer has none
-     * @param packageName     The package of the class being written
+     * @param packageName    The package of the class being written
+     * @param primitive      Whether the value is a primitive type, or an array of one, which is always reachable
      * @return Whether the name alone is written
      */
     private static boolean nameOnly(@Nullable ClassElement classElement,
                                     @Nullable VisitorContext visitorContext,
-                                    String packageName) {
-        if (visitorContext == null) {
+                                    String packageName,
+                                    boolean primitive) {
+        if (visitorContext == null || primitive) {
             return false;
         }
         if (classElement == null) {
@@ -413,6 +437,75 @@ public final class AnnotationMetadataGenUtils {
             type = type.getEnclosingType().orElse(null);
         }
         return true;
+    }
+
+    /**
+     * The name the source of a class literal spells for a by-name class reference: the name itself, or, for an array
+     * type, the name of the component the array is of.
+     *
+     * @param typeName The fully qualified (binary) class name
+     * @return The name, or null where the binary name of an array holds a descriptor that is none of the JVM's
+     */
+    @Nullable
+    private static String componentName(String typeName) {
+        int dimensions = arrayDimensions(typeName);
+        if (dimensions == 0) {
+            return typeName;
+        }
+        String descriptor = typeName.substring(dimensions);
+        if (descriptor.length() > 2
+            && descriptor.charAt(0) == COMPONENT_REFERENCE
+            && descriptor.charAt(descriptor.length() - 1) == COMPONENT_REFERENCE_END) {
+            return descriptor.substring(1, descriptor.length() - 1);
+        }
+        if (descriptor.length() != 1) {
+            return null;
+        }
+        return switch (descriptor.charAt(0)) {
+            case COMPONENT_BOOLEAN -> ClassUtils.PRIMITIVE_TYPE_NAME_BOOLEAN;
+            case COMPONENT_BYTE -> ClassUtils.PRIMITIVE_TYPE_NAME_BYTE;
+            case COMPONENT_SHORT -> ClassUtils.PRIMITIVE_TYPE_NAME_SHORT;
+            case COMPONENT_CHAR -> ClassUtils.PRIMITIVE_TYPE_NAME_CHAR;
+            case COMPONENT_INT -> ClassUtils.PRIMITIVE_TYPE_NAME_INT;
+            case COMPONENT_LONG -> ClassUtils.PRIMITIVE_TYPE_NAME_LONG;
+            case COMPONENT_FLOAT -> ClassUtils.PRIMITIVE_TYPE_NAME_FLOAT;
+            case COMPONENT_DOUBLE -> ClassUtils.PRIMITIVE_TYPE_NAME_DOUBLE;
+            default -> null;
+        };
+    }
+
+    /**
+     * The type whose class literal is written for a by-name class reference, an array type included.
+     *
+     * @param typeName      The fully qualified (binary) class name
+     * @param componentName The name of the class itself, or of the component an array is of
+     * @param primitive     Whether the component is a primitive type
+     * @param classElement  The component's class, where the compilation resolves it
+     * @return The type definition
+     */
+    private static TypeDef typeDefOf(String typeName,
+                                     String componentName,
+                                     boolean primitive,
+                                     @Nullable ClassElement classElement) {
+        TypeDef component = primitive
+            ? TypeDef.primitive(componentName)
+            : classTypeDefOf(componentName, classElement);
+        int dimensions = arrayDimensions(typeName);
+        return dimensions == 0 ? component : component.array(dimensions);
+    }
+
+    /**
+     * The number of dimensions the binary name of a type spells, which is none for a type that is not an array.
+     *
+     * @param typeName The fully qualified (binary) class name
+     * @return The number of dimensions
+     */
+    private static int arrayDimensions(String typeName) {
+        int dimensions = 0;
+        while (dimensions < typeName.length() && typeName.charAt(dimensions) == ARRAY_OF) {
+            dimensions++;
+        }
+        return dimensions;
     }
 
     /**

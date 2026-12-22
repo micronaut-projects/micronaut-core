@@ -11,21 +11,26 @@ dependencies {
     annotationProcessor(platform("io.micronaut.platform:micronaut-platform:${micronautVersion}"))
     annotationProcessor("io.micronaut:micronaut-inject-java")
     annotationProcessor("io.micronaut.sourcegen:micronaut-sourcegen-generator-java") // <1>
+
+    testAnnotationProcessor(platform("io.micronaut.platform:micronaut-platform:${micronautVersion}"))
+    testAnnotationProcessor("io.micronaut:micronaut-inject-java")
+    testAnnotationProcessor("io.micronaut.sourcegen:micronaut-sourcegen-generator-java") // <2>
 }
 
-configurations.annotationProcessor {
-    exclude group: 'io.micronaut.sourcegen', module: 'micronaut-sourcegen-bytecode-writer' // <2>
+[configurations.annotationProcessor, configurations.testAnnotationProcessor].each { configuration ->
+    configuration {
+        exclude group: 'io.micronaut.sourcegen', module: 'micronaut-sourcegen-bytecode-writer' // <3>
+    }
 }
 
 tasks.withType(JavaCompile) {
-    options.compilerArgs = [
-        '-Amicronaut.processing.java.source=true' // <3>
-    ]
+    options.compilerArgs.add('-Amicronaut.processing.java.source=true') // <4>
 }
 ----
 <1> The generator that writes Java source
-<2> The writer that writes bytecode, which the generator above replaces
-<3> The option that asks the processors to write source
+<2> The same generator for the test compilation, which the task configuration below covers as well
+<3> The writer that writes bytecode, which the generator above replaces, on both processor paths
+<4> The option that asks the processors to write source, appended so the flags the project already sets are kept
 
 Gradle puts the generated sources where it puts those of any annotation processor, under `build/generated/sources/annotationProcessor/java`, in `main` or `test` by the compilation they belong to. With Maven they are under `target/generated-sources/annotations`.
 
