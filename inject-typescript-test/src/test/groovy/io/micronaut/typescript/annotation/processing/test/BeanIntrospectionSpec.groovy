@@ -29,6 +29,9 @@ import io.micronaut.core.type.GenericPlaceholder
 import io.micronaut.inject.ExecutableMethod
 import io.micronaut.inject.annotation.EvaluatedAnnotationMetadata
 import jakarta.validation.constraints.Size
+import spock.lang.PendingFeature
+
+import static io.micronaut.core.beans.BeanIntrospection.FORCE_NULL
 
 /**
  * The introspections of TypeScript data classes, enums and shapes: the counterpart of the Java and Python
@@ -506,5 +509,49 @@ export class Test {
         expect:
         property.annotationMetadata instanceof EvaluatedAnnotationMetadata
         property.stringValue("app.Ann").get() == "test"
+    }
+
+    private static final String PERSON = '''
+import { Introspected } from "java:io.micronaut.core.annotation";
+import type { int } from "micronaut";
+
+@Introspected
+export class Person {
+    constructor(readonly name: string, readonly nickname: string | null = "nick", readonly port: int = 8080) {
+    }
+}
+'''
+
+    void "an argument that is left out takes the default where it cannot be null, and an explicit null is null where it can"() {
+        given:
+        BeanIntrospection introspection = buildBeanIntrospection("app", "Person", PERSON)
+
+        when:
+        def omitted = introspection.instantiate(true, ["Fred", null, null] as Object[])
+        def explicitNull = introspection.instantiate(true, ["Fred", FORCE_NULL, 9090] as Object[])
+        def built = introspection.builder().with("name", "Fred").with("nickname", "Freddy").with("nickname", FORCE_NULL).build()
+
+        then:
+        omitted.name == "Fred"
+        omitted.port == 8080
+        explicitNull.nickname == null
+        explicitNull.port == 9090
+        built.nickname == null
+        built.port == 8080
+
+        when: "an explicit null for what cannot be null"
+        introspection.instantiate(true, [FORCE_NULL, null, null] as Object[])
+
+        then:
+        thrown(InstantiationException)
+    }
+
+    @PendingFeature(reason = "The Java type of the class reads a null as a null for a property that can be null, and is not told that the argument was left out")
+    void "an argument that is left out takes the default of a property that can be null"() {
+        given:
+        BeanIntrospection introspection = buildBeanIntrospection("app", "Person", PERSON)
+
+        expect:
+        introspection.instantiate(true, ["Fred", null, null] as Object[]).nickname == "nick"
     }
 }
