@@ -158,7 +158,7 @@ Calling an unsupported member either fails at compile time (not exported) or thr
 
 * **Bare names vs. `node:` prefix:** If an npm package with the same name (such as `events` or `buffer`) is installed in `node_modules`, importing the bare name resolves to the npm package. Using the `node:` prefix (such as `node:events`) always resolves to Micronaut's built-in module.
 * **`@types/node`:** By default, the build supplies declarations for the six built-in modules and `process`. If `@types/node` is present in `node_modules`, Micronaut omits its own declarations to avoid duplicate-identifier conflicts. Sources using `/// <reference types="node" />` will then type-check against the full Node.js API—most of which is unavailable at runtime.
-* **Unsupported Node.js modules:** Importing any other Node.js module fails when the importing module loads, with an error suggesting Micronaut or JDK replacements:
+* **Unsupported Node.js modules:** Importing any other Node.js module in your own sources fails the build, even where `@types/node` declares it, with the file, line, and Micronaut or JDK replacements. An `import()` of one is a build warning instead, because the module may never make the call. An npm package that imports one fails when the importing module loads:
 
 ----
 The module node:fs of Node.js is not supported: Micronaut runs TypeScript on GraalJS, without Node.js, and has only node:async_hooks, node:events, node:buffer, node:path, node:util and node:assert, each as a subset. Use the ResourceLoader of Micronaut, imported from java:io.micronaut.core.io, or java.nio.file.Files, imported from java:java.nio.file instead
@@ -176,7 +176,13 @@ A package without `exports` can be imported by the path of any of its files, wit
 
 === Imports that lead nowhere
 
-The imports inside npm packages that lead nowhere, such as an optional peer dependency that is not installed, are build warnings that name the package, the file, and the module. Files of a package that nothing loads are not reported.
+Declarations can promise a module that does not exist at runtime: a subpath with types only, or an `@types` package whose library is not installed. The build looks up what your sources import, and fails with the file and line where nothing answers:
+
+----
+/work/app/src/main/typescript/shop/saws.ts(2,21): Cannot find module 'kit/saw' at run time: the package kit has no such module that the build can give the run time. The module fails when it is loaded
+----
+
+An `import()` of such a module, and a module that only a `declare module` of your own describes, are warnings. So are the imports inside npm packages that lead nowhere, such as an optional peer dependency that is not installed: the build names the package, the file, and the module. Files of a package that nothing loads are not reported.
 
 === Unsupported Node.js dependency warnings
 

@@ -32,6 +32,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -83,7 +84,7 @@ public final class TypeScriptCompile {
     // the name of the package other sources import the sources of the compilation from
     static final String LIBRARY_NAME = "META-INF/micronaut/typescript/library.name";
 
-    private static final String WARNING_PREFIX = "warning: ";
+    static final String WARNING_PREFIX = "warning: ";
     private static final String VITEST = "vitest";
     // the version of Vitest whose internals the run time uses
     private static final String VITEST_MAJOR = "5";
@@ -97,6 +98,8 @@ public final class TypeScriptCompile {
     private final List<String> packages;
     private final List<String> options;
     private @Nullable Path nodeModules;
+    // the names the modules of the sources and of the libraries are imported by
+    private final Set<String> known = new HashSet<>();
     private @Nullable String name;
     private @Nullable Session session;
     private @Nullable Path testsIn;
@@ -318,6 +321,11 @@ public final class TypeScriptCompile {
             // the configuration of the project is the one this release writes, which a compiler that is kept has read.
             // It is written again as the compiler starts, and not before: a run that finds nothing to compile starts none
             // and leaves the configuration there
+            known.clear();
+            known.addAll(before.names().keySet());
+            if (name != null) {
+                known.add(name);
+            }
             boolean configured = kept != null && kept.serves(tsc, project, before.names());
             // the compiler looks for a package in the node_modules directory of the project it compiles
             TypeScriptLibraryReader.link(project.resolve("node_modules"), npmModules == null ? null : npmModules.toRealPath());
@@ -457,6 +465,9 @@ public final class TypeScriptCompile {
 
     TypeScriptIncrement.@Nullable Outcome process(TypeScriptCompiler.Result compiled, Map<String, JavaApiTypings.FunctionType> functionTypes, Consumer<String> messages,
                                                   Path into, List<Path> against, @Nullable TypeScriptIncrement increment) throws IOException {
+        if (!new ApplicationImports(sourceDirectories, nodeModules, known, classpath).check(compiled.javaScript(), messages)) {
+            return null;
+        }
         return TypeScriptJavaCompiler.compile(compiled, functionTypes, options, work, messages, into, against, increment);
     }
 

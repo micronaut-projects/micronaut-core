@@ -377,15 +377,88 @@ class TypeScriptCompileTest {
         // declarations a compilation before wrote, when the package was not installed
         write(directory.resolve("work/.micronaut/types").resolve(NodeTypings.FILE), "declare module \"node:events\" { }");
 
+        // the module compiles by those declarations, and is told of with its line since it could not be loaded
         ByteArrayOutputStream messages = new ByteArrayOutputStream();
-        assertTrue(compile(sources, nodeModules, messages), messages.toString(StandardCharsets.UTF_8));
+        assertFalse(compile(sources, nodeModules, messages));
+        String refused = messages.toString(StandardCharsets.UTF_8);
+        assertTrue(refused.contains(sources.resolve("shop/files.ts") + "(2,30): Cannot find module 'node:fs' at run time: it is a module of Node.js"), refused);
+        assertTrue(refused.contains("java.nio.file.Files"), refused);
         assertFalse(Files.exists(directory.resolve("work/.micronaut/types").resolve(NodeTypings.FILE)));
+
+        // one that imports it where it may catch the failure is compiled
+        write(sources.resolve("shop/files.ts"), """
+            /// <reference types="node" />
+            export async function read(file: string): Promise<string> {
+                const { readFileSync } = await import("node:fs");
+                return readFileSync(file);
+            }
+            """);
+        messages.reset();
+        assertTrue(compile(sources, nodeModules, messages), messages.toString(StandardCharsets.UTF_8));
+        String warned = messages.toString(StandardCharsets.UTF_8);
+        assertTrue(warned.contains("warning: " + sources.resolve("shop/files.ts") + "(3,43): Cannot find module 'node:fs' at run time"), warned);
+        assertTrue(warned.contains("The import fails if the module makes it"), warned);
 
         // without the reference the package is not part of the compilation: a project names it where it wants it
         write(sources.resolve("shop/files.ts"), "import { readFileSync } from \"node:fs\";\nexport const read = readFileSync;\n");
         messages.reset();
         assertFalse(compile(sources, nodeModules, messages));
         assertTrue(messages.toString(StandardCharsets.UTF_8).contains("Cannot find name 'node:fs'"), messages.toString(StandardCharsets.UTF_8));
+    }
+
+    @Test
+    void whatAPackageHasDeclarationsForAndNoModuleIsNotImported() throws IOException {
+        Assumptions.assumeTrue(System.getProperty("micronaut.typescript.tsc") != null, "the TypeScript compiler is not named");
+        Path sources = directory.resolve("src");
+        Path nodeModules = directory.resolve("node_modules");
+        write(nodeModules.resolve("kit/package.json"), """
+            { "name": "kit", "type": "module", "exports": { ".": { "types": "./index.d.ts", "default": "./index.js" }, "./saw": { "types": "./saw.d.ts", "default": "./saw.js" } } }
+            """);
+        write(nodeModules.resolve("kit/index.js"), "export const kit = 1;\n");
+        write(nodeModules.resolve("kit/index.d.ts"), "export declare const kit: number;\nexport interface Kit { size: number; }\n");
+        write(nodeModules.resolve("kit/saw.d.ts"), "export declare const saw: number;\nexport interface Saw { size: number; }\n");
+        write(nodeModules.resolve("dash/package.json"), "{ \"name\": \"dash\", \"main\": \"dash.js\" }");
+        write(nodeModules.resolve("dash/dash.js"), "exports.dash = 1;\n");
+        write(nodeModules.resolve("dash/get.js"), "module.exports = function get() { };\n");
+        write(nodeModules.resolve("dash/get.d.ts"), "declare function get(): void;\nexport default get;\n");
+        write(nodeModules.resolve("@types/legacy/package.json"), "{ \"name\": \"@types/legacy\", \"version\": \"1.0.0\", \"types\": \"index.d.ts\" }");
+        write(nodeModules.resolve("@types/legacy/index.d.ts"), "export declare const legacy: number;\n");
+        write(sources.resolve("shop/tools.ts"), """
+            import { kit, type Kit } from "kit";
+            import type { Saw } from "kit/saw";
+            import get from "dash/get";
+
+            export function tools(saw: Saw, other: Kit): number {
+                get();
+                return kit + saw.size + other.size;
+            }
+            """);
+
+        // a type is nothing the module imports, and a file of a package that says nothing of what it exports is there
+        ByteArrayOutputStream messages = new ByteArrayOutputStream();
+        assertTrue(compile(sources, nodeModules, messages), messages.toString(StandardCharsets.UTF_8));
+        assertFalse(messages.toString(StandardCharsets.UTF_8).contains("Cannot find module"), messages.toString(StandardCharsets.UTF_8));
+
+        write(sources.resolve("shop/saws.ts"), """
+            // import { saw } from "kit/saw";
+            import { saw } from "kit/saw";
+            import { legacy } from "legacy";
+
+            export const saws = saw + legacy;
+            """);
+        messages.reset();
+        assertFalse(compile(sources, nodeModules, messages));
+        String refused = messages.toString(StandardCharsets.UTF_8);
+        assertTrue(refused.contains(sources.resolve("shop/saws.ts") + "(2,21): Cannot find module 'kit/saw' at run time: the package kit has no such module"), refused);
+        assertTrue(refused.contains(sources.resolve("shop/saws.ts") + "(3,24): Cannot find module 'legacy' at run time: the package legacy is not installed in"), refused);
+
+        // a module that the application itself declares may be one it brings another way
+        write(sources.resolve("shop/brought.d.ts"), "declare module \"brought\" { export const brought: number; }\n");
+        write(sources.resolve("shop/saws.ts"), "import { brought } from \"brought\";\n\nexport const saws = brought;\n");
+        messages.reset();
+        assertTrue(compile(sources, nodeModules, messages), messages.toString(StandardCharsets.UTF_8));
+        String warned = messages.toString(StandardCharsets.UTF_8);
+        assertTrue(warned.contains("warning: " + sources.resolve("shop/saws.ts") + "(1,25): Cannot find module 'brought' at run time: the package brought is not installed in"), warned);
     }
 
     @Test
