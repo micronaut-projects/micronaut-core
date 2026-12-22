@@ -19,6 +19,7 @@ import io.micronaut.core.annotation.Experimental;
 import io.micronaut.core.type.Argument;
 import io.micronaut.json.JsonMapper;
 import io.micronaut.json.tree.JsonNode;
+import io.micronaut.typescript.typings.NodeTypings;
 import org.jspecify.annotations.Nullable;
 
 import java.io.IOException;
@@ -46,6 +47,7 @@ import java.util.TreeSet;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
+import java.util.stream.StreamSupport;
 
 /**
  * Reads npm packages from a {@code node_modules} directory into what the run time loads: the JavaScript modules of
@@ -72,6 +74,13 @@ public final class NpmPackages {
      */
     public static final String IMPORTS_FILE = "META-INF/micronaut/typescript/package.imports";
 
+    // the module of the run time with its decorators and functions
+    static final String HELPER_MODULE = "micronaut";
+    // what follows the names of modules that there are none of: neither the build nor the run time has one
+    static final String NOWHERE = ", which there is no module for: ";
+    // a name something is imported by: from "name", import "name" and import("name")
+    static final Pattern IMPORTED = Pattern.compile("(\\bfrom\\s*|\\bimport\\s*\\(?\\s*)([\"'])([^\"'\\n]+)\\2");
+
     private static final String MODULE = "module";
     private static final String JSON_ENDING = ".json";
     private static final String MANIFEST = "package.json";
@@ -81,8 +90,9 @@ public final class NpmPackages {
     private static final Pattern NODE_NEED = Pattern.compile(
         "^([^:]+): (\\S+) (?:imports|requires) modules of Node\\.js the run time does not have.*\\(([^()]+)\\): ");
     private static final Pattern COMMON_JS_FILE = Pattern.compile(".*\\.(?:js|cjs|json)");
-    // a name something is imported by: from "name", import "name" and import("name")
-    private static final Pattern IMPORTED = Pattern.compile("(\\bfrom\\s*|\\bimport\\s*\\(?\\s*)([\"'])([^\"'\\n]+)\\2");
+    // what says after a name that data is imported by it
+    private static final Pattern ATTRIBUTES = Pattern.compile("\\s*(?:with|assert)\\s*\\{");
+    private static final Pattern DEFAULT_EXPORT = Pattern.compile("\\bexport\\s+default\\b|\\bas\\s+default\\b");
     private static final String MODULES = "META-INF/micronaut/typescript/modules";
     // a part of the path of a file that names a file as it is on every file system: letters, digits and a few marks,
     // not ending in a dot, and none of the names Windows keeps for devices
@@ -116,8 +126,14 @@ public final class NpmPackages {
     // the ECMAScript modules of packages whose entries are in the CommonJS format, by the paths of the packages: they
     // are copied once a file in that format requires one of them, with the modules they import
     private final Map<String, Map<String, Path>> uncopied = new HashMap<>();
-    // the directories of the packages by their paths to the run time
+    // the directories of the packages by their paths to the run time, and what their package.json files say
     private final Map<String, Path> directories = new HashMap<>();
+    private final Map<String, JsonNode> descriptions = new HashMap<>();
+    // what the modules of packages are given for the names they import where the run time would find nothing by them
+    // or something else, by the path of the module
+    private final Map<String, Map<String, String>> given = new HashMap<>();
+    // the names of the files of packages that do not say what they export
+    private final Set<String> fileNames = new HashSet<>();
     private final List<String> leftOut = new ArrayList<>();
     private final List<String> warnings = new ArrayList<>();
 
@@ -185,33 +201,23 @@ public final class NpmPackages {
             Map<CommonJsModules, Set<Path>> toConvert = new LinkedHashMap<>();
             read.commonJs.forEach((modules, entries) -> toConvert.put(modules, new LinkedHashSet<>(entries)));
             Map<CommonJsModules, Set<Path>> done = new HashMap<>();
-            boolean more = true;
-            while (more) {
-                more = false;
-                for (Map.Entry<CommonJsModules, Set<Path>> entries : List.copyOf(toConvert.entrySet())) {
-                    CommonJsModules modules = entries.getKey();
-                    Set<Path> converted = done.get(modules);
-                    List<Path> fresh = entries.getValue().stream().filter(file -> converted == null || !converted.contains(file)).toList();
-                    if (converted != null && fresh.isEmpty()) {
-                        continue;
-                    }
-                    Map<String, String> installed = read.copies(modules.base());
-                    Map<String, String> open = read.open(installed);
-                    List<String> found = new ArrayList<>();
-                    read.converted.putAll(modules.convert(fresh, read.importPaths, read.scope(modules.base()), read.sealed(installed), open,
-                        specifier -> read.inOpenCopy(specifier, open.get(packageNamed(specifier)), toConvert), found));
-                    // a file converted again, as one more file of its package asks for it, is told of once
-                    found.stream().filter(warning -> !read.warnings.contains(warning)).forEach(read.warnings::add);
-                    done.computeIfAbsent(modules, k -> new HashSet<>()).addAll(fresh);
-                    more = true;
-                }
+            read.convert(toConvert, done, read.warnings);
+            // The names of the other files come last: a package may hold files nobody loads, and the build is told
+            // nothing of those
+            for (String name : packages) {
+                read.nameFiles(ROOT + name + "/", toConvert);
             }
+            read.convert(toConvert, done, new ArrayList<>());
             for (Map.Entry<String, Path> file : List.copyOf(read.files.entrySet())) {
                 Map<String, String> scope = read.scope(file.getKey());
                 Map<String, String> installed = read.copies(file.getKey());
-                boolean rewritten = !scope.isEmpty() || !installed.isEmpty();
+                Map<String, String> own = read.given.getOrDefault(file.getKey(), Map.of());
+                boolean rewritten = !scope.isEmpty() || !installed.isEmpty() || !own.isEmpty();
                 // a module that is copied as it is is read for what it imports alone, whatever its bytes are
                 String source = rewritten ? Files.readString(file.getValue()) : new String(Files.readAllBytes(file.getValue()), StandardCharsets.UTF_8);
+                if (!own.isEmpty()) {
+                    source = withPaths(source, own);
+                }
                 read.warnOfNodeModules(file.getKey(), source, scope);
                 if (rewritten) {
                     Map<String, String> sealedCopies = read.sealed(installed);
@@ -226,10 +232,363 @@ public final class NpmPackages {
                     read.converted.put(file.getKey(), withPaths(source, scope, installed, sealedCopies));
                 }
             }
+            read.warnOfNowhere();
         } catch (IOException e) {
             throw new UncheckedIOException("Failed to read the packages of " + nodeModules, e);
         }
         return read;
+    }
+
+    // Converts the files in the CommonJS format that are asked for, and finds what the ECMAScript modules import that
+    // is to be converted or copied, until neither asks for more
+    private void convert(Map<CommonJsModules, Set<Path>> toConvert, Map<CommonJsModules, Set<Path>> done, List<String> told) throws IOException {
+        boolean more = true;
+        while (more) {
+            more = false;
+            for (Map.Entry<CommonJsModules, Set<Path>> entries : List.copyOf(toConvert.entrySet())) {
+                CommonJsModules modules = entries.getKey();
+                Set<Path> converted = done.get(modules);
+                List<Path> fresh = entries.getValue().stream().filter(file -> converted == null || !converted.contains(file)).toList();
+                if (converted != null && fresh.isEmpty()) {
+                    continue;
+                }
+                Map<String, String> installed = copies(modules.base());
+                Map<String, String> open = open(installed);
+                List<String> found = new ArrayList<>();
+                this.converted.putAll(modules.convert(fresh, importPaths, scope(modules.base()), sealed(installed), open,
+                    specifier -> inOpenCopy(specifier, open.get(packageNamed(specifier)), toConvert), specifier -> required(modules.base(), specifier, toConvert), found));
+                // a file converted again, as one more file of its package asks for it, is told of once
+                found.stream().filter(warning -> !told.contains(warning)).forEach(told::add);
+                done.computeIfAbsent(modules, k -> new HashSet<>()).addAll(fresh);
+                more = true;
+            }
+            for (Map.Entry<String, Path> file : List.copyOf(files.entrySet())) {
+                if (file.getKey().endsWith(JSON_ENDING) || given.containsKey(file.getKey())) {
+                    continue;
+                }
+                given.put(file.getKey(), given(file.getKey(), new String(Files.readAllBytes(file.getValue()), StandardCharsets.UTF_8), toConvert));
+                more = true;
+            }
+        }
+    }
+
+    // What a module of a package is given for the names it imports where the run time would find nothing by them, each
+    // with the path of its module or the name of another package: a name of its own package, which starts with a #, a
+    // file beside it in the CommonJS format or of data, and a file of a package that does not say what it exports.
+    // Another package is found by its name, and what is there by its path needs nothing.
+    private Map<String, String> given(String path, String source, Map<CommonJsModules, Set<Path>> toConvert) {
+        String base = baseOf(path);
+        Path directory = directories.get(base);
+        if (directory == null) {
+            return Map.of();
+        }
+        Map<String, String> found = new LinkedHashMap<>();
+        Map<String, String> scope = scope(path);
+        JavaScriptCode code = null;
+        Matcher imported = IMPORTED.matcher(source);
+        while (imported.find()) {
+            String specifier = imported.group(3);
+            boolean relative = specifier.startsWith(".");
+            String copy = copies(path).getOrDefault(packageNamed(specifier), ROOT + packageNamed(specifier));
+            // a file in the CommonJS format is at its own path as a module for the others of the format alone
+            boolean there = relative ? located(path, specifier, files.keySet()) != null
+                : scope.containsKey(specifier) || (importPaths.containsKey(specifier) && copy.equals(ROOT + packageNamed(specifier)));
+            if (there || found.containsKey(specifier) || specifier.startsWith("/") || specifier.indexOf(':') >= 0) {
+                continue;
+            }
+            if (code == null) {
+                code = JavaScriptCode.read(source);
+            }
+            // what a comment or a string says is nothing the module imports
+            if (code.isQuoted(imported.start()) || !code.text().startsWith(imported.group(), imported.start())) {
+                continue;
+            }
+            String module = null;
+            if (relative) {
+                CommonJsModules modules = modulesOf(base);
+                String named = beside(path, specifier);
+                Path file = named.startsWith(base) ? modules.resolve(named.substring(base.length())) : null;
+                if (file != null && file.getFileName().toString().endsWith(JSON_ENDING) && ATTRIBUTES.matcher(source).region(imported.end(), source.length()).lookingAt()) {
+                    // data that is imported as such, which the run time reads itself
+                    files.putIfAbsent(base + directory.relativize(file).toString().replace('\\', '/'), file);
+                } else if (file != null) {
+                    module = moduleOf(modules, directory, file, toConvert);
+                }
+            } else if (specifier.startsWith("#")) {
+                module = named(base, specifier, CONDITIONS, toConvert);
+            } else {
+                module = saysExports(copy + "/") ? null : inOpenCopy(specifier, copy, toConvert);
+            }
+            if (module != null) {
+                found.put(specifier, module);
+            }
+        }
+        return found;
+    }
+
+    // What a file in the CommonJS format is given for a name it requires where that is not what a module that imports
+    // the name is given, or nothing is imported by the name: the file that the package exports to one that requires it,
+    // where that is in the format too, a name of its own package, and a file of a package that does not say what it
+    // exports. A package that names modules beside its main file has those imported by all, so that there is one copy of
+    // it, but where they export a default: to require the package gives what its main file exports, and not a module
+    // with a default.
+    private @Nullable String required(String base, String specifier, Map<CommonJsModules, Set<Path>> toConvert) {
+        if (specifier.startsWith("#")) {
+            String module = named(base, specifier, COMMON_JS_CONDITIONS, toConvert);
+            return module == null || module.startsWith("/") ? module : scope(base).getOrDefault(module, importPaths.get(module));
+        }
+        String pkg = packageNamed(specifier);
+        String copy = copies(base).getOrDefault(pkg, ROOT + pkg);
+        Path directory = directories.get(copy + "/");
+        JsonNode description = descriptions.get(copy + "/");
+        if (directory == null || description == null) {
+            return null;
+        }
+        CommonJsModules modules = modulesOf(copy + "/");
+        String subpath = specifier.substring(pkg.length());
+        JsonNode exports = description.get(EXPORTS);
+        Path file;
+        if (exports != null && saysExports(copy + "/")) {
+            String target = exported(exports, "." + subpath, COMMON_JS_CONDITIONS);
+            file = target == null ? null : modules.resolve(target);
+        } else if (subpath.isEmpty()) {
+            String main = text(description.get("main"));
+            file = exportsDefault(scope(base).getOrDefault(specifier, importPaths.get(specifier))) ? modules.resolve(main == null ? "index" : main) : null;
+        } else {
+            return copies(base).containsKey(pkg) || importPaths.containsKey(specifier) ? null : inOpenCopy(specifier, copy, toConvert);
+        }
+        return file != null && isCommonJs(file, directory) ? moduleOf(modules, directory, file, toConvert) : null;
+    }
+
+    // Whether the package.json of a package says what the package exports
+    private boolean saysExports(String base) {
+        JsonNode description = descriptions.get(base);
+        JsonNode exports = description == null ? null : description.get(EXPORTS);
+        return exports != null && !exports.isNull();
+    }
+
+    // Whether a path is that of an ECMAScript module that exports a default
+    private boolean exportsDefault(@Nullable String path) {
+        Path file = path == null ? null : files.get(path);
+        try {
+            return file != null && DEFAULT_EXPORT.matcher(new String(Files.readAllBytes(file), StandardCharsets.UTF_8)).find();
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    // What the imports of the package.json of a package name for one of the names that start with a #: the path of the
+    // module of a file, or the name of another package
+    private @Nullable String named(String base, String specifier, List<String> conditions, Map<CommonJsModules, Set<Path>> toConvert) {
+        Path directory = directories.get(base);
+        JsonNode description = descriptions.get(base);
+        JsonNode imports = description == null ? null : description.get("imports");
+        String target = imports == null || !imports.isObject() ? null : exported(imports, specifier, conditions);
+        if (target == null || directory == null || !target.startsWith("./")) {
+            return target == null || target.startsWith("/") || target.startsWith("../") ? null : target;
+        }
+        CommonJsModules modules = modulesOf(base);
+        Path file = modules.resolve(target);
+        return file == null ? null : moduleOf(modules, directory, file, toConvert);
+    }
+
+    // What the exports or the imports of a package name for a subpath: the one of its name, or else of the patterns that
+    // match it the one that says most before its *
+    private static @Nullable String exported(JsonNode names, String subpath, List<String> conditions) {
+        if (!names.isObject() || !isNames(names)) {
+            return subpath.equals(".") ? target(names, conditions) : null;
+        }
+        JsonNode exact = subpath.indexOf('*') < 0 ? names.get(subpath) : null;
+        if (exact != null) {
+            return exact.isNull() ? null : target(exact, conditions);
+        }
+        JsonNode named = null;
+        int before = -1;
+        String matched = "";
+        for (Map.Entry<String, JsonNode> pattern : names.entries()) {
+            String key = pattern.getKey();
+            int star = key.indexOf('*');
+            if (star > before && subpath.length() >= key.length() && subpath.startsWith(key.substring(0, star)) && subpath.endsWith(key.substring(star + 1))) {
+                named = pattern.getValue();
+                before = star;
+                matched = subpath.substring(star, subpath.length() - (key.length() - star - 1));
+            }
+        }
+        String target = named == null || named.isNull() ? null : target(named, conditions);
+        return target == null ? null : target.replace("*", matched);
+    }
+
+    // Whether what a package exports is written by name, and not as the conditions of its one entry
+    private static boolean isNames(JsonNode exports) {
+        for (Map.Entry<String, JsonNode> export : exports.entries()) {
+            return export.getKey().startsWith(".") || export.getKey().startsWith("#");
+        }
+        return false;
+    }
+
+    // The path of the package that has a module
+    private String baseOf(String path) {
+        String found = "";
+        for (String base : packageNames.keySet()) {
+            if (path.startsWith(base) && base.length() > found.length()) {
+                found = base;
+            }
+        }
+        return found;
+    }
+
+    // The files in the CommonJS format of a package, which are converted together
+    private CommonJsModules modulesOf(String base) {
+        for (CommonJsModules modules : commonJs.keySet()) {
+            if (modules.base().equals(base)) {
+                return modules;
+            }
+        }
+        CommonJsModules modules = new CommonJsModules(packageNames.getOrDefault(base, base), directories.getOrDefault(base, Path.of("")), base);
+        commonJs.put(modules, new ArrayList<>());
+        return modules;
+    }
+
+    // The path of the module, of those given, that a relative path leads to from the module that imports it, or that is a
+    // path itself, as the run time finds it: the module, or the one of the path with its ending or in a directory of the
+    // name. Null where there is none
+    private static @Nullable String located(String path, String specifier, Set<String> modules) {
+        String named = specifier.startsWith("/") ? specifier : beside(path, specifier);
+        for (String ending : List.of("", ".js", "/index.js")) {
+            if (modules.contains(named + ending)) {
+                return named + ending;
+            }
+        }
+        return null;
+    }
+
+    // The path that a relative one leads to from a module
+    private static String beside(String path, String specifier) {
+        List<String> names = new ArrayList<>(List.of(path.substring(1).split("/", -1)));
+        names.remove(names.size() - 1);
+        for (String name : specifier.split("/", -1)) {
+            if (name.equals("..") && !names.isEmpty()) {
+                names.remove(names.size() - 1);
+            } else if (!name.isEmpty() && !name.equals(".") && !name.equals("..")) {
+                names.add(name);
+            }
+        }
+        return "/" + String.join("/", names);
+    }
+
+    // Names every file of a package that does not say what it exports by its path, as Node.js and the tools that bundle
+    // modules have it: with its ending and without, and a directory by its main file. The modules of the package are
+    // what its files of one name with another ending are
+    private void nameFiles(String base, Map<CommonJsModules, Set<Path>> toConvert) throws IOException {
+        Path directory = directories.get(base);
+        if (directory == null || saysExports(base)) {
+            return;
+        }
+        CommonJsModules modules = modulesOf(base);
+        String name = packageNames.getOrDefault(base, "");
+        Path root = Files.isSymbolicLink(directory) ? directory.toRealPath() : directory;
+        List<String> found = new ArrayList<>();
+        try (Stream<Path> walk = Files.walk(root)) {
+            walk.filter(Files::isRegularFile).map(root::relativize)
+                .filter(file -> StreamSupport.stream(file.spliterator(), false).noneMatch(part -> part.toString().equals(NODE_MODULES)))
+                .map(file -> file.toString().replace('\\', '/'))
+                .filter(file -> file.endsWith(".js") || file.endsWith(".mjs") || file.endsWith(".cjs")).sorted().forEach(found::add);
+        }
+        Map<String, String> named = new LinkedHashMap<>();
+        Map<String, String> withoutEnding = new LinkedHashMap<>();
+        Set<String> folders = new LinkedHashSet<>();
+        for (String file : found) {
+            String plain = file.substring(0, file.lastIndexOf('.'));
+            if (!file.endsWith(".mjs") && files.containsKey(base + plain + ".mjs")) {
+                continue;
+            }
+            String path = moduleOf(modules, directory, directory.resolve(file), toConvert);
+            if (path != null) {
+                named.put(name + "/" + file, path);
+                withoutEnding.putIfAbsent(name + "/" + plain, path);
+                for (int slash = file.lastIndexOf('/'); slash > 0; slash = file.lastIndexOf('/', slash - 1)) {
+                    folders.add(file.substring(0, slash));
+                }
+            }
+        }
+        withoutEnding.forEach(named::putIfAbsent);
+        for (String folder : folders) {
+            Path file = folderEntry(directory, modules, folder);
+            String path = file == null ? null : named.get(name + "/" + directory.relativize(file).toString().replace('\\', '/'));
+            if (path != null) {
+                named.putIfAbsent(name + "/" + folder, path);
+            }
+        }
+        named.keySet().removeAll(importPaths.keySet());
+        fileNames.addAll(named.keySet());
+        importPaths.putAll(named);
+    }
+
+    // The file a directory of a package is imported by: the module its package.json names, or else as a file that
+    // requires it finds it
+    private static @Nullable Path folderEntry(Path directory, CommonJsModules modules, String folder) throws IOException {
+        JsonNode description = manifest(directory.resolve(folder));
+        String module = description == null ? null : text(description.get(MODULE));
+        Path file = module == null ? null : directory.resolve(folder).resolve(module).normalize();
+        if (file != null && file.startsWith(directory) && Files.isRegularFile(file) && !isCommonJs(file, directory)) {
+            return file;
+        }
+        Path index = directory.resolve(folder).resolve("index.mjs");
+        return Files.isRegularFile(index) ? index : modules.resolveDirectory(folder);
+    }
+
+    // Tells the build of what the modules that are loaded by the names of the packages import and there is no module
+    // for. A package may hold modules that nothing loads, and what those import is not said. A file in the CommonJS
+    // format is told of as it is converted.
+    private void warnOfNowhere() throws IOException {
+        Set<String> modules = new HashSet<>(files.keySet());
+        modules.addAll(converted.keySet());
+        Set<String> loaded = new LinkedHashSet<>();
+        importPaths.forEach((name, path) -> {
+            if (!fileNames.contains(name)) {
+                loaded.add(path);
+            }
+        });
+        Deque<String> pending = new ArrayDeque<>(loaded);
+        while (!pending.isEmpty()) {
+            String path = pending.removeFirst();
+            Path file = files.get(path);
+            String source = file == null ? converted.get(path) : new String(Files.readAllBytes(file), StandardCharsets.UTF_8);
+            if (source == null || path.endsWith(JSON_ENDING)) {
+                continue;
+            }
+            JavaScriptCode code = null;
+            Set<String> always = new LinkedHashSet<>();
+            Set<String> asked = new LinkedHashSet<>();
+            Matcher imported = IMPORTED.matcher(source);
+            while (imported.find()) {
+                String specifier = imported.group(3);
+                String target = specifier.startsWith(".") || specifier.startsWith("/") ? located(path, specifier, modules) : importPaths.get(specifier);
+                if (target != null) {
+                    if (loaded.add(target)) {
+                        pending.add(target);
+                    }
+                    continue;
+                }
+                if (specifier.indexOf(':') >= 0 || specifier.equals(HELPER_MODULE) || NodeTypings.module(specifier) != null || NodeBuiltIns.isAbsent(specifier)) {
+                    continue;
+                }
+                if (code == null) {
+                    code = JavaScriptCode.read(source);
+                }
+                if (!code.isQuoted(imported.start()) && code.text().startsWith(imported.group(), imported.start())) {
+                    (imported.group(1).indexOf('(') >= 0 ? asked : always).add(specifier);
+                }
+            }
+            String subject = packageOf(path) + ": " + path + " imports ";
+            asked.removeAll(always);
+            if (!always.isEmpty()) {
+                warnings.add(subject + String.join(", ", always) + NOWHERE + "the module fails when it is loaded");
+            }
+            if (!asked.isEmpty()) {
+                warnings.add(subject + "with import() " + String.join(", ", asked) + NOWHERE + "such an import fails if the module makes it");
+            }
+        }
     }
 
     /**
@@ -368,6 +727,27 @@ public final class NpmPackages {
             System.err.println("error: not installed in " + args[0] + ": " + String.join(", ", missing) + ". Install the packages of the project first.");
             System.exit(1);
         }
+    }
+
+    /**
+     * Reads one package alone, and converts none of its files.
+     *
+     * @param nodeModules The {@code node_modules} directory
+     * @param name The name of a package
+     * @return The names the modules of an application import from the package where the build is asked for it, or
+     *     null where it is not installed
+     * @throws IOException If the package cannot be read
+     */
+    static @Nullable Set<String> names(Path nodeModules, String name) throws IOException {
+        Path directory = nodeModules.resolve(name).normalize();
+        JsonNode description = manifest(directory);
+        if (description == null) {
+            return null;
+        }
+        NpmPackages read = new NpmPackages();
+        read.add(name, directory, description, ROOT + name + "/", read.importPaths);
+        read.nameFiles(ROOT + name + "/", new HashMap<>());
+        return read.importPaths.keySet();
     }
 
     /**
@@ -591,27 +971,19 @@ public final class NpmPackages {
         if (copy == null || directory == null || subpath.isEmpty() || !staysInside(subpath)) {
             return null;
         }
-        CommonJsModules modules = null;
-        for (CommonJsModules found : commonJs.keySet()) {
-            if (found.base().equals(base)) {
-                modules = found;
-            }
-        }
-        boolean registered = modules != null;
-        if (modules == null) {
-            modules = new CommonJsModules(packageNames.getOrDefault(base, packageNamed(specifier)), directory, base);
-        }
+        CommonJsModules modules = modulesOf(base);
         // a subpath that ends with a slash names a directory, as Node.js reads it, and not a file of the name
         Path file = subpath.endsWith("/") ? modules.resolveDirectory(subpath.substring(1)) : modules.resolve(subpath.substring(1));
-        if (file == null) {
-            return null;
-        }
+        return file == null ? null : moduleOf(modules, directory, file, toConvert);
+    }
+
+    // The path of the module of a file of a package, which is converted where the file is in the CommonJS format, and
+    // otherwise copied. Null for a file that is no module
+    private @Nullable String moduleOf(CommonJsModules modules, Path directory, Path file, Map<CommonJsModules, Set<Path>> toConvert) {
+        String base = modules.base();
         String fileName = file.getFileName().toString();
         if (isCommonJs(file, directory)) {
-            // converted with the copy's files in that format, also where the copy is one of ECMAScript modules
-            if (!registered) {
-                commonJs.put(modules, new ArrayList<>());
-            }
+            // converted with the package's files in that format, also where the package is one of ECMAScript modules
             toConvert.computeIfAbsent(modules, k -> new LinkedHashSet<>()).add(file);
             return modules.entryPath(file);
         }
@@ -619,9 +991,9 @@ public final class NpmPackages {
             return null;
         }
         // an ECMAScript module, which the run time loads as it is, and whose imports are written as those of the
-        // other modules of the copy
+        // other modules of the package
         String path = base + directory.relativize(file).toString().replace('\\', '/');
-        // with the other modules of the copy, which it may import
+        // with the other modules of the package, which it may import
         Map<String, Path> others = uncopied.remove(base);
         if (others != null) {
             others.forEach(files::putIfAbsent);
@@ -788,6 +1160,7 @@ public final class NpmPackages {
         Path directory = packageDirectory.normalize();
         packageNames.put(base, name);
         directories.put(base, directory);
+        descriptions.put(base, description);
         boolean module = MODULE.equals(text(description.get("type")));
         // a directory with a package.json of its own says the format of its files, as a package of both formats does
         Map<Path, Optional<Boolean>> types = new HashMap<>();
@@ -852,7 +1225,7 @@ public final class NpmPackages {
                 modules.put(base + file, directory.resolve(file));
             }
             uncopied.put(base, modules);
-            if (!addCommonJs(name, directory, description, base, names)) {
+            if (!addCommonJs(name, description, base, names)) {
                 leftOut.add(name + ": no entry in a module format");
             }
             return;
@@ -860,11 +1233,22 @@ public final class NpmPackages {
         for (String file : moduleFiles) {
             files.put(base + file, directory.resolve(file));
         }
+        // and what it exports in the CommonJS format alone. Its package.json, which many packages export, is read by
+        // tools, and is there for a file that requires it
+        CommonJsModules modules = modulesOf(base);
+        Collection<Path> others = commonJs.computeIfAbsent(modules, k -> new ArrayList<>());
+        entries.forEach((entry, target) -> {
+            Path file = names.containsKey(entry) ? null : modules.resolve(target);
+            if (file != null && !file.getFileName().toString().equals(MANIFEST) && isCommonJs(file, directory)) {
+                others.add(file);
+                names.put(entry, modules.entryPath(file));
+            }
+        });
     }
 
     // Takes a package whose entries are files in the CommonJS format, with the files they require
-    private boolean addCommonJs(String name, Path directory, JsonNode description, String base, Map<String, String> names) throws IOException {
-        CommonJsModules modules = new CommonJsModules(name, directory, base);
+    private boolean addCommonJs(String name, JsonNode description, String base, Map<String, String> names) throws IOException {
+        CommonJsModules modules = modulesOf(base);
         Map<String, String> entries = new LinkedHashMap<>();
         JsonNode exports = description.get(EXPORTS);
         if (exports != null && exports.isObject() && exports.entries().iterator().hasNext() && exports.entries().iterator().next().getKey().startsWith(".")) {

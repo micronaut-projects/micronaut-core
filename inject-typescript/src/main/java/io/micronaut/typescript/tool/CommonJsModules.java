@@ -19,6 +19,7 @@ import io.micronaut.typescript.typings.NodeTypings;
 import org.jspecify.annotations.Nullable;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayDeque;
@@ -63,6 +64,8 @@ final class CommonJsModules {
     private static final Pattern LITERAL = Pattern.compile("(?<![\\w$.])module\\s*\\.\\s*exports\\s*=\\s*\\{");
     private static final Pattern LITERAL_NAME = Pattern.compile("^\\s*(?:get\\s+)?[\"']?([A-Za-z_$][\\w$]*)[\"']?\\s*(?::|\\(|$)");
     private static final String JSON_ENDING = ".json";
+    // a library of the machine, which Node.js loads as a module
+    private static final String NATIVE_ENDING = ".node";
     private static final String JS_CASE = "        case ";
     private static final String JS_RETURN = ": return ";
     private static final List<String> FILE_ENDINGS = List.of("", ".js", ".cjs", JSON_ENDING);
@@ -129,13 +132,16 @@ final class CommonJsModules {
      *     of the packages: a file of such a copy is required from it, and not from another copy
      * @param inCopy The path of the module that a name stands for in the open copy of its package, or null where the
      *     copy has no such file, and requiring it fails
+     * @param required The path of the module that a file is given for a name where that is another than a module that
+     *     imports the name is given, or where the packages have none for the name; null for any other name
      * @param warnings Receives what the build is to be told of a file: that it requires a module of Node.js the run
-     *     time does not have, or an ECMAScript module where it may never come to
+     *     time does not have, one there is no module for, or an ECMAScript module where it may never come to
      * @return The modules of the files and of every file they require, by their paths to the run time
      * @throws IOException If a file cannot be read
      */
     Map<String, String> convert(Iterable<Path> entries, Map<String, String> packages, Map<String, String> scope, Map<String, String> installed,
-                                Map<String, String> open, Function<String, @Nullable String> inCopy, List<String> warnings) throws IOException {
+                                Map<String, String> open, Function<String, @Nullable String> inCopy, Function<String, @Nullable String> required,
+                                List<String> warnings) throws IOException {
         Map<String, String> modules = new LinkedHashMap<>();
         Deque<Path> pending = new ArrayDeque<>();
         for (Path entry : entries) {
@@ -147,18 +153,18 @@ final class CommonJsModules {
             if (modules.containsKey(modulePath(file))) {
                 continue;
             }
-            modules.put(modulePath(file), file.toString().endsWith(JSON_ENDING) ? json(file) : module(file, packages, scope, installed, open, inCopy, pending, warnings));
+            modules.put(modulePath(file), file.toString().endsWith(JSON_ENDING) ? json(file) : module(file, packages, scope, installed, open, inCopy, required, pending, warnings));
         }
         return modules;
     }
 
     private static String json(Path file) throws IOException {
-        return "var value;\nvar read;\nexport function __require() {\n    if (!read) {\n        value = JSON.parse(" + literal(Files.readString(file))
+        return "var value;\nvar read;\nexport function __require() {\n    if (!read) {\n        value = JSON.parse(" + literal(new String(Files.readAllBytes(file), StandardCharsets.UTF_8))
             + ");\n        read = true;\n    }\n    return value;\n}\n";
     }
 
     private String module(Path file, Map<String, String> packages, Map<String, String> scope, Map<String, String> installed, Map<String, String> open,
-                          Function<String, @Nullable String> inCopy, Deque<Path> pending, List<String> warnings) throws IOException {
+                          Function<String, @Nullable String> inCopy, Function<String, @Nullable String> given, Deque<Path> pending, List<String> warnings) throws IOException {
         StringBuilder imports = new StringBuilder();
         StringBuilder cases = new StringBuilder();
         String path = modulePath(file);
@@ -181,6 +187,8 @@ final class CommonJsModules {
         List<String> absentGuarded = new ArrayList<>();
         List<String> unexported = new ArrayList<>();
         List<String> missing = new ArrayList<>();
+        List<String> nowhere = new ArrayList<>();
+        List<String> nowhereGuarded = new ArrayList<>();
         int count = 0;
         for (String name : required) {
             Boolean guarded = calls.get(name);
@@ -191,10 +199,13 @@ final class CommonJsModules {
                     pending.add(other);
                     imports.append("import { __require as ").append(imported).append(" } from ").append(literal(modulePath(other))).append(";\n");
                     cases.append(JS_CASE).append(literal(name)).append(JS_RETURN).append(imported).append("();\n");
+                } else if (guarded != null) {
+                    (guarded ? nowhereGuarded : nowhere).add(name);
                 }
                 continue;
             }
-            if (!scope.containsKey(name) && installed.containsKey(NpmPackages.packageNamed(name))) {
+            String own = given.apply(name);
+            if (own == null && !scope.containsKey(name) && installed.containsKey(NpmPackages.packageNamed(name))) {
                 // the copy of the package installed for the file does not export it: to require it fails, and another
                 // copy is not asked
                 if (guarded != null) {
@@ -202,8 +213,8 @@ final class CommonJsModules {
                 }
                 continue;
             }
-            String target = scope.containsKey(name) ? scope.get(name) : packages.get(name);
-            boolean byPath = scope.containsKey(name);
+            String target = own != null ? own : scope.containsKey(name) ? scope.get(name) : packages.get(name);
+            boolean byPath = own != null || scope.containsKey(name);
             if (!byPath && open.containsKey(NpmPackages.packageNamed(name))) {
                 // the copy of the package installed for the file says nothing of what it exports: the file is required
                 // from that copy, as on Node.js, and where the copy has no such file, not from another copy
@@ -236,6 +247,8 @@ final class CommonJsModules {
                 }
             } else if (guarded != null && NodeBuiltIns.isAbsent(name)) {
                 (guarded ? absentGuarded : absent).add(name);
+            } else if (guarded != null) {
+                (guarded ? nowhereGuarded : nowhere).add(name);
             }
         }
         String subject = packageName + ": " + path + " requires ";
@@ -247,6 +260,12 @@ final class CommonJsModules {
         }
         if (!missing.isEmpty()) {
             warnings.add(subject + String.join(", ", missing) + ", which the copy installed for it does not have: such a call fails if the file makes it");
+        }
+        if (!nowhere.isEmpty()) {
+            warnings.add(subject + String.join(", ", nowhere) + NpmPackages.NOWHERE + "the file fails when it runs");
+        }
+        if (!nowhereGuarded.isEmpty()) {
+            warnings.add(subject + "in a block or after a condition " + String.join(", ", nowhereGuarded) + NpmPackages.NOWHERE + "such a call fails if the file makes it");
         }
         if (!absentGuarded.isEmpty()) {
             warnings.add(subject + "modules of Node.js the run time does not have in a block or after a condition (" + String.join(", ", absentGuarded)
@@ -396,7 +415,7 @@ final class CommonJsModules {
     private @Nullable Path resolve(Path named, List<String> endings) {
         for (String ending : endings) {
             Path file = Path.of(named.normalize() + ending);
-            if (file.startsWith(directory) && Files.isRegularFile(file)) {
+            if (file.startsWith(directory) && Files.isRegularFile(file) && !file.toString().endsWith(NATIVE_ENDING)) {
                 return file;
             }
         }
@@ -406,7 +425,8 @@ final class CommonJsModules {
     private String source(Path file) throws IOException {
         String source = sources.get(file);
         if (source == null) {
-            source = Files.readString(file);
+            // a file of a package may hold anything, and one that nothing loads is no reason to fail
+            source = new String(Files.readAllBytes(file), StandardCharsets.UTF_8);
             // a line for a shell to run the file with
             source = source.startsWith("#!") ? "//" + source : source;
             sources.put(file, source);

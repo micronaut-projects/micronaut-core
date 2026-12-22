@@ -203,7 +203,8 @@ class NpmPackagesTest {
     @Test
     void whatFollowsAStringThatHoldsTheStartOfACommentIsRead() throws IOException {
         Path nodeModules = directory.resolve("node_modules");
-        write(nodeModules, "tools/package.json", "{\"name\": \"tools\", \"main\": \"index.js\"}");
+        // with exports, so that no file is taken but those the package requires
+        write(nodeModules, "tools/package.json", "{\"name\": \"tools\", \"exports\": \"./index.js\"}");
         write(nodeModules, "tools/index.js", """
             exports.text = "see // here"; exports.afterString = require("./after-string").value;
             exports.quoted = 'it\\'s /* here'; exports.afterQuoted = require("./after-quoted").value; var closed = '*/';
@@ -297,6 +298,7 @@ class NpmPackagesTest {
 
         assertEquals(List.of(
             "tools: /node_modules/tools/index.js requires modules of Node.js the run time does not have (fs, stream/web): the file fails when it runs",
+            "tools: /node_modules/tools/index.js requires absent, which there is no module for: the file fails when it runs",
             "tools: /node_modules/tools/index.js requires modules of Node.js the run time does not have in a block or after a condition (node:child_process): "
                 + "such a call fails if the file makes it",
             "tools: /node_modules/tools/read.js requires modules of Node.js the run time does not have (fs/promises): the file fails when it runs",

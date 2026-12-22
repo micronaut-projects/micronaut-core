@@ -170,7 +170,13 @@ WARNING: Loading npm packages is at an early stage.
 
 You can use npm packages that rely only on standard JavaScript, the six built-in Node.js modules above, and the supported Web APIs.
 
-At build time, Micronaut reads packages from `--node-modules` and resolves all module specifiers—including `package.json` `exports` maps and wildcard patterns like `"./utils/*"`. No module resolution happens at runtime. Installed npm package names always take precedence over application module paths with the same name.
+At build time, Micronaut reads packages from `--node-modules` and resolves all module specifiers—including `package.json` `exports` maps and wildcard patterns like `"./utils/*"`, and the `imports` a package uses for its own files (`#styles`). No module resolution happens at runtime. Installed npm package names always take precedence over application module paths with the same name.
+
+A package without `exports` can be imported by the path of any of its files, with or without the extension (`lodash/get`), if you name the package itself to the build. All of its files are then part of the output.
+
+=== Imports that lead nowhere
+
+The imports inside npm packages that lead nowhere, such as an optional peer dependency that is not installed, are build warnings that name the package, the file, and the module. Files of a package that nothing loads are not reported.
 
 === Unsupported Node.js dependency warnings
 
