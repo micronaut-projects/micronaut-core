@@ -630,14 +630,12 @@ public class ServiceHttpClientConfiguration extends HttpClientConfiguration impl
                 }
             }
             TrustStoreConfiguration globalTrustStore = global.getTrustStore();
-            if (globalTrustStore != null) {
-                if (ownKey == MaterialSource.PROVIDER && getTrustName() == null) {
-                    if (globalTrustStore.getPath().isPresent()) {
-                        LOG.warn("Service '{}' has its own key-name, so it does not inherit micronaut.http.client.ssl.trust-store. Configure a trust-name for the service.", serviceId);
-                    }
-                } else {
-                    setTrustStore(mergeTrustStore(getTrustStore(), globalTrustStore));
+            if (ownKey == MaterialSource.PROVIDER && getTrustName() == null) {
+                if (globalTrustStore.getPath().isPresent()) {
+                    LOG.warn("Service '{}' has its own key-name, so it does not inherit micronaut.http.client.ssl.trust-store. Configure a trust-name for the service.", serviceId);
                 }
+            } else {
+                setTrustStore(mergeTrustStore(getTrustStore(), globalTrustStore));
             }
         }
 
