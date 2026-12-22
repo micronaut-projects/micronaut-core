@@ -275,31 +275,20 @@ class ForwardProxySpec extends Specification {
         proxy?.close()
     }
 
-    void 'an https request of an HTTP/3 client is not affected by the forward mode'() {
+    void 'an https request of an HTTP/3 client fails because of HTTP/3, not the forward mode'() {
         given:
         ForwardingProxy proxy = new ForwardingProxy()
         DefaultHttpClientConfiguration configuration = forwardConfiguration(proxy)
         configuration.alpnModes = ['h3']
-        configuration.proxySelector = new ProxySelector() {
-            @Override
-            List<Proxy> select(URI uri) {
-                // an https request of an HTTP/3 client does not use a proxy, so it must not ask
-                throw new IllegalStateException('The proxy selector was asked for ' + uri)
-            }
-
-            @Override
-            void connectFailed(URI uri, SocketAddress sa, IOException ioe) {
-            }
-        }
         HttpClient client = HttpClient.create((URL) null, configuration)
 
-        when: 'the request goes over QUIC to a target that does not exist'
+        when:
         client.toBlocking().retrieve(HttpRequest.GET('https://127.0.0.1:1/path'))
 
-        then: 'it fails to connect, not because of the forward mode or the proxy selector'
+        then: 'the tunnel mode would not help, so the error does not suggest it'
         HttpClientException e = thrown()
+        e.message.contains('HTTP/3 is not supported through a proxy')
         !e.message.contains('forward proxy mode')
-        !e.message.contains('proxy selector')
         proxy.connections == 0
 
         cleanup:

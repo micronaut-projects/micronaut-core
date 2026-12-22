@@ -1418,8 +1418,8 @@ public class ConnectionManager {
      * Checks that a request to the given target can be sent, when it goes through an HTTP proxy
      * in the forward mode: the forward mode only supports {@code http} requests over HTTP/1.1
      * that do not switch protocols. A target that the proxy selector connects to directly or
-     * through a SOCKS proxy is not affected, nor is an {@code https} request of an HTTP/3 client,
-     * which does not connect through a proxy.
+     * through a SOCKS proxy is not affected. An {@code https} request of an HTTP/3 client is not
+     * checked here: opening its connection fails when any proxy applies.
      *
      * @param requestKey The target
      * @param use        What the connection is for
@@ -1427,7 +1427,7 @@ public class ConnectionManager {
      */
     private @Nullable HttpClientException checkForwarding(NettyHttpClient.RequestKey requestKey, ForwardingUse use) {
         if (configuration.getProxyMode() != HttpProxyMode.FORWARD
-            // sent over QUIC, directly to the target: the proxy selector is not asked, as before
+            // sent over QUIC: opening the connection fails if a proxy applies, in either proxy mode
             || requestKey.isSecure() && httpVersion.isHttp3() && use != ForwardingUse.WEBSOCKET
             || !isForwarding(configuration.resolveProxy(requestKey.isSecure(), requestKey.getHost(), requestKey.getPort()))) {
             return null;
