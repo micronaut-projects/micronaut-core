@@ -173,6 +173,31 @@ class NpmPackagesTest {
     }
 
     @Test
+    void ofTwoPatternsThatSayAsMuchBeforeTheirStarTheLongerIsAskedFirst() throws IOException {
+        Path nodeModules = directory.resolve("node_modules");
+        write(nodeModules, "kit/package.json", """
+            {"name": "kit", "type": "module",
+             "exports": {".": "./index.js",
+                         "./tools/*": "./other/*.js",
+                         "./tools/*.js": "./tools/*.js",
+                         "./parts/*": null,
+                         "./parts/*.js": "./parts/*.js"},
+             "imports": {"#in/*": "./other/*.js", "#in/*.js": "./tools/*.js"}}""");
+        write(nodeModules, "kit/index.js", "export { a } from \"#in/a.js\";");
+        write(nodeModules, "kit/tools/a.js", "export const a = 1;");
+        write(nodeModules, "kit/other/a.js.js", "export const a = 2;");
+        write(nodeModules, "kit/parts/a.js", "export const a = 3;");
+
+        NpmPackages packages = NpmPackages.read(nodeModules, List.of("kit"));
+
+        assertEquals(Map.of(
+            "kit", "/node_modules/kit/index.js",
+            "kit/tools/a.js", "/node_modules/kit/tools/a.js",
+            "kit/parts/a.js", "/node_modules/kit/parts/a.js"), packages.imports());
+        assertEquals("export { a } from \"/node_modules/kit/tools/a.js\";", packages.converted().get("/node_modules/kit/index.js"));
+    }
+
+    @Test
     void aPackageInstalledBelowAnotherIsImportedByItsPath() throws IOException {
         Path nodeModules = directory.resolve("node_modules");
         write(nodeModules, "runner/package.json", """

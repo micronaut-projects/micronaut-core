@@ -93,6 +93,13 @@ export class Main {
         write("esdash/package.json", '{"name": "esdash", "type": "module", "main": "index.js"}')
         write("esdash/index.js", 'export default "main";')
         write("esdash/part/one.js", 'export const one = "one";')
+        write("dash/both.js", 'exports.both = "js";')
+        write("dash/both.mjs", 'export const both = "mjs";')
+        write("dual/package.json", '{"name": "dual", "main": "index.js", "module": "index.mjs"}')
+        write("dual/index.js", '')
+        write("dual/index.mjs", 'export {};')
+        write("dual/both.js", 'exports.both = "dual js";')
+        write("dual/both.mjs", 'export const both = "dual mjs";')
         write("user/package.json", '{"name": "user", "main": "index.js", "dependencies": {"below": "1", "belowes": "1"}}')
         write("user/index.js", 'exports.name = require("below/lib/part").name + require("belowes").name;')
         write("below/package.json", '{"name": "below", "main": "index.js"}')
@@ -101,22 +108,28 @@ export class Main {
         write("belowes/package.json", '{"name": "belowes", "type": "module", "exports": "./index.js", "dependencies": {"below": "1"}}')
         write("belowes/index.js", 'import part from "below/lib/part.js";\nexport const name = "+" + part.name;')
 
-        expect: "by its path with its ending and without, a directory by its main file, and where a package asks for the file"
-        call(["dash", "esdash", "user"], '''
+        expect: "by its path with its ending and without, in the format of the main file of the package, a directory by its main file, and where a package asks for the file"
+        call(["dash", "dual", "esdash", "user"], '''
 import dash from "dash";
 import get from "dash/get";
 import again from "dash/get.js";
 import { name as fp } from "dash/fp";
 import { name as list } from "dash/list";
 import { one } from "esdash/part/one";
+import { both } from "dash/both";
+import { both as bothJs } from "dash/both.js";
+import { both as bothMjs } from "dash/both.mjs";
+import { both as dual } from "dual/both";
+import { both as dualJs } from "dual/both.js";
+import { both as dualMjs } from "dual/both.mjs";
 import { name } from "user";
 
 export class Main {
     run() {
-        return [get({ a: "deep" }, "a"), get === again && get === dash.get, fp, list, one, name].join(" ");
+        return [get({ a: "deep" }, "a"), get === again && get === dash.get, fp, list, one, name, both, bothJs, bothMjs, dual, dualJs, dualMjs].join(" ");
     }
 }
-''') == 'deep true fp list one below+below'
+''') == 'deep true fp list one below+below js js mjs dual mjs dual js dual mjs'
 
         and: "nothing is said of a file that nothing asks for"
         warnings == []

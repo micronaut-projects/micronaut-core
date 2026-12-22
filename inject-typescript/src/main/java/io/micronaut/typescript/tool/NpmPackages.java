@@ -32,6 +32,7 @@ import java.security.NoSuchAlgorithmException;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.HexFormat;
@@ -90,6 +91,9 @@ public final class NpmPackages {
     private static final Pattern NODE_NEED = Pattern.compile(
         "^([^:]+): (\\S+) (?:imports|requires) modules of Node\\.js the run time does not have.*\\(([^()]+)\\): ");
     private static final Pattern COMMON_JS_FILE = Pattern.compile(".*\\.(?:js|cjs|json)");
+    // The patterns of what a package exports or imports in the order Node.js asks them: first the one that says more
+    // before its *, and of two that say as much the longer one
+    private static final Comparator<String> MOST_SPECIFIC = Comparator.<String>comparingInt(key -> key.indexOf('*')).thenComparingInt(String::length).reversed();
     // what says after a name that data is imported by it
     private static final Pattern ATTRIBUTES = Pattern.compile("\\s*(?:with|assert)\\s*\\{");
     private static final Pattern DEFAULT_EXPORT = Pattern.compile("\\bexport\\s+default\\b|\\bas\\s+default\\b");
@@ -393,7 +397,7 @@ public final class NpmPackages {
     }
 
     // What the exports or the imports of a package name for a subpath: the one of its name, or else of the patterns that
-    // match it the one that says most before its *
+    // match it the most specific one
     private static @Nullable String exported(JsonNode names, String subpath, List<String> conditions) {
         if (!names.isObject() || !isNames(names)) {
             return subpath.equals(".") ? target(names, conditions) : null;
@@ -403,14 +407,14 @@ public final class NpmPackages {
             return exact.isNull() ? null : target(exact, conditions);
         }
         JsonNode named = null;
-        int before = -1;
+        String matching = "";
         String matched = "";
         for (Map.Entry<String, JsonNode> pattern : names.entries()) {
             String key = pattern.getKey();
             int star = key.indexOf('*');
-            if (star > before && subpath.length() >= key.length() && subpath.startsWith(key.substring(0, star)) && subpath.endsWith(key.substring(star + 1))) {
+            if (star >= 0 && MOST_SPECIFIC.compare(key, matching) < 0 && subpath.length() >= key.length() && subpath.startsWith(key.substring(0, star)) && subpath.endsWith(key.substring(star + 1))) {
                 named = pattern.getValue();
-                before = star;
+                matching = key;
                 matched = subpath.substring(star, subpath.length() - (key.length() - star - 1));
             }
         }
@@ -477,8 +481,8 @@ public final class NpmPackages {
     }
 
     // Names every file of a package that does not say what it exports by its path, as Node.js and the tools that bundle
-    // modules have it: with its ending and without, and a directory by its main file. The modules of the package are
-    // what its files of one name with another ending are
+    // modules have it: with its ending and without, and a directory by its main file. Of files of
+    // one name with different endings the name stands for the module where the package is loaded as modules
     private void nameFiles(String base, Map<CommonJsModules, Set<Path>> toConvert) throws IOException {
         Path directory = directories.get(base);
         if (directory == null || saysExports(base)) {
@@ -499,13 +503,13 @@ public final class NpmPackages {
         Set<String> folders = new LinkedHashSet<>();
         for (String file : found) {
             String plain = file.substring(0, file.lastIndexOf('.'));
-            if (!file.endsWith(".mjs") && files.containsKey(base + plain + ".mjs")) {
-                continue;
-            }
+            boolean besideModule = !file.endsWith(".mjs") && files.containsKey(base + plain + ".mjs");
             String path = moduleOf(modules, directory, directory.resolve(file), toConvert);
             if (path != null) {
                 named.put(name + "/" + file, path);
-                withoutEnding.putIfAbsent(name + "/" + plain, path);
+                if (!besideModule) {
+                    withoutEnding.putIfAbsent(name + "/" + plain, path);
+                }
                 for (int slash = file.lastIndexOf('/'); slash > 0; slash = file.lastIndexOf('/', slash - 1)) {
                     folders.add(file.substring(0, slash));
                 }
@@ -1194,9 +1198,9 @@ public final class NpmPackages {
                     }
                 }
             }
-            // A pattern stands for every file it matches, and a name named in full, or by a pattern that says more
-            // before its *, comes first, as Node.js matches them
-            patterns.sort((left, right) -> Integer.compare(right.getKey().indexOf('*'), left.getKey().indexOf('*')));
+            // A pattern stands for every file it matches, and a name named in full, or by a more specific pattern, comes
+            // first, as Node.js matches them
+            patterns.sort(Map.Entry.comparingByKey(MOST_SPECIFIC));
             for (Map.Entry<String, JsonNode> pattern : patterns) {
                 expand(name, pattern.getKey(), target(pattern.getValue()), moduleFiles, hidden, entries);
             }
@@ -1300,13 +1304,13 @@ public final class NpmPackages {
         }
     }
 
-    // Whether an export that is null hides a subpath a pattern matches: one named in full, or a pattern that says as
-    // much before its * as the pattern, which Node.js then matches the subpath by, wherever either is written
+    // Whether an export that is null hides a subpath a pattern matches: one named in full, or a more specific pattern,
+    // which Node.js then matches the subpath by, wherever either is written
     private static boolean isHidden(String subpath, String pattern, List<String> hidden) {
         for (String key : hidden) {
             int star = key.indexOf('*');
             if (star < 0 ? key.equals(subpath)
-                : star >= pattern.indexOf('*') && subpath.length() >= key.length() - 1 && subpath.startsWith(key.substring(0, star))
+                : MOST_SPECIFIC.compare(key, pattern) < 0 && subpath.length() >= key.length() - 1 && subpath.startsWith(key.substring(0, star))
                     && subpath.endsWith(key.substring(star + 1))) {
                 return true;
             }
