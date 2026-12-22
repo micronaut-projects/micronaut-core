@@ -1,0 +1,35 @@
+The annotation processors of the Micronaut framework write what they generate - bean definitions, bean introspections and AOP proxies - as bytecode. They can write it as Java source instead, which `javac` compiles in a later round of the same compilation. The generated classes are the same; only the form they are written in differs, so what the application does at runtime does not change.
+
+Reading the generated source is the reason to turn this on. A bean definition written as source can be opened in an editor, stepped through in a debugger with its own line numbers, and read when the behaviour of an annotation is in question.
+
+Two things are needed. The annotation processor path has to carry the Java source generator in place of the sourcegen bytecode writer, and the `micronaut.processing.java.source` option has to be set:
+
+.Writing the Generated Classes as Java Source
+[source,groovy]
+----
+dependencies {
+    annotationProcessor(platform("io.micronaut.platform:micronaut-platform:${micronautVersion}"))
+    annotationProcessor("io.micronaut:micronaut-inject-java")
+    annotationProcessor("io.micronaut.sourcegen:micronaut-sourcegen-generator-java") // <1>
+
+    testAnnotationProcessor(platform("io.micronaut.platform:micronaut-platform:${micronautVersion}"))
+    testAnnotationProcessor("io.micronaut:micronaut-inject-java")
+    testAnnotationProcessor("io.micronaut.sourcegen:micronaut-sourcegen-generator-java") // <2>
+}
+
+[configurations.annotationProcessor, configurations.testAnnotationProcessor].each { configuration ->
+    configuration.exclude(group: 'io.micronaut.sourcegen', module: 'micronaut-sourcegen-bytecode-writer') // <3>
+}
+
+tasks.withType(JavaCompile) {
+    options.compilerArgs.add('-Amicronaut.processing.java.source=true') // <4>
+}
+----
+<1> The generator that writes Java source
+<2> The same generator for the test compilation, which the task configuration below covers as well
+<3> The writer that writes bytecode, which the generator above replaces, on both processor paths
+<4> The option that asks the processors to write source, appended so the flags the project already sets are kept
+
+Gradle puts the generated sources where it puts those of any annotation processor, under `build/generated/sources/annotationProcessor/java`, in `main` or `test` by the compilation they belong to. With Maven they are under `target/generated-sources/annotations`.
+
+NOTE: Set the option on every compilation task whose classes you want written as source, the `GroovyCompile` tasks of a joint compilation included. A module that leaves the option unset keeps writing bytecode, and modules of either kind can be mixed in one build.

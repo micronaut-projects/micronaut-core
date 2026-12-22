@@ -16,6 +16,26 @@ plugins {
 
 enableFeaturePreview("TYPESAFE_PROJECT_ACCESSORS")
 
+dependencyResolutionManagement {
+    repositories {
+        // TEMPORARY: resolves the micronaut-sourcegen 2.2.4-SNAPSHOT built from
+        // micronaut-projects/micronaut-sourcegen#518, which the Java source generator needs. Declaring
+        // these here leaves the shared settings plugin none to declare, so they repeat its own. Only
+        // sourcegen comes from the local repository: everything else it happens to hold is stale, and
+        // being the first repository it would serve that instead.
+        mavenLocal {
+            content {
+                includeGroup 'io.micronaut.sourcegen'
+            }
+        }
+        maven {
+            name = providers.gradleProperty('mavenCentralMirrorName').get()
+            url = uri(providers.gradleProperty('mavenCentralMirrorUrl').get())
+        }
+        mavenCentral()
+    }
+}
+
 rootProject.name = 'micronaut-parent'
 
 include "aop"
@@ -77,6 +97,7 @@ include "websocket"
 
 // test suites
 include "test-suite"
+include "test-suite-java-sourcegen"
 include "test-suite-helper"
 include "test-suite-http-client-jdk-ssl"
 include "test-suite-http-client-tck-netty"

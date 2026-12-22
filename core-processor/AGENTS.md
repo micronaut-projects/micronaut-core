@@ -13,9 +13,9 @@ The normal compile-time path is:
 3. `BeanDefinitionCreatorFactory` chooses the bean creation strategy for each `ClassElement`.
 4. Creator classes call `ElementBeanDefinitionBuilder` and `ElementProxyBuilder` APIs.
 5. Writers such as `BeanDefinitionWriter`, `ExecutableMethodsDefinitionWriter`, `BeanIntrospectionWriter`, `AopProxyWriter`, `RuntimeProxyBeanDefinitionWriter`, and `EvaluatedExpressionWriter` build `io.micronaut.sourcegen.model.ObjectDef` instances.
-6. The language processor writes bytecode through `ByteCodeWriterUtils` and registers service descriptors when an `OutputObjectDef` has a service type.
+6. The language processor writes the class through `VisitorContext#visitObjectDef`, and registers service descriptors when an `OutputObjectDef` has a service type.
 
-Do not think of this module as producing Java source. Most writers build sourcegen AST objects such as `ClassDef`, `MethodDef`, `ExpressionDef`, `StatementDef`, and `TypeDef`; `ByteCodeWriterUtils` then emits bytecode with ASM.
+Writers do not write the class themselves, and do not pick the form it is written in. Most build sourcegen AST objects such as `ClassDef`, `MethodDef`, `ExpressionDef`, `StatementDef`, and `TypeDef`, then hand them to the context: by default `ByteCodeWriterUtils` emits bytecode with ASM, while a module that sets `micronaut.processing.java.source` has them written as the source of its language, which the compiler compiles in a later round. A writer that calls `ByteCodeWriterUtils.writeByteCode` itself writes bytecode in both modes, which does not compile as source.
 
 ## AST Layer
 
