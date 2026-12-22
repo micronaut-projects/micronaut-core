@@ -30,6 +30,7 @@ import org.jspecify.annotations.Nullable;
 
 import java.io.File;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -69,24 +70,29 @@ final class TypeScriptModelExtractor {
      * @param snapshot The snapshot the files belong to
      * @param project The project the files belong to
      * @param sourceRoot The directory Java packages start in
+     * @param sources The files of the application, those compiled before included, as the compiler names them
      */
-    TypeScriptModelExtractor(TscApiClient client, long snapshot, long project, String sourceRoot) {
+    TypeScriptModelExtractor(TscApiClient client, long snapshot, long project, String sourceRoot, Collection<String> sources) {
         String root = TypeScriptCompiler.slashed(sourceRoot, File.separatorChar);
         this.sourceRoot = root.endsWith("/") ? root : root + "/";
-        this.symbols = new TscSymbolResolver(client, snapshot, project);
-        this.types = new TscTypeReader(symbols, this.sourceRoot, declaredAnnotations);
-        this.decorators = new TscDecoratorReader(symbols, types, this.sourceRoot, declaredAnnotations);
+        this.symbols = new TscSymbolResolver(client, snapshot, project, this.sourceRoot, sources);
+        this.types = new TscTypeReader(symbols, declaredAnnotations);
+        this.decorators = new TscDecoratorReader(symbols, types, declaredAnnotations);
         this.memberReader = new TscMemberReader(symbols, types, decorators);
     }
 
     /**
-     * Says that a name is an annotation, where no file that is read declares it as one: the declarations of a source
-     * compiled before do not say what its model does.
+     * Says that a file declares a type, where the file may not be read: the declarations of a source compiled before do
+     * not say what its model does, that a name is an annotation among it.
      *
-     * @param name The name of the Java type of the annotation
+     * @param file The file, as the compiler names it
+     * @param type The type
      */
-    void declareAnnotation(String name) {
-        declaredAnnotations.add(name);
+    void declare(String file, Type type) {
+        types.declare(file, type.qualifiedName());
+        if (type.isAnnotation()) {
+            declaredAnnotations.add(type.qualifiedName());
+        }
     }
 
     List<Module> extract(List<TscSourceFile> files) {
@@ -99,7 +105,7 @@ final class TypeScriptModelExtractor {
             FileReader reader = new FileReader(file);
             // a decorator may name an annotation that another file declares, and a signature an alias
             reader.findAnnotationDeclarations();
-            reader.findAliases();
+            reader.findTypes();
             readers.add(reader);
         }
         List<Module> modules = new ArrayList<>();
@@ -194,15 +200,24 @@ final class TypeScriptModelExtractor {
             this.scope = new TscTypeReader.FileScope(file, packageName, new HashSet<>(), new ArrayList<>(), new HashMap<>(), new LinkedHashMap<>(), new LinkedHashMap<>());
         }
 
-        void findAliases() {
+        void findTypes() {
             types.findAliases(scope);
+            for (int declaration : declarations()) {
+                String name = file.text(file.child(declaration, "name"));
+                if (name != null) {
+                    types.declare(file.fileName(), scope.qualify(name));
+                }
+            }
+            annotationDeclarations.keySet().forEach(name -> types.declare(file.fileName(), scope.qualify(name)));
+            interfaceDeclarations.keySet().forEach(name -> types.declare(file.fileName(), scope.qualify(name)));
         }
 
         void findAnnotationDeclarations() {
             decorators.findAnnotationDeclarations(file, packageName, annotationDeclarations, interfaceDeclarations, memberClasses);
         }
 
-        Module read() {
+        // The statements of the module that declare a type the build reads
+        private List<Integer> declarations() {
             List<Integer> declarations = new ArrayList<>();
             for (int statement : file.list(file.root(), STATEMENTS)) {
                 if (memberClasses.containsValue(statement)) {
@@ -216,10 +231,17 @@ final class TypeScriptModelExtractor {
                 if (file.is(statement, "ClassDeclaration") || file.is(statement, "InterfaceDeclaration") || file.is(statement, "EnumDeclaration") || shapeAlias
                     || types.stringUnion(file, statement) != null) {
                     declarations.add(statement);
-                    String name = file.text(file.child(statement, "name"));
-                    if (name != null) {
-                        scope.localTypes().add(name);
-                    }
+                }
+            }
+            return declarations;
+        }
+
+        Module read() {
+            List<Integer> declarations = declarations();
+            for (int declaration : declarations) {
+                String name = file.text(file.child(declaration, "name"));
+                if (name != null) {
+                    scope.localTypes().add(name);
                 }
             }
             decorators.findShapeAnnotations(scope);

@@ -484,16 +484,10 @@ public final class TypeScriptCompiler implements AutoCloseable {
         Map<String, String> javaScript = emit(emitted(first, all, parsed, files.keySet(), sourceRoot).params(), sources, sourceLines, declarations);
         Snapshot copy = annotated(first, all, parsed);
         TypeScriptModelExtractor extractor = copy == null
-            ? new TypeScriptModelExtractor(client, snapshotId, projectId, sourceRoot)
-            : new TypeScriptModelExtractor(client, copy.id(), copy.project(), sourceRoot);
-        // the declarations of a source do not say that a name is an annotation, which its model does
-        for (TypeScriptModel.Module kept : compiledBefore.values()) {
-            for (TypeScriptModel.Type type : kept.types()) {
-                if (type.isAnnotation()) {
-                    extractor.declareAnnotation(type.qualifiedName());
-                }
-            }
-        }
+            ? new TypeScriptModelExtractor(client, snapshotId, projectId, sourceRoot, all.keySet())
+            : new TypeScriptModelExtractor(client, copy.id(), copy.project(), sourceRoot, all.keySet());
+        // what the sources whose model was kept declare is known from the model, as most of them are not read
+        keptModules.forEach((file, kept) -> kept.types().forEach(type -> extractor.declare(file, type)));
         List<TypeScriptModel.Module> modules = extractor.extract(copy == null ? parsed : parse(copy, read));
         Map<String, TypeScriptModel.Module> readModules = new HashMap<>();
         for (int i = 0; i < before; i++) {

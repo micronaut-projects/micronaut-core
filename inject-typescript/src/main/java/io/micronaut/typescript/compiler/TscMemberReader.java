@@ -183,8 +183,8 @@ final class TscMemberReader {
                 TscSymbolResolver.Resolved owner = file.is(callee, "PropertyAccessExpression") && file.list(initializer, ARGUMENTS).isEmpty()
                     ? symbols.resolved(file, file.child(callee, EXPRESSION)) : null;
                 String method = file.text(file.child(callee, "name"));
-                if (owner != null && method != null && file.is(declaration, PROPERTY_DECLARATION) && owner.qualifiedName().startsWith(TscSymbolResolver.JAVA_MODULE)) {
-                    values.put(name, new StaticCall(TscSymbolResolver.javaName(owner.qualifiedName()), method));
+                if (owner != null && method != null && file.is(declaration, PROPERTY_DECLARATION) && owner.origin() == TscSymbolResolver.Origin.JAVA) {
+                    values.put(name, new StaticCall(owner.name(), method));
                 }
             }
             default -> {

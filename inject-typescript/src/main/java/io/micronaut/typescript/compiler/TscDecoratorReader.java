@@ -64,13 +64,11 @@ final class TscDecoratorReader {
 
     private final TscSymbolResolver symbols;
     private final TscTypeReader types;
-    private final String sourceRoot;
     private final Set<String> declaredAnnotations;
 
-    TscDecoratorReader(TscSymbolResolver symbols, TscTypeReader types, String sourceRoot, Set<String> declaredAnnotations) {
+    TscDecoratorReader(TscSymbolResolver symbols, TscTypeReader types, Set<String> declaredAnnotations) {
         this.symbols = symbols;
         this.types = types;
-        this.sourceRoot = sourceRoot;
         this.declaredAnnotations = declaredAnnotations;
     }
 
@@ -87,11 +85,11 @@ final class TscDecoratorReader {
                     continue;
                 }
                 TscSymbolResolver.Resolved callee = symbols.resolved(file, file.child(initializer, EXPRESSION));
-                if (callee != null && callee.qualifiedName().equals(TscSymbolResolver.HELPER_MODULE + TscSymbolResolver.JAVA_INTERFACE_FUNCTION)) {
+                if (callee != null && callee.isHelper(TscSymbolResolver.JAVA_INTERFACE_FUNCTION)) {
                     interfaceDeclarations.put(name, initializer);
                     continue;
                 }
-                if (callee != null && callee.qualifiedName().equals(TscSymbolResolver.HELPER_MODULE + TscSymbolResolver.ANNOTATION_FUNCTION)) {
+                if (callee != null && callee.isHelper(TscSymbolResolver.ANNOTATION_FUNCTION)) {
                     annotationDeclarations.put(name, initializer);
                     declaredAnnotations.add(packageName.isEmpty() ? name : packageName + "." + name);
                     List<Integer> arguments = file.list(initializer, ARGUMENTS);
@@ -125,7 +123,7 @@ final class TscDecoratorReader {
             int call = file.is(statement, "ExpressionStatement") ? file.child(statement, EXPRESSION) : 0;
             TscSymbolResolver.Resolved callee = file.is(call, CALL_EXPRESSION) ? symbols.resolved(file, file.child(call, EXPRESSION)) : null;
             List<Integer> typeArguments = file.list(call, TYPE_ARGUMENTS);
-            if (callee == null || !callee.qualifiedName().equals(TscSymbolResolver.HELPER_MODULE + TscSymbolResolver.ANNOTATED_FUNCTION) || typeArguments.size() != 1
+            if (callee == null || !callee.isHelper(TscSymbolResolver.ANNOTATED_FUNCTION) || typeArguments.size() != 1
                 || !file.is(typeArguments.get(0), "TypeReference")) {
                 continue;
             }
@@ -208,7 +206,7 @@ final class TscDecoratorReader {
             if (annotation != null) {
                 annotations.add(annotation);
             } else {
-                refuseBoundAnnotation(file, scope.packageName(), expression);
+                refuseBoundAnnotation(file, expression);
             }
         }
         return annotations;
@@ -216,7 +214,7 @@ final class TscDecoratorReader {
 
     // A constant that holds an annotation called with its members, const MAIN = Named("main"), runs as a decorator and
     // says nothing to the build, which reads annotations where they are written
-    private void refuseBoundAnnotation(TscSourceFile file, String packageName, int expression) {
+    private void refuseBoundAnnotation(TscSourceFile file, int expression) {
         String name = file.is(expression, IDENTIFIER) ? file.text(expression) : null;
         if (name == null) {
             return;
@@ -226,7 +224,7 @@ final class TscDecoratorReader {
                 int initializer = file.child(declaration, INITIALIZER);
                 String called = file.is(initializer, CALL_EXPRESSION) ? file.text(file.child(initializer, EXPRESSION)) : null;
                 TscSymbolResolver.Resolved callee = name.equals(file.text(file.child(declaration, "name"))) && called != null ? symbols.typeWithoutValue(file, called) : null;
-                if (callee != null && annotationName(callee.qualifiedName(), packageName, sourceRoot, declaredAnnotations) != null) {
+                if (annotationName(callee, declaredAnnotations) != null) {
                     throw new TypeScriptCompilationException(List.of(file.fileName() + ": the decorator @" + name + " is an annotation that is bound to a name, which the build does "
                         + "not read. Write the annotation where it applies: @" + file.sourceText(initializer).strip()));
                 }
@@ -238,8 +236,7 @@ final class TscDecoratorReader {
     @Nullable Annotation annotation(TscTypeReader.FileScope scope, int expression) {
         TscSourceFile file = scope.file();
         boolean called = file.is(expression, CALL_EXPRESSION);
-        TscSymbolResolver.Resolved callee = symbols.resolved(file, called ? file.child(expression, EXPRESSION) : expression);
-        String name = callee == null ? null : annotationName(callee.qualifiedName(), scope.packageName(), sourceRoot, declaredAnnotations);
+        String name = annotationName(symbols.resolved(file, called ? file.child(expression, EXPRESSION) : expression), declaredAnnotations);
         if (name == null) {
             // a decorator of the application itself: it runs, and says nothing to the build
             return null;
@@ -262,23 +259,12 @@ final class TscDecoratorReader {
     }
 
     /** The Java annotation type a name refers to: one of the class path, or one the sources declare. */
-    static @Nullable String annotationName(String qualified, String packageName, String sourceRoot, Set<String> declaredAnnotations) {
-        if (qualified.startsWith(TscSymbolResolver.JAVA_MODULE)) {
-            return TscSymbolResolver.javaName(qualified);
+    static @Nullable String annotationName(TscSymbolResolver.@Nullable Resolved name, Set<String> declaredAnnotations) {
+        if (name == null) {
+            return null;
         }
-        String declared;
-        if (qualified.startsWith("\"")) {
-            int end = qualified.lastIndexOf("\".");
-            if (end < 1) {
-                // a module, and no type of one
-                return null;
-            }
-            String declaringPackage = TypeScriptModelExtractor.packageOf(qualified.substring(1, end), sourceRoot);
-            declared = (declaringPackage.isEmpty() ? "" : declaringPackage + ".") + qualified.substring(end + 2);
-        } else {
-            declared = packageName.isEmpty() ? qualified : packageName + "." + qualified;
-        }
-        return declaredAnnotations.contains(declared) ? declared : null;
+        return name.origin() == TscSymbolResolver.Origin.JAVA || name.origin() == TscSymbolResolver.Origin.APPLICATION && declaredAnnotations.contains(name.name())
+            ? name.name() : null;
     }
 
     /**
@@ -448,7 +434,7 @@ final class TscDecoratorReader {
                 // one declares, as Mapper.Mapping, which is a function
                 TscSymbolResolver.Resolved declared = symbols.resolved(file, node);
                 if (declared != null && ((declared.flags() & TscSymbolResolver.SYMBOL_CLASS) != 0
-                    || declared.qualifiedName().startsWith(TscSymbolResolver.JAVA_MODULE) && (declared.flags() & TscSymbolResolver.SYMBOL_JAVA_TYPE) != 0)) {
+                    || declared.origin() == TscSymbolResolver.Origin.JAVA && (declared.flags() & TscSymbolResolver.SYMBOL_JAVA_TYPE) != 0)) {
                     String nested = types.typeName(scope, node);
                     if (nested != null) {
                         return new ClassValue(nested);
@@ -460,7 +446,7 @@ final class TscDecoratorReader {
                 if (type != null && constant != null) {
                     // a member of an enum of the sources is the constant of Java that is named after it
                     String named = owner != null && (owner.flags() & TscSymbolResolver.SYMBOL_ENUM) != 0
-                        && !owner.qualifiedName().startsWith(TscSymbolResolver.JAVA_MODULE) ? TypeScriptModelExtractor.constantName(constant) : null;
+                        && owner.origin() != TscSymbolResolver.Origin.JAVA ? TypeScriptModelExtractor.constantName(constant) : null;
                     return new EnumValue(type, named == null ? constant : named);
                 }
             }
@@ -494,7 +480,7 @@ final class TscDecoratorReader {
                 continue;
             }
             TscSymbolResolver.Resolved callee = symbols.resolved(file, file.child(expression, EXPRESSION));
-            if (callee != null && callee.qualifiedName().equals(TscSymbolResolver.HELPER_MODULE + PackageTypes.CHECKED)) {
+            if (callee != null && callee.isHelper(PackageTypes.CHECKED)) {
                 return expression;
             }
         }

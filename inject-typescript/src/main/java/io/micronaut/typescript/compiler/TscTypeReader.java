@@ -31,7 +31,6 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
@@ -64,8 +63,6 @@ final class TscTypeReader {
     private static final String NO_SUBSTITUTION_TEMPLATE_LITERAL = "NoSubstitutionTemplateLiteral";
     private static final String PROPERTY_SIGNATURE = "PropertySignature";
 
-    // where the modules of the packages of npm are
-    private static final String PACKAGES = "/node_modules/";
     private static final String REQUIRED_SUFFIX = "." + JavaApiTypings.REQUIRED;
     private static final String REQUIRED_RENAMED_SUFFIX = "." + JavaApiTypings.REQUIRED_RENAMED;
 
@@ -116,16 +113,26 @@ final class TscTypeReader {
     );
 
     private final TscSymbolResolver symbols;
-    private final String sourceRoot;
     private final Set<String> declaredAnnotations;
-    // The aliases the sources declare for a type that is no object type, by the name a Java type of theirs would have
-    private final Map<String, Alias> aliases = new HashMap<>();
-    private final Set<String> expanding = new HashSet<>();
+    // The types the sources declare at the top of a module, which are the ones the build knows
+    private final Set<Declaration> declared = new HashSet<>();
+    // The aliases the sources declare for a type that is no object type
+    private final Map<Declaration, Alias> aliases = new HashMap<>();
+    private final Set<Declaration> expanding = new HashSet<>();
 
-    TscTypeReader(TscSymbolResolver symbols, String sourceRoot, Set<String> declaredAnnotations) {
+    TscTypeReader(TscSymbolResolver symbols, Set<String> declaredAnnotations) {
         this.symbols = symbols;
-        this.sourceRoot = sourceRoot;
         this.declaredAnnotations = declaredAnnotations;
+    }
+
+    /**
+     * Notes that a source declares a type the build knows.
+     *
+     * @param file The source, as the compiler names it
+     * @param name The qualified name of the Java type that stands for it
+     */
+    void declare(String file, String name) {
+        declared.add(new Declaration(file, name));
     }
 
     // An alias of an object type is a shape, which has a Java type. Any other alias is another way to write a
@@ -135,7 +142,7 @@ final class TscTypeReader {
         for (int statement : file.list(file.root(), "statements")) {
             String name = file.is(statement, TYPE_ALIAS_DECLARATION) ? file.text(file.child(statement, "name")) : null;
             if (name != null && !writesObjectType(file, file.child(statement, "type")) && stringUnion(file, statement) == null) {
-                aliases.put(scope.qualify(name), new Alias(scope, statement));
+                aliases.put(new Declaration(file.fileName(), scope.qualify(name)), new Alias(scope, statement));
             }
         }
     }
@@ -186,12 +193,12 @@ final class TscTypeReader {
     }
 
     /** The type an alias stands for with the given type arguments, or null if the name is that of no alias. */
-    private @Nullable TypeReference aliased(String name, List<TypeReference> arguments) {
-        Alias alias = aliases.get(name);
+    private @Nullable TypeReference aliased(Declaration declaration, List<TypeReference> arguments) {
+        Alias alias = aliases.get(declaration);
         if (alias == null) {
             return null;
         }
-        if (!expanding.add(name)) {
+        if (!expanding.add(declaration)) {
             // an alias that names itself
             return TypeReference.OBJECT;
         }
@@ -208,7 +215,7 @@ final class TscTypeReader {
             }
             return bound.isEmpty() ? written : substituted(written, bound);
         } finally {
-            expanding.remove(name);
+            expanding.remove(declaration);
         }
     }
 
@@ -291,65 +298,67 @@ final class TscTypeReader {
         if (name == null) {
             return null;
         }
-        String qualified = name.qualifiedName();
+        String declaredName = name.name();
         if ((name.flags() & TscSymbolResolver.SYMBOL_TYPE_PARAMETER) != 0) {
             // the checker qualifies a type parameter with the type that declares it
-            return new TypeReference(qualified.substring(qualified.lastIndexOf('.') + 1), List.of(), true, false);
+            return new TypeReference(declaredName.substring(declaredName.lastIndexOf('.') + 1), List.of(), true, false);
         }
         List<TypeReference> arguments = new ArrayList<>();
         for (int argument : typeArguments) {
             arguments.add(type(scope, argument));
         }
-        String java;
-        if (qualified.startsWith(TscSymbolResolver.JAVA_MODULE)) {
-            java = TscSymbolResolver.javaName(qualified);
-            // Beside a Java interface with default methods the declarations have a type with only the methods
-            // a class has to write. A class that implements it implements the interface. It is Required$ where the
-            // interface has a nested Java type named Required, which the declarations declare as a class
-            if (java.endsWith(REQUIRED_RENAMED_SUFFIX)) {
-                java = java.substring(0, java.length() - REQUIRED_RENAMED_SUFFIX.length());
-            } else if (java.endsWith(REQUIRED_SUFFIX) && (name.flags() & (TscSymbolResolver.SYMBOL_JAVA_TYPE | TscSymbolResolver.SYMBOL_ENUM)) == 0) {
-                java = java.substring(0, java.length() - REQUIRED_SUFFIX.length());
+        return switch (name.origin()) {
+            case JAVA -> new TypeReference(javaType(name), arguments, false, false);
+            case HELPER -> {
+                String java = HELPER_TYPES.get(declaredName);
+                yield java == null ? null : new TypeReference(java, arguments, false, false);
             }
-        } else if (qualified.startsWith(TscSymbolResolver.HELPER_MODULE)) {
-            java = HELPER_TYPES.get(qualified.substring(TscSymbolResolver.HELPER_MODULE.length()));
-        } else if (qualified.startsWith("\"")) {
-            // a type of the application, exported by the module of another file or of this one
-            int end = qualified.lastIndexOf("\".");
-            if (end < 1 || isOfPackage(qualified.substring(1, end))) {
-                // a type of an npm package, which Java has no type for
-                return null;
+            case APPLICATION -> {
+                Declaration declaration = new Declaration(String.valueOf(name.file()), declaredName);
+                TypeReference aliased = aliased(declaration, arguments);
+                yield aliased != null ? aliased : declared.contains(declaration) ? new TypeReference(declaredName, arguments, false, false) : null;
             }
-            String typePackage = TypeScriptModelExtractor.packageOf(qualified.substring(1, end), sourceRoot);
-            java = (typePackage.isEmpty() ? "" : typePackage + ".") + qualified.substring(end + 2);
-            TypeReference aliased = aliased(java, arguments);
-            if (aliased != null) {
-                return aliased;
-            }
-        } else if (scope.localTypes().contains(qualified)) {
-            java = scope.qualify(qualified);
-        } else if (ASYNC_ITERABLES.contains(qualified)) {
+            case GLOBAL -> global(file, declaredName, typeArguments, arguments);
+            // a type of an npm package, which Java has no type for
+            case OTHER -> null;
+        };
+    }
+
+    // Beside a Java interface with default methods the declarations have a type with only the methods a class has to
+    // write. A class that implements it implements the interface. It is Required$ where the interface has a nested Java
+    // type named Required, which the declarations declare as a class
+    private static String javaType(TscSymbolResolver.Resolved name) {
+        String java = name.name();
+        if (java.endsWith(REQUIRED_RENAMED_SUFFIX)) {
+            return java.substring(0, java.length() - REQUIRED_RENAMED_SUFFIX.length());
+        }
+        if (java.endsWith(REQUIRED_SUFFIX) && (name.flags() & (TscSymbolResolver.SYMBOL_JAVA_TYPE | TscSymbolResolver.SYMBOL_ENUM)) == 0) {
+            return java.substring(0, java.length() - REQUIRED_SUFFIX.length());
+        }
+        return java;
+    }
+
+    // The Java type that stands for one of JavaScript or of the web, or null if none does
+    private static @Nullable TypeReference global(TscSourceFile file, String name, List<Integer> typeArguments, List<TypeReference> arguments) {
+        if (ASYNC_ITERABLES.contains(name)) {
             // what an async generator returns: Java subscribes to it. Only the type of an item has a meaning there
             return TypeReference.of(PUBLISHER, arguments.isEmpty() ? TypeReference.OBJECT : arguments.get(0));
-        } else if (qualified.equals("ReadableStream")) {
+        }
+        if (name.equals("ReadableStream")) {
             // a stream of the web: Java subscribes to what is read from it. One of bytes, which is what a
             // response is written from, has an array of bytes for each chunk
             boolean bytes = typeArguments.isEmpty() || Set.of("Uint8Array", "Buffer").contains(file.sourceText(typeArguments.get(0)).strip());
             return TypeReference.of(PUBLISHER, bytes ? TypeReference.of("byte[]") : arguments.get(0));
-        } else if (qualified.equals("Response")) {
+        }
+        if (name.equals("Response")) {
             // the response of the Fetch standard, which the run time makes the response of the server
             return TypeReference.of("io.micronaut.http.HttpResponse", TypeReference.OBJECT);
-        } else if (qualified.equals("Record")) {
-            return TypeReference.of(JAVA_MAP, TypeReference.of(JAVA_STRING), arguments.size() > 1 ? arguments.get(1) : TypeReference.OBJECT);
-        } else {
-            // an alias the module keeps to itself
-            TypeReference aliased = aliased(scope.qualify(qualified), arguments);
-            if (aliased != null) {
-                return aliased;
-            }
-            java = GLOBAL_TYPES.get(qualified);
         }
-        return java == null ? null : new TypeReference(java, arguments, false, false, KEYED_TYPES.contains(qualified));
+        if (name.equals("Record")) {
+            return TypeReference.of(JAVA_MAP, TypeReference.of(JAVA_STRING), arguments.size() > 1 ? arguments.get(1) : TypeReference.OBJECT);
+        }
+        String java = GLOBAL_TYPES.get(name);
+        return java == null ? null : new TypeReference(java, arguments, false, false, KEYED_TYPES.contains(name));
     }
 
     TypeReference type(FileScope scope, int node) {
@@ -389,8 +398,7 @@ final class TscTypeReader {
             }
             case "TypeQuery" -> {
                 // the type of the constant that declares an annotation is to Java the annotation type
-                TscSymbolResolver.Resolved constant = symbols.resolved(file, file.child(node, "exprName"));
-                String annotation = constant == null ? null : TscDecoratorReader.annotationName(constant.qualifiedName(), scope.packageName(), sourceRoot, declaredAnnotations);
+                String annotation = TscDecoratorReader.annotationName(symbols.resolved(file, file.child(node, "exprName")), declaredAnnotations);
                 return annotation != null ? TypeReference.of(annotation) : TypeReference.OBJECT;
             }
             case "ImportType" -> {
@@ -515,13 +523,6 @@ final class TscTypeReader {
         return text == null || text.isEmpty() ? "" : Character.toUpperCase(text.charAt(0)) + text.substring(1);
     }
 
-    // Whether a module is none of the application: a file of an installed package, or a module that is only
-    // declared, by its name, as those of Node.js are
-    private boolean isOfPackage(String module) {
-        boolean file = module.startsWith("/") || module.length() > 2 && module.charAt(1) == ':';
-        return !file || module.contains(PACKAGES) && !module.toLowerCase(Locale.ROOT).startsWith(sourceRoot.toLowerCase(Locale.ROOT));
-    }
-
     private static boolean isNull(TscSourceFile file, int typeNode) {
         if (file.is(typeNode, "UndefinedKeyword") || file.is(typeNode, "NullKeyword")) {
             return true;
@@ -536,6 +537,10 @@ final class TscTypeReader {
             }
         }
         return false;
+    }
+
+    // What tells one type of the sources from another: two files of a package may each keep one of the same name
+    private record Declaration(String file, String name) {
     }
 
     // The declaration of an alias, and the scope of the file it is written in
