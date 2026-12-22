@@ -160,23 +160,62 @@ final class TypeScriptModelExtractor {
         return directory < 0 ? "" : relative.substring(0, directory).replace('/', '.');
     }
 
-    // Notes the line a declaration starts on: the first line after what comes before it that is not blank
+    // Notes the line a declaration starts on
     static void mark(TscSourceFile file, Map<String, Integer> lines, String key, int node) {
-        if (node == 0) {
-            return;
+        if (node != 0) {
+            lines.putIfAbsent(key, line(file, node));
         }
+    }
+
+    /**
+     * @param file The source
+     * @param node What of it cannot be read
+     * @param message What is wrong with it
+     * @return The failure of the build, whose message names the source and the line
+     */
+    static TypeScriptCompilationException failure(TscSourceFile file, int node, String message) {
+        return new TypeScriptCompilationException(List.of(file.fileName() + ":" + line(file, node) + ": " + message));
+    }
+
+    /**
+     * @param file The source
+     * @param node A node of it
+     * @return What is written there, without the blanks and the comments before it
+     */
+    static String written(TscSourceFile file, int node) {
+        return file.text().substring(start(file, node), file.end(node));
+    }
+
+    private static int line(TscSourceFile file, int node) {
         String text = file.text();
-        int offset = Math.min(file.pos(node), text.length());
-        while (offset < text.length() && Character.isWhitespace(text.charAt(offset))) {
-            offset++;
-        }
+        int start = start(file, node);
         int line = 1;
-        for (int i = 0; i < offset; i++) {
-            if (text.charAt(i) == '\n') {
-                line++;
-            }
+        for (int i = text.indexOf('\n'); i >= 0 && i < start; i = text.indexOf('\n', i + 1)) {
+            line++;
         }
-        lines.putIfAbsent(key, line);
+        return line;
+    }
+
+    // Where a node starts, after the blanks and the comments that the compiler counts to it
+    private static int start(TscSourceFile file, int node) {
+        String text = file.text();
+        int end = file.end(node);
+        int start = file.pos(node);
+        while (start < end) {
+            int after;
+            if (Character.isWhitespace(text.charAt(start))) {
+                after = start + 1;
+            } else if (text.startsWith("//", start)) {
+                after = text.indexOf('\n', start) + 1;
+            } else if (text.startsWith("/*", start)) {
+                after = text.indexOf("*/", start + 2) + 2;
+            } else {
+                break;
+            }
+            // a comment that nothing ends is at the end of the file
+            start = after > start ? Math.min(after, end) : end;
+        }
+        return start;
     }
 
     /** Reads the types one file declares. */
@@ -281,8 +320,7 @@ final class TypeScriptModelExtractor {
                 TypeReference reference = file.is(argument, IDENTIFIER) || file.is(argument, "PropertyAccessExpression")
                     ? types.named(scope, argument, List.of()) : null;
                 if (reference == null) {
-                    throw new TypeScriptCompilationException(List.of(file.fileName() + ": the interface " + name
-                        + " extends interfaces, which are named: " + file.sourceText(argument).strip()));
+                    throw failure(file, argument, "the interface " + name + " extends interfaces, which are named: " + written(file, argument));
                 }
                 extended.add(reference);
             }

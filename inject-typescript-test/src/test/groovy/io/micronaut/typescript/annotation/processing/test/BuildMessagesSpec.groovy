@@ -526,4 +526,66 @@ export class Shape implements Shaped {
         classes.every { it.contains("TS") }
         mixed.empty || mixed.every { it.contains("TS") }
     }
+
+    void "an annotation the build cannot read is refused at its line: #message"() {
+        when:
+        List<String> errors = buildErrors("app", """import { Get } from "java:io.micronaut.http.annotation";
+import { Named, Singleton } from "java:jakarta.inject";
+import { annotated, annotation, javaInterface } from "micronaut";
+
+$source
+""")
+
+        then:
+        errors.size() == 1
+        errors[0].contains("app/source.ts:$line: $message")
+
+        where:
+        line | message                                                        | source
+        8    | "the value of an annotation member has to be a constant"       | """export class Books {
+    // a comment is not where the member is
+    @Get({
+        uri: String(1)
+    })
+    find(): string { return ""; }
+}"""
+        10   | "the value of an annotation member has to be a constant"       | """export class Books {
+    @Get({
+        produces: [
+            "text/plain",
+            /* nor is this
+             */ String(1)]
+    })
+    find(): string { return ""; }
+}"""
+        8    | "the decorator @MAIN is an annotation that is bound to a name" | """const MAIN = Named("main");
+
+@Singleton
+@MAIN
+export class Books {
+}"""
+        7    | "annotated() puts annotations on an interface or an alias"     | """export class Book {
+}
+annotated<Book>(Singleton);"""
+        6    | "the annotation Plain is declared by the annotations"          | """export const Plain = annotation(
+    Object);"""
+        7    | "the optional member of of the annotation Plain needs a default" | """export const Plain = annotation<{
+    name: string;
+    of?: typeof Named;
+}>();"""
+        7    | "the optional member of of the annotation Plain needs a default" | """class PlainMembers {
+    declare name: string;
+    declare of?: typeof Named;
+}
+export const Plain = annotation(PlainMembers);"""
+        7    | "the class that declares the annotation Plain can only have properties" | """class PlainMembers {
+    declare name: string;
+    of(): string { return ""; }
+}
+export const Plain = annotation(PlainMembers);"""
+        6    | "the members of an annotation are declared by a type literal"  | """export const Plain = annotation<
+    Record<string, string>>();"""
+        6    | "the interface Plain extends interfaces, which are named"      | """export const Plain = javaInterface(
+    String(1) as any);"""
+    }
 }

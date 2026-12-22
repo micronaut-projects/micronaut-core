@@ -133,8 +133,8 @@ final class TscDecoratorReader {
             }
             String kind = declaredKind(file, name);
             if (!INTERFACE_DECLARATION.equals(kind) && !"TypeAliasDeclaration".equals(kind)) {
-                throw new TypeScriptCompilationException(List.of(file.fileName() + ": annotated() puts annotations on an interface or an alias that the same module declares, and ["
-                    + name + "] is " + (kind == null ? "declared by another: call it there" : "a class, which carries its annotations as decorators") + ": " + file.sourceText(call).strip()));
+                throw TypeScriptModelExtractor.failure(file, call, "annotated() puts annotations on an interface or an alias that the same module declares, and ["
+                    + name + "] is " + (kind == null ? "declared by another: call it there" : "a class, which carries its annotations as decorators") + ": " + TypeScriptModelExtractor.written(file, call));
             }
             List<Annotation> ofType = new ArrayList<>();
             Map<String, List<Annotation>> ofProperties = new LinkedHashMap<>();
@@ -225,8 +225,8 @@ final class TscDecoratorReader {
                 String called = file.is(initializer, CALL_EXPRESSION) ? file.text(file.child(initializer, EXPRESSION)) : null;
                 TscSymbolResolver.Resolved callee = name.equals(file.text(file.child(declaration, "name"))) && called != null ? symbols.typeWithoutValue(file, called) : null;
                 if (annotationName(callee, declaredAnnotations) != null) {
-                    throw new TypeScriptCompilationException(List.of(file.fileName() + ": the decorator @" + name + " is an annotation that is bound to a name, which the build does "
-                        + "not read. Write the annotation where it applies: @" + file.sourceText(initializer).strip()));
+                    throw TypeScriptModelExtractor.failure(file, expression, "the decorator @" + name + " is an annotation that is bound to a name, which the build does "
+                        + "not read. Write the annotation where it applies: @" + TypeScriptModelExtractor.written(file, initializer));
                 }
             }
         }
@@ -283,8 +283,8 @@ final class TscDecoratorReader {
         for (int argument : file.list(call, ARGUMENTS)) {
             Annotation stereotype = annotation(scope, argument);
             if (stereotype == null) {
-                throw new TypeScriptCompilationException(List.of(file.fileName() + ": the annotation " + name
-                    + " is declared by the annotations it carries, or by one class of the same file: " + file.sourceText(argument).strip()));
+                throw TypeScriptModelExtractor.failure(file, argument, "the annotation " + name
+                    + " is declared by the annotations it carries, or by one class of the same file: " + TypeScriptModelExtractor.written(file, argument));
             }
             stereotypes.add(stereotype);
         }
@@ -302,8 +302,8 @@ final class TscDecoratorReader {
                 // a member that may be left out has a default in Java
                 Object empty = emptyValue(type);
                 if (empty == null) {
-                    throw new TypeScriptCompilationException(List.of(file.fileName() + ": the optional member " + member
-                        + " of the annotation " + name + " needs a default, which a class that declares the annotation can give"));
+                    throw TypeScriptModelExtractor.failure(file, signature, "the optional member " + member
+                        + " of the annotation " + name + " needs a default, which a class that declares the annotation can give");
                 }
                 defaults.put(member, empty);
             }
@@ -323,8 +323,8 @@ final class TscDecoratorReader {
         for (int property : file.list(membersClass, MEMBERS)) {
             String member = file.is(property, "PropertyDeclaration") ? file.text(file.child(property, "name")) : null;
             if (member == null) {
-                throw new TypeScriptCompilationException(List.of(file.fileName() + ": the class that declares the annotation " + name
-                    + " can only have properties: " + file.sourceText(property).strip()));
+                throw TypeScriptModelExtractor.failure(file, property, "the class that declares the annotation " + name
+                    + " can only have properties: " + TypeScriptModelExtractor.written(file, property));
             }
             int initializer = file.child(property, INITIALIZER);
             Object defaultValue = initializer == 0 ? null : value(scope, initializer);
@@ -333,8 +333,8 @@ final class TscDecoratorReader {
             if (defaultValue == null && file.is(file.child(property, "postfixToken"), "QuestionToken")) {
                 defaultValue = emptyValue(type);
                 if (defaultValue == null) {
-                    throw new TypeScriptCompilationException(List.of(file.fileName() + ": the optional member " + member
-                        + " of the annotation " + name + " needs a default"));
+                    throw TypeScriptModelExtractor.failure(file, property, "the optional member " + member
+                        + " of the annotation " + name + " needs a default");
                 }
             }
             if (defaultValue != null) {
@@ -362,8 +362,8 @@ final class TscDecoratorReader {
                 }
             }
         }
-        throw new TypeScriptCompilationException(List.of(file.fileName() + ": the members of an annotation are declared by a type literal"
-            + " or an interface of the same file: " + file.sourceText(typeNode).strip()));
+        throw TypeScriptModelExtractor.failure(file, typeNode, "the members of an annotation are declared by a type literal"
+            + " or an interface of the same file: " + TypeScriptModelExtractor.written(file, typeNode));
     }
 
     private static @Nullable Object emptyValue(TypeReference type) {
@@ -464,8 +464,8 @@ final class TscDecoratorReader {
                 // falls through to the failure below
             }
         }
-        throw new TypeScriptCompilationException(List.of(file.fileName() + ": the value of an annotation member has to be a constant, a class or a list of those: "
-            + file.sourceText(node).strip()));
+        throw TypeScriptModelExtractor.failure(file, node, "the value of an annotation member has to be a constant, a class or a list of those: "
+            + TypeScriptModelExtractor.written(file, node));
     }
 
     private static Object number(String text) {
