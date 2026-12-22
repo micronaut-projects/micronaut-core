@@ -94,6 +94,7 @@ import java.util.NoSuchElementException;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Supplier;
 
 /**
  * Handles WebSocket upgrade requests.
@@ -374,18 +375,14 @@ public final class NettyServerWebSocketUpgradeHandler implements RequestHandler 
             rejection.headers()
                 .set(HttpHeaderNames.CONTENT_LENGTH, HttpHeaderValues.ZERO)
                 .set(HttpHeaderNames.CONNECTION, HttpHeaderValues.CLOSE);
-            // like the 101, this write bypasses the PipeliningServerHandler
-            Attribute<Object> responseRequest = ctx.channel().attr(HttpAccessLogHandler.RESPONSE_REQUEST);
-            responseRequest.set(msg);
             try {
-                ctx.channel().write(rejection).addListener((ChannelFutureListener) future -> {
+                writeForRequest(ctx.channel(), msg, () -> ctx.channel().write(rejection)).addListener((ChannelFutureListener) future -> {
                     if (!future.isSuccess()) {
                         msg.responseFailed(future.cause());
                     }
                     releaseRequest.run();
                 });
             } finally {
-                responseRequest.set(null);
                 // flushes the rejection and closes the connection
                 outboundAccess.abort();
             }
@@ -533,21 +530,33 @@ public final class NettyServerWebSocketUpgradeHandler implements RequestHandler 
             }
         }
         Channel channel = ctx.channel();
-        // the handshake writes the response to the channel directly, bypassing the
-        // PipeliningServerHandler: expose the request to the access log for this write
+        WebSocketServerHandshaker handshaker = this.handshaker;
+        if (handshaker == null) {
+            // the version was checked before
+            throw new WebSocketServerHandshakeException("Unsupported WebSocket version");
+        }
+        return writeForRequest(channel, req, () -> handshaker.handshake(
+            channel,
+            req.toFullHttpRequest(),
+            nettyHeaders,
+            channel.newPromise()
+        ));
+    }
+
+    /**
+     * Write a response to the channel directly, bypassing the PipeliningServerHandler. The request
+     * is exposed to the access log for this write.
+     *
+     * @param channel The channel
+     * @param request The request that is answered
+     * @param write   Writes the response
+     * @return The future of the write
+     */
+    private static ChannelFuture writeForRequest(Channel channel, NettyHttpRequest<?> request, Supplier<ChannelFuture> write) {
         Attribute<Object> responseRequest = channel.attr(HttpAccessLogHandler.RESPONSE_REQUEST);
-        responseRequest.set(req);
+        responseRequest.set(request);
         try {
-            if (handshaker == null) {
-                // the version was checked before
-                throw new WebSocketServerHandshakeException("Unsupported WebSocket version");
-            }
-            return handshaker.handshake(
-                    channel,
-                    req.toFullHttpRequest(),
-                    nettyHeaders,
-                    channel.newPromise()
-            );
+            return write.get();
         } finally {
             responseRequest.set(null);
         }
