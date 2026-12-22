@@ -1,6 +1,12 @@
 
 This section documents breaking changes between Micronaut versions
 
+=== The Netty HTTP client closes idle pooled connections after 60 seconds (5.3.4)
+
+`micronaut.http.client.connection-pool-idle-timeout` now defaults to 60 seconds. Previously there was no default, and an idle connection stayed in the pool until the server closed it. Set it to `0s` to restore that. The constant `HttpClientConfiguration.DEFAULT_CONNECTION_POOL_IDLE_TIMEOUT_SECONDS` changes from 0 to 60.
+
+The timeout now counts from the end of the last request on the connection. It used to count from the last data received, so an HTTP/2 `ping-interval` could keep an idle connection in the pool. To keep idle connections for longer, increase `connection-pool-idle-timeout` instead. The timeout is also no longer implemented by an `idle-state` handler in the pipeline of the connection.
+
 === Requests from other origins are rejected on endpoints and on loopback servers (5.3)
 
 The CORS filter now answers a request that carries an `Origin` header with `403 Forbidden` when the origin is neither the host and port of the request nor allowed by name by a CORS configuration, if the request is:
