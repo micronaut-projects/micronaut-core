@@ -392,7 +392,7 @@ public class CorsFilter implements Ordered, ConditionalFilter {
         }
         for (String header : request.getHeaders().get(ACCESS_CONTROL_REQUEST_HEADERS, ConversionContext.LIST_OF_STRING).orElse(List.of())) {
             if (isHostResolutionHeader(header.trim())) {
-                LOG.debug("The preflight from the origin {} asks to send {}, which the host is resolved from. The request is forbidden", origin, header);
+                LOG.debug("The preflight from the origin {} asks to send {}, which the host is resolved from. Only a configuration that names the origin can allow it", origin, header);
                 return true;
             }
         }
