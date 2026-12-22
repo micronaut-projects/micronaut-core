@@ -28,6 +28,7 @@ import kotlinx.coroutines.reactive.asFlow
 import kotlinx.coroutines.withContext
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Disabled
 import org.junit.jupiter.api.Test
@@ -48,7 +49,23 @@ class MdcPropagationSpec {
 
         state[TRACKING_ID] = "updated"
 
-        assertEquals("initial", context.state()[TRACKING_ID])
+        assertEquals("initial", context.state()!![TRACKING_ID])
+    }
+
+    @Test
+    fun stateIsUnmodifiable() {
+        val context = MdcPropagationContext(mutableMapOf(TRACKING_ID to "initial"))
+
+        @Suppress("UNCHECKED_CAST")
+        val state = context.state() as MutableMap<String, String>
+        assertThrows(UnsupportedOperationException::class.java) { state[TRACKING_ID] = "updated" }
+    }
+
+    @Test
+    fun stateIsNullForEmptyMdc() {
+        MDC.clear()
+
+        assertNull(MdcPropagationContext().state())
     }
 
     @Test

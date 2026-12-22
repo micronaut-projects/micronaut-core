@@ -27,13 +27,13 @@ import java.util.Map;
 /**
  * MDC propagation.
  *
- * @param state The MDC state as map. The map is copied, and {@link #state()} returns an
- *              unmodifiable map
+ * @param state The MDC state as map, or {@code null} if there is none. The map is copied, and
+ *              {@link #state()} returns an unmodifiable map
  * @author Denis Stepanov
  * @since 4.0.0
  */
 @Experimental
-public record MdcPropagationContext(Map<String, String> state) implements ThreadPropagatedContextElement<Map<String, String>> {
+public record MdcPropagationContext(@Nullable Map<String, String> state) implements ThreadPropagatedContextElement<Map<String, String>> {
 
     public MdcPropagationContext {
         state = snapshot(state);
