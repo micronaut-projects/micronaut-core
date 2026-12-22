@@ -840,7 +840,16 @@ public sealed class PythonClassElement extends AbstractPythonClassElement permit
             || !getNativeType().properties().isEmpty()) {
             return false;
         }
-        boolean hasInterfaceBase = hasInterfaceBase();
+        // Each direct base is classified once: isInterface() of a base answers both questions, and asking it twice
+        // per level would double the work at every level of a chain of Python interfaces
+        BaseKinds baseKinds = classifyBases();
+        if (baseKinds.classBase()) {
+            // An interface cannot extend a class base, Python or Java: the base would be dropped from the generated
+            // source (class C(Base, Left[T]) would become interface C<T> extends Left<T>), and the behaviour and
+            // state the base brings need the Python object behind the instance
+            return false;
+        }
+        boolean hasInterfaceBase = baseKinds.interfaceBase();
         boolean isIntroduction = hasIntroductionStereotype();
         if (!isIntroduction
             && ((!hasInterfaceBase && BeanDefinitionCreatorFactory.isDeclaredBeanInMetadata(getAnnotationMetadata()))
@@ -857,14 +866,10 @@ public sealed class PythonClassElement extends AbstractPythonClassElement permit
             // keeps the type a class served by the runtime proxy, which collects the positional arguments
             // Python passes into the trailing array: the generated interface would declare a plain array
             // parameter (not a Java varargs one) that a Python caller could not spread into through host interop.
-            // A class base (a Python class that is not an interface, or a Java class) keeps the type a class
-            // too: an interface cannot extend it, and the behaviour and state the base brings need the Python
-            // object behind the bean.
             return declaredMethods.stream().allMatch(method -> method.isAbstract() || method.isStatic())
                 && declaredMethods.stream().anyMatch(MethodElement::isAbstract)
                 && declaredMethods.stream().noneMatch(PythonClassElement::isDeclaredBeanMethod)
-                && declaredMethods.stream().noneMatch(MethodElement::isVarArgs)
-                && getSuperType().isEmpty();
+                && declaredMethods.stream().noneMatch(MethodElement::isVarArgs);
         }
         return declaredMethods.stream().allMatch(MethodElement::isAbstract)
             && declaredMethods.stream().noneMatch(PythonClassElement::isIntroductionFactoryMethod);
@@ -888,24 +893,31 @@ public sealed class PythonClassElement extends AbstractPythonClassElement permit
         return method.hasDeclaredAnnotation(Bean.class) || method.hasDeclaredStereotype(Bean.class);
     }
 
-    private boolean hasInterfaceBase() {
+    /**
+     * Whether the direct bases of the class include a class (a Python class that is not an interface, or a Java
+     * class other than {@link Object}) and an interface (a {@code Protocol}, a Python interface or a Java interface).
+     */
+    private BaseKinds classifyBases() {
+        boolean classBase = false;
+        boolean interfaceBase = false;
         for (TypeRef basis : getNativeType().bases()) {
             if (isProtocolType(basis.name())) {
-                return true;
+                interfaceBase = true;
+                continue;
             }
             ClassElement baseElement = findPythonClass(basis);
+            if (baseElement == null) {
+                baseElement = toJavaType(basis).orElse(null);
+            }
             if (baseElement != null) {
                 if (baseElement.isInterface()) {
-                    return true;
-                }
-            } else {
-                ClassElement javaInterface = toJavaType(basis).orElse(null);
-                if (javaInterface != null && javaInterface.isInterface()) {
-                    return true;
+                    interfaceBase = true;
+                } else {
+                    classBase = true;
                 }
             }
         }
-        return false;
+        return new BaseKinds(classBase, interfaceBase);
     }
 
     private static boolean isProtocolType(String typeName) {
@@ -1040,6 +1052,14 @@ public sealed class PythonClassElement extends AbstractPythonClassElement permit
     }
 
     private ClassElement resolveTypeArguments(ClassElement baseElement, TypeRef base) {
+        if (isRawGenericType()) {
+            // The raw element of a generic class (getRawClassElement()) binds none of its variables, so the
+            // arguments it gives its bases cannot be resolved: binding them would erase the variables of every base
+            // to their bounds (Object top() for the A of Top[A]). Its bases are raw too, as in Java, so a method
+            // inherited from a base keeps the variables of the type that declares it, which the arguments of
+            // a parameterized use of the class then bind.
+            return baseElement.getRawClassElement();
+        }
         List<? extends GenericPlaceholderElement> declaredGenericPlaceholders = baseElement.getDeclaredGenericPlaceholders();
         List<TypeRef> typeArguments = base.typeArguments();
         if (!typeArguments.isEmpty() && declaredGenericPlaceholders != null && !declaredGenericPlaceholders.isEmpty() && typeArguments.size() == declaredGenericPlaceholders.size()) {
@@ -1112,17 +1132,27 @@ public sealed class PythonClassElement extends AbstractPythonClassElement permit
             if (resolvedBase == null) {
                 continue;
             }
-            // The arguments of the base are written in this type's variables, while the types above it are read
-            // from the base as it declares them, in its own variables, and bound through what this type gives it.
-            // Reading them from the resolved base instead would bind them a second time, because resolving a base
-            // substitutes this type's arguments all the way up
-            ClassElement declaredBase = baseElement == null ? resolvedBase.getRawClassElement() : baseElement;
-            Map<String, ClassElement> baseTypeArguments = resolvedBase.getTypeArguments();
-            String baseName = resolvedBase.getName();
-            declaredBase.getAllTypeArguments().forEach((typeName, typeArguments) -> result.put(
-                typeName,
-                typeName.equals(baseName) ? baseTypeArguments : TypeVariableBinder.bind(typeArguments, baseTypeArguments)
-            ));
+            if (baseElement != null && isRawGenericType()) {
+                // A raw class binds nothing, so each Python type above it is given its own variables: a method
+                // inherited from it is then read as it is declared (A top() of Top[A]), not erased to the bounds
+                String baseName = baseElement.getName();
+                resolvedBase.getAllTypeArguments().forEach((typeName, typeArguments) -> result.put(
+                    typeName,
+                    typeName.equals(baseName) ? GenericBindings.declared(baseElement, true) : typeArguments
+                ));
+            } else {
+                // The arguments of the base are written in this type's variables, while the types above it are read
+                // from the base as it declares them, in its own variables, and bound through what this type gives it.
+                // Reading them from the resolved base instead would bind them a second time, because resolving a base
+                // substitutes this type's arguments all the way up
+                ClassElement declaredBase = baseElement == null ? resolvedBase.getRawClassElement() : baseElement;
+                Map<String, ClassElement> baseTypeArguments = resolvedBase.getTypeArguments();
+                String baseName = resolvedBase.getName();
+                declaredBase.getAllTypeArguments().forEach((typeName, typeArguments) -> result.put(
+                    typeName,
+                    typeName.equals(baseName) ? baseTypeArguments : TypeVariableBinder.bind(typeArguments, baseTypeArguments)
+                ));
+            }
         }
         result.put(getName(), getTypeArguments());
         return result;
@@ -1161,6 +1191,15 @@ public sealed class PythonClassElement extends AbstractPythonClassElement permit
         return new PythonClassElement(getNativeType(), environment, arrayDimensions, typeArguments);
     }
 
+    /**
+     * @return Whether this is the raw element of a generic class: its arguments were removed rather than bound
+     */
+    private boolean isRawGenericType() {
+        return resolvedTypeArguments != null
+            && resolvedTypeArguments.isEmpty()
+            && !getNativeType().typeParams().isEmpty();
+    }
+
     final boolean hasExplicitTypeArguments() {
         return resolvedTypeArguments != null;
     }
@@ -1178,5 +1217,14 @@ public sealed class PythonClassElement extends AbstractPythonClassElement permit
             ClassElement pythonClass = findPythonClass(typeRef);
             return pythonClass != null && pythonClass.getName().equals(getName());
         });
+    }
+
+    /**
+     * The kinds of the direct bases of a class.
+     *
+     * @param classBase     Whether a base is a class
+     * @param interfaceBase Whether a base is an interface
+     */
+    private record BaseKinds(boolean classBase, boolean interfaceBase) {
     }
 }

@@ -455,6 +455,216 @@ class MicronautAstVisitor(ast.NodeVisitor):
 
         return f"{base_pkg}.{imported_name}" if base_pkg else imported_name
 
+    def _import_target(self, level, module_name, imported_name):
+        """
+        What ``from <module> import <name>`` binds the name to, as the warning of a dynamic decorator matches it: the
+        dotted name it imports, a relative one resolved against the package of the module. The name of an annotation
+        declared in Python leaves its module out, so where the module is a source of the project, what that module
+        binds the name to when it has run decides (_module_export); a name it does not bind is not known (``None``).
+        """
+        if level > 0:
+            target = self._resolve_relative_import(level, module_name, imported_name)
+        else:
+            target = f"{module_name}.{imported_name}"
+        source_file = self._source_file_for_import(level, module_name)
+        if source_file is None:
+            return target
+        exported = self._module_export(source_file, imported_name)
+        return None if exported is _NOT_BOUND else exported
+
+    def _module_export(self, source_file, name):
+        """
+        What a module of the project's sources binds ``name`` to once it has run, as the warning of a dynamic
+        decorator matches it, or ``_NOT_BOUND`` where it binds nothing to it. Each module and name is read once for
+        the compilation, and a cycle of imports back to one being read finds nothing known (``None``).
+        """
+        cache = self._caches.setdefault("module_exports", {})
+        key = (os.path.realpath(source_file), name)
+        if key in cache:
+            return cache[key]
+        cache[key] = None
+        cache[key] = exported = self._read_module_export(source_file, name)
+        return exported
+
+    def _read_module_export(self, source_file, name):
+        """
+        Reads a module's statements in order, the last binding of ``name`` winning: a def or class the module
+        defines, what an import gives it, a star import of a module of the project as that module exports it, and
+        any other value as not an annotation (``None``). A block that may or may not run, and a star import of a
+        module outside the project, leave the name unknown if they may bind it; a block only type checkers read
+        binds nothing. A def is an annotation only where the compiler reads the module as declaring one by the
+        name and the module defines nothing else by it. A name a function, or a class body in a function or in
+        another class, declares ``global`` and binds is not known: it may run before the module's importers read it.
+        The body of a class the module's statements define runs with them, and binds the name there.
+        """
+        try:
+            tree = _parsed_module_ast(self, source_file)
+        except (OSError, SyntaxError, ValueError):
+            return None
+        module = self._source_module_visitor(source_file)
+        guard = _type_checking_guard(tree)
+        if _rebound_by_functions(tree, name, guard):
+            return None
+        value = _NOT_BOUND
+        definitions = 0
+        unset = object()
+        scope_guards = []
+
+        def class_value(cls):
+            """
+            What the body of a class binds the name to with ``global``, its statements read in order: what an import of
+            its own gives it, and anything else that binds it, an assignment expression in an annotation among them,
+            as not an annotation (``None``); ``unset`` where it does not bind the name. A private name the body
+            writes is the class's (``_mangled``). The guards of the module's functions are read once, for the first
+            class.
+            """
+            if not scope_guards:
+                scope_guards.append((_guard_in_functions(tree, guard), _flag_tests_kept(tree) == (True, True)))
+            scope_guard, own_imports = scope_guards[0]
+            if not _binds_global(cls, name, scope_guard, own_imports, cls.name):
+                return unset
+            body_guard = _guard_of_own_import(cls, scope_guard) if own_imports else scope_guard
+            bound_value = None
+            for own in cls.body:
+                if isinstance(own, (ast.Import, ast.ImportFrom)):
+                    for alias in own.names:
+                        # the module it imports, unless it is dotted, and the name it imports are mangled too
+                        if isinstance(own, ast.Import):
+                            if _mangled(alias.asname or alias.name.split('.')[0], cls.name) == name:
+                                bound_value = _imported(own, ast.alias(name=_mangled(alias.name, cls.name),
+                                                                       asname=alias.asname))
+                        elif alias.name == '*' or _mangled(alias.asname or alias.name, cls.name) == name:
+                            bound_value = None if alias.name == '*' else module._import_target(
+                                own.level, own.module and _mangled(own.module, cls.name), _mangled(alias.name, cls.name))
+                else:
+                    written = {_mangled(written_name, cls.name) for written_name
+                               in _module_scope_names([own], body_guard) | _annotation_targets([own], body_guard)}
+                    if name in written or "*" in written:
+                        bound_value = None
+            return bound_value
+
+        for statement in _statements_that_run(tree.body, guard):
+            # a class in a block of the statement may or may not run, and leaves the name unknown if it may set it to
+            # something else
+            for nested in _module_scope_nodes([statement], guard):
+                if isinstance(nested, ast.ClassDef) and nested is not statement:
+                    bound_value = class_value(nested)
+                    if bound_value is not unset and bound_value != value:
+                        value = None
+            if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                # its decorators, defaults, bases and annotations run first, and an assignment expression among them
+                # binds here
+                if any(name in _assignment_expression_targets(expression)
+                       for expression in _enclosing_expressions(statement)) or name in _annotation_targets([statement]):
+                    value = None
+                # then the body of a class, which may set the name with global
+                if isinstance(statement, ast.ClassDef):
+                    bound_value = class_value(statement)
+                    if bound_value is not unset:
+                        value = bound_value
+                if statement.name == name:
+                    value = _OUTER
+                    definitions += 1
+            elif isinstance(statement, ast.Import):
+                for alias in statement.names:
+                    if (alias.asname or alias.name.split('.')[0]) == name:
+                        value = _imported(statement, alias)
+            elif isinstance(statement, ast.ImportFrom):
+                for alias in statement.names:
+                    if alias.name == '*':
+                        value = module._star_import_export(statement, name, value)
+                    elif (alias.asname or alias.name) == name:
+                        value = module._import_target(statement.level, statement.module, alias.name)
+            else:
+                bound = {}
+                _bound_names([statement], bound, module=True, type_checking=guard)
+                # and the annotations of the defs of a block, which run where they are defined, and those of the
+                # module's variables, which run even where no value is assigned, as does the target of one that is
+                # not a plain name
+                if name in _annotation_targets([statement], guard) or any(
+                        isinstance(node, ast.AnnAssign) and (
+                            name in _annotation_assignment_expression_targets(node)
+                            or not isinstance(node.target, ast.Name)
+                            and name in _target_assignment_expression_targets(node.target))
+                        for node in _module_scope_nodes([statement], guard)):
+                    bound[name] = True
+                # an annotation alone records the name without a value: it binds nothing; a star import in a block
+                # that may or may not run binds what the module it imports exports by the name, if it may be other
+                # than what the name was
+                starred = (module._star_import_export(star, name, _NOT_BOUND) for star in _star_imports(statement, guard))
+                if bound.get(name) or any(exported is not _NOT_BOUND and exported != value for exported in starred):
+                    deleted = isinstance(statement, ast.Delete)
+                    value = _NOT_BOUND if deleted else None
+        if value is not _OUTER:
+            return value
+        if definitions != 1:
+            return None
+        package_name = module.package_name or "python"
+        return local_annotation_decorators(self, source_file, f"{package_name}.{name}").get(name)
+
+    def _star_import_export(self, statement, name, value):
+        """
+        What ``from <module> import *`` leaves ``name`` bound to, ``value`` before it: what a module of the project
+        exports by the name, if it exports it, what typing exports, whose names are known (``_typing_star_names``),
+        and for any other module, not known (``None``).
+        """
+        star_file = self._source_file_for_import(statement.level, statement.module)
+        if star_file is None and statement.level == 0 and _typing_star_names(statement.module) is not None:
+            # typing binds what it lists, none of them an annotation, and leaves any other name as it was
+            return None if name in _typing_star_names(statement.module) else value
+        if star_file is None:
+            return None
+        try:
+            star_visitor = self._source_module_visitor(star_file)
+            exported_names = _declared_all(_parsed_module_ast(self, star_file),
+                                           lambda inner: star_visitor._star_binds_all(inner, frozenset([star_file])))
+        except (OSError, SyntaxError, ValueError):
+            return None
+        if exported_names is _UNKNOWN_ALL:
+            return None
+        # without __all__ a star import binds the names that do not start with an underscore
+        if name not in exported_names if exported_names is not None else name.startswith('_'):
+            return value
+        exported = self._module_export(star_file, name)
+        return value if exported is _NOT_BOUND else exported
+
+    def _star_binds_all(self, statement, visiting):
+        """
+        Whether ``from <module> import *`` in this module may bind ``__all__``: unless a module of the project shows
+        it does not, by listing names without it or by listing none, as a star import then binds only names that do
+        not start with an underscore, or the module is typing, whose names are known (``_typing_star_names``). ``visiting`` are the modules whose star imports are being read.
+        """
+        star_file = self._source_file_for_import(statement.level, statement.module)
+        if star_file is None and statement.level == 0 and _typing_star_names(statement.module) is not None:
+            # typing, whose names the processor knows
+            return "__all__" in _typing_star_names(statement.module)
+        if star_file is None or star_file in visiting:
+            return True
+        # a module is read once, as Python imports it once: an answer given within a cycle is the cautious one
+        cache = self._caches.setdefault("star_binds_all", {})
+        if star_file not in cache:
+            try:
+                star_visitor = self._source_module_visitor(star_file)
+                exported = _declared_all(_parsed_module_ast(self, star_file),
+                                         lambda inner: star_visitor._star_binds_all(inner, visiting | {star_file}))
+                cache[star_file] = exported is _UNKNOWN_ALL or exported is not None and "__all__" in exported
+            except (OSError, SyntaxError, ValueError):
+                cache[star_file] = True
+        return cache[star_file]
+
+    def _source_module_visitor(self, source_file):
+        """A visitor of a module of the project's sources, for resolving the imports of that module."""
+        relative = os.path.relpath(os.path.realpath(source_file), os.path.realpath(self.source_root))
+        parts = os.path.splitext(relative)[0].split(os.sep)
+        package_name = ".".join(parts[:-1])
+
+        class NoOpCallback:
+            def apply(self, ignored):
+                return None
+
+        return MicronautAstVisitor(NoOpCallback(), package_name, os.path.basename(source_file), self.visitor_context,
+                                   self.source_root, caches=self._caches)
+
     def _track_imported_source_module(self, binding, source_file):
         # only an import of the module itself binds a name module-level calls see: import pathlib as defs inside a
         # function binds a local of that function, and leaves the module's defs as it was
@@ -1651,7 +1861,12 @@ class MicronautAstVisitor(ast.NodeVisitor):
                     return self._names_annotation(expression)
                 if imported is None or imported is _UNBOUND:
                     return False
-                full_name = self._resolve_dotted_name(imported.split('.') + parts)
+                # the name the import gave, as it is: its last part is not read again as a name of this module
+                full_name = ".".join([imported, *parts])
+                if full_name.startswith(("micronaut.", "io.micronaut.")):
+                    full_name = self._to_java_import_module(full_name)
+                if full_name.startswith("micronaut."):
+                    full_name = f"io.{full_name}"
                 return find_known_decorator_by_annotation_name(self, full_name) is not None
             return self._names_annotation(expression)
 
@@ -1669,6 +1884,9 @@ class MicronautAstVisitor(ast.NodeVisitor):
             branch.dead = getattr(local_names, "dead", False)
             branch.initial = getattr(local_names, "initial", {})
             branch.enclosing = getattr(local_names, "enclosing", None)
+            branch.module = getattr(local_names, "module", False)
+            branch.globals = getattr(local_names, "globals", {})
+            branch.resolve = getattr(local_names, "resolve", None)
             return branch
 
         def outside_class(local_names):
@@ -1704,11 +1922,14 @@ class MicronautAstVisitor(ast.NodeVisitor):
             nested = ()
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
                 bind(node.name, None)
-            elif isinstance(node, (ast.Lambda, ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)):
+                # its decorators and defaults run here
+                nested = _enclosing_expressions(node)
+            elif isinstance(node, ast.Lambda):
+                nested = _enclosing_expressions(node)
+            elif isinstance(node, (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)):
                 # only an assignment expression in a comprehension binds outside it
-                for named in ast.walk(node):
-                    if isinstance(named, ast.NamedExpr) and isinstance(named.target, ast.Name):
-                        bind(named.target.id, None)
+                for name in _assignment_expression_targets(node):
+                    bind(name, None)
             elif isinstance(node, ast.AnnAssign) and node.value is None:
                 pass
             else:
@@ -1717,12 +1938,11 @@ class MicronautAstVisitor(ast.NodeVisitor):
                     bind(node.id, None)
                 elif isinstance(node, ast.Import):
                     for alias in node.names:
-                        bind(alias.asname or alias.name.split('.')[0], alias.name if alias.asname else alias.name.split('.')[0])
+                        bind(alias.asname or alias.name.split('.')[0], _imported(node, alias))
                 elif isinstance(node, ast.ImportFrom):
                     for alias in node.names:
                         if alias.name != '*':
-                            bind(alias.asname or alias.name,
-                                 f"{node.module}.{alias.name}" if node.level == 0 and node.module else None)
+                            bind(alias.asname or alias.name, _imported(node, alias, self._import_target))
                 elif isinstance(node, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)) and node.name:
                     bind(node.name, None)
                 elif isinstance(node, ast.MatchMapping) and node.rest:
@@ -1910,11 +2130,13 @@ class MicronautAstVisitor(ast.NodeVisitor):
             local_names.dead = True
 
         def visit_function(function, scope, local_names, body_scope):
-            # decorators, defaults and annotations are evaluated where the function is defined, the body in its scope
+            # decorators, defaults and annotations are evaluated where the function is defined, the body in its scope;
+            # annotations a module postpones are not
             arguments = function.args
             outer = [*arguments.defaults, *(d for d in arguments.kw_defaults if d is not None)]
             if not isinstance(function, ast.Lambda):
                 outer += function.decorator_list
+            if not isinstance(function, ast.Lambda) and not postponed:
                 outer += [a.annotation for a in (*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs,
                                                  arguments.vararg, arguments.kwarg)
                           if a is not None and a.annotation is not None]
@@ -1952,29 +2174,36 @@ class MicronautAstVisitor(ast.NodeVisitor):
                 else [comprehension.elt]
             for element in elements:
                 visit(element, scope, inner)
+            # an assignment expression binds in the function or module the comprehension is in, if it runs at all: a
+            # generator expression runs whenever it is iterated, so from here on the name may hold either value
+            for name in _assignment_expression_targets(comprehension):
+                if name in local_names.own:
+                    local_names[name] = single({local_names.get(name), None})
 
         def rebind(child, local_names):
-            # a function body is read in order: an import or assignment changes the name from that statement on
+            # a function body is read in order: an import or assignment changes the name from that statement on; in
+            # module-level code a statement the transformer generated (the decorators an import of an annotation
+            # becomes) binds what the processor read from it
             own = local_names.own
-            if isinstance(child, ast.Import):
+            module = getattr(local_names, "module", False)
+            generated = module and getattr(child, "_mn_generated", False)
+            if generated and isinstance(child, ast.Name) and isinstance(child.ctx, ast.Store) and child.id in own:
+                local_names[child.id] = _OUTER
+            elif isinstance(child, (ast.Import, ast.ImportFrom)):
                 for alias in child.names:
-                    name = alias.asname or alias.name.split('.')[0]
-                    if name in own:
-                        local_names[name] = alias.name if alias.asname else name
-            elif isinstance(child, ast.ImportFrom):
-                for alias in child.names:
-                    name = alias.asname or alias.name
-                    if name in own:
-                        local_names[name] = f"{child.module}.{alias.name}" \
-                            if child.level == 0 and child.module and alias.name != '*' else None
+                    name = alias.asname or (alias.name.split('.')[0] if isinstance(child, ast.Import) else alias.name)
+                    if name in own and alias.name != '*':
+                        local_names[name] = _OUTER if generated \
+                            else _imported(child, alias, self._import_target)
             elif isinstance(child, ast.Name) and isinstance(child.ctx, (ast.Store, ast.Del)) and child.id in own:
                 local_names[child.id] = None if isinstance(child.ctx, ast.Store) \
                     else getattr(local_names, "initial", {}).get(child.id, _UNBOUND)
 
         def bind_definition(definition, local_names):
-            # a def or class binds its name once its decorators have run
+            # a def or class binds its name once its decorators have run; in module-level code, the definition the
+            # processor read
             if definition.name in local_names.own:
-                local_names[definition.name] = None
+                local_names[definition.name] = _OUTER if getattr(local_names, "module", False) else None
 
         def visit_loop(loop, scope, local_names):
             is_while = isinstance(loop, ast.While)
@@ -2120,8 +2349,20 @@ class MicronautAstVisitor(ast.NodeVisitor):
                     targets = child.targets if isinstance(child, ast.Assign) else [child.target]
                     for target in targets:
                         visit(target, scope, local_names)
-                if isinstance(child, ast.AnnAssign):
-                    visit(child.annotation, scope, local_names)
+                elif isinstance(child, ast.AnnAssign) and isinstance(child.target, (ast.Subscript, ast.Attribute)):
+                    # the parts of a target that is not a plain name are evaluated without a value too, and dropped:
+                    # a generator expression among them runs only its first iterable
+                    for part in _dropped_parts(child.target):
+                        visit(part.generators[0].iter if isinstance(part, ast.GeneratorExp) else part, scope,
+                              local_names)
+                if isinstance(child, ast.AnnAssign) and not postponed and (
+                        getattr(local_names, "module", False) or getattr(local_names, "enclosing", None) is not None):
+                    # the annotation of a variable is evaluated in a module or class body, never in a function nor
+                    # where the module postpones annotations, and that of a target that is not a plain name is dropped
+                    annotation = [child.annotation] if child.simple else _dropped_values([child.annotation])
+                    for part in annotation:
+                        visit(part.generators[0].iter if isinstance(part, ast.GeneratorExp) and not child.simple
+                              else part, scope, local_names)
             elif isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 if scope is not None:
                     check_definition(child, scope, local_names)
@@ -2185,7 +2426,9 @@ class MicronautAstVisitor(ast.NodeVisitor):
             for node in nodes:
                 visit(node, scope, local_names)
 
-        walk(module, None, _FunctionScope())
+        # from __future__ import annotations keeps every annotation as a string, never evaluated
+        postponed = _postpones_annotations(module)
+        walk(module, None, _module_scope(module, self._is_type_checking_guard, self._import_target))
 
     def _names_annotation(self, node):
         """Whether an expression names an annotation: a generated or Python-defined decorator, or a qualified one."""
@@ -4506,91 +4749,150 @@ def _function_scope(function, enclosing):
     ``None``, and _report_dynamic_decorators
     updates them as it reads the body in order. A name an enclosing function binds holds there the value every
     binding of that function gives it (``closure``), since the body runs when the function is called, after any of
-    them. Names the function declares ``global`` are left out, since they name the module's binding; names it
-    declares ``nonlocal`` keep the enclosing binding. A comprehension's own variables are left out: they are bound in
-    its own scope.
+    them. Names the function declares ``global`` start with what every binding of the module gives them
+    (``globals``), and where the function binds them too, are read in order as its own names are; names it declares
+    ``nonlocal`` keep the enclosing binding. A comprehension's own variables are left out: they are bound in its own
+    scope. An import from a module is resolved as the enclosing scope resolves one (``resolve``).
     """
     enclosing_closure = getattr(enclosing, "closure", {})
     inherited = {name: enclosing_closure.get(name, value) for name, value in enclosing.items()}
     arguments = function.args
     values = {argument.arg: {None} for argument in (*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs)}
     values.update((argument.arg, {None}) for argument in (arguments.vararg, arguments.kwarg) if argument is not None)
+    resolve = getattr(enclosing, "resolve", None)
     if isinstance(function, ast.Lambda):
-        return _FunctionScope({**inherited, **{name: None for name in values}})
-    declared, declared_global = _bound_names(function.body, values)
+        scope = _FunctionScope({**inherited, **{name: None for name in values}})
+        scope.globals = getattr(enclosing, "globals", {})
+        scope.resolve = resolve
+        return scope
+    declared, declared_global = _bound_names(function.body, values, resolve=resolve)
     scope = _FunctionScope((name, value) for name, value in inherited.items() if name not in declared_global)
-    scope.own = frozenset(name for name in values if name not in declared)
+    module_names = getattr(enclosing, "globals", {})
+    scope.update((name, module_names.get(name)) for name in declared_global if name in values or name in module_names)
+    # a global the function binds is read in order from the module's value; a function inside sees it as unknown
+    bound_globals = frozenset(name for name in declared_global if name in values)
+    local = frozenset(name for name in values if name not in declared)
     parameters = {argument.arg for argument in (*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs,
                                                 arguments.vararg, arguments.kwarg) if argument is not None}
-    scope.update((name, None if name in parameters else _UNBOUND) for name in scope.own)
-    scope.closure = {name: next(iter(values[name])) if len(values[name]) == 1 else None for name in scope.own}
+    scope.update((name, None if name in parameters else _UNBOUND) for name in local)
+    scope.own = local | bound_globals
+    scope.closure = {name: next(iter(values[name])) if len(values[name]) == 1 and name in local else None
+                     for name in scope.own}
+    scope.globals = getattr(enclosing, "globals", {})
+    scope.resolve = resolve
+    return scope
+
+
+def _module_scope(module, type_checking=None, resolve=None):
+    """
+    The names module-level code binds, read in order as _report_dynamic_decorators reads a function body. A def, a
+    class or a statement the transformer generated binds what the processor read from it (``_OUTER``), as does a
+    name the code has not bound yet; an import the dotted name it imports, an import from a module the name
+    ``resolve`` gives it, and any other binding a value that is not known. A function body sees the value
+    every binding of the module gives a name (``closure``), since it runs when the function is called, after any of
+    them, and so does a class body defined in a function, for the names it binds itself (``globals``).
+    """
+    values = {}
+    _bound_names(module.body, values, module=True, type_checking=type_checking, resolve=resolve)
+    scope = _FunctionScope((name, _OUTER) for name in values)
+    scope.own = frozenset(values)
+    scope.closure = {name: next(iter(bound)) if len(bound) == 1 else None for name, bound in values.items()}
+    scope.globals = scope.closure
+    scope.module = True
+    scope.resolve = resolve
     return scope
 
 
 def _class_scope(definition, enclosing):
     """
     The names visible in a class body, read in order as _report_dynamic_decorators reads a function body. A name the
-    body binds (``own``) holds, until it does, what the enclosing scope gives it, or ``_OUTER`` for the module's
-    binding. The functions, lambdas and comprehensions of the body do not see its names: they see ``enclosing``.
+    body binds (``own``) holds, until it does, the module's binding, as Python looks it up there and not in an
+    enclosing function: in a class body at module level, what the module holds at that point, and in a class body
+    defined in a function, the value every binding of the module gives it (``globals``), or ``_OUTER``. The functions,
+    lambdas and comprehensions of the body do not see its names: they see ``enclosing``.
     """
     values = {}
-    declared, declared_global = _bound_names(definition.body, values)
+    resolve = getattr(enclosing, "resolve", None)
+    declared, declared_global = _bound_names(definition.body, values, resolve=resolve)
     scope = _FunctionScope((name, value) for name, value in enclosing.items() if name not in declared_global)
     scope.own = frozenset(name for name in values if name not in declared)
-    scope.initial = {name: scope.get(name, _OUTER) for name in scope.own}
+    module = enclosing if getattr(enclosing, "module", False) else getattr(enclosing, "globals", {})
+    scope.initial = {name: module.get(name, _OUTER) for name in scope.own}
     scope.update(scope.initial)
     scope.closure = getattr(enclosing, "closure", {})
+    scope.globals = getattr(enclosing, "globals", {})
     scope.enclosing = enclosing
+    scope.resolve = resolve
     return scope
 
 
-def _bound_names(body, values):
+def _bound_names(body, values, module=False, type_checking=None, resolve=None):
     """
     Add to values each name the statements of a function or class body bind, with the dotted names it may import or
-    ``None``, leaving out the bodies of the functions and classes they define; return the names the body declares
-    ``global`` or ``nonlocal``, and those it declares ``global``.
+    ``None``, leaving out the bodies of the functions, classes and lambdas they define but not their decorators and
+    defaults; return the names the body declares ``global`` or ``nonlocal``, and those it declares ``global``. An
+    import from a module is resolved by ``resolve``, where it is given. For the body of a module, a def, a class or a
+    statement the transformer generated binds ``_OUTER``, what the processor read from it, and the body of an
+    ``if TYPE_CHECKING:`` block, as ``type_checking`` tells it, binds nothing, since it never runs. A function body
+    keeps the names such a block binds or declares: they are local, global or nonlocal to the whole function all
+    the same.
     """
 
+    generated = [False]
+
     def bind(name, value):
-        values.setdefault(name, set()).add(value)
+        values.setdefault(name, set()).add(_OUTER if generated[0] else value)
 
     declared_global = set()
     declared = set()
     pending = list(body)
     while pending:
         node = pending.pop()
+        # a statement the transformer generated in a module binds what the processor read from it
+        generated[0] = module and getattr(node, "_mn_generated", False)
         if isinstance(node, (ast.Global, ast.Nonlocal)):
             declared.update(node.names)
             if isinstance(node, ast.Global):
                 declared_global.update(node.names)
             continue
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            bind(node.name, None)
+            bind(node.name, _OUTER if module else None)
+            # its decorators and defaults run here
+            pending.extend(_enclosing_expressions(node))
             continue
         if isinstance(node, ast.Lambda):
+            pending.extend(_enclosing_expressions(node))
             continue
         if isinstance(node, (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)):
             # only an assignment expression inside binds in the function
-            for named in ast.walk(node):
-                if isinstance(named, ast.NamedExpr) and isinstance(named.target, ast.Name):
-                    bind(named.target.id, None)
+            for name in _assignment_expression_targets(node):
+                bind(name, None)
+            continue
+        if module and isinstance(node, ast.If) and type_checking is not None and type_checking(node.test):
+            pending.extend(node.orelse)
             continue
         if isinstance(node, ast.AnnAssign) and node.value is None:
             # an annotation alone makes a name local without giving it a value
             if isinstance(node.target, ast.Name):
                 values.setdefault(node.target.id, set())
+            # but the parts of any other target are evaluated and dropped, and in a module so is its annotation, or
+            # kept for a plain name: a generator expression dropped runs only its first iterable
+            evaluated = list(_dropped_parts(node.target)) if isinstance(node.target, (ast.Subscript, ast.Attribute)) \
+                else []
+            if module:
+                evaluated.extend([node.annotation] if node.simple else _dropped_values([node.annotation]))
+            pending.extend(part.generators[0].iter if isinstance(part, ast.GeneratorExp)
+                           and (part is not node.annotation or not node.simple) else part for part in evaluated)
             continue
         if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
             bind(node.id, None)
         elif isinstance(node, ast.Import):
             for alias in node.names:
-                name = alias.asname or alias.name.split('.')[0]
-                bind(name, alias.name if alias.asname else name)
+                bind(alias.asname or alias.name.split('.')[0], _imported(node, alias, resolve))
         elif isinstance(node, ast.ImportFrom):
             for alias in node.names:
                 if alias.name != '*':
-                    bind(alias.asname or alias.name,
-                         f"{node.module}.{alias.name}" if node.level == 0 and node.module else None)
+                    bind(alias.asname or alias.name, _imported(node, alias, resolve))
         elif isinstance(node, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)) and node.name:
             bind(node.name, None)
         elif isinstance(node, ast.MatchMapping) and node.rest:
@@ -4599,8 +4901,1054 @@ def _bound_names(body, values):
     return declared, declared_global
 
 
+def _type_checking_guard(tree):
+    """
+    The test of an if whose body only type checkers read, as the module binds the names of the test where the if is:
+    ``TYPE_CHECKING`` imported from typing or typing_extensions, by name or by a star import, or read from either as
+    the module imports it, where nothing the module ran since has bound the name to anything else. A flag of the
+    project is not one, nor is a name a function may bind with ``global``, a star import of another module may bind
+    any name, and a block that may or may not run, or run again, may bind what it binds anywhere in it. An import in
+    a branch or a block binds for the rest of that branch or block, which runs from its start each time, and after
+    an if, what both of its branches bind alike. Where the module sets the flag of a module, as ``typing.TYPE_CHECKING
+    = True``, no test of the attribute is one, and a test of the name imported from the module is one only where
+    every import of it runs before what sets it (``_flag_tests_kept``).
+    """
+    attributes_kept, names_kept = _flag_tests_kept(tree)
+    return _type_checking_tests(tree, attributes_kept, names_kept)
+
+
+def _flag_tests_kept(tree):
+    """
+    Whether tests of ``typing.TYPE_CHECKING``, and of ``TYPE_CHECKING`` imported from it, still read false where the
+    module sets the flag of a module: the attribute's never, and the name's where every import of the name is a
+    statement of the module's own that runs before each statement that sets it, as the import copies what it was.
+    """
+    writes = [node for node in ast.walk(tree)
+              if isinstance(node, ast.Attribute) and node.attr == "TYPE_CHECKING" and isinstance(node.ctx, (ast.Store, ast.Del))]
+    if not writes:
+        return True, True
+
+    def imports_flag(node):
+        return (isinstance(node, ast.ImportFrom) and node.module in ("typing", "typing_extensions")
+                and any(alias.name in ("TYPE_CHECKING", "*") for alias in node.names))
+
+    top = {id(node): index for index, statement in enumerate(tree.body) for node in ast.walk(statement)}
+    imports = [node for node in ast.walk(tree) if imports_flag(node)]
+    if not all(node in tree.body for node in imports):
+        return False, False
+    last_import = max((tree.body.index(node) for node in imports), default=-1)
+    # a write in a function may run whenever it is called; one of the module's own runs where it is
+    written_after = all(top.get(id(node), -1) > last_import and not _in_function(tree, node) for node in writes)
+    return False, written_after
+
+
+def _in_function(tree, target):
+    """Whether a node is in a function, a lambda or a class body of the module."""
+    for scope in ast.walk(tree):
+        if isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
+            if any(node is target for node in ast.walk(scope)):
+                return True
+    return False
+
+
+def _type_checking_tests(tree, attributes_kept, names_kept):
+    """
+    The tests of the ifs of a module that only type checkers read, as ``_type_checking_guard`` tells them: of the
+    attribute of a module, and of a name imported from one, only where they are kept (``_flag_tests_kept``). An if
+    whose test is not one runs, and what it binds is bound.
+    """
+    tests = set()
+    declared_global = {name for node in ast.walk(tree) if isinstance(node, ast.Global) for name in node.names}
+
+    def walk(body, flags, modules):
+        def unbind(names):
+            if "*" in names:
+                flags.clear()
+                modules.clear()
+            flags.difference_update(names)
+            modules.difference_update(names)
+
+        def is_guard(test):
+            if isinstance(test, ast.Name):
+                return names_kept and test.id in flags
+            return attributes_kept and (isinstance(test, ast.Attribute) and test.attr == "TYPE_CHECKING" and isinstance(test.value, ast.Name)
+                    and test.value.id in modules)
+
+        for statement in body:
+            if isinstance(statement, ast.If):
+                if is_guard(statement.test):
+                    tests.add(id(statement.test))
+                    walk(statement.orelse, flags, modules)
+                else:
+                    unbind(_module_scope_names([statement.test]))
+                    # each branch goes on with what was bound before it, and binds for the rest of it alone; after
+                    # the if, a name is typing's flag where both ways through it leave it so
+                    body_flags, body_modules = set(flags), set(modules)
+                    else_flags, else_modules = set(flags), set(modules)
+                    walk(statement.body, body_flags, body_modules)
+                    walk(statement.orelse, else_flags, else_modules)
+                    flags.clear()
+                    flags.update(body_flags & else_flags)
+                    modules.clear()
+                    modules.update(body_modules & else_modules)
+            elif isinstance(statement, ast.ImportFrom) and statement.level == 0 and statement.module in _TYPING_MODULES:
+                if any(alias.name == "*" for alias in statement.names):
+                    # it binds every name the module exports, as typing.List: an alias of the flag by one of them is
+                    # that name now; of a module whose names are not known, any of them may be
+                    exported = _typing_star_names(statement.module)
+                    if exported is None:
+                        flags.clear()
+                        modules.intersection_update(_TYPING_MODULES)
+                    else:
+                        flags.difference_update(exported)
+                        modules.difference_update(exported)
+                for alias in statement.names:
+                    flag = alias.name in ("*", "TYPE_CHECKING")
+                    name = alias.asname or ("TYPE_CHECKING" if alias.name == "*" else alias.name)
+                    unbind({name})
+                    if flag and name not in declared_global:
+                        flags.add(name)
+            elif isinstance(statement, ast.Import):
+                for alias in statement.names:
+                    name = alias.asname or alias.name.split('.')[0]
+                    unbind({name})
+                    if alias.name in _TYPING_MODULES and name not in declared_global:
+                        modules.add(name)
+            elif isinstance(statement, _BLOCKS):
+                # it may run, or run again: what it binds anywhere in it may be bound at any if in it, and after it.
+                # A run of one of its blocks goes from its start, with what it binds there for the rest of it alone.
+                unbind(_module_scope_names([statement]))
+                for block in _blocks_of(statement):
+                    walk(block, set(flags), set(modules))
+            else:
+                unbind(_module_scope_names([statement]))
+
+    walk(tree.body, set(), set())
+    return lambda test: id(test) in tests
+
+
+_TYPING_MODULES = ("typing", "typing_extensions")
+
+
+def _typing_star_names(module):
+    """
+    The names ``from <module> import *`` binds, for typing; for another module not known (``None``), typing_extensions
+    among them: the application's version of it may export names the processor's does not, if it has one.
+    """
+    if module == "typing":
+        import typing
+        return set(typing.__all__)
+    return None
+
+
+def _rebound_by_functions(tree, name, guard=lambda test: False):
+    """
+    Whether a function or a class body of the module declares ``name`` global in its own scope and binds it there,
+    by any binding of the scope (``_module_scope_names``), a match capture among them: a function may run before the
+    module's importers read the name, and so may a class body in a function or in another class. The body of a class
+    the module's statements define, in a block of them or not, runs with them, and is read there in order.
+    A function or class in a block only type checkers read (``guard``, or such a block of a function,
+    ``_guard_in_functions``) is never defined, and what such a block of a function binds is never bound.
+    """
+    guard = _guard_in_functions(tree, guard)
+    # where the module sets the flag of a module, a function's own import of it may copy what was set
+    own_imports = _flag_tests_kept(tree) == (True, True)
+    unread = {id(node) for branch in ast.walk(tree) if isinstance(branch, ast.If) and guard(branch.test)
+              for statement in branch.body for node in ast.walk(statement)}
+    in_order = {id(node) for node in _module_scope_nodes(tree.body, guard) if isinstance(node, ast.ClassDef)}
+    # the private names of a class body and of the functions in it are the class's
+    classes = {}
+    pending = [(tree, None)]
+    while pending:
+        node, class_name = pending.pop()
+        for child in ast.iter_child_nodes(node):
+            inner = child.name if isinstance(child, ast.ClassDef) else class_name
+            classes[id(child)] = inner
+            pending.append((child, inner))
+    for scope in ast.walk(tree):
+        if (not isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) or id(scope) in unread
+                or id(scope) in in_order):
+            continue
+        if _binds_global(scope, name, guard, own_imports, classes.get(id(scope))):
+            return True
+    return False
+
+
+def _binds_global(scope, name, guard, own_imports, class_name=None):
+    """
+    Whether a function or a class body declares ``name`` global in its own scope and binds it there, an assignment
+    expression in an annotation of a def of it among the bindings, what an if only type checkers read (``guard``)
+    holds left out, and with ``own_imports`` what an if on its own import of the flag holds too
+    (``_guard_of_own_import``). In a class body, or a function in one, (``class_name``) a private name is the class's.
+    """
+    declared = {_mangled(declared_name, class_name) for node in _scope_own_nodes(scope.body)
+                if isinstance(node, ast.Global) for declared_name in node.names}
+    if name not in declared:
+        return False
+    scope_guard = _guard_of_own_import(scope, guard) if own_imports else guard
+    bound = {_mangled(bound_name, class_name) for bound_name
+             in _module_scope_names(scope.body, scope_guard) | _annotation_targets(scope.body, scope_guard)}
+    return name in bound or "*" in bound
+
+
+def _mangled(identifier, class_name):
+    """
+    The name an identifier written in the body of a class, or of a function in it, stands for: a private name, two
+    underscores first and not two last, has the class's name before it, as Python mangles it.
+    """
+    if (class_name is None or not identifier.startswith("__") or identifier.endswith("__") or "." in identifier
+            or identifier == "*"):
+        return identifier
+    stripped = class_name.lstrip("_")
+    return f"_{stripped}{identifier}" if stripped else identifier
+
+
+def _guard_of_own_import(scope, guard):
+    """
+    ``guard``, and the tests of a function's ifs on ``TYPE_CHECKING`` it imports from typing or typing_extensions
+    itself, by a statement of its body before them, where nothing else in it binds that name, nor a function in it
+    by ``nonlocal``.
+    """
+    flags = {}
+    for index, statement in enumerate(scope.body):
+        if isinstance(statement, ast.ImportFrom) and statement.level == 0 and statement.module in _TYPING_MODULES:
+            names = [alias.asname or alias.name for alias in statement.names]
+            for alias in statement.names:
+                # a name the statement binds to something else too is not the flag after it
+                if alias.name == "TYPE_CHECKING" and names.count(alias.asname or alias.name) == 1:
+                    flags.setdefault(alias.asname or alias.name, index)
+    if not flags:
+        return guard
+    for flag, index in list(flags.items()):
+        others = [statement for position, statement in enumerate(scope.body) if position != index]
+        # what an if on the flag after its import holds never runs while the flag stays false, so it cannot set it
+        later = _own_reads(scope.body[index + 1:], flag)
+        local_guard = lambda test, flag=flag, later=later: guard(test) or (
+            isinstance(test, ast.Name) and test.id == flag and id(test) in later)
+        bound = _module_scope_names(others, local_guard) | _annotation_targets(others, local_guard)
+        if flag in bound or "*" in bound or _nonlocal_reaches(scope, flag, local_guard):
+            del flags[flag]
+    after = {flag: _own_reads(scope.body[index + 1:], flag) for flag, index in flags.items()}
+    return lambda test: guard(test) or (isinstance(test, ast.Name) and id(test) in after.get(test.id, ()))
+
+
+def _own_reads(statements, name):
+    """
+    The ids of the nodes of statements of a function where ``name`` is the function's own: not in a nested function,
+    lambda, class body or comprehension that binds the name itself or declares it ``global``. The functions, classes
+    and comprehensions of a class body do not see what it binds, so they see the function's.
+    """
+    found = set()
+    comprehensions = (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)
+
+    def binds(scope):
+        if name in _scope_locals(scope):
+            return True
+        return isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and any(
+            isinstance(node, ast.Global) and name in node.names for node in _scope_own_nodes(scope.body))
+
+    def visit(node, visible, enclosing):
+        # visible: whether the name is the function's here; enclosing: whether it is in a function defined here
+        if visible:
+            found.add(id(node))
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            for child in _enclosing_expressions(node):
+                visit(child, visible, enclosing)
+            inner = enclosing and not binds(node)
+            for child in [node.body] if isinstance(node, ast.Lambda) else node.body:
+                visit(child, inner, inner)
+        elif isinstance(node, ast.ClassDef):
+            for child in _enclosing_expressions(node):
+                visit(child, visible, enclosing)
+            own = enclosing and not binds(node)
+            for child in node.body:
+                visit(child, own, enclosing)
+        elif isinstance(node, comprehensions):
+            inner = enclosing and not binds(node)
+            for child in ast.iter_child_nodes(node):
+                visit(child, inner, enclosing)
+        else:
+            for child in ast.iter_child_nodes(node):
+                visit(child, visible, enclosing)
+
+    for statement in statements:
+        visit(statement, True, True)
+    return found
+
+
+def _annotation_targets(statements, guard=None):
+    """
+    The names the assignment expressions in the annotations of the defs of a scope bind in it, as annotations that
+    are evaluated where a def is defined do. With ``guard``, the defs of an if only type checkers read are left out.
+    """
+    names = set()
+    for node in _module_scope_nodes(statements, guard):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            arguments = node.args
+            parameters = [*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs, arguments.vararg,
+                          arguments.kwarg]
+            annotations = [parameter.annotation for parameter in parameters if parameter is not None]
+            for annotation in [*annotations, node.returns]:
+                if annotation is not None:
+                    names.update(_assignment_expression_targets(annotation))
+    return names
+
+
+def _nonlocal_reaches(scope, name, guard=None):
+    """
+    Whether a function or a class body inside ``scope`` declares ``name`` nonlocal and binds or deletes it, and so
+    changes the scope's own: where no function between them binds the name itself, as ``nonlocal`` binds the name of
+    the nearest function around it that has it. A class body's names are not seen from the functions in it, so they
+    shadow nothing, and a declaration that only reads the name changes nothing, nor a write in an if only type
+    checkers read (``guard``).
+    """
+    def visit(node, shadowed):
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                declares = any(isinstance(own, ast.Nonlocal) and name in own.names for own in _scope_own_nodes(child.body))
+                if declares and not shadowed:
+                    written = _module_scope_names(child.body, guard) | _annotation_targets(child.body, guard)
+                    if name in written or "*" in written:
+                        return True
+                local = not isinstance(child, ast.ClassDef) and name in _scope_locals(child)
+                if visit(child, shadowed or local):
+                    return True
+            elif isinstance(child, ast.Lambda):
+                if visit(child, shadowed or name in _scope_locals(child)):
+                    return True
+            elif guard is not None and isinstance(child, ast.If) and guard(child.test):
+                # what only type checkers read defines nothing that runs
+                if visit(ast.Module(body=child.orelse, type_ignores=[]), shadowed):
+                    return True
+            elif visit(child, shadowed):
+                return True
+        return False
+
+    return visit(scope, False)
+
+
+_BLOCKS = tuple(getattr(ast, name) for name in ("For", "AsyncFor", "While", "Try", "TryStar", "With", "AsyncWith", "Match")
+                if hasattr(ast, name))
+
+
+def _blocks_of(statement):
+    """The bodies of a compound statement other than an if: its own, its handlers', its cases', its else and finally."""
+    blocks = [getattr(statement, field, None) for field in ("body", "orelse", "finalbody")]
+    blocks += [handler.body for handler in getattr(statement, "handlers", ())]
+    blocks += [case.body for case in getattr(statement, "cases", ())]
+    return [block for block in blocks if block]
+
+
+def _star_imports(statement, guard):
+    """The star imports in a statement that run, as in a block that may or may not run."""
+    pending = [statement]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, ast.ImportFrom) and any(alias.name == "*" for alias in node.names):
+            yield node
+        elif isinstance(node, ast.If) and guard(node.test):
+            pending.extend(node.orelse)
+        elif not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+            pending.extend(ast.iter_child_nodes(node))
+
+
+def _module_scope_nodes(statements, guard=None):
+    """
+    The nodes of statements that run in the module's scope: not the bodies of their defs, classes and lambdas, whose
+    decorators, defaults and bases are, nor those of their comprehensions, nor, given the test of an if only type
+    checkers read (``guard``), the body of such an if.
+    """
+    pending = list(statements)
+    while pending:
+        node = pending.pop()
+        yield node
+        if guard is not None and isinstance(node, ast.If) and guard(node.test):
+            pending.extend(node.orelse)
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+            pending.extend(_enclosing_expressions(node))
+        elif not isinstance(node, (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)):
+            pending.extend(ast.iter_child_nodes(node))
+
+
+def _module_scope_names(statements, guard=None):
+    """
+    The names statements bind in the module's scope; ``*`` where a star import in them may bind any name. With
+    ``guard``, what an if only type checkers read binds is left out.
+    """
+    names = set()
+    for node in _module_scope_nodes(statements, guard):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            names.add(node.name)
+        elif isinstance(node, (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)):
+            names.update(_assignment_expression_targets(node))
+        elif isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
+            names.add(node.id)
+        elif isinstance(node, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)) and node.name:
+            names.add(node.name)
+        elif isinstance(node, ast.MatchMapping) and node.rest:
+            names.add(node.rest)
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            names.update("*" if alias.name == "*" else alias.asname or alias.name.split('.')[0] for alias in node.names)
+    return names
+
+
+def _statements_that_run(body, guard):
+    """A module's statements in order, with the else of an if only type checkers read in place of the if."""
+    for statement in body:
+        if isinstance(statement, ast.If) and guard(statement.test):
+            yield from _statements_that_run(statement.orelse, guard)
+        else:
+            yield statement
+
+
+def _declared_all(tree, star_binds_all=None):
+    """
+    The names a module lists in ``__all__``, which a star import of it binds: ``None`` where it lists none, and
+    ``_UNKNOWN_ALL`` where ``__all__`` is anything but one list or tuple of strings assigned once in the module's own
+    code, as where it is added to, changed, built, imported or bound by a function with ``global``. A star import of
+    the module may bind ``__all__`` too, where the module it imports lists it: ``star_binds_all`` tells whether it
+    may, and without it every star import may.
+    """
+    guard = _type_checking_guard(tree)
+
+    def binds_all(node):
+        return (isinstance(node, ast.ImportFrom) and any(alias.name == "*" for alias in node.names)
+                and (star_binds_all is None or star_binds_all(node)))
+
+    if any(isinstance(node, ast.Global) and "__all__" in node.names for node in _run_nodes(tree, guard)):
+        # a function may bind it whenever it is called
+        return _UNKNOWN_ALL
+    if any(isinstance(node, ast.NamedExpr) and isinstance(node.target, ast.Name) and node.target.id == "__all__"
+           for node in _module_evaluated_nodes(tree.body, guard)):
+        # bound by an assignment expression, as one in a comprehension of the module's binds it in the module
+        return _UNKNOWN_ALL
+    running = list(_statements_that_run(tree.body, guard))
+    assignments = [_all_assignment(statement) for statement in running if _all_assignment(statement)]
+    tuple_assigned = bool(assignments) and all(isinstance(value, ast.Tuple) for _, value in assignments)
+    if not tuple_assigned and _all_changed_in_functions(tree, guard):
+        # a function may change the list whenever it is called; a tuple it cannot change, and one the module binds
+        # again, or more than once, is told below
+        return _UNKNOWN_ALL
+    # what the module's own scope does with it, as it runs: a function's names of its own are its, and an if only
+    # type checkers read does not run
+    nodes = list(_module_scope_nodes(tree.body, guard))
+    if _postpones_annotations(tree):
+        # the annotations of a module that postpones them are kept as strings, never evaluated
+        postponed = {id(part) for node in nodes if isinstance(node, ast.AnnAssign) for part in ast.walk(node.annotation)}
+        nodes = [node for node in nodes if id(node) not in postponed]
+    else:
+        # the annotations of the module's variables, and the parameter and return annotations of a def, run where
+        # they are, as its defaults do: one that may change the list leaves what it lists unknown, while one that
+        # only reads it, as an item of it, is not a use of it that binds or changes it
+        def annotation_nodes(annotation):
+            parents = {id(child): parent for parent in ast.walk(annotation) for child in ast.iter_child_nodes(parent)}
+            found = list(_module_scope_nodes([annotation], guard))
+            return found, any(_changes_all(node, parents.get(id(node))) for node in found)
+
+        read_only = set()
+        for statement in [node for node in nodes if isinstance(node, ast.AnnAssign)]:
+            found, changed = annotation_nodes(statement.annotation)
+            if changed:
+                return _UNKNOWN_ALL
+            read_only.update(id(node) for node in found)
+        definitions = [node for node in nodes if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))]
+        nodes = [node for node in nodes if id(node) not in read_only]
+        while definitions:
+            for annotation in _function_annotations(definitions.pop()):
+                found, changed = annotation_nodes(annotation)
+                if changed:
+                    return _UNKNOWN_ALL
+                definitions += [node for node in found if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))]
+    if any(isinstance(node, (ast.Import, ast.ImportFrom)) and any((alias.asname or alias.name.split('.')[0]) == "__all__"
+                                                                for alias in node.names) for node in nodes):
+        # bound by an import: what it lists is another module's
+        return _UNKNOWN_ALL
+    # an annotation without a value declares the name and binds nothing
+    declarations = {id(node.target) for node in nodes if isinstance(node, ast.AnnAssign) and node.value is None}
+
+    def all_uses(candidates):
+        # what reads, binds or deletes the name: a name of the tree, a capture of a case, the name of a handled
+        # exception
+        return [node for node in candidates
+                if isinstance(node, ast.Name) and node.id == "__all__" and id(node) not in declarations
+                or isinstance(node, (ast.MatchAs, ast.MatchStar, ast.ExceptHandler)) and node.name == "__all__"
+                or isinstance(node, ast.MatchMapping) and node.rest == "__all__"]
+
+    uses = all_uses(nodes)
+    star = any(binds_all(node) for node in nodes)
+    if not uses:
+        # without one of its own the module has what a star import binds, if one may bind it
+        return _UNKNOWN_ALL if star else None
+    if all(isinstance(node, ast.ExceptHandler) for node in uses):
+        # the name of a handled exception is deleted as the handler ends: the module is left without one, unless a
+        # star import may have bound one that a handler not entered leaves
+        return _UNKNOWN_ALL if star else None
+    # what the module lists is what the last statement of its own that uses the name assigns it, in order: a list or
+    # tuple of strings assigned alone; whatever came before it is replaced
+    kept = {id(node) for node in nodes}
+    last = None
+    for statement in running:
+        scope_nodes = [node for node in _module_scope_nodes([statement], guard) if id(node) in kept]
+        own = all_uses(scope_nodes)
+        if any(binds_all(node) for node in scope_nodes):
+            # a star import may bind it too, where the other module lists it
+            own.append(statement)
+        if own:
+            last = statement, own
+    assignment = _all_assignment(last[0]) if last else None
+    if (assignment is None or len(last[1]) != 1 or assignment[0] is not last[1][0]
+            or not isinstance(assignment[1], (ast.List, ast.Tuple))
+            or not all(isinstance(element, ast.Constant) and isinstance(element.value, str)
+                       for element in assignment[1].elts)):
+        return _UNKNOWN_ALL
+    return {element.value for element in assignment[1].elts}
+
+
+def _all_assignment(statement):
+    """
+    The target and the value of a statement that assigns ``__all__`` alone, as ``__all__ = [...]`` or
+    ``__all__: list[str] = [...]`` does, or ``None``.
+    """
+    if (isinstance(statement, ast.Assign) and len(statement.targets) == 1
+            and isinstance(statement.targets[0], ast.Name) and statement.targets[0].id == "__all__"):
+        return statement.targets[0], statement.value
+    if (isinstance(statement, ast.AnnAssign) and statement.value is not None
+            and isinstance(statement.target, ast.Name) and statement.target.id == "__all__"):
+        return statement.target, statement.value
+    return None
+
+
+def _run_nodes(tree, guard):
+    """The nodes of a module, but those of the bodies of ifs only type checkers read (``guard``), which never run."""
+    pending = [tree]
+    while pending:
+        node = pending.pop()
+        yield node
+        if isinstance(node, ast.If) and guard(node.test):
+            pending.extend([node.test] + node.orelse)
+        else:
+            pending.extend(ast.iter_child_nodes(node))
+
+
+def _guard_in_functions(tree, guard):
+    """
+    The test of an if only type checkers read, in the module (``guard``) or in a function: ``TYPE_CHECKING`` the
+    module imports from typing or typing_extensions, or reads from either as it imports it, by a statement of its own
+    that always runs, where nothing else binds that name in the module's scope, so that a function reads what the
+    module imported whenever it is called, unless it, or a function or class around it, binds the name itself; and
+    where the flag of a module is not set since (``_flag_tests_kept``).
+    """
+    attributes_kept, names_kept = _flag_tests_kept(tree)
+    typing_modules = ("typing", "typing_extensions")
+    flags, modules = set(), set()
+    # an import of typing's flag in a block of the module's own code binds the same false value, as one in every way
+    # through a version check does; a way that does not bind it leaves the name unbound, and its test raises
+    for statement in _module_scope_nodes(tree.body):
+        if isinstance(statement, ast.ImportFrom) and statement.module in typing_modules and not statement.level:
+            # by name, or by a star import, which binds it as typing and typing_extensions both list it
+            flags.update("TYPE_CHECKING" if alias.name == "*" else alias.asname or alias.name
+                         for alias in statement.names if alias.name in ("TYPE_CHECKING", "*"))
+        elif isinstance(statement, ast.Import):
+            modules.update(alias.asname or alias.name for alias in statement.names if alias.name in typing_modules)
+
+    if not names_kept:
+        flags.clear()
+    if not attributes_kept:
+        modules.clear()
+    # a name of the builtins reads the builtin, which is true, where nothing has bound it yet: such a name is the flag
+    # (or typing) only as the imports the module opens with bind it, before any of its code runs that may read it; a
+    # docstring, or a literal assigned to names, reads nothing: a constant, or a tuple of literals
+    builtin_names = set(dir(builtins))
+
+    def literal(node):
+        return isinstance(node, ast.Constant) or (isinstance(node, ast.Tuple) and all(map(literal, node.elts)))
+
+    opening = set()
+    for statement in tree.body:
+        if isinstance(statement, ast.ImportFrom):
+            if statement.module in typing_modules and not statement.level:
+                opening.update((alias.asname or alias.name, "flag") for alias in statement.names
+                               if alias.name == "TYPE_CHECKING")
+        elif isinstance(statement, ast.Import):
+            opening.update((alias.asname or alias.name, "module") for alias in statement.names
+                           if alias.name in typing_modules)
+        elif not ((isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Constant))
+                  or (isinstance(statement, ast.Assign) and literal(statement.value)
+                      and all(isinstance(target, ast.Name) for target in statement.targets))):
+            break
+
+    def may_be_builtin(key):
+        return key[0] in builtin_names and key not in opening
+
+    def key_of(test):
+        # the name a test reads as typing's flag, and how: the flag itself, or the flag of typing as an attribute
+        if isinstance(test, ast.Name) and test.id in flags:
+            return test.id, "flag"
+        if (isinstance(test, ast.Attribute) and test.attr == "TYPE_CHECKING" and isinstance(test.value, ast.Name)
+                and test.value.id in modules):
+            return test.value.id, "module"
+        return None
+
+    def counted(skipped):
+        # how many statements bind each name, the bodies of the ifs ``skipped`` reads, which do not run, left out
+        bindings = {name: 0 for name in flags | modules}
+        # the names typing's flag is imported as, by name or by a star import, and apart from them the names typing and
+        # typing_extensions are imported as: each import of one kind gives the name the same value, while a name bound
+        # both ways holds the flag or a module, which are not the same
+        typing_bound, typing_modules_bound = set(), set()
+        # what binds the names in the module's scope, and a function that binds them there with global
+        for node in _module_scope_nodes(tree.body, skipped):
+            bound = []
+            typing_star = (isinstance(node, ast.ImportFrom) and node.module in typing_modules and not node.level)
+            if typing_star:
+                typing_bound.update("TYPE_CHECKING" if alias.name == "*" else alias.asname or alias.name
+                                    for alias in node.names if alias.name in ("TYPE_CHECKING", "*"))
+                bound = ["*" if alias.name == "*" else alias.asname or alias.name
+                         for alias in node.names if alias.name != "TYPE_CHECKING"]
+            elif isinstance(node, ast.Import):
+                typing_modules_bound.update(alias.asname or alias.name for alias in node.names if alias.name in typing_modules)
+                bound = [alias.asname or alias.name.split('.')[0] for alias in node.names if alias.name not in typing_modules]
+            elif isinstance(node, ast.ImportFrom):
+                bound = ["*" if alias.name == "*" else (alias.asname or alias.name.split('.')[0]) for alias in node.names]
+            elif isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
+                bound = [node.id]
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                bound = [node.name]
+            elif isinstance(node, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)) and node.name:
+                bound = [node.name]
+            elif isinstance(node, ast.MatchMapping) and node.rest:
+                bound = [node.rest]
+            elif isinstance(node, (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)):
+                bound = list(_assignment_expression_targets(node))
+            for name in bound:
+                if name == "*" and typing_star:
+                    # a star import of typing binds its flag (typing_bound), and of the other names what it lists, where
+                    # that is known
+                    listed = _typing_star_names(node.module)
+                    bindings = {key: count if key == "TYPE_CHECKING" or listed is not None and key not in listed else 2
+                                for key, count in bindings.items()}
+                elif name == "*":
+                    # a star import may bind any name
+                    bindings = {key: 2 for key in bindings}
+                elif name in bindings:
+                    bindings[name] += 1
+        for name in typing_bound & set(bindings):
+            bindings[name] += 1
+        for name in typing_modules_bound & set(bindings):
+            bindings[name] += 1
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Global):
+                for name in set(node.names) & set(bindings):
+                    bindings[name] = 2
+        # and the names a counted import of typing's flag, or of typing, binds, with which of them it is
+        return bindings, ({(name, "flag") for name in typing_bound & flags}
+                          | {(name, "module") for name in typing_modules_bound & modules})
+
+    # a name only one statement binds, an import of typing's flag (or of typing), is the flag, and an if on it never
+    # runs, nor does what binds the name in it, by a statement or by an assignment expression in the annotations of a
+    # def, which run where the def is; from every name trusted, the names that what is counted, without the ifs on the
+    # names trusted, binds more than once, or once but not by such an import, are dropped until none is: a binding
+    # left out runs only if another, counted, gives the name a value that is true, and the bodies of the ifs on a name
+    # that is dropped are counted from then on. A name nothing counted binds is kept, as an import of it may be in the
+    # body of an if on a name that is dropped later; counts only grow as names are dropped, so none comes back. A name
+    # is trusted as what its one import binds it to: the flag, read by name, or typing, whose flag is an attribute
+    trusted = {key for key in {(name, "flag") for name in flags} | {(name, "module") for name in modules}
+               if not may_be_builtin(key)}
+    while True:
+        bindings, typed = counted(lambda test, trusted=frozenset(trusted): key_of(test) in trusted)
+        annotated = _annotation_targets(tree.body, lambda test, trusted=frozenset(trusted): key_of(test) in trusted)
+        totals = {name: number + (name in annotated) for name, number in bindings.items()}
+        found = {key for key in trusted if totals[key[0]] == 0 or totals[key[0]] == 1 and key in typed}
+        if found == trusted:
+            break
+        trusted = found
+    once = {key for key in trusted if totals[key[0]] == 1}
+    once_names = {name for name, _ in once}
+    # the tests in a function or a class that binds the name the test reads itself, and so reads its own
+    shadowed = set()
+    for scope in ast.walk(tree):
+        if isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
+            own = _scope_locals(scope) & once_names
+            if own:
+                # a class's names are not seen by its methods, which read the module's
+                inside = _scope_own_nodes(scope.body) if isinstance(scope, ast.ClassDef) else ast.walk(scope)
+                shadowed.update(id(node.test) for node in inside if isinstance(node, ast.If)
+                                and (key_of(node.test) or (None,))[0] in own)
+    return lambda test: guard(test) or (key_of(test) in once and id(test) not in shadowed)
+
+
+def _changes_all(node, parent):
+    """
+    Whether a node, whose parent is given, may change the list a bare ``__all__`` names there: a call of a method of
+    it, an item of it assigned or deleted, an addition to it in place, or a read of it that hands it on.
+    """
+    return ((isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Name) and node.target.id == "__all__")
+            or (isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == "__all__")
+            or (isinstance(node, ast.Subscript) and isinstance(node.ctx, (ast.Store, ast.Del))
+                and isinstance(node.value, ast.Name) and node.value.id == "__all__")
+            or _all_escapes(node, parent))
+
+
+def _all_escapes(node, parent):
+    """
+    Whether a read of ``__all__`` hands the list where it may be changed, as by another name: anything but a test of
+    whether it holds something, which compares its items, a test of whether it is empty, a loop over it or an item of
+    it. A call may be of a name the code binds to anything, and an object compared with it is handed it, as is the
+    value of an and or an or.
+    """
+    if not (isinstance(node, ast.Name) and node.id == "__all__" and isinstance(node.ctx, ast.Load)):
+        return False
+    if isinstance(parent, ast.Compare):
+        # the last operand of a test of whether it holds something: one before it is handed to the next test too
+        return not (parent.comparators[-1] is node and isinstance(parent.ops[-1], (ast.In, ast.NotIn)))
+    if isinstance(parent, (ast.For, ast.AsyncFor, ast.comprehension)) and parent.iter is node:
+        return False
+    if isinstance(parent, (ast.If, ast.While, ast.IfExp, ast.Assert)) and parent.test is node:
+        # whether it holds anything: the test, not the list, is what the code goes on with
+        return False
+    if isinstance(parent, ast.UnaryOp) and isinstance(parent.op, ast.Not):
+        return False
+    return not (isinstance(parent, ast.Subscript) and parent.value is node and isinstance(parent.ctx, ast.Load))
+
+
+def _all_changed_in_functions(tree, guard=lambda test: False):
+    """
+    Whether code that is not the module's own may change the module's ``__all__``: a function, a class body, a lambda
+    or a comprehension that calls a method of it, assigns or deletes an item of it, or adds to it in place, where the
+    name is the module's there. It is resolved as Python resolves it: a scope that binds it has its own, unless it
+    says ``global``; a nested function sees the one of the function around it; a class body sees the module's until
+    it binds one of its own. The body of an if only type checkers read (``guard``) never runs.
+    """
+    comprehensions = (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)
+    guard = _guard_in_functions(tree, guard)
+    # from __future__ import annotations keeps the annotations of variables as strings, never evaluated, and those
+    # of a function's own variables are never evaluated either
+    postponed = _postpones_annotations(tree)
+    unevaluated = set()
+
+    changes = _changes_all
+
+    def declared(scope, kind):
+        # a global or nonlocal statement of the scope itself, not of one nested in it
+        found = False
+        for node in _scope_own_nodes(scope.body):
+            if isinstance(node, kind) and "__all__" in node.names:
+                found = True
+        return found
+
+    def visit(node, here, closure, counted, parent=None):
+        # here: whether a bare __all__ is the module's at the node; closure: what it is for a function nested there;
+        # counted: whether a change there is one code other than the module's makes
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            arguments = node.args
+            outer = list(getattr(node, "decorator_list", [])) + arguments.defaults + [d for d in arguments.kw_defaults if d is not None]
+            if not isinstance(node, ast.Lambda) and not postponed:
+                # its parameter and return annotations run where it is defined too, unless the module postpones them
+                outer += _function_annotations(node)
+            if any(visit(child, here, closure, counted) for child in outer):
+                return True
+            if not isinstance(node, ast.Lambda) and declared(node, ast.Global):
+                inner = True
+            elif not isinstance(node, ast.Lambda) and declared(node, ast.Nonlocal):
+                inner = closure
+            else:
+                inner = closure and "__all__" not in _scope_locals(node)
+            body = [node.body] if isinstance(node, ast.Lambda) else node.body
+            if not isinstance(node, ast.Lambda):
+                unevaluated.update(id(own) for own in _scope_own_nodes(node.body) if isinstance(own, ast.AnnAssign))
+            return any(visit(child, inner, inner, True) for child in body)
+        if isinstance(node, comprehensions):
+            if visit(node.generators[0].iter, here, closure, counted, node.generators[0]):
+                return True
+            inner = closure and "__all__" not in _scope_locals(node)
+            rest = [(child, node) for child in ([node.key, node.value] if isinstance(node, ast.DictComp) else [node.elt])]
+            for index, generator in enumerate(node.generators):
+                rest += [(child, generator) for child in generator.ifs + ([generator.iter] if index else [])]
+            return any(visit(child, inner, inner, True, owner) for child, owner in rest)
+        if isinstance(node, ast.ClassDef):
+            outer = node.decorator_list + node.bases + [keyword.value for keyword in node.keywords]
+            if any(visit(child, here, closure, counted) for child in outer):
+                return True
+            if declared(node, ast.Global):
+                return any(visit(child, True, closure, True) for child in node.body)
+            if declared(node, ast.Nonlocal) or "__all__" not in _scope_locals(node):
+                # a name the class does not bind is the one of the function around it
+                return any(visit(child, closure, closure, True) for child in node.body)
+            # one the class binds is looked up in the class, then in the module: the module's until it is bound
+            bound = False
+            for statement in node.body:
+                if visit(statement, not bound, closure, True):
+                    return True
+                bound = _all_bound_after(statement, bound)
+            return False
+        if isinstance(node, ast.If) and guard(node.test):
+            return any(visit(child, here, closure, counted, node) for child in [node.test] + node.orelse)
+        if isinstance(node, ast.AnnAssign) and (postponed or id(node) in unevaluated):
+            return any(visit(child, here, closure, counted, node) for child in [node.target, node.value]
+                       if child is not None)
+        if here and counted and changes(node, parent):
+            return True
+        return any(visit(child, here, closure, counted, node) for child in ast.iter_child_nodes(node))
+
+    return any(visit(statement, True, True, False) for statement in tree.body)
+
+
+def _all_bound_after(statement, bound):
+    """
+    Whether a class body has ``__all__`` bound after a statement, given whether it had before: an if leaves it bound
+    where both of its ways through do, and a statement that may delete it, as ``del`` or the end of a handler of an
+    exception named so, leaves it unbound.
+    """
+    if isinstance(statement, ast.If):
+        return _all_bound_after_each(statement.body, bound) and _all_bound_after_each(statement.orelse, bound)
+    if getattr(statement, "finalbody", None) and _all_bound_after_each(statement.finalbody, False):
+        # a finally that binds it runs last, whatever the rest of the try did
+        return True
+    if any((isinstance(node, ast.Name) and node.id == "__all__" and isinstance(node.ctx, ast.Del))
+           or (isinstance(node, ast.ExceptHandler) and node.name == "__all__")
+           for node in _scope_own_nodes([statement])):
+        # deleted, as the name of a handled exception is when the handler ends
+        return False
+    return bound or _binds_all(statement)
+
+
+def _all_bound_after_each(statements, bound):
+    """Whether a class body has ``__all__`` bound after statements that run one after another."""
+    for statement in statements:
+        bound = _all_bound_after(statement, bound)
+    return bound
+
+
+def _binds_all(statement):
+    """Whether a statement binds ``__all__`` whenever it runs: not in a branch or a block that may not run."""
+    if isinstance(statement, ast.Assign):
+        # the names a target binds: not those an item or an attribute it assigns reads
+        pending = list(statement.targets)
+        while pending:
+            target = pending.pop()
+            if isinstance(target, ast.Name) and target.id == "__all__":
+                return True
+            if isinstance(target, (ast.Tuple, ast.List)):
+                pending.extend(target.elts)
+            elif isinstance(target, ast.Starred):
+                pending.append(target.value)
+        return False
+    if isinstance(statement, ast.Expr) and isinstance(statement.value, ast.NamedExpr):
+        return isinstance(statement.value.target, ast.Name) and statement.value.target.id == "__all__"
+    if isinstance(statement, ast.AnnAssign):
+        return statement.value is not None and isinstance(statement.target, ast.Name) and statement.target.id == "__all__"
+    if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        return statement.name == "__all__"
+    if isinstance(statement, (ast.Import, ast.ImportFrom)):
+        return any((alias.asname or alias.name.split('.')[0]) == "__all__" for alias in statement.names)
+    return False
+
+
+def _module_evaluated_nodes(statements, guard):
+    """
+    The nodes of statements that the module's scope evaluates: its comprehensions, whose assignment expressions bind
+    in it, and the decorators, defaults, annotations and bases of its defs, classes and lambdas, not their bodies,
+    nor the bodies of ifs only type checkers read (``guard``).
+    """
+    pending = list(statements)
+    while pending:
+        node = pending.pop()
+        yield node
+        if isinstance(node, ast.If) and guard(node.test):
+            pending.extend(node.orelse)
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            arguments = node.args
+            pending.extend(getattr(node, "decorator_list", []))
+            pending.extend(arguments.defaults)
+            pending.extend(default for default in arguments.kw_defaults if default is not None)
+            # annotations a module evaluates where it does not postpone them, which is not told here
+            parameters = arguments.posonlyargs + arguments.args + arguments.kwonlyargs + [arguments.vararg, arguments.kwarg]
+            pending.extend(parameter.annotation for parameter in parameters if parameter is not None and parameter.annotation is not None)
+            if getattr(node, "returns", None) is not None:
+                pending.append(node.returns)
+        elif isinstance(node, ast.ClassDef):
+            pending.extend(node.decorator_list + node.bases + [keyword.value for keyword in node.keywords])
+        else:
+            pending.extend(ast.iter_child_nodes(node))
+
+
+def _scope_own_nodes(statements):
+    """The nodes of the statements of a scope, without those of the functions, classes and lambdas nested in it."""
+    pending = list(statements)
+    while pending:
+        node = pending.pop()
+        yield node
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+            pending.extend(ast.iter_child_nodes(node))
+
+
+def _scope_locals(scope):
+    """
+    The names a function, a lambda, a class body or a comprehension binds in its own scope: its parameters and what
+    its body binds without ``global`` or ``nonlocal``, a lambda's assignment expressions, and a comprehension's
+    targets.
+    """
+    if isinstance(scope, (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)):
+        return {node.id for generator in scope.generators for node in ast.walk(generator.target)
+                if isinstance(node, ast.Name)}
+    names = set()
+    if isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+        arguments = scope.args
+        for argument in arguments.posonlyargs + arguments.args + arguments.kwonlyargs + [arguments.vararg, arguments.kwarg]:
+            if argument is not None:
+                names.add(argument.arg)
+    if isinstance(scope, ast.Lambda):
+        names.update(node.target.id for node in _scope_own_nodes([scope.body])
+                     if isinstance(node, ast.NamedExpr) and isinstance(node.target, ast.Name))
+        return names
+    declared = {name for node in _scope_own_nodes(scope.body) if isinstance(node, (ast.Global, ast.Nonlocal)) for name in node.names}
+    names.update(set(_module_scope_names(scope.body)) - {"*"})
+    # and the assignment expressions of the parameter and return annotations of its defs, which run in it
+    names.update(target for node in _scope_own_nodes(scope.body) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                 for annotation in _function_annotations(node) for target in _assignment_expression_targets(annotation))
+    return names - declared
+
+
+# an __all__ the processor does not read (_declared_all)
+_UNKNOWN_ALL = object()
+
+
+def _imported(statement, alias, resolve=None):
+    """
+    What an import binds a name to: the dotted name it imports, or for an import from a module, the name ``resolve``
+    gives it, where it is given; a relative import without it is not known (``None``).
+    """
+    if isinstance(statement, ast.Import):
+        return alias.name if alias.asname else alias.name.split('.')[0]
+    if resolve is not None and (statement.level > 0 or statement.module):
+        return resolve(statement.level, statement.module, alias.name)
+    if statement.level == 0 and statement.module:
+        return f"{statement.module}.{alias.name}"
+    return None
+
+
+def _enclosing_expressions(definition):
+    """
+    The expressions of a def, a class or a lambda that run where it is defined, not in its own scope: its decorators
+    and defaults, and the bases and keywords of a class.
+    """
+    if isinstance(definition, ast.ClassDef):
+        return [*definition.decorator_list, *definition.bases, *(keyword.value for keyword in definition.keywords)]
+    arguments = definition.args
+    defaults = [*arguments.defaults, *(default for default in arguments.kw_defaults if default is not None)]
+    return defaults if isinstance(definition, ast.Lambda) else [*definition.decorator_list, *defaults]
+
+
+def _assignment_expression_targets(expression):
+    """
+    The names the assignment expressions of an expression bind in the scope it runs in, as those of its
+    comprehensions do, leaving out those in the body of a lambda, which binds them in its own scope.
+    """
+    names = []
+    pending = [expression]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, (ast.Lambda, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            pending.extend(_enclosing_expressions(node))
+            continue
+        if isinstance(node, ast.NamedExpr) and isinstance(node.target, ast.Name):
+            names.append(node.target.id)
+        pending.extend(ast.iter_child_nodes(node))
+    return names
+
+
+def _function_annotations(function):
+    """The parameter and return annotations of a def."""
+    arguments = function.args
+    annotations = [argument.annotation for argument in (*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs,
+                                                        arguments.vararg, arguments.kwarg)
+                   if argument is not None and argument.annotation is not None]
+    return annotations + ([function.returns] if function.returns is not None else [])
+
+
+def _postpones_annotations(module):
+    """
+    Whether a module imports ``annotations`` from ``__future__``, so that its annotations are never evaluated. The
+    compiler reads the name of the module alone: ``from .__future__ import annotations`` postpones them too.
+    """
+    return any(isinstance(statement, ast.ImportFrom) and statement.module == "__future__"
+               and any(alias.name == "annotations" for alias in statement.names) for statement in module.body)
+
+
+def _dropped_values(expressions):
+    """
+    The values that evaluating expressions whose results are dropped gives and drops, in the order Python evaluates
+    them: the expressions, the bounds and step of a slice, and the elements of a tuple, list or set display and the
+    keys and values of a dictionary display among them, but for a starred element or a ``**`` entry, which unpacks its
+    value.
+    """
+    pending = list(reversed(expressions))
+    while pending:
+        node = pending.pop()
+        if isinstance(node, ast.Slice):
+            pending.extend(part for part in (node.step, node.upper, node.lower) if part is not None)
+        elif isinstance(node, (ast.Tuple, ast.List, ast.Set)):
+            pending.extend(reversed(node.elts))
+        elif isinstance(node, ast.Dict):
+            entries = []
+            for key, value in zip(node.keys, node.values):
+                if key is None and isinstance(value, ast.Dict):
+                    # a ** entry copies the entries of a dictionary display without using their values
+                    entries.append(value)
+                elif key is None:
+                    # and unpacks any other value, as a starred element does
+                    entries.append(ast.copy_location(ast.Starred(value=value, ctx=ast.Load()), value))
+                else:
+                    entries.extend([key, value])
+            pending.extend(reversed(entries))
+        else:
+            yield node
+
+
+def _dropped_parts(target):
+    """
+    The parts of the target of an annotated variable without a value that are evaluated and then dropped: the object
+    and the subscript of a subscription, the object of an attribute (``_dropped_values``).
+    """
+    return _dropped_values([target.value, target.slice] if isinstance(target, ast.Subscript) else [target.value])
+
+
+def _dropped_assignment_expression_targets(values):
+    """
+    The names the assignment expressions of dropped values bind, where a generator expression runs only its first
+    iterable, as it is never iterated.
+    """
+    names = []
+    for value in values:
+        names.extend(_assignment_expression_targets(value.generators[0].iter if isinstance(value, ast.GeneratorExp)
+                                                    else value))
+    return names
+
+
+def _target_assignment_expression_targets(target):
+    """
+    The names the assignment expressions bind that evaluating the target of an annotated variable without a value
+    runs: those of its dropped parts (``_dropped_parts``).
+    """
+    if not isinstance(target, (ast.Subscript, ast.Attribute)):
+        return _assignment_expression_targets(target)
+    return _dropped_assignment_expression_targets(_dropped_parts(target))
+
+
+def _annotation_assignment_expression_targets(statement):
+    """
+    The names the assignment expressions of the annotation of an annotated variable bind: the annotation of a plain
+    name is kept in the annotations of the module, while that of any other target is evaluated and dropped.
+    """
+    if statement.simple:
+        return _assignment_expression_targets(statement.annotation)
+    return _dropped_assignment_expression_targets(_dropped_values([statement.annotation]))
+
+
 # the value of a name a function has not bound yet on a path
 _UNBOUND = object()
+# a name a module of the project does not bind (_module_export)
+_NOT_BOUND = object()
 # the value of a name a class body has not bound yet, where the enclosing scope is the module: the module's binding
 _OUTER = object()
 
@@ -4611,10 +5959,15 @@ class _FunctionScope(dict):
     them; ``own`` are those the function or class binds itself, whose value changes as the body is read in order, and
     ``closure`` the value each of them holds for the functions defined in the body. ``dead`` marks a path that
     returned, raised, broke or continued. In a class body, ``initial`` is the value each of its own names holds until
-    the body binds it, and ``enclosing`` the scope its functions, lambdas and comprehensions see.
+    the body binds it, and ``enclosing`` the scope its functions, lambdas and comprehensions see. ``module`` marks
+    module-level code, and ``globals`` is the value every binding of the module gives each name it binds.
+    ``resolve`` gives the name an import from a module binds, where it is known.
     """
     own = frozenset()
     closure = {}
     dead = False
     initial = {}
     enclosing = None
+    module = False
+    globals = {}
+    resolve = None

@@ -11,6 +11,8 @@ The default implementation looks for host information in the following places in
 
 Both properties default to `false`. Enable a header family only behind a trusted proxy that overwrites or removes those headers. The environment variable for `allow-xforwarded` is `MICRONAUT_SERVER_HOST_RESOLUTION_ALLOW_XFORWARDED`. Micronaut silently ignores the spelling `allow-x-forwarded` and its environment variable `MICRONAUT_SERVER_HOST_RESOLUTION_ALLOW_X_FORWARDED`.
 
+The same applies to the headers you configure below: the CORS filter trusts them to tell whether a request targets this machine. It does not let pages of other origins send them to a server on `localhost`, see <<corsAllowedHeaders, Allowed Headers>>.
+
 The behavior of which headers to pull the relevant data can be changed with the following configuration:
 
 include::{includedir}configurationProperties/io.micronaut.http.server.HttpServerConfiguration$HostResolutionConfiguration.adoc[]

@@ -24,6 +24,13 @@ import java.time.Duration;
 /**
  * Configuration properties for the netty-based virtual thread scheduler. These properties are
  * experimental and subject to change as the scheduler evolves, even in patch releases.
+ * <p>
+ * The virtual threads that run on an event loop share its carrier thread with its IO and are
+ * scheduled cooperatively. The time slices below are only checked between continuations, and work spilling
+ * only moves new virtual threads to other event loops. A continuation that does CPU-bound work for
+ * a long time, or that blocks while pinned to its carrier, therefore stalls everything else on that
+ * event loop (the IO of all its connections, its tasks and timeouts, and the other virtual threads
+ * queued on it) until it gives up the carrier. Such work should run on a separate executor.
  *
  * @param timeSliceLatency        Time slice size in latency mode.
  * @param timeSliceThroughput     Time slice size in throughput mode.
