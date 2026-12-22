@@ -597,4 +597,86 @@ export class Shapes {
         where:
         exported << ["export ", ""]
     }
+
+    void "the declarations of one interface, and of one enum, are one type"() {
+        given:
+        ApplicationContext context = buildContext('''
+import { Singleton } from "java:jakarta.inject";
+import { Nullable } from "java:io.micronaut.core.annotation";
+import { annotated } from "micronaut";
+import type { int } from "micronaut";
+
+interface Named {
+    name: string;
+}
+
+interface Dated {
+    year: int;
+}
+
+export interface Book extends Named {
+    pages: int;
+}
+
+export interface Book extends Dated {
+    pages: int;
+    subtitle: string;
+}
+annotated<Book>({ subtitle: Nullable });
+
+export interface Greeter {
+    greet(name: string): string;
+}
+
+export interface Greeter {
+    leave(name: string): string;
+}
+
+export enum Size {
+    Small = "s"
+}
+
+export enum Size {
+    ExtraLarge = "xl"
+}
+
+@Singleton
+export class Library implements Greeter {
+    greet(name: string): string {
+        return `Hello ${name}`;
+    }
+
+    leave(name: string): string {
+        return `Bye ${name}`;
+    }
+
+    title(book: Book): string {
+        return `${book.name} ${book.year} ${book.pages} ${book.subtitle}`;
+    }
+
+    larger(size: Size): Size {
+        return size === Size.Small ? Size.ExtraLarge : size;
+    }
+}
+''')
+        Class<?> size = context.classLoader.loadClass("app.Size")
+        BeanIntrospection book = getIntrospection(context, "app.Book")
+        def library = getBean(context, "app.Library")
+
+        expect: "the properties of both, each once"
+        book.propertyNames as List == ["name", "year", "pages", "subtitle"]
+        book.getRequiredProperty("subtitle", String).nullable
+        library.title(book.instantiate("Emma", 1815, 1036, "A Novel")) == "Emma 1815 1036 A Novel"
+
+        and: "the methods of both"
+        context.classLoader.loadClass("app.Greeter").declaredMethods*.name as Set == ["greet", "leave"] as Set
+        context.classLoader.loadClass("app.Greeter").isInstance(library)
+
+        and: "the constants of both"
+        size.enumConstants*.name() == ["SMALL", "EXTRA_LARGE"]
+        library.larger(size.enumConstants[0]) == size.enumConstants[1]
+
+        cleanup:
+        context.close()
+    }
 }

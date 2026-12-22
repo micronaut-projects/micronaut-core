@@ -18,6 +18,7 @@ package io.micronaut.typescript.compiler;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.naming.NameUtils;
 import io.micronaut.typescript.compiler.TypeScriptModel.Annotation;
+import io.micronaut.typescript.compiler.TypeScriptModel.Field;
 import io.micronaut.typescript.compiler.TypeScriptModel.JavaImport;
 import io.micronaut.typescript.compiler.TypeScriptModel.Method;
 import io.micronaut.typescript.compiler.TypeScriptModel.Module;
@@ -35,6 +36,7 @@ import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -55,6 +57,7 @@ final class TypeScriptModelExtractor {
     private static final String IDENTIFIER = "Identifier";
     private static final String METHOD_DECLARATION = "MethodDeclaration";
     private static final String CLASS_DECLARATION = "ClassDeclaration";
+    private static final String ENUM_DECLARATION = "EnumDeclaration";
 
     // the annotations of a method Micronaut calls on an object it creates, or is done with
     private static final Set<String> CALLED_AT_CREATION = Set.of("jakarta.inject.Inject", "jakarta.annotation.PostConstruct", "jakarta.annotation.PreDestroy");
@@ -266,7 +269,7 @@ final class TypeScriptModelExtractor {
                     continue;
                 }
                 // an alias of a union of string literals is an enum
-                if (file.is(statement, CLASS_DECLARATION) || file.is(statement, "InterfaceDeclaration") || file.is(statement, "EnumDeclaration") || types.isShapeAlias(file, statement)
+                if (file.is(statement, CLASS_DECLARATION) || file.is(statement, "InterfaceDeclaration") || file.is(statement, ENUM_DECLARATION) || types.isShapeAlias(file, statement)
                     || types.stringUnion(file, statement) != null) {
                     declarations.add(statement);
                 }
@@ -319,9 +322,11 @@ final class TypeScriptModelExtractor {
             List<Type> declared = new ArrayList<>();
             annotationDeclarations.forEach((name, call) -> declared.add(decorators.annotationType(scope, name, call, memberClasses)));
             interfaceDeclarations.forEach((name, call) -> declared.add(javaInterfaceType(name, call)));
+            // the enums read, each with the members of every part it is declared in
+            Set<String> enums = new HashSet<>();
             for (int declaration : declarations) {
                 String name = file.text(file.child(declaration, "name"));
-                if (name != null) {
+                if (name != null && (!file.is(declaration, ENUM_DECLARATION) || enums.add(name))) {
                     mark(file, scope.lines(), name, file.child(declaration, "name"));
                     TscDecoratorReader.document(file, scope.documentation(), name, declaration);
                     Map<String, Object> union = types.stringUnion(file, declaration);
@@ -333,7 +338,7 @@ final class TypeScriptModelExtractor {
                             TscDecoratorReader.shapeAnnotations(scope, name, List.of()), null, List.of(), List.of(), Map.of(), exportName(declaration, name),
                             types.properties(scope, file.child(declaration, "type"), name)));
                     } else {
-                        declared.add(file.is(declaration, "EnumDeclaration") ? enumType(declaration, name) : type(declaration, name));
+                        declared.add(file.is(declaration, ENUM_DECLARATION) ? enumType(declaration, name) : type(declaration, name));
                     }
                 }
             }
@@ -361,60 +366,82 @@ final class TypeScriptModelExtractor {
         }
 
         /**
-         * Merges an interface into the class of the same name, as the compiler does. It is how a class says that it
-         * has the members of an interface without writing them: what the interface extends, the class implements.
+         * Merges the parts an interface is declared in, and an interface into the class of the same name, as the
+         * compiler does. The second is how a class says that it has the members of an interface without writing
+         * them: what the interface extends, the class implements.
          * A method the interface declares itself, and the class does not write, is one an abstract class leaves to
          * the framework. A class that is not abstract stays as it is: the method is declared and nothing more, as it
          * is to the compiler.
          */
         private static List<Type> merged(List<Type> declared) {
-            Map<String, Type> classes = new LinkedHashMap<>();
+            Map<String, Type> interfaces = new HashMap<>();
+            Set<String> classes = new HashSet<>();
             for (Type type : declared) {
-                if (type.isClass()) {
-                    classes.putIfAbsent(type.name(), type);
+                if (type.kind() == TypeKind.INTERFACE) {
+                    interfaces.merge(type.name(), type, FileReader::mergedInterface);
+                } else if (type.isClass()) {
+                    classes.add(type.name());
                 }
             }
             List<Type> result = new ArrayList<>(declared.size());
-            boolean changed = false;
             for (Type type : declared) {
-                Type merges = type.kind() == TypeKind.INTERFACE ? classes.get(type.name()) : null;
-                if (merges == null) {
-                    result.add(type);
-                    continue;
-                }
-                changed = true;
-                List<TypeReference> interfaces = new ArrayList<>(merges.interfaces());
-                for (TypeReference extended : type.interfaces()) {
-                    if (!interfaces.contains(extended)) {
-                        interfaces.add(extended);
+                if (type.kind() != TypeKind.INTERFACE) {
+                    Type part = type.isClass() ? interfaces.get(type.name()) : null;
+                    result.add(part == null ? type : mergedClass(type, part));
+                } else if (!classes.contains(type.name())) {
+                    // all of an interface is where the first part of it is
+                    Type whole = interfaces.remove(type.name());
+                    if (whole != null) {
+                        result.add(whole);
                     }
                 }
-                List<Method> methods = new ArrayList<>(merges.methods());
-                boolean isAbstract = merges.kind() == TypeKind.ABSTRACT_CLASS;
-                for (Method method : type.methods()) {
-                    if (isAbstract && methods.stream().noneMatch(existing -> existing.name().equals(method.name()))) {
-                        methods.add(method);
-                    }
-                }
-                classes.put(type.name(), new Type(merges.packageName(), merges.name(), isAbstract ? TypeKind.ABSTRACT_CLASS : TypeKind.CLASS, merges.typeParameters(),
-                    merges.superclass(), interfaces, merges.annotations(), merges.constructor(), methods, merges.enumConstants(), merges.memberDefaults(),
-                    merges.exportName(), merges.fields(), merges.otherConstructors()));
             }
-            if (!changed) {
-                return declared;
-            }
-            result.replaceAll(type -> type.isClass() ? classes.getOrDefault(type.name(), type) : type);
             return result;
+        }
+
+        // Both parts declare the same type parameters, and a property that both declare has one type. What annotated()
+        // puts on the interface is read with each
+        private static Type mergedInterface(Type first, Type second) {
+            List<Method> methods = new ArrayList<>(first.methods());
+            second.methods().stream().filter(method -> !methods.contains(method)).forEach(methods::add);
+            Map<String, Field> properties = new LinkedHashMap<>();
+            first.fields().forEach(property -> properties.put(property.name(), property));
+            second.fields().forEach(property -> properties.putIfAbsent(property.name(), property));
+            return new Type(first.packageName(), first.name(), first.kind(), first.typeParameters(), first.superclass(), both(first.interfaces(), second.interfaces()),
+                first.annotations(), first.constructor(), methods, first.enumConstants(), first.memberDefaults(), first.exportName(), List.copyOf(properties.values()));
+        }
+
+        private static Type mergedClass(Type declared, Type part) {
+            List<Method> methods = new ArrayList<>(declared.methods());
+            for (Method method : part.methods()) {
+                if (declared.kind() == TypeKind.ABSTRACT_CLASS && methods.stream().noneMatch(existing -> existing.name().equals(method.name()))) {
+                    methods.add(method);
+                }
+            }
+            return new Type(declared.packageName(), declared.name(), declared.kind(), declared.typeParameters(), declared.superclass(),
+                both(declared.interfaces(), part.interfaces()), declared.annotations(), declared.constructor(), methods, declared.enumConstants(),
+                declared.memberDefaults(), declared.exportName(), declared.fields(), declared.otherConstructors());
+        }
+
+        private static List<TypeReference> both(List<TypeReference> first, List<TypeReference> second) {
+            Set<TypeReference> both = new LinkedHashSet<>(first);
+            both.addAll(second);
+            return List.copyOf(both);
         }
 
         private Type enumType(int declaration, String name) {
             List<Integer> members = new ArrayList<>();
             List<String> written = new ArrayList<>();
-            for (int member : file.list(declaration, "members")) {
-                String memberName = file.text(file.child(member, "name"));
-                if (memberName != null) {
-                    members.add(member);
-                    written.add(memberName);
+            for (int part : declarations()) {
+                if (!file.is(part, ENUM_DECLARATION) || !name.equals(file.text(file.child(part, "name")))) {
+                    continue;
+                }
+                for (int member : file.list(part, "members")) {
+                    String memberName = file.text(file.child(member, "name"));
+                    if (memberName != null) {
+                        members.add(member);
+                        written.add(memberName);
+                    }
                 }
             }
             // A member is written as a name of TypeScript is, Plain or ExtraLarge, and a constant of Java as PLAIN

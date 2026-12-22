@@ -23,6 +23,8 @@ These synthesized names appear in Java and in generated API specifications such 
 
 An inline object type that includes non-property members (such as an index signature) or references a type variable from the enclosing class is not treated as a shape and maps to a Java `Map`.
 
+An interface declared more than once in a module is one shape, with the properties of every declaration.
+
 == Annotating shapes
 
 Because TypeScript does not allow decorators on interfaces or type aliases, attach Java annotations to a shape using a top-level `annotated<T>(...)` call. The build reads the annotations at compile time, and the TypeScript compiler verifies every property name against the shape:
