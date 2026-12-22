@@ -20,14 +20,20 @@ import io.micronaut.http.HttpResponse;
 import io.micronaut.http.MediaType;
 import io.micronaut.http.MutableHttpHeaders;
 import io.micronaut.http.body.MessageBodyReader;
+import io.micronaut.http.body.PieceReader;
+import io.micronaut.json.JsonMapper;
 import io.micronaut.json.body.JsonMessageHandler;
+import io.micronaut.json.body.JsonStreamMessageHandler;
 import org.junit.jupiter.api.Test;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -70,6 +76,32 @@ class JsonMessageHandlerSpecificTest {
 
         assertEquals(Map.of("a", "b"), read(again, MAP, "{\"a\":\"b\"}"));
         assertEquals(List.of("a"), read(again, LIST, "[\"a\"]"));
+    }
+
+    @Test
+    void aSpecializedStreamHandlerOpensPieceReadersOfItsTypeWithItsMapper() throws Exception {
+        AtomicInteger specializations = new AtomicInteger();
+        JsonMapper delegate = new JacksonDatabindMapper();
+        JsonMapper counting = (JsonMapper) Proxy.newProxyInstance(JsonMapper.class.getClassLoader(), new Class<?>[] {JsonMapper.class}, (proxy, method, args) -> {
+            if (method.getName().equals("createSpecific")) {
+                specializations.incrementAndGet();
+            }
+            try {
+                return method.invoke(delegate, args);
+            } catch (InvocationTargetException e) {
+                throw e.getCause();
+            }
+        });
+        Argument<String> type = Argument.STRING;
+        JsonStreamMessageHandler<String> specific = new JsonStreamMessageHandler<String>(counting).createSpecific(type);
+        assertEquals(1, specializations.get());
+
+        try (PieceReader<String> reader = specific.openPieceReader(type, null, null, Long.MAX_VALUE)) {
+            assertEquals(1, specializations.get(), "the piece reader of the type of the handler specialized its mapper again");
+        }
+        try (PieceReader<String> reader = specific.openPieceReader(Argument.of(String.class), null, null, Long.MAX_VALUE)) {
+            assertEquals(2, specializations.get(), "another argument has a mapper of its own");
+        }
     }
 
     private static Object read(MessageBodyReader<Object> reader, Argument<Object> type, String json) {

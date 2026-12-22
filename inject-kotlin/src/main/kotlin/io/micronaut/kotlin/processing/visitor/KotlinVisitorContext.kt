@@ -26,6 +26,7 @@ import com.google.devtools.ksp.symbol.KSAnnotated
 import com.google.devtools.ksp.symbol.KSAnnotation
 import com.google.devtools.ksp.symbol.KSClassDeclaration
 import com.google.devtools.ksp.symbol.KSDeclaration
+import com.google.devtools.ksp.symbol.KSFile
 import com.google.devtools.ksp.symbol.KSFunctionDeclaration
 import com.google.devtools.ksp.symbol.KSNode
 import com.google.devtools.ksp.symbol.KSPropertyAccessor
@@ -37,7 +38,7 @@ import com.google.devtools.ksp.symbol.KSTypeParameter
 import com.google.devtools.ksp.symbol.KSTypeReference
 import com.google.devtools.ksp.symbol.KSValueParameter
 import com.google.devtools.ksp.symbol.Origin
-import io.micronaut.core.annotation.Internal
+import com.google.devtools.ksp.symbol.Variance
 import io.micronaut.core.convert.ArgumentConversionContext
 import io.micronaut.core.convert.value.MutableConvertibleValues
 import io.micronaut.core.convert.value.MutableConvertibleValuesMap
@@ -45,6 +46,7 @@ import io.micronaut.core.util.StringUtils
 import io.micronaut.expressions.context.DefaultExpressionCompilationContextFactory
 import io.micronaut.expressions.context.ExpressionCompilationContextFactory
 import io.micronaut.inject.annotation.AbstractAnnotationMetadataBuilder
+import io.micronaut.inject.annotation.AnnotationBuilderRegistrations
 import io.micronaut.inject.ast.ClassElement
 import io.micronaut.inject.ast.Element
 import io.micronaut.inject.ast.annotation.AbstractAnnotationElement
@@ -89,10 +91,26 @@ internal class KotlinVisitorContext(
     var aggregating: Boolean = false
 
     /**
-     * Whether the visitors are finishing: every round is over, and KSP has invalidated the elements of the rounds.
+     * Whether the visitors are finishing: every round is over, the beans added from
+     * [io.micronaut.inject.visitor.TypeElementVisitor.finishCompilation] are written, and no bean can be added anymore.
      */
     var finishing: Boolean = false
+
+    /**
+     * Whether the compilation is finishing: every round is over, and what is written now, from
+     * [io.micronaut.inject.visitor.TypeElementVisitor.finishCompilation], follows from every class of the
+     * compilation. It is written as an aggregating output of its originating files, so that KSP regenerates it, with
+     * those files, whenever a source of the compilation changes.
+     */
+    var finishingCompilation: Boolean = false
     private val beanDefinitionBuilders: MutableList<AbstractBeanDefinitionBuilder> = ArrayList()
+
+    /**
+     * The source file of each class a round processed, by binary name. It outlives the round: an aggregating
+     * visitor often writes its outputs in a later round or once every round is over, when KSP2 may have invalidated
+     * the symbols of the round the class came from, and so its containing file can no longer be read from them.
+     */
+    private val sourceFiles: MutableMap<String, KSFile> = HashMap()
 
     /*
      * Memos for the three call sites that between them drive 91% of all KSP type resolutions.
@@ -148,6 +166,18 @@ internal class KotlinVisitorContext(
     private val jvmNameCache: MutableMap<KSAnnotated, String?> = HashMap()
     private val classByNameCache: MutableMap<String, KSClassDeclaration?> = HashMap()
 
+    // The source files read to find context parameters, which KSP does not expose
+    private val contextParameters = KotlinContextParameters()
+
+    /**
+     * Whether a function or property declares Kotlin context parameters. KSP leaves them out of the
+     * parameters it reports, see [KotlinContextParameters].
+     *
+     * @param declaration The function or property
+     * @return `true` if its source declares context parameters
+     */
+    fun hasContextParameters(declaration: KSDeclaration) = contextParameters.declares(declaration)
+
     fun getBinaryName(function: KSFunctionDeclaration): String {
         val binaryName = jvmNameCache.getOrCache(function) {
             resolver.getJvmName(function)
@@ -163,6 +193,26 @@ internal class KotlinVisitorContext(
 
         return requireNotNull(binaryName) { "A JVM name for the property [$property] cannot be resolved." }
     }
+
+    /**
+     * Records the source file of a class of the round, so that outputs written later can name it as an originating
+     * file.
+     *
+     * @param declaration a class of the round's sources
+     * @param file the file that declares it
+     */
+    fun recordSourceFile(declaration: KSClassDeclaration, file: KSFile) {
+        // KSP reads the path of an originating file when it associates the file with an output: read it while the
+        // round's symbols are valid, since KSP2 computes it lazily
+        file.filePath
+        sourceFiles[getBinaryName(declaration)] = file
+    }
+
+    /**
+     * @param className the binary name of a class
+     * @return the source file of the class, if a round processed it
+     */
+    fun getSourceFile(className: String): KSFile? = sourceFiles[className]
 
     fun getBinaryName(declaration: KSDeclaration) =
         binaryNameCache.getOrPut(declaration) { computeBinaryName(declaration) }
@@ -291,6 +341,58 @@ internal class KotlinVisitorContext(
         }
     }
 
+    /**
+     * Expands the use of a type alias to the type the alias stands for. KSP reports the use of an alias as a type
+     * declared by the alias, carrying the arguments and the nullability written at the use, so the arguments of an
+     * alias of `Array<String>`, the `?` of an alias of `String?` and the order of the arguments of an alias that
+     * renames or reorders them are only found in the type the alias expands to. Aliases of aliases are expanded
+     * until a type that is not an alias is reached.
+     *
+     * @param type The type
+     * @return The type, or the type its alias expands to
+     */
+    internal fun expandTypeAlias(type: KSType): KSType {
+        var expanded = type
+        while (true) {
+            val alias = expanded.declaration as? KSTypeAlias ?: return expanded
+            var target = alias.type.resolve()
+            if (alias.typeParameters.isNotEmpty() && alias.typeParameters.size == expanded.arguments.size) {
+                val substitutions = alias.typeParameters.map { it.name.asString() }.zip(expanded.arguments).toMap()
+                target = substituteTypeArguments(target, substitutions)
+            }
+            expanded = if (expanded.isMarkedNullable) target.makeNullable() else target
+        }
+    }
+
+    private fun substituteTypeArguments(type: KSType, substitutions: Map<String, KSTypeArgument>): KSType {
+        val declaration = type.declaration
+        if (declaration is KSTypeParameter) {
+            val substitution = substitutions[declaration.name.asString()]?.type?.resolve() ?: return type
+            return if (type.isMarkedNullable) substitution.makeNullable() else substitution
+        }
+        if (type.arguments.isEmpty()) {
+            return type
+        }
+        return type.replace(type.arguments.map { substituteTypeArgument(it, substitutions) })
+    }
+
+    private fun substituteTypeArgument(argument: KSTypeArgument, substitutions: Map<String, KSTypeArgument>): KSTypeArgument {
+        val argumentType = argument.type?.resolve() ?: return argument
+        val argumentDeclaration = argumentType.declaration
+        val substitution = if (argumentDeclaration is KSTypeParameter) substitutions[argumentDeclaration.name.asString()] else null
+        if (substitution != null && (substitution.variance == Variance.STAR || substitution.type == null)) {
+            // The alias is used with a star projection: List<*> for an alias of List<T>
+            return substitution
+        }
+        val variance = if (substitution != null && argument.variance == Variance.INVARIANT) substitution.variance else argument.variance
+        val substituted = substituteTypeArguments(argumentType, substitutions)
+        return if (substituted === argumentType && variance == argument.variance) {
+            argument
+        } else {
+            resolver.getTypeArgument(resolver.createKSTypeReferenceFromKSType(substituted), variance)
+        }
+    }
+
     @OptIn(KspExperimental::class)
     private fun resolveDeclaration(declaration: KSDeclaration?): KSClassDeclaration {
         return if (declaration is KSClassDeclaration) {
@@ -343,6 +445,20 @@ internal class KotlinVisitorContext(
         allOpenAnnotations.split(",", "|").toTypedArray()
     }
 
+    /**
+     * Forgets the symbols remembered for the current round, so that they are looked up again: with a new resolver,
+     * and once every round is over, before the visitors finish the compilation and look the classes up by name.
+     */
+    fun clearSymbolCaches() {
+        binaryNameCache.clear()
+        annotationTypeCache.clear()
+        repeatableContainerCache.clear()
+        jvmNameCache.clear()
+        classByNameCache.clear()
+        annotationMetadataBuilder.clearProcessedAnnotationTypes()
+        nativeElementsHelper.clearCaches()
+    }
+
     fun updateResolver(resolver: Resolver) {
         // A new resolver means a new round and a new Analysis API session, and this context is
         // reused across that boundary rather than rebuilt. Every memo below holds symbols from the
@@ -351,12 +467,7 @@ internal class KotlinVisitorContext(
         // node-keyed memos would merely miss, since the nodes are new objects, but classByNameCache
         // and the builder's remembered annotation types are keyed on a String and would hit and hand
         // back a dead declaration.
-        binaryNameCache.clear()
-        annotationTypeCache.clear()
-        repeatableContainerCache.clear()
-        jvmNameCache.clear()
-        classByNameCache.clear()
-        annotationMetadataBuilder.clearProcessedAnnotationTypes()
+        clearSymbolCaches()
         this.resolver = resolver
         annotationMetadataBuilder.resolver = resolver
         nativeElementsHelper.resolver = resolver
@@ -461,14 +572,11 @@ internal class KotlinVisitorContext(
         outputVisitor.visitServiceDescriptor(type, classname, originatingElement)
     }
 
-    @Internal
-    override fun visitServiceDescriptor(
-        type: String,
-        classname: String,
-        originatingElement: Element,
-        content: ByteArray?
-    ) {
-        outputVisitor.visitServiceDescriptor(type, classname, originatingElement, content)
+    /**
+     * Writes the service entry of a generated class, see [KotlinOutputVisitor.visitServiceEntry].
+     */
+    fun visitServiceEntry(type: String, classname: String, originatingElements: Array<out Element>) {
+        outputVisitor.visitServiceEntry(type, classname, originatingElements)
     }
 
     override fun visitMetaInfFile(
@@ -550,6 +658,10 @@ internal class KotlinVisitorContext(
     override fun getExpressionCompilationContextFactory(): ExpressionCompilationContextFactory {
         return expressionCompilationContextFactory
     }
+
+    // a context is created per round, the environment is shared by the rounds
+    override fun getAnnotationBuilderRegistrations(): AnnotationBuilderRegistrations =
+        AnnotationBuilderRegistrations.forCompilation(environment)
 
     override fun getAnnotationMetadataBuilder(): AbstractAnnotationMetadataBuilder<*, *> {
         return annotationMetadataBuilder

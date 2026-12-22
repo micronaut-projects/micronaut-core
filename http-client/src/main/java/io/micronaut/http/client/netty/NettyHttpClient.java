@@ -442,6 +442,21 @@ final class NettyHttpClient extends AbstractHttpClient<NettyClientByteBodyRespon
     }
 
     @Override
+    protected <T> ExecutionFlow<T> trackExchange(ExecutionFlow<T> flow) {
+        return connectionManager.trackRequest(flow, NettyHttpClient::closeDiscarded);
+    }
+
+    private static void closeDiscarded(Object response) {
+        if (response instanceof AutoCloseable closeable) {
+            try {
+                closeable.close();
+            } catch (Exception e) {
+                // nobody reads it anymore
+            }
+        }
+    }
+
+    @Override
     public HttpClient start() {
         if (!isRunning()) {
             connectionManager.start();
@@ -828,6 +843,10 @@ final class NettyHttpClient extends AbstractHttpClient<NettyClientByteBodyRespon
     }
 
     private ExecutionFlow<MutableHttpResponse<?>> proxyFlow(PropagatedContext propagatedContext, io.micronaut.http.HttpRequest<?> request, MutableHttpRequest<?> httpRequest, ProxyRequestOptions options) {
+        return trackExchange(proxyExchange(propagatedContext, request, httpRequest, options));
+    }
+
+    private ExecutionFlow<MutableHttpResponse<?>> proxyExchange(PropagatedContext propagatedContext, io.micronaut.http.HttpRequest<?> request, MutableHttpRequest<?> httpRequest, ProxyRequestOptions options) {
         return resolveRequestURI(request)
             .flatMap(target -> {
                 if (!options.isRetainHostHeader()) {
@@ -893,7 +912,12 @@ final class NettyHttpClient extends AbstractHttpClient<NettyClientByteBodyRespon
 
         NettyByteBodyFactory byteBodyFactory = new NettyByteBodyFactory(channel);
         if (!outgoingHeaders.contains(HttpHeaderNames.HOST)) {
-            outgoingHeaders.set(HttpHeaderNames.HOST, getHostHeader(requestKey));
+            // the outgoing headers are a copy of a non-validating header store (since #13482),
+            // so validate the generated value here. RequestKey already rejects hosts with control
+            // characters, this is a second line of defence.
+            String hostHeader = getHostHeader(requestKey);
+            NettyHttpHeaders.validateHeader(HttpHeaderNames.HOST, hostHeader);
+            outgoingHeaders.set(HttpHeaderNames.HOST, hostHeader);
         }
 
         if (permitsBody) {
@@ -1030,6 +1054,10 @@ final class NettyHttpClient extends AbstractHttpClient<NettyClientByteBodyRespon
      * @return The response flow
      */
     private ExecutionFlow<HttpResponse<?>> sendRawExchange(PropagatedContext propagatedContext, @Nullable Thread blockedThread, MutableHttpRequest<?> rawRequest) {
+        return trackExchange(sendRawExchange0(propagatedContext, blockedThread, rawRequest));
+    }
+
+    private ExecutionFlow<HttpResponse<?>> sendRawExchange0(PropagatedContext propagatedContext, @Nullable Thread blockedThread, MutableHttpRequest<?> rawRequest) {
         if (rawRequest.getUri().getScheme() != null) {
             return sendRequestWithRedirects(propagatedContext, blockedThread, rawRequest, null, (req, resp) -> ExecutionFlow.just(resp));
         }
@@ -1040,6 +1068,14 @@ final class NettyHttpClient extends AbstractHttpClient<NettyClientByteBodyRespon
             target.selection(),
             (req, resp) -> ExecutionFlow.just(resp)
         ));
+    }
+
+    /**
+     * @return Whether the request offers to switch protocols, which only an HTTP/1.1 connection
+     * can do, so it is not sent to an {@code Alt-Svc} alternative
+     */
+    private static boolean asksToSwitchProtocols(io.micronaut.http.HttpRequest<?> request) {
+        return request.getAttribute(ALLOW_UPGRADE).isPresent() && request.getHeaders().contains(io.micronaut.http.HttpHeaders.UPGRADE);
     }
 
     private static void applyOptions(MutableHttpRequest<?> request, RawRequestOptions options) {
@@ -1057,6 +1093,9 @@ final class NettyHttpClient extends AbstractHttpClient<NettyClientByteBodyRespon
         }
         if (options.getReadIdleTimeout() != null) {
             request.setAttribute(READ_IDLE_TIMEOUT, options.getReadIdleTimeout());
+        }
+        if (options.isCloseOnDiscard()) {
+            request.setAttribute(CLOSE_ON_DISCARD, Boolean.TRUE);
         }
     }
 
@@ -1081,9 +1120,9 @@ final class NettyHttpClient extends AbstractHttpClient<NettyClientByteBodyRespon
         }
 
         // first: connect
-        return connectionManager.connect(requestKey, blockHint, preferredScheduler)
+        return connectionManager.connect(requestKey, blockHint, preferredScheduler, !asksToSwitchProtocols(request))
             .onErrorResume(e -> ExecutionFlow.error(failedBeforeSending(connectFailure(e), request, selection)))
-            .flatMap(poolHandle -> {
+            .flatMap(poolHandle -> propagatedContext.propagate(() -> {
                 poolHandle.touch();
                 preferredScheduler.set(poolHandle.channel.eventLoop());
 
@@ -1123,7 +1162,7 @@ final class NettyHttpClient extends AbstractHttpClient<NettyClientByteBodyRespon
 
                 // send the raw request
                 return sendRawRequestAllowingRetry(poolHandle, request, selection, byteBody, nettyRequest, blockHint, preferredScheduler);
-            });
+            }));
     }
 
     /**
@@ -1139,7 +1178,9 @@ final class NettyHttpClient extends AbstractHttpClient<NettyClientByteBodyRespon
      */
     private static HttpRequest toOutgoingNettyRequest(io.micronaut.http.HttpRequest<?> request, NettyHttpRequestBuilder nettyRequestBuilder) {
         URI uri = request.getUri();
-        String uriWithoutHost = uri.getRawPath();
+        // RFC 9112 section 3.2.1: an empty path is sent as "/" in the origin-form request target
+        String rawPath = uri.getRawPath();
+        String uriWithoutHost = StringUtils.isEmpty(rawPath) ? "/" : rawPath;
         if (uri.getRawQuery() != null) {
             uriWithoutHost += "?" + uri.getRawQuery();
         }
@@ -1163,6 +1204,9 @@ final class NettyHttpClient extends AbstractHttpClient<NettyClientByteBodyRespon
      * turns out to be closed already, an idempotent request with an available body is sent again
      * once on another connection, with the same outgoing request head. Nothing is set up for that
      * unless the request could actually be sent again.
+     * <p>
+     * This runs in the {@link PropagatedContext} of the original client call, which is captured
+     * here for the exchange, and for the retry that is started from the event loop.
      *
      * @param poolHandle         The connection
      * @param request            The request to send
@@ -1182,26 +1226,15 @@ final class NettyHttpClient extends AbstractHttpClient<NettyClientByteBodyRespon
         @Nullable BlockHint blockHint,
         AtomicReference<ScheduledExecutorService> preferredScheduler
     ) {
+        PropagatedContext propagatedContext = PropagatedContext.getOrEmpty();
         boolean reusedConnection = markRequestSent(poolHandle);
         if (!reusedConnection || poolHandle.http2 || !(byteBody instanceof AvailableByteBody) || !request.getMethod().isIdempotent()) {
-            return sendRawRequest(poolHandle, request, selection, byteBody, nettyRequest, false);
+            return sendRawRequest(propagatedContext, poolHandle, request, selection, byteBody, nettyRequest, false);
         }
-        return sendRawRequestWithRetry(poolHandle, request, selection, byteBody, nettyRequest, blockHint, preferredScheduler);
-    }
-
-    private ExecutionFlow<NettyClientByteBodyResponse> sendRawRequestWithRetry(
-        ConnectionManager.PoolHandle poolHandle,
-        MutableHttpRequest<?> request,
-        @Nullable LoadBalancerSelection selection,
-        CloseableByteBody byteBody,
-        HttpRequest nettyRequest,
-        @Nullable BlockHint blockHint,
-        AtomicReference<ScheduledExecutorService> preferredScheduler
-    ) {
-        return sendRawRequest(poolHandle, request, selection, byteBody, nettyRequest, true)
+        return sendRawRequest(propagatedContext, poolHandle, request, selection, byteBody, nettyRequest, true)
             .onErrorResume(e -> {
                 if (e instanceof StaleConnectionException stale) {
-                    return resendOnNewConnection(blockHint, preferredScheduler, request, selection, nettyRequest, stale.replayBody);
+                    return resendOnNewConnection(propagatedContext, blockHint, preferredScheduler, request, selection, nettyRequest, stale.replayBody);
                 }
                 return ExecutionFlow.error(e);
             });
@@ -1213,6 +1246,7 @@ final class NettyHttpClient extends AbstractHttpClient<NettyClientByteBodyRespon
      * {@link StaleConnectionException}). The connection is acquired from the pool as usual, and
      * this attempt is not retried again.
      *
+     * @param propagatedContext  The context propagated from the original client call
      * @param blockHint          The optional block hint
      * @param preferredScheduler The preferred scheduler reference
      * @param request            The request to send
@@ -1227,6 +1261,7 @@ final class NettyHttpClient extends AbstractHttpClient<NettyClientByteBodyRespon
      * @return The response flow
      */
     private ExecutionFlow<NettyClientByteBodyResponse> resendOnNewConnection(
+        PropagatedContext propagatedContext,
         @Nullable BlockHint blockHint,
         AtomicReference<ScheduledExecutorService> preferredScheduler,
         MutableHttpRequest<?> request,
@@ -1251,7 +1286,7 @@ final class NettyHttpClient extends AbstractHttpClient<NettyClientByteBodyRespon
         // or closed. Whoever sets this flag first (connection acquired, acquisition failed, or
         // exchange cancelled while the acquisition is pending) is responsible for the body.
         AtomicBoolean replayBodyClaimed = new AtomicBoolean();
-        ExecutionFlow<NettyClientByteBodyResponse> response = connectionManager.connect(requestKey, blockHint, preferredScheduler)
+        ExecutionFlow<NettyClientByteBodyResponse> response = connectionManager.connect(requestKey, blockHint, preferredScheduler, !asksToSwitchProtocols(request))
             .onErrorResume(e -> {
                 Throwable failure = failedBeforeSending(connectFailure(e), request, selection);
                 if (replayBodyClaimed.compareAndSet(false, true)) {
@@ -1260,7 +1295,7 @@ final class NettyHttpClient extends AbstractHttpClient<NettyClientByteBodyRespon
                 }
                 return ExecutionFlow.error(failure);
             })
-            .flatMap(poolHandle -> {
+            .flatMap(poolHandle -> propagatedContext.propagate(() -> {
                 if (!replayBodyClaimed.compareAndSet(false, true)) {
                     // the exchange was cancelled while the connection was acquired, and the
                     // body is already closed. This may run on any thread, but like any other
@@ -1277,8 +1312,8 @@ final class NettyHttpClient extends AbstractHttpClient<NettyClientByteBodyRespon
                 preferredScheduler.set(poolHandle.channel.eventLoop());
                 request.setAttribute(NettyClientHttpRequest.CHANNEL, poolHandle.channel);
                 markRequestSent(poolHandle);
-                return sendRawRequest(poolHandle, request, selection, replayBody, outgoingRequestForRetry(firstAttemptRequest), false);
-            });
+                return sendRawRequest(propagatedContext, poolHandle, request, selection, replayBody, outgoingRequestForRetry(firstAttemptRequest), false);
+            }));
         if (replayBodyClaimed.get()) {
             // the connection was available immediately, the body has been handed off already
             return response;
@@ -1344,6 +1379,7 @@ final class NettyHttpClient extends AbstractHttpClient<NettyClientByteBodyRespon
     /**
      * This is the low-level request method, without redirect handling and with raw body bytes.
      *
+     * @param propagatedContext The context propagated from the original client call
      * @param poolHandle The pool handle to send the request on
      * @param request    The request to send
      * @param selection  The selection of the load balancer, or {@code null}
@@ -1355,6 +1391,7 @@ final class NettyHttpClient extends AbstractHttpClient<NettyClientByteBodyRespon
      * @return A mono containing the response
      */
     private ExecutionFlow<NettyClientByteBodyResponse> sendRawRequest(
+        PropagatedContext propagatedContext,
         ConnectionManager.PoolHandle poolHandle,
         io.micronaut.http.HttpRequest<?> request,
         @Nullable LoadBalancerSelection selection,
@@ -1365,11 +1402,16 @@ final class NettyHttpClient extends AbstractHttpClient<NettyClientByteBodyRespon
         poolHandle.touch();
 
         DelayedExecutionFlow<NettyClientByteBodyResponse> flow = DelayedExecutionFlow.create();
-        // need to run the create() on the event loop so that pipeline modification happens synchronously
+        // need to run the create() on the event loop so that pipeline modification happens
+        // synchronously. The exchange starts in the context of the caller: it logs the request,
+        // runs the customizers, and the response handler captures the context for the response.
+        // This may run on the event loop that completed the acquisition of a new connection, or
+        // on the event loop the request is moved to, where the context is not bound
+        Runnable start = () -> propagatedContext.propagate(() -> sendRawRequest0(poolHandle, request, selection, byteBody, flow, nettyRequest, allowRetry));
         if (poolHandle.channel.eventLoop().inEventLoop()) {
-            sendRawRequest0(poolHandle, request, selection, byteBody, flow, nettyRequest, allowRetry);
+            start.run();
         } else {
-            poolHandle.channel.eventLoop().execute(() -> sendRawRequest0(poolHandle, request, selection, byteBody, flow, nettyRequest, allowRetry));
+            poolHandle.channel.eventLoop().execute(start);
         }
         return flow;
     }
@@ -1649,6 +1691,14 @@ final class NettyHttpClient extends AbstractHttpClient<NettyClientByteBodyRespon
     }
 
     /**
+     * @param failure The failure
+     * @return {@code true} iff the failure is a read timeout, of Micronaut or of Netty
+     */
+    static boolean isReadTimeout(Throwable failure) {
+        return failure instanceof ReadTimeoutException || failure instanceof io.netty.handler.timeout.ReadTimeoutException;
+    }
+
+    /**
      * The outcome to report to the load balancer for a failed exchange.
      *
      * @param failure The failure, before the response or of its body, as raised or as mapped
@@ -1662,7 +1712,7 @@ final class NettyHttpClient extends AbstractHttpClient<NettyClientByteBodyRespon
                 // a pool that is full, or a keep-alive connection the server closed, say nothing about the instance
                 default -> null;
             };
-        } else if (failure instanceof ReadTimeoutException || failure instanceof io.netty.handler.timeout.ReadTimeoutException) {
+        } else if (isReadTimeout(failure)) {
             return LoadBalancer.Outcome.TIMEOUT;
         } else if (failure instanceof ResponseClosedException || failure instanceof StreamResetException) {
             return LoadBalancer.Outcome.RESET;
@@ -1746,22 +1796,30 @@ final class NettyHttpClient extends AbstractHttpClient<NettyClientByteBodyRespon
             String host = requestURI.getHost();
             int port;
             if (host == null) {
-                host = requestURI.getAuthority();
-                if (host == null) {
+                // not a server-based authority, e.g. a host name with an underscore. Parse the
+                // raw authority ourselves: URI.getAuthority() decodes percent-escapes, so e.g.
+                // %0d%0a would become CR/LF, and this host is used for DNS resolution, the
+                // proxy CONNECT target, SNI and the Host header.
+                String authority = requestURI.getRawAuthority();
+                if (authority == null) {
                     throw decorate(ctx, new NoHostException("URI specifies no host to connect to"));
                 }
-
-                final int i = host.indexOf(':');
+                // like for a server-based authority, the user info is not part of the host
+                authority = authority.substring(authority.lastIndexOf('@') + 1);
+                final int i = authority.lastIndexOf(':');
                 if (i > -1) {
-                    final String portStr = host.substring(i + 1);
-                    host = host.substring(0, i);
-                    try {
-                        port = Integer.parseInt(portStr);
-                    } catch (NumberFormatException e) {
-                        throw decorate(ctx, new HttpClientException("URI specifies an invalid port: " + portStr));
+                    port = parseRegistryPort(authority.substring(i + 1), secure);
+                    if (port == -1) {
+                        // the port is not part of the message, it may be part of a password
+                        throw decorate(ctx, new HttpClientException("URI specifies an invalid port"));
                     }
+                    authority = authority.substring(0, i);
                 } else {
-                    port = requestURI.getPort() > -1 ? requestURI.getPort() : secure ? DEFAULT_HTTPS_PORT : DEFAULT_HTTP_PORT;
+                    port = secure ? DEFAULT_HTTPS_PORT : DEFAULT_HTTP_PORT;
+                }
+                host = decodeRegistryHost(authority);
+                if (host == null) {
+                    throw decorate(ctx, new HttpClientException("URI specifies an invalid host"));
                 }
             } else {
                 port = requestURI.getPort() > -1 ? requestURI.getPort() : secure ? DEFAULT_HTTPS_PORT : DEFAULT_HTTP_PORT;
@@ -1769,6 +1827,98 @@ final class NettyHttpClient extends AbstractHttpClient<NettyClientByteBodyRespon
 
             this.host = host;
             this.port = port;
+        }
+
+        /**
+         * @param host   The host
+         * @param port   The port
+         * @param secure Whether the scheme is {@code https}
+         */
+        RequestKey(String host, int port, boolean secure) {
+            this.host = host;
+            this.port = port;
+            this.secure = secure;
+            this.socketPath = null;
+        }
+
+        /**
+         * Parse the port of a registry-based authority.
+         *
+         * @param port   The port string, may be empty
+         * @param secure Whether the scheme is secure, for the default port
+         * @return The port, or {@code -1} if it is invalid
+         */
+        private static int parseRegistryPort(String port, boolean secure) {
+            if (port.isEmpty()) {
+                return secure ? DEFAULT_HTTPS_PORT : DEFAULT_HTTP_PORT;
+            }
+            if (port.length() > 5) {
+                return -1;
+            }
+            int value = 0;
+            for (int i = 0; i < port.length(); i++) {
+                char c = port.charAt(i);
+                if (c < '0' || c > '9') {
+                    return -1;
+                }
+                value = value * 10 + (c - '0');
+            }
+            return value > 65535 ? -1 : value;
+        }
+
+        /**
+         * Decode the host of a registry-based authority. Only the RFC 3986 reg-name characters
+         * (unreserved and sub-delims) are permitted, also when percent-encoded. Non-ASCII
+         * names are rejected.
+         *
+         * @param raw The raw (still percent-encoded) host
+         * @return The decoded host, or {@code null} if it is invalid
+         */
+        @Nullable
+        private static String decodeRegistryHost(String raw) {
+            if (raw.isEmpty()) {
+                return null;
+            }
+            StringBuilder decoded = new StringBuilder(raw.length());
+            for (int i = 0; i < raw.length(); i++) {
+                char c = raw.charAt(i);
+                if (c == '%') {
+                    if (i + 2 >= raw.length()) {
+                        return null;
+                    }
+                    int hi = hexDigit(raw.charAt(i + 1));
+                    int lo = hexDigit(raw.charAt(i + 2));
+                    if (hi == -1 || lo == -1) {
+                        return null;
+                    }
+                    c = (char) (hi << 4 | lo);
+                    i += 2;
+                }
+                if (!isRegNameChar(c)) {
+                    return null;
+                }
+                decoded.append(c);
+            }
+            return decoded.toString();
+        }
+
+        private static int hexDigit(char c) {
+            if (c >= '0' && c <= '9') {
+                return c - '0';
+            } else if (c >= 'a' && c <= 'f') {
+                return c - 'a' + 10;
+            } else if (c >= 'A' && c <= 'F') {
+                return c - 'A' + 10;
+            } else {
+                return -1;
+            }
+        }
+
+        private static boolean isRegNameChar(char c) {
+            return (c >= 'a' && c <= 'z')
+                || (c >= 'A' && c <= 'Z')
+                || (c >= '0' && c <= '9')
+                || "-._~!$&'()*+,;=".indexOf(c) != -1;
         }
 
         public InetSocketAddress getRemoteAddress() {

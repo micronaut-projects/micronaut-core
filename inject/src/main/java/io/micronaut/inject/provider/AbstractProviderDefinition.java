@@ -15,6 +15,7 @@
  */
 package io.micronaut.inject.provider;
 
+import io.micronaut.context.AbstractBeanResolutionContext;
 import io.micronaut.context.BeanContext;
 import io.micronaut.context.BeanResolutionContext;
 import io.micronaut.context.Qualifier;
@@ -171,6 +172,32 @@ public abstract class AbstractProviderDefinition<T> extends AbstractInjectionPoi
             }
         }
         throw new UnsupportedOperationException("Cannot inject provider for Object type");
+    }
+
+    /**
+     * Retains the resolution of the injection point a provider is built for, so that a lookup the provider makes
+     * later resolves at that point.
+     *
+     * <p>The resolution context a provider is built in belongs to the creation of the bean it is injected into: once
+     * that ends its path is empty, and a lookup copying it then starts a path of its own, so a bean the lookup
+     * creates sees its own creation, not the provider's injection point, as the point it is created for. The
+     * retained copy keeps the path and the qualifier as they were when the provider was built. It is never resolved
+     * in: each lookup copies it, so lookups may be concurrent. The attributes of the creation in progress, the
+     * interceptor registrations, are left out, as a lookup may happen long after that creation ended. The copy owns
+     * no dependents, as the provider's lookups never did. The retained path only locates the lookups: the beans on it
+     * are not in creation for them, so a lookup may create a bean that depends on them again, and a lookup made from
+     * the constructor's own provider still lists the bean declaring it.</p>
+     *
+     * @param resolutionContext The resolution context the provider is built in
+     * @return The retained resolution context
+     */
+    static BeanResolutionContext retain(BeanResolutionContext resolutionContext) {
+        BeanResolutionContext retained = resolutionContext instanceof AbstractBeanResolutionContext abstractContext
+            ? abstractContext.copyForLookupPoint()
+            : resolutionContext.copy();
+        retained.removeAttribute(BeanResolutionContext.SHARED_INTERCEPTOR_REGISTRATIONS);
+        retained.removeAttribute(BeanResolutionContext.INTERCEPTOR_REGISTRATIONS);
+        return retained;
     }
 
     /**

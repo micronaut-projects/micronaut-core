@@ -20,13 +20,18 @@ import io.micronaut.core.bind.exceptions.UnsatisfiedArgumentException;
 import io.micronaut.core.convert.ConversionContext;
 import io.micronaut.core.convert.ConversionError;
 import io.micronaut.core.convert.ConversionService;
+import io.micronaut.core.convert.PrimitiveTargetTypeConverter;
 import io.micronaut.core.convert.exceptions.ConversionErrorException;
 import io.micronaut.core.type.Argument;
 import io.micronaut.http.PathVariables;
+import org.jspecify.annotations.Nullable;
 
 import java.util.Collections;
 import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalDouble;
+import java.util.OptionalInt;
+import java.util.OptionalLong;
 import java.util.Set;
 
 /**
@@ -45,16 +50,53 @@ import java.util.Set;
 public class MatchedPathVariables implements PathVariables {
 
     private final Map<String, Object> values;
+    private final @Nullable Map<String, Object> rawValues;
     private final ConversionService conversionService;
+    // the decoded variables of the raw view, whose exceptions it fails with
+    private final @Nullable MatchedPathVariables decoded;
+    private @Nullable MatchedPathVariables raw;
 
     /**
+     * Variables whose values are their raw values, e.g. of a source that does not decode them.
+     *
      * @param values            The variable values, viewed read-only: the map of the match is
      *                          shared with the other arguments bound from it
      * @param conversionService The conversion service of the route
      */
     public MatchedPathVariables(Map<String, Object> values, ConversionService conversionService) {
+        this(values, values, conversionService);
+    }
+
+    /**
+     * @param values            The decoded variable values, viewed read-only
+     * @param rawValues         The values as they appear in the path, not percent-decoded, viewed read-only,
+     *                          or {@code null} if the source does not have them: {@link #raw()} then fails
+     * @param conversionService The conversion service of the route
+     */
+    public MatchedPathVariables(Map<String, Object> values, @Nullable Map<String, Object> rawValues, ConversionService conversionService) {
         this.values = Collections.unmodifiableMap(values);
+        if (rawValues == null) {
+            this.rawValues = null;
+        } else {
+            this.rawValues = rawValues == values ? this.values : Collections.unmodifiableMap(rawValues);
+        }
         this.conversionService = conversionService;
+        this.decoded = null;
+    }
+
+    /**
+     * The raw view of variables, see {@link #rawView(Map)}: its values are the raw values, and it
+     * fails like the decoded variables.
+     *
+     * @param decoded   The decoded variables
+     * @param rawValues Their raw values
+     */
+    protected MatchedPathVariables(MatchedPathVariables decoded, Map<String, Object> rawValues) {
+        this.values = rawValues;
+        this.rawValues = rawValues;
+        this.conversionService = decoded.conversionService;
+        this.decoded = decoded;
+        this.raw = this;
     }
 
     /**
@@ -69,6 +111,39 @@ public class MatchedPathVariables implements PathVariables {
      */
     public final ConversionService conversionService() {
         return conversionService;
+    }
+
+    /**
+     * @return The values as they appear in the path, not percent-decoded, read-only, or
+     * {@code null} if the source does not have them
+     */
+    public final @Nullable Map<String, Object> rawValues() {
+        return rawValues;
+    }
+
+    @Override
+    public final PathVariables raw() {
+        MatchedPathVariables view = raw;
+        if (view == null) {
+            Map<String, Object> raws = rawValues;
+            if (raws == null) {
+                throw new UnsupportedOperationException("The raw values of the path variables are not available");
+            }
+            view = rawView(raws);
+            raw = view;
+        }
+        return view;
+    }
+
+    /**
+     * The raw view of these variables: a subclass that carries more of the route, e.g. its
+     * target, keeps it in the view.
+     *
+     * @param rawValues The raw values, read-only
+     * @return The view, created with {@link #MatchedPathVariables(MatchedPathVariables, Map)}
+     */
+    protected MatchedPathVariables rawView(Map<String, Object> rawValues) {
+        return new MatchedPathVariables(this, rawValues);
     }
 
     @Override
@@ -100,6 +175,105 @@ public class MatchedPathVariables implements PathVariables {
         return Optional.of(convert(named(name, type), value));
     }
 
+    // A string value converts to a primitive with the converter of the conversion service, without
+    // boxing it; a value it does not convert, a missing value and a value of another type go through
+    // the conversion to the wrapper type, which fails as it does for any type.
+
+    @Override
+    public int getInt(String name) {
+        if (values.get(name) instanceof String value && value.length() <= PrimitiveValueConverters.MAX_PARSED_LENGTH) {
+            PrimitiveTargetTypeConverter<String, Integer> converter = PrimitiveValueConverters.intConverter(conversionService);
+            if (converter != null) {
+                // a value that does not parse converts again below, with the error of the variable
+                OptionalInt parsed = converter.findInt(value, ConversionContext.DEFAULT);
+                if (parsed.isPresent()) {
+                    return parsed.getAsInt();
+                }
+            }
+        }
+        return PathVariables.super.getInt(name);
+    }
+
+    @Override
+    public int getInt(String name, int defaultValue) {
+        return values.get(name) instanceof String ? getInt(name) : PathVariables.super.getInt(name, defaultValue);
+    }
+
+    @Override
+    public OptionalInt findInt(String name) {
+        return values.get(name) instanceof String ? OptionalInt.of(getInt(name)) : PathVariables.super.findInt(name);
+    }
+
+    @Override
+    public long getLong(String name) {
+        if (values.get(name) instanceof String value && value.length() <= PrimitiveValueConverters.MAX_PARSED_LENGTH) {
+            PrimitiveTargetTypeConverter<String, Long> converter = PrimitiveValueConverters.longConverter(conversionService);
+            if (converter != null) {
+                // a value that does not parse converts again below, with the error of the variable
+                OptionalLong parsed = converter.findLong(value, ConversionContext.DEFAULT);
+                if (parsed.isPresent()) {
+                    return parsed.getAsLong();
+                }
+            }
+        }
+        return PathVariables.super.getLong(name);
+    }
+
+    @Override
+    public long getLong(String name, long defaultValue) {
+        return values.get(name) instanceof String ? getLong(name) : PathVariables.super.getLong(name, defaultValue);
+    }
+
+    @Override
+    public OptionalLong findLong(String name) {
+        return values.get(name) instanceof String ? OptionalLong.of(getLong(name)) : PathVariables.super.findLong(name);
+    }
+
+    @Override
+    public double getDouble(String name) {
+        if (values.get(name) instanceof String value && value.length() <= PrimitiveValueConverters.MAX_PARSED_LENGTH) {
+            PrimitiveTargetTypeConverter<String, Double> converter = PrimitiveValueConverters.doubleConverter(conversionService);
+            if (converter != null) {
+                // a value that does not parse converts again below, with the error of the variable
+                OptionalDouble parsed = converter.findDouble(value, ConversionContext.DEFAULT);
+                if (parsed.isPresent()) {
+                    return parsed.getAsDouble();
+                }
+            }
+        }
+        return PathVariables.super.getDouble(name);
+    }
+
+    @Override
+    public double getDouble(String name, double defaultValue) {
+        return values.get(name) instanceof String ? getDouble(name) : PathVariables.super.getDouble(name, defaultValue);
+    }
+
+    @Override
+    public OptionalDouble findDouble(String name) {
+        return values.get(name) instanceof String ? OptionalDouble.of(getDouble(name)) : PathVariables.super.findDouble(name);
+    }
+
+    @Override
+    public boolean getBoolean(String name) {
+        if (values.get(name) instanceof String value) {
+            PrimitiveTargetTypeConverter<String, Boolean> converter = PrimitiveValueConverters.booleanConverter(conversionService);
+            if (converter != null) {
+                try {
+                    return converter.getBoolean(value, ConversionContext.DEFAULT);
+                } catch (ConversionErrorException e) {
+                    // converted again below, with the error of the variable
+                }
+            }
+        }
+        return PathVariables.super.getBoolean(name);
+    }
+
+    @Override
+    public boolean getBoolean(String name, boolean defaultValue) {
+        return values.get(name) instanceof String ? getBoolean(name) : PathVariables.super.getBoolean(name, defaultValue);
+    }
+
     /**
      * The exception of a required variable that has no value, answered with 400.
      *
@@ -108,6 +282,9 @@ public class MatchedPathVariables implements PathVariables {
      * @return The exception
      */
     protected RuntimeException unsatisfied(String name, Argument<?> argument) {
+        if (decoded != null) {
+            return decoded.unsatisfied(name, argument);
+        }
         return new UnsatisfiedArgumentException(argument, "Required PathVariable [" + name + "] not specified");
     }
 
@@ -119,6 +296,9 @@ public class MatchedPathVariables implements PathVariables {
      * @return The exception
      */
     protected RuntimeException unconvertible(Argument<?> argument) {
+        if (decoded != null) {
+            return decoded.unconvertible(argument);
+        }
         return new UnsatisfiedArgumentException(argument);
     }
 

@@ -20,13 +20,16 @@ import io.micronaut.core.async.publisher.Publishers;
 import io.micronaut.core.bind.ArgumentBinder;
 import io.micronaut.core.convert.ArgumentConversionContext;
 import io.micronaut.core.convert.ConversionService;
+import io.micronaut.core.propagation.PropagatedContext;
 import io.micronaut.core.convert.value.ConvertibleValues;
 import io.micronaut.core.convert.value.MutableConvertibleValues;
 import io.micronaut.core.execution.ExecutionFlow;
 import io.micronaut.core.io.buffer.ByteBuffer;
+import io.micronaut.core.reflect.ReflectionUtils;
 import io.micronaut.core.type.Argument;
 import io.micronaut.core.util.StringUtils;
 import io.micronaut.http.HttpAttributes;
+import io.micronaut.http.BasicHttpAttributes;
 import io.micronaut.http.HttpHeaders;
 import io.micronaut.http.HttpMethod;
 import io.micronaut.http.HttpRequest;
@@ -40,6 +43,8 @@ import io.micronaut.http.PushCapableHttpRequest;
 import io.micronaut.http.RouteMetadataAttributes;
 import io.micronaut.http.RouteMetadataHolder;
 import io.micronaut.http.ServerHttpRequest;
+import io.micronaut.http.body.AsyncRequestBody;
+import io.micronaut.http.body.AsyncRequestBodySource;
 import io.micronaut.http.body.ByteBody;
 import io.micronaut.http.body.ByteBodyFactory;
 import io.micronaut.http.body.CloseableByteBody;
@@ -48,6 +53,7 @@ import io.micronaut.http.body.InternalByteBody;
 import io.micronaut.http.body.stream.AvailableByteArrayBody;
 import io.micronaut.http.body.stream.BodyPublishers;
 import io.micronaut.http.body.stream.BodySizeLimits;
+import io.micronaut.http.cookie.ClientCookieEncoder;
 import io.micronaut.http.cookie.Cookie;
 import io.micronaut.http.cookie.Cookies;
 import io.micronaut.http.form.FormCapableHttpRequest;
@@ -65,10 +71,15 @@ import io.micronaut.http.netty.stream.StreamedHttpRequest;
 import io.micronaut.http.server.HttpServerConfiguration;
 import io.micronaut.http.server.multipart.FormFactory;
 import io.micronaut.http.server.netty.configuration.NettyHttpServerConfiguration;
+import io.micronaut.http.server.netty.handler.ProxyProtocolHandler;
+import io.micronaut.http.server.util.HttpClientAddressResolver;
 import io.micronaut.http.server.netty.handler.Http2ServerHandler;
 import io.micronaut.http.server.netty.multipart.FormDemuxer;
+import io.micronaut.web.router.RouteAttributes;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.Channel;
+import io.netty.channel.socket.DatagramChannel;
+import io.netty.channel.ServerChannel;
 import io.netty.channel.ChannelFutureListener;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInitializer;
@@ -83,7 +94,6 @@ import io.netty.handler.codec.http.EmptyHttpHeaders;
 import io.netty.handler.codec.http.FullHttpRequest;
 import io.netty.handler.codec.http.HttpHeaderNames;
 import io.netty.handler.codec.http.QueryStringDecoder;
-import io.netty.handler.codec.http.cookie.ClientCookieEncoder;
 import io.netty.handler.codec.http2.DefaultHttp2Headers;
 import io.netty.handler.codec.http2.DefaultHttp2PushPromiseFrame;
 import io.netty.handler.codec.http2.Http2ConnectionHandler;
@@ -94,10 +104,13 @@ import io.netty.handler.codec.http2.Http2StreamChannel;
 import io.netty.handler.codec.http2.Http2StreamChannelBootstrap;
 import io.netty.handler.codec.http2.HttpConversionUtil;
 import io.netty.handler.ssl.SslHandler;
+import io.netty.util.AttributeKey;
 import io.netty.util.ReferenceCounted;
 import io.netty.util.concurrent.Future;
 import io.netty.util.concurrent.GenericFutureListener;
 import org.jspecify.annotations.NonNull;
+import io.micronaut.http.server.ResponseFailureRecorder;
+import io.micronaut.http.server.netty.handler.OutboundAccess;
 import org.jspecify.annotations.Nullable;
 import org.reactivestreams.Publisher;
 import org.slf4j.Logger;
@@ -105,6 +118,7 @@ import org.slf4j.LoggerFactory;
 
 import javax.net.ssl.SSLSession;
 import java.net.InetSocketAddress;
+import java.net.SocketAddress;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.nio.charset.Charset;
@@ -113,6 +127,8 @@ import java.util.Iterator;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 /**
@@ -123,7 +139,11 @@ import java.util.function.Supplier;
  * @since 1.0
  */
 @Internal
-public final class NettyHttpRequest<T> extends AbstractNettyHttpRequest<T> implements HttpRequest<T>, PushCapableHttpRequest<T>, io.micronaut.http.FullHttpRequest<T>, ServerHttpRequest<T>, FormCapableHttpRequest<T>, RouteMetadataHolder {
+public final class NettyHttpRequest<T> extends AbstractNettyHttpRequest<T> implements HttpRequest<T>, PushCapableHttpRequest<T>, io.micronaut.http.FullHttpRequest<T>, ServerHttpRequest<T>, FormCapableHttpRequest<T>, RouteMetadataHolder, AsyncRequestBodySource, ResponseFailureRecorder {
+    /**
+     * Whether a listener exposes the default routes, set on the channel of the listener.
+     */
+    static final AttributeKey<Boolean> LISTENER_EXPOSES_DEFAULT_ROUTES = AttributeKey.valueOf("micronaut.listener.exposes-default-routes");
     private static final Logger LOG = LoggerFactory.getLogger(NettyHttpRequest.class);
 
     /**
@@ -177,6 +197,13 @@ public final class NettyHttpRequest<T> extends AbstractNettyHttpRequest<T> imple
     @SuppressWarnings("VisibilityModifier")
     public ArgumentBinder. @Nullable BindingResult<ConvertibleValues<?>> convertibleBody;
 
+    /**
+     * The propagated context of this request once its filters ran, which the request terminated
+     * event is published in.
+     */
+    @Nullable
+    PropagatedContext responseContext;
+
     private final NettyHttpHeaders headers;
     private final ChannelHandlerContext channelHandlerContext;
     private final HttpServerConfiguration serverConfiguration;
@@ -205,16 +232,46 @@ public final class NettyHttpRequest<T> extends AbstractNettyHttpRequest<T> imple
     @Nullable
     private volatile String uriTemplate;
     @Nullable
-    private NettyCookies nettyCookies;
+    @SuppressWarnings("java:S3077") // volatile only publishes the double-checked creation
+    private volatile NettyCookies nettyCookies;
+    /**
+     * Whether the request arrived through a server listener. The listener attributes
+     * ({@link io.micronaut.web.router.RouteAttributes#getListenerPort} and
+     * {@link io.micronaut.web.router.RouteAttributes#getListenerExposesDefaultRoutes}) are
+     * answered from this field and the two below while the attribute map does not exist, and are
+     * copied into the map when it is created, which is then their only store. So a request that
+     * sets no other attribute does not allocate the map for them.
+     */
+    private final boolean hasListener;
+    private final boolean listenerExposesDefaultRoutes;
+    private final int listenerPort;
     private final CloseableByteBody body;
     @Nullable
     private Object legacyBody;
+    @Nullable
+    private NettyByteBodyFactory byteBodyFactory;
     private final RequestResourceScope disposalResources = new RequestResourceScope();
+    /**
+     * The connection of this request, for the callbacks of
+     * {@link #whenResponseCompleted} and {@link #whenAbandoned}. Both referents are thread-safe
+     * themselves: volatile only publishes the reference.
+     */
+    @SuppressWarnings("java:S3077")
+    private volatile @Nullable OutboundAccess outboundAccess;
+    @SuppressWarnings("java:S3077")
+    private volatile @Nullable ResponseCallbacks responseCallbacks;
+    private volatile boolean responseCleanedUp;
+    private volatile boolean responseUpgraded;
+    /**
+     * The first failure of the response, guarded by this request.
+     */
+    private @Nullable Throwable responseFailure;
     @Nullable
     private ParsedFormType parsedFormType;
 
     @Nullable
-    private BodyConvertor bodyConvertor;
+    @SuppressWarnings("java:S3077") // volatile only publishes the double-checked creation, the convertor synchronizes itself
+    private volatile BodyConvertor<?> bodyConvertor;
     /**
      * The request that the request filters passed downstream, when they replaced this one. It is
      * set before the response is produced, and read when the response is written, after the
@@ -222,6 +279,7 @@ public final class NettyHttpRequest<T> extends AbstractNettyHttpRequest<T> imple
      */
     @Nullable
     private HttpRequest<?> filteredRequest;
+    private @Nullable AsyncRequestBodySource asyncBodies;
 
     /**
      * @param nettyRequest        The {@link io.netty.handler.codec.http.HttpRequest}
@@ -245,6 +303,39 @@ public final class NettyHttpRequest<T> extends AbstractNettyHttpRequest<T> imple
         this.channelHandlerContext = ctx;
         this.headers = new NettyHttpHeaders(nettyRequest.headers(), conversionService);
         this.body = body;
+        ProxyProtocolHandler.ProxiedAddresses proxied = ProxyProtocolHandler.find(ctx.channel());
+        if (proxied != null) {
+            setAttribute(HttpClientAddressResolver.PROXY_PROTOCOL_CLIENT_ADDRESS, proxied.source());
+        }
+        Channel listener = listenerChannel(ctx.channel());
+        if (listener != null) {
+            this.hasListener = true;
+            this.listenerExposesDefaultRoutes = Boolean.TRUE.equals(listener.attr(LISTENER_EXPOSES_DEFAULT_ROUTES).get());
+            // the routes with an explicit port match it. A UNIX domain socket has none, and the
+            // local address of a QUIC stream is not the address of its listener
+            this.listenerPort = listener.localAddress() instanceof InetSocketAddress address ? address.getPort() : -1;
+        } else {
+            this.hasListener = false;
+            this.listenerExposesDefaultRoutes = false;
+            this.listenerPort = -1;
+        }
+    }
+
+    /**
+     * The channel of the listener of a channel.
+     *
+     * @param channel The connection or a stream of it, {@code null} for a detached context
+     * @return The channel of the listener, or {@code null} if the channel is not of a listener
+     */
+    private static @Nullable Channel listenerChannel(@Nullable Channel channel) {
+        // a stream's parent is its connection (HTTP/2, the QUIC connection of an HTTP/3 stream),
+        // whose parent is the channel of the listener
+        for (Channel c = channel; c != null; c = c.parent()) {
+            if (c.hasAttr(LISTENER_EXPOSES_DEFAULT_ROUTES)) {
+                return c;
+            }
+        }
+        return null;
     }
 
     @Override
@@ -254,7 +345,31 @@ public final class NettyHttpRequest<T> extends AbstractNettyHttpRequest<T> imple
 
     @Override
     public ByteBodyFactory byteBodyFactory() {
-        return new NettyByteBodyFactory(channelHandlerContext.channel());
+        // one for the request, not one for each read of its body: a benign race at worst creates two
+        NettyByteBodyFactory factory = this.byteBodyFactory;
+        if (factory == null) {
+            factory = new NettyByteBodyFactory(channelHandlerContext.channel());
+            this.byteBodyFactory = factory;
+        }
+        return factory;
+    }
+
+    /**
+     * Set what gives the {@link AsyncRequestBody} of this request, see
+     * {@link AsyncRequestBody#of(HttpRequest)}.
+     *
+     * @param asyncBodies The source of the bodies
+     * @since 5.3.0
+     */
+    @Internal
+    public void setAsyncRequestBodySource(@Nullable AsyncRequestBodySource asyncBodies) {
+        this.asyncBodies = asyncBodies;
+    }
+
+    @Override
+    public @Nullable AsyncRequestBody asyncRequestBody(HttpRequest<?> request) {
+        AsyncRequestBodySource source = asyncBodies;
+        return source == null ? null : source.asyncRequestBody(request);
     }
 
     public void setLegacyBody(@Nullable Object legacyBody) {
@@ -333,16 +448,52 @@ public final class NettyHttpRequest<T> extends AbstractNettyHttpRequest<T> imple
     @Override
     public Optional<Object> getAttribute(CharSequence name) {
         String key = Objects.requireNonNull(name, "Name cannot be null").toString();
-        return RouteMetadataAttributes.getAttribute(this, attributes, key);
+        MutableConvertibleValues<Object> current = attributes;
+        if (current == null) {
+            Object listenerValue = listenerAttribute(key);
+            if (listenerValue != null) {
+                return Optional.of(listenerValue);
+            }
+        }
+        return RouteMetadataAttributes.getAttribute(this, current, key);
     }
 
+    @SuppressWarnings("unchecked")
     @Override
-    public <T> Optional<T> getAttribute(CharSequence name, Class<T> type) {
-        if (RouteMetadataAttributes.isAbsent(attributes, name)) {
-            // answered without creating the attribute map
-            return Optional.empty();
+    public <T> Optional<T> getAttribute(@Nullable CharSequence name, Class<T> type) {
+        // a null or empty name finds nothing, as RouteMetadataAttributes.getAttribute answers
+        MutableConvertibleValues<Object> current = attributes;
+        if (current == null && name != null) {
+            Object listenerValue = listenerAttribute(name.toString());
+            if (listenerValue != null) {
+                if ((type.isPrimitive() ? ReflectionUtils.getWrapperType(type) : type).isInstance(listenerValue)) {
+                    return Optional.of((T) listenerValue);
+                }
+                // a conversion: the map holds the listener attributes once created
+                return getAttributes().get(name, type);
+            }
         }
-        return getAttributes().get(name.toString(), type);
+        return RouteMetadataAttributes.getAttribute(this, current, name, type);
+    }
+
+    /**
+     * A listener attribute held in the fields, for use while the attribute map does not exist.
+     *
+     * @param key The attribute name
+     * @return The value, or {@code null} if the key is not a listener attribute or the request
+     * did not arrive through a listener
+     */
+    private @Nullable Object listenerAttribute(String key) {
+        if (!hasListener) {
+            return null;
+        }
+        if (key.equals(RouteAttributes.LISTENER_PORT)) {
+            return listenerPort;
+        }
+        if (key.equals(RouteAttributes.LISTENER_EXPOSES_DEFAULT_ROUTES)) {
+            return listenerExposesDefaultRoutes;
+        }
+        return null;
     }
 
     @Override
@@ -422,11 +573,25 @@ public final class NettyHttpRequest<T> extends AbstractNettyHttpRequest<T> imple
         return cookies;
     }
 
+    /**
+     * The address of the peer of the connection: on a listener with the PROXY protocol enabled,
+     * the load balancer. The client it reports is the
+     * {@link io.micronaut.http.server.util.HttpClientAddressResolver#PROXY_PROTOCOL_CLIENT_ADDRESS}
+     * attribute. Over HTTP/3, the address the client opened the connection from, also after the
+     * client migrates to another one. {@code null} if the peer has no IP address, e.g. on a UNIX
+     * domain socket listener.
+     *
+     * @return The remote address
+     */
     @Override
-    public InetSocketAddress getRemoteAddress() {
-        return (InetSocketAddress) getChannelHandlerContext()
-            .channel()
-            .remoteAddress();
+    public @Nullable InetSocketAddress getRemoteAddress() {
+        Channel channel = getChannelHandlerContext().channel();
+        if (channel.remoteAddress() instanceof InetSocketAddress address) {
+            return address;
+        }
+        // the address of a QUIC stream is a stream id
+        QuicConnectionAddresses quic = QuicConnectionAddresses.find(channel);
+        return quic == null ? null : quic.remote();
     }
 
     @Override
@@ -434,6 +599,24 @@ public final class NettyHttpRequest<T> extends AbstractNettyHttpRequest<T> imple
         return (InetSocketAddress) getChannelHandlerContext()
             .channel()
             .localAddress();
+    }
+
+    /**
+     * The local address of the channel the connection was accepted on: the server channel of a
+     * TCP listener, or the UDP channel of an HTTP/3 listener, which the connection and stream
+     * channels descend from. A connection without such a channel, e.g. one accepted by another
+     * process and handed over as a file descriptor, has no listener address.
+     *
+     * @return The address the listener is bound to, or {@code null}
+     */
+    @Override
+    public @Nullable SocketAddress getListenerAddress() {
+        Channel channel = getChannelHandlerContext().channel();
+        while (channel.parent() != null) {
+            channel = channel.parent();
+        }
+        // the local address of any other channel is the address the connection arrived at
+        return channel instanceof ServerChannel || channel instanceof DatagramChannel ? channel.localAddress() : null;
     }
 
     @Override
@@ -445,7 +628,11 @@ public final class NettyHttpRequest<T> extends AbstractNettyHttpRequest<T> imple
     @Override
     public boolean isSecure() {
         ChannelHandlerContext channelHandlerContext = getChannelHandlerContext();
-        return channelHandlerContext.pipeline().get(SslHandler.class) != null;
+        // QUIC, the transport of HTTP/3, always encrypts, with no SslHandler in the pipeline of a stream
+        // pipeline().get returns null when the handler is absent
+        //noinspection ConstantValue
+        return channelHandlerContext.pipeline().get(SslHandler.class) != null
+            || QuicConnectionAddresses.find(channelHandlerContext.channel()) != null;
     }
 
     @Override
@@ -466,6 +653,10 @@ public final class NettyHttpRequest<T> extends AbstractNettyHttpRequest<T> imple
                 attributes = this.attributes;
                 if (attributes == null) {
                     attributes = new RouteMetadataAttributes(this, 8);
+                    if (hasListener) {
+                        attributes.put(RouteAttributes.LISTENER_EXPOSES_DEFAULT_ROUTES, listenerExposesDefaultRoutes);
+                        attributes.put(RouteAttributes.LISTENER_PORT, listenerPort);
+                    }
                     this.attributes = attributes;
                 }
             }
@@ -528,6 +719,110 @@ public final class NettyHttpRequest<T> extends AbstractNettyHttpRequest<T> imple
     }
 
     /**
+     * Set the connection of this request, which serves the callbacks of
+     * {@link #whenResponseCompleted} and {@link #whenAbandoned}.
+     *
+     * @param outboundAccess The connection
+     */
+    @Internal
+    public void outboundAccess(OutboundAccess outboundAccess) {
+        this.outboundAccess = outboundAccess;
+    }
+
+    @Override
+    public boolean whenResponseCompleted(Consumer<@Nullable Throwable> callback) {
+        Objects.requireNonNull(callback, "callback");
+        ResponseCallbacks callbacks = responseCallbacks();
+        return callbacks != null && callbacks.whenCompleted(callback);
+    }
+
+    @Override
+    public @Nullable Runnable whenAbandoned(Runnable callback) {
+        Objects.requireNonNull(callback, "callback");
+        ResponseCallbacks callbacks = responseCallbacks();
+        return callbacks == null ? null : callbacks.whenAbandoned(callback);
+    }
+
+    /**
+     * @return The callbacks, created on first use, or {@code null} if this request has no
+     * connection or its response is already done
+     */
+    private @Nullable ResponseCallbacks responseCallbacks() {
+        ResponseCallbacks callbacks = responseCallbacks;
+        if (callbacks != null) {
+            return callbacks;
+        }
+        OutboundAccess access = outboundAccess;
+        if (access == null) {
+            return null;
+        }
+        synchronized (this) {
+            callbacks = responseCallbacks;
+            if (callbacks == null) {
+                if (responseCleanedUp) {
+                    return null;
+                }
+                callbacks = new ResponseCallbacks(access, responseFailure);
+                responseCallbacks = callbacks;
+            }
+        }
+        if (responseUpgraded) {
+            callbacks.upgraded();
+        }
+        // the response may have been cleaned up in the meantime, see responseCleanedUp
+        if (responseCleanedUp) {
+            callbacks.cleanedUp();
+        }
+        return callbacks;
+    }
+
+    /**
+     * Remember why the response to this request failed, for the callbacks of
+     * {@link #whenResponseCompleted}. The first failure wins.
+     *
+     * @param cause The failure
+     */
+    @Override
+    public void responseFailed(Throwable cause) {
+        // the transfer to the callbacks happens under the lock, so that they keep the same first failure
+        synchronized (this) {
+            if (responseFailure == null) {
+                responseFailure = cause;
+                ResponseCallbacks callbacks = responseCallbacks;
+                if (callbacks != null) {
+                    callbacks.fail(cause);
+                }
+            }
+        }
+    }
+
+    /**
+     * The response switched the protocol of the connection, e.g. a WebSocket handshake: the
+     * connection closing later ends the new protocol, it does not abandon this request.
+     */
+    @Internal
+    public void responseUpgraded() {
+        responseUpgraded = true;
+        ResponseCallbacks callbacks = responseCallbacks;
+        if (callbacks != null) {
+            callbacks.upgraded();
+        }
+    }
+
+    /**
+     * The request is cleaned up after its response: settle the callbacks of
+     * {@link #whenResponseCompleted} once the final write of the response completes.
+     */
+    void responseCleanedUp() {
+        // a volatile write before the read, so that a concurrent first registration sees one or the other
+        responseCleanedUp = true;
+        ResponseCallbacks callbacks = responseCallbacks;
+        if (callbacks != null) {
+            callbacks.cleanedUp();
+        }
+    }
+
+    /**
      * Release and cleanup resources.
      */
     @Internal
@@ -537,6 +832,13 @@ public final class NettyHttpRequest<T> extends AbstractNettyHttpRequest<T> imple
             body.close();
         } catch (Throwable t) {
             failure = t;
+        }
+        try {
+            // the response has been written, a streaming body argument the route never subscribed to
+            // would otherwise stay buffered and stall the connection
+            BasicHttpAttributes.discardUnsubscribedBodies(this);
+        } catch (Throwable t) {
+            failure = RequestResourceScope.addFailure(failure, t);
         }
         if (attributes != null) {
             try {
@@ -855,13 +1157,22 @@ public final class NettyHttpRequest<T> extends AbstractNettyHttpRequest<T> imple
 
     @Override
     public @NonNull Publisher<RawFormField> getRawFormFields(ByteBody byteBody) {
+        return formFields(byteBody, true);
+    }
+
+    @Override
+    public @NonNull Publisher<RawFormField> getEncodedFormFields(ByteBody byteBody) {
+        return formFields(byteBody, false);
+    }
+
+    private Publisher<RawFormField> formFields(ByteBody byteBody, boolean decodeContent) {
         NettyHttpServerConfiguration nhsc = (NettyHttpServerConfiguration) serverConfiguration;
         long undecodedLimit = Math.min(nhsc.getFieldMaxBufferedBytes(), nhsc.getFormMaxBufferedBytes());
         Charset charset = getCharacterEncoding();
         PostBodyDecoder.Builder builder = PostBodyDecoder.builder()
             .charset(charset)
             .maxFields(nhsc.getFormMaxFields())
-            .enableQuirks(nhsc.getFormDecoderQuirks().toArray(new DecoderQuirk[0]))
+            .enableQuirks(nhsc.getEffectiveFormDecoderQuirks().toArray(new DecoderQuirk[0]))
             .undecodedLimit(undecodedLimit > Integer.MAX_VALUE ? Integer.MAX_VALUE : (int) undecodedLimit);
 
         FormType formType = parseFormType();
@@ -880,13 +1191,29 @@ public final class NettyHttpRequest<T> extends AbstractNettyHttpRequest<T> imple
             channelHandlerContext.channel(),
             new BodySizeLimits(nhsc.getFieldMaxBytes(), nhsc.getFieldMaxBufferedBytes()),
             new BodySizeLimits(nhsc.getFormMaxBytes(), nhsc.getFormMaxBufferedBytes()),
-            byteBody
+            byteBody,
+            content(decodeContent, nhsc.getEffectiveFormDecoderQuirks())
         ).fields();
     }
 
     @Override
     public boolean hasFormBody() {
         return parseFormType() != null;
+    }
+
+    /**
+     * @param decode Whether the content is decoded
+     * @param quirks The quirks of the decoder
+     * @return How the form reads the content of its fields: undecoded content is only validated
+     * when the decoder refuses malformed percent escapes, which it checks when it decodes
+     */
+    private static FormDemuxer.Content content(boolean decode, Set<DecoderQuirk> quirks) {
+        if (decode) {
+            return FormDemuxer.Content.DECODED;
+        }
+        return quirks.contains(DecoderQuirk.REFUSE_NON_HEX_PERCENT_DECODE) || quirks.contains(DecoderQuirk.REFUSE_SHORT_PERCENT_DECODE)
+            ? FormDemuxer.Content.UNDECODED_VALIDATED
+            : FormDemuxer.Content.UNDECODED;
     }
 
     /**
@@ -963,12 +1290,13 @@ public final class NettyHttpRequest<T> extends AbstractNettyHttpRequest<T> imple
     /**
      * Mutable version of the request.
      */
-    private final class NettyMutableHttpRequest implements MutableHttpRequest<T>, NettyHttpRequestBuilder, RouteMetadataHolder, ServerHttpRequest<T>, FormCapableHttpRequest<T> {
+    private final class NettyMutableHttpRequest implements MutableHttpRequest<T>, NettyHttpRequestBuilder, RouteMetadataHolder, ServerHttpRequest<T>, FormCapableHttpRequest<T>, AsyncRequestBodySource, ResponseFailureRecorder {
 
         @Nullable
         private URI uri;
         @Nullable
-        private MutableHttpParameters httpParameters;
+        @SuppressWarnings("java:S3077") // volatile only publishes the double-checked creation
+        private volatile MutableHttpParameters httpParameters;
         @Nullable
         private Object body;
         /**
@@ -1027,6 +1355,14 @@ public final class NettyHttpRequest<T> extends AbstractNettyHttpRequest<T> imple
         }
 
         @Override
+        public Publisher<RawFormField> getEncodedFormFields(ByteBody byteBody) {
+            if (bodySet) {
+                throw new IllegalStateException("The body of the request was set: it has no form fields to read");
+            }
+            return NettyHttpRequest.this.getEncodedFormFields(byteBody);
+        }
+
+        @Override
         public void addDisposalResource(Runnable dispose) {
             NettyHttpRequest.this.addDisposalResource(dispose);
         }
@@ -1041,7 +1377,8 @@ public final class NettyHttpRequest<T> extends AbstractNettyHttpRequest<T> imple
         @Override
         public MutableHttpRequest<T> cookie(Cookie cookie) {
             if (cookie instanceof NettyCookie nettyCookie) {
-                String value = ClientCookieEncoder.LAX.encode(nettyCookie.getNettyCookie());
+                // the shared encoder rejects a ';' that would add another cookie pair
+                String value = ClientCookieEncoder.INSTANCE.encode(nettyCookie);
                 headers.add(HttpHeaderNames.COOKIE, value);
             }
             return this;
@@ -1071,8 +1408,28 @@ public final class NettyHttpRequest<T> extends AbstractNettyHttpRequest<T> imple
         }
 
         @Override
+        public @Nullable AsyncRequestBody asyncRequestBody(HttpRequest<?> request) {
+            return NettyHttpRequest.this.asyncRequestBody(request);
+        }
+
+        @Override
         public ByteBodyFactory byteBodyFactory() {
             return NettyHttpRequest.this.byteBodyFactory();
+        }
+
+        @Override
+        public boolean whenResponseCompleted(Consumer<@Nullable Throwable> callback) {
+            return NettyHttpRequest.this.whenResponseCompleted(callback);
+        }
+
+        @Override
+        public @Nullable Runnable whenAbandoned(Runnable callback) {
+            return NettyHttpRequest.this.whenAbandoned(callback);
+        }
+
+        @Override
+        public void responseFailed(Throwable cause) {
+            NettyHttpRequest.this.responseFailed(cause);
         }
 
         @Override
@@ -1161,6 +1518,11 @@ public final class NettyHttpRequest<T> extends AbstractNettyHttpRequest<T> imple
             return NettyHttpRequest.this.getMethod();
         }
 
+        @Override
+        public String getMethodName() {
+            return NettyHttpRequest.this.getMethodName();
+        }
+
         // the connection is the connection of the request, whatever the URI of the view
 
         @Override
@@ -1169,13 +1531,18 @@ public final class NettyHttpRequest<T> extends AbstractNettyHttpRequest<T> imple
         }
 
         @Override
-        public InetSocketAddress getRemoteAddress() {
+        public @Nullable InetSocketAddress getRemoteAddress() {
             return NettyHttpRequest.this.getRemoteAddress();
         }
 
         @Override
         public InetSocketAddress getServerAddress() {
             return NettyHttpRequest.this.getServerAddress();
+        }
+
+        @Override
+        public @Nullable SocketAddress getListenerAddress() {
+            return NettyHttpRequest.this.getListenerAddress();
         }
 
         @Override

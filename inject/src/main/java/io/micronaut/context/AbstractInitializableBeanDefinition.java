@@ -17,13 +17,16 @@ package io.micronaut.context;
 
 import io.micronaut.context.DefaultBeanContext.ListenersSupplier;
 import io.micronaut.context.annotation.ConfigurationProperties;
+import io.micronaut.context.annotation.Context;
 import io.micronaut.context.annotation.DependsOn;
 import io.micronaut.context.annotation.EachBean;
 import io.micronaut.context.annotation.Parameter;
 import io.micronaut.context.annotation.Property;
+import io.micronaut.context.annotation.Prototype;
 import io.micronaut.context.annotation.Value;
 import io.micronaut.context.env.ConfigurationPath;
 import io.micronaut.context.env.Environment;
+import io.micronaut.context.env.PropertySourcePropertyResolver;
 import io.micronaut.context.event.BeanInitializedEventListener;
 import io.micronaut.context.event.BeanInitializingEvent;
 import io.micronaut.context.exceptions.BeanContextException;
@@ -59,6 +62,7 @@ import io.micronaut.inject.ParametrizedInstantiatableBeanDefinition;
 import io.micronaut.inject.ValidatedBeanDefinition;
 import io.micronaut.inject.annotation.AbstractEnvironmentAnnotationMetadata;
 import io.micronaut.inject.annotation.EvaluatedAnnotationMetadata;
+import io.micronaut.inject.proxy.InterceptedBeanProxy;
 import io.micronaut.inject.qualifiers.InterceptorBindingQualifier;
 import io.micronaut.inject.qualifiers.Qualifiers;
 import io.micronaut.inject.qualifiers.TypeAnnotationQualifier;
@@ -85,6 +89,7 @@ import java.util.OptionalInt;
 import java.util.OptionalLong;
 import java.util.Set;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.stream.Stream;
 
 /**
@@ -109,6 +114,7 @@ public abstract class AbstractInitializableBeanDefinition<T> extends AbstractBea
     implements InstantiatableBeanDefinition<T>, InjectableBeanDefinition<T>, EnvironmentConfigurable, BeanContextConfigurable {
     @SuppressWarnings("OptionalUsedAsFieldOrParameterType")
     private static final Optional<Class<? extends Annotation>> SINGLETON_SCOPE = Optional.of(Singleton.class);
+    private static final Object NO_CLI_PREFIX = new Object();
 
     private final Class<T> type;
     private final AnnotationMetadata annotationMetadata;
@@ -144,6 +150,38 @@ public abstract class AbstractInitializableBeanDefinition<T> extends AbstractBea
 
     @Nullable
     private Qualifier<T> declaredQualifier;
+    // a null qualifier is a result too: without the flag an unqualified bean recomputed it on every creation
+    // volatile: written after the qualifier, so that a thread seeing it set also sees the qualifier
+    private volatile boolean declaredQualifierResolved;
+
+    /**
+     * The values kept by {@link #getCachedValue(Class, Function)} and {@link #getCachedUnevaluatedValue(Class, Function)},
+     * laid out as {@link KeptValues} describes. {@code null} until a value is kept.
+     */
+    @SuppressWarnings("java:S3077") // never modified once published: volatile publishes it
+    private volatile KeptValues.@Nullable Snapshot cachedValues;
+    private byte scopedProxyFlag;
+    private byte hasDependsOnFlag;
+    @Nullable
+    @SuppressWarnings("java:S3077") // holds a String or a sentinel, both immutable: volatile only publishes it
+    private volatile Object cliPrefix;
+    /**
+     * How the values of {@link #getCachedValue(Class, Function)} are kept, set when the definition is configured for a
+     * context: a definition that no context configured, such as the reference a context loads definitions from,
+     * keeps none. The definition is configured before it is published to callers.
+     */
+    private byte cacheMode = KeptValues.CACHE_NEVER;
+    /**
+     * How the values of {@link #getCachedUnevaluatedValue(Class, Function)} are kept: as {@link #cacheMode}, ignoring
+     * the evaluated expressions.
+     */
+    private byte unevaluatedCacheMode = KeptValues.CACHE_NEVER;
+    /**
+     * The properties of the environment, whose revision the values are kept for.
+     */
+    @Nullable
+    private PropertySourcePropertyResolver properties;
+    private boolean cachedValuesConfigured;
 
     @Internal
     @UsedByGeneratedCode
@@ -173,7 +211,10 @@ public abstract class AbstractInitializableBeanDefinition<T> extends AbstractBea
         this.methodInjection = methodInjection;
         this.fieldInjection = fieldInjection;
         this.annotationInjection = annotationInjection;
-        this.executableMethodsDefinition = executableMethodsDefinition;
+        // The generated definition is shared by the contexts loading this bean definition: the copy gives the
+        // methods, and the values they keep, to the context loading this instance
+        this.executableMethodsDefinition = executableMethodsDefinition instanceof AbstractExecutableMethodsDefinition<T> generated
+            ? generated.copy() : executableMethodsDefinition;
         this.typeArgumentsMap = typeArgumentsMap;
         this.precalculatedInfo = precalculatedInfo;
     }
@@ -181,10 +222,116 @@ public abstract class AbstractInitializableBeanDefinition<T> extends AbstractBea
     @Override
     @Nullable
     public Qualifier<T> getDeclaredQualifier() {
-        if (declaredQualifier == null) {
+        if (!declaredQualifierResolved) {
             declaredQualifier = InstantiatableBeanDefinition.super.getDeclaredQualifier();
+            declaredQualifierResolved = true;
         }
         return declaredQualifier;
+    }
+
+    @Override
+    @SuppressWarnings({"unchecked", "NullAway", "java:S2637"}) // V is nullable when the factory returns null
+    public final <V extends @Nullable Object> V getCachedValue(Class<V> key, Function<? super BeanDefinition<T>, ? extends V> factory) {
+        PropertySourcePropertyResolver token = properties;
+        long revision = KeptValues.revision(cacheMode, token);
+        if (revision == KeptValues.NOT_CACHEABLE) {
+            return factory.apply(this);
+        }
+        Object kept = KeptValues.find(cachedValues, token, revision, key, KeptValues.VALUE);
+        if (kept == null) {
+            kept = keep(token, revision, key, KeptValues.VALUE, KeptValues.mask(factory.apply(this)));
+        }
+        return (V) KeptValues.unmask(kept);
+    }
+
+    @Override
+    @SuppressWarnings({"unchecked", "NullAway", "java:S2637"}) // V is nullable when the factory returns null
+    public final <V extends @Nullable Object> V getCachedUnevaluatedValue(Class<V> key, Function<? super BeanDefinition<T>, ? extends V> factory) {
+        PropertySourcePropertyResolver token = properties;
+        long revision = KeptValues.revision(unevaluatedCacheMode, token);
+        if (revision == KeptValues.NOT_CACHEABLE) {
+            return factory.apply(this);
+        }
+        Object kept = KeptValues.find(cachedValues, token, revision, key, KeptValues.UNEVALUATED_VALUE);
+        if (kept == null) {
+            kept = keep(token, revision, key, KeptValues.UNEVALUATED_VALUE, KeptValues.mask(factory.apply(this)));
+        }
+        return (V) KeptValues.unmask(kept);
+    }
+
+    final boolean isScopedProxyDefinition(String scopedProxyAnnotation) {
+        byte flag = scopedProxyFlag;
+        if (flag == 0) {
+            boolean result = getAnnotationMetadata().hasStereotype(scopedProxyAnnotation);
+            scopedProxyFlag = result ? (byte) 2 : (byte) 1;
+            return result;
+        }
+        return flag == 2;
+    }
+
+    final boolean hasDependsOnAnnotation() {
+        byte flag = hasDependsOnFlag;
+        if (flag == 0) {
+            boolean result = getAnnotationMetadata().hasAnnotation(DependsOn.class);
+            hasDependsOnFlag = result ? (byte) 2 : (byte) 1;
+            return result;
+        }
+        return flag == 2;
+    }
+
+    /**
+     * Keeps the value under the key, unless another call kept one first, or the configuration or the revision it was
+     * computed for changed meanwhile. Synchronized with {@link #configureCachedValues(Environment)}.
+     *
+     * @param token    The properties the value was computed with
+     * @param revision The revision the value was computed for
+     * @param key      The key
+     * @param kind     The kind of value
+     * @param value    The value, masked
+     * @return The kept value, masked
+     */
+    private synchronized Object keep(@Nullable PropertySourcePropertyResolver token, long revision, Class<?> key, byte kind, Object value) {
+        byte mode = kind == KeptValues.UNEVALUATED_VALUE ? unevaluatedCacheMode : cacheMode;
+        if (token != properties || KeptValues.revision(mode, token) != revision) {
+            return value;
+        }
+        KeptValues.Snapshot values = cachedValues;
+        Object kept = KeptValues.find(values, token, revision, key, kind);
+        if (kept != null) {
+            return kept;
+        }
+        cachedValues = KeptValues.with(values, token, revision, key, kind, value);
+        return value;
+    }
+
+    /**
+     * Computes how values derived from this definition are kept by the context it is loaded for, and drops the values
+     * kept so far.
+     *
+     * <p>A value may read the metadata of any member of the definition, whose property placeholders no flag of the
+     * definition tells about, so with an environment the values are kept for a revision of its properties, and
+     * computed again once the property sources change, even when nothing they read has a placeholder. An environment
+     * that keeps no revision keeps no values. Without an environment, as in a context that is not an application
+     * context, values are kept for good. Any evaluated expression of the definition or of its members keeps
+     * {@link #getCachedValue(Class, Function)} from keeping values.</p>
+     *
+     * @param env The environment of the context, or {@code null}
+     */
+    private synchronized void configureCachedValues(@Nullable Environment env) {
+        PropertySourcePropertyResolver resolver = KeptValues.propertiesOf(env);
+        byte mode;
+        if (env == null) {
+            mode = KeptValues.CACHE_STATIC;
+        } else if (resolver != null) {
+            mode = KeptValues.CACHE_PER_REVISION;
+        } else {
+            mode = KeptValues.CACHE_NEVER;
+        }
+        properties = resolver;
+        unevaluatedCacheMode = mode;
+        cacheMode = hasEvaluatedExpressions() || annotationMetadata.hasEvaluatedExpressions() ? KeptValues.CACHE_NEVER : mode;
+        cachedValues = null;
+        cachedValuesConfigured = true;
     }
 
     @Override
@@ -433,6 +580,7 @@ public abstract class AbstractInitializableBeanDefinition<T> extends AbstractBea
             constructorInjectionPoint = point;
         } else if (constructor instanceof MethodReference methodConstructor) {
             if ("<init>".equals(methodConstructor.methodName)) {
+                //noinspection unchecked
                 DefaultConstructorInjectionPoint<T> point = new DefaultConstructorInjectionPoint<>(
                     this,
                     methodConstructor.declaringType,
@@ -565,6 +713,7 @@ public abstract class AbstractInitializableBeanDefinition<T> extends AbstractBea
         }
         List<FieldInjectionPoint<T, ?>> fieldInjectionPoints = new ArrayList<>(fieldInjection.length);
         for (FieldReference fieldReference : fieldInjection) {
+            //noinspection unchecked
             FieldInjectionPoint<T, ?> fieldInjectionPoint = new DefaultFieldInjectionPoint<>(
                     this,
                     fieldReference.declaringType,
@@ -678,6 +827,9 @@ public abstract class AbstractInitializableBeanDefinition<T> extends AbstractBea
     @Override
     public final void configure(Environment environment) {
         if (environment != null) {
+            if (environment != this.environment || !cachedValuesConfigured) {
+                configureCachedValues(environment);
+            }
             this.environment = environment;
             if (constructorInjectionPoint instanceof EnvironmentConfigurable environmentConfigurable) {
                 environmentConfigurable.configure(environment);
@@ -704,6 +856,10 @@ public abstract class AbstractInitializableBeanDefinition<T> extends AbstractBea
 
     @Override
     public void configure(BeanContext beanContext) {
+        if (beanContext != null && !cachedValuesConfigured) {
+            // a context that is not an application context configures no environment
+            configureCachedValues(environment);
+        }
         if (beanContext == null || !hasEvaluatedExpressions()) {
             return;
         }
@@ -895,20 +1051,28 @@ public abstract class AbstractInitializableBeanDefinition<T> extends AbstractBea
         final List<Map.Entry<Class<?>, ListenersSupplier<BeanInitializedEventListener>>> beanInitializedEventListeners
                 = ((DefaultBeanContext) context).beanInitializedEventListeners;
         if (CollectionUtils.isNotEmpty(beanInitializedEventListeners)) {
-            BeanInitializingEvent event = new BeanInitializingEvent(context, this, bean);
-            List<ListenersSupplier.ListenerAndOrder<BeanInitializedEventListener>> listeners = new ArrayList<>();
+            Class<T> beanType = getBeanType();
+            List<ListenersSupplier.ListenerAndOrder<BeanInitializedEventListener>> listeners = null;
             for (Map.Entry<Class<?>, ListenersSupplier<BeanInitializedEventListener>> entry : beanInitializedEventListeners) {
-                if (entry.getKey().isAssignableFrom(getBeanType())) {
+                if (entry.getKey().isAssignableFrom(beanType)) {
                     for (ListenersSupplier.ListenerAndOrder<BeanInitializedEventListener> listener : entry.getValue().get(resolutionContext)) {
+                        if (listeners == null) {
+                            listeners = new ArrayList<>(2);
+                        }
                         listeners.add(listener);
                     }
                 }
             }
-            OrderUtil.sort(listeners);
-            for (ListenersSupplier.ListenerAndOrder<BeanInitializedEventListener> listener : listeners) {
-                bean = listener.bean().onInitialized(event);
-                if (bean == null) {
-                    throw new BeanInstantiationException(resolutionContext, "Listener [" + listener + "] returned null from onInitialized event");
+            if (listeners != null) {
+                if (listeners.size() > 1) {
+                    OrderUtil.sort(listeners);
+                }
+                BeanInitializingEvent event = new BeanInitializingEvent(context, this, bean);
+                for (ListenersSupplier.ListenerAndOrder<BeanInitializedEventListener> listener : listeners) {
+                    bean = listener.bean().onInitialized(event);
+                    if (bean == null) {
+                        throw new BeanInstantiationException(resolutionContext, "Listener [" + listener + "] returned null from onInitialized event");
+                    }
                 }
             }
         }
@@ -1234,7 +1398,7 @@ public abstract class AbstractInitializableBeanDefinition<T> extends AbstractBea
         MethodReference methodRef = Objects.requireNonNull(methodInjection)[methodIndex];
         AnnotationMetadata parentAnnotationMetadata = methodRef.annotationMetadata;
         Argument<?> argument = methodRef.arguments[argIndex];
-        return resolveContainsValue(resolutionContext, context, parentAnnotationMetadata, argument, isValuePrefix);
+        return resolveContainsValue(resolutionContext, parentAnnotationMetadata, argument, isValuePrefix);
     }
 
     /**
@@ -2155,7 +2319,7 @@ public abstract class AbstractInitializableBeanDefinition<T> extends AbstractBea
     @Deprecated
     protected final boolean containsValueForField(BeanResolutionContext resolutionContext, BeanContext context, int fieldIndex, boolean isValuePrefix) {
         FieldReference fieldRef = Objects.requireNonNull(fieldInjection)[fieldIndex];
-        return resolveContainsValue(resolutionContext, context, fieldRef.argument.getAnnotationMetadata(), fieldRef.argument, isValuePrefix);
+        return resolveContainsValue(resolutionContext, fieldRef.argument.getAnnotationMetadata(), fieldRef.argument, isValuePrefix);
     }
 
     /**
@@ -2398,7 +2562,7 @@ public abstract class AbstractInitializableBeanDefinition<T> extends AbstractBea
         return propertyResolver.containsProperty(value);
     }
 
-    private boolean resolveContainsValue(BeanResolutionContext resolutionContext, BeanContext context, AnnotationMetadata parentAnnotationMetadata, Argument argument, boolean isValuePrefix) {
+    private boolean resolveContainsValue(BeanResolutionContext resolutionContext, AnnotationMetadata parentAnnotationMetadata, Argument<?> argument, boolean isValuePrefix) {
         PropertyResolver propertyResolver = resolutionContext.getPropertyResolver();
         if (propertyResolver == null) {
             return false;
@@ -2631,13 +2795,25 @@ public abstract class AbstractInitializableBeanDefinition<T> extends AbstractBea
     }
 
     @Nullable
-    private String resolveCliOption(String name) {
-        String attr = "cliPrefix";
-        AnnotationMetadata annotationMetadata = getAnnotationMetadata();
-        if (annotationMetadata.isPresent(ConfigurationProperties.class, attr)) {
-            return annotationMetadata.stringValue(ConfigurationProperties.class, attr).map(val -> val + name).orElse(null);
+    String resolveCliOption(String name) {
+        Object cached = cliPrefix;
+        if (cached == NO_CLI_PREFIX) {
+            return null;
         }
-        return null;
+        if (cached instanceof String prefix) {
+            return prefix + name;
+        }
+        AnnotationMetadata metadata = getAnnotationMetadata();
+        if (!metadata.isPresent(ConfigurationProperties.class, "cliPrefix")) {
+            cliPrefix = NO_CLI_PREFIX;
+            return null;
+        }
+        String resolved = metadata.stringValue(ConfigurationProperties.class, "cliPrefix").orElse(null);
+        // a placeholder or an evaluated expression can resolve to another prefix on the next lookup
+        if (!metadata.hasPropertyExpressions() && !metadata.hasEvaluatedExpressions()) {
+            cliPrefix = resolved != null ? resolved : NO_CLI_PREFIX;
+        }
+        return resolved != null ? resolved + name : null;
     }
 
     @SuppressWarnings({"unchecked", "rawtypes"})
@@ -2826,7 +3002,9 @@ public abstract class AbstractInitializableBeanDefinition<T> extends AbstractBea
                 throw new DependencyInjectionException(resolutionContext, "Cannot resolve bean registrations. Argument [" + returnType + "] missing generic type information.");
             }
             qualifier = qualifier == null ? resolveQualifier(resolutionContext, beanType, returnType) : qualifier;
-            Collection<BeanRegistration<I>> beanRegistrations = resolutionContext.getBeanRegistrations(beanType, qualifier);
+            Collection<BeanRegistration<I>> beanRegistrations = injectsOwnInterceptors(qualifier)
+                ? resolutionContext.getInterceptorRegistrations(beanType, qualifier)
+                : resolutionContext.getBeanRegistrations(beanType, qualifier);
             return coerceCollectionToCorrectType(returnType.getType(), beanRegistrations, resolutionContext, returnType);
         } catch (NoSuchBeanException e) {
             if (returnType.isNullable()) {
@@ -2834,6 +3012,21 @@ public abstract class AbstractInitializableBeanDefinition<T> extends AbstractBea
             }
             throw new DependencyInjectionException(resolutionContext, e);
         }
+    }
+
+    /**
+     * Whether an injection point qualified by an interceptor binding injects the interceptors of this bean itself.
+     * The subclass or introduction proxy the processor generates is the intercepted bean, and is injected with the
+     * interceptors bound to it in its constructor: they are created for it, as the interceptors of its lifecycle
+     * are, so an unscoped one is told the bean, see {@link InterceptionTarget}, and is found again by the other
+     * interception points of the bean. A proxy with a separate target is injected with interceptors of its own,
+     * shared by every target it fronts, which are resolved as any other dependency.
+     *
+     * @param qualifier The qualifier of the injection point
+     * @return True if the interceptors are the bean's own
+     */
+    private boolean injectsOwnInterceptors(@Nullable Qualifier<?> qualifier) {
+        return qualifier instanceof InterceptorBindingQualifier && !InterceptedBeanProxy.class.isAssignableFrom(getBeanType());
     }
 
     private <K> Argument<K> resolveArgument(BeanContext context, int argIndex, Argument<?> [] arguments) {
@@ -2929,6 +3122,59 @@ public abstract class AbstractInitializableBeanDefinition<T> extends AbstractBea
         boolean hasEvaluatedExpressions,
         @Nullable Argument<?> declaredBeanType
     ) {
+        /**
+         * Shared info for a plain {@code @Singleton} bean.
+         *
+         * @since 5.3.0
+         */
+        @UsedByGeneratedCode
+        public static final PrecalculatedInfo SINGLETON = new PrecalculatedInfo(
+            Optional.of(AnnotationUtil.SINGLETON), false, false, true, false, false, false, false, false, null);
+
+        /**
+         * Shared info for a plain {@code @Prototype} bean.
+         *
+         * @since 5.3.0
+         */
+        @UsedByGeneratedCode
+        public static final PrecalculatedInfo PROTOTYPE = new PrecalculatedInfo(
+            Optional.of(Prototype.class.getName()), false, false, false, false, false, false, false, false, null);
+
+        /**
+         * Shared info for an unscoped bean.
+         *
+         * @since 5.3.0
+         */
+        @UsedByGeneratedCode
+        public static final PrecalculatedInfo UNSCOPED = new PrecalculatedInfo(
+            Optional.empty(), false, false, false, false, false, false, false, false, null);
+
+        /**
+         * Shared info for a plain {@code @Context} bean.
+         *
+         * @since 5.3.0
+         */
+        @UsedByGeneratedCode
+        public static final PrecalculatedInfo CONTEXT = new PrecalculatedInfo(
+            Optional.of(Context.class.getName()), false, false, true, false, false, false, false, false, null);
+
+        /**
+         * Shared info for a {@code @Primary @Singleton} bean.
+         *
+         * @since 5.3.0
+         */
+        @UsedByGeneratedCode
+        public static final PrecalculatedInfo PRIMARY_SINGLETON = new PrecalculatedInfo(
+            Optional.of(AnnotationUtil.SINGLETON), false, false, true, true, false, false, false, false, null);
+
+        /**
+         * Shared info for a {@code @Singleton} bean requiring executable method processing at startup.
+         *
+         * @since 5.3.0
+         */
+        @UsedByGeneratedCode
+        public static final PrecalculatedInfo SINGLETON_PROCESS_METHODS = new PrecalculatedInfo(
+            Optional.of(AnnotationUtil.SINGLETON), false, false, true, false, false, false, true, false, null);
         public PrecalculatedInfo(Optional<String> scope, boolean isAbstract, boolean isIterable, boolean isSingleton, boolean isPrimary, boolean isConfigurationProperties, boolean isContainerType, boolean requiresMethodProcessing) {
             this(scope, isAbstract, isIterable, isSingleton, isPrimary, isConfigurationProperties, isContainerType, requiresMethodProcessing, false);
         }
@@ -3003,7 +3249,7 @@ public abstract class AbstractInitializableBeanDefinition<T> extends AbstractBea
                     }
                 }
             }
-            this.arguments = arguments == null ? new Argument[0] : arguments;
+            this.arguments = arguments == null ? Argument.ZERO_ARGUMENTS : arguments;
 
             this.annotationMetadata =
                 annotationMetadata == null

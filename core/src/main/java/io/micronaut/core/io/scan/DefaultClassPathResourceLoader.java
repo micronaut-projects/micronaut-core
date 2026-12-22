@@ -61,14 +61,16 @@ import java.util.stream.Stream;
 public class DefaultClassPathResourceLoader implements ClassPathResourceLoader {
 
     private final Logger log;
+    private final boolean logEnabled;
 
     private final ClassLoader classLoader;
     @Nullable
     private final String basePath;
     @Nullable
     private final URL baseURL;
-    private final Map<String, Boolean> isDirectoryCache = new ConcurrentLinkedHashMap.Builder<String, Boolean>()
-        .maximumWeightedCapacity(50).build();
+    @Nullable
+    @SuppressWarnings("java:S3077") // a concurrent map, created once: volatile only publishes it
+    private volatile Map<String, Boolean> isDirectoryCache;
     private final boolean missingPath;
     private final boolean checkBase;
 
@@ -112,6 +114,7 @@ public class DefaultClassPathResourceLoader implements ClassPathResourceLoader {
      */
     public DefaultClassPathResourceLoader(ClassLoader classLoader, @Nullable String basePath, boolean checkBase, boolean logEnabled) {
 
+        this.logEnabled = logEnabled;
         log = logEnabled ? LoggerFactory.getLogger(getClass()) : NOPLogger.NOP_LOGGER;
 
         this.classLoader = classLoader;
@@ -148,6 +151,9 @@ public class DefaultClassPathResourceLoader implements ClassPathResourceLoader {
             // classLoader.getResource(prefixPath(path)), and so does the isDirectory() check inside
             // it, so a miss used to scan the whole classpath three times. Startup probes for
             // configuration files that are usually absent, so the miss is the common case.
+            return Optional.empty();
+        }
+        if (!isWithinBaseDirectory(url, path)) {
             return Optional.empty();
         }
         if (startsWithBase(url)) {
@@ -273,6 +279,36 @@ public class DefaultClassPathResourceLoader implements ClassPathResourceLoader {
         }
     }
 
+    /**
+     * Whether a resource of a directory on the class path stays, once symbolic links are followed, inside the base
+     * directory of that class path entry. A loader with a base path, such as the one serving static resources,
+     * must not reach files outside of it through a symbolic link.
+     *
+     * @param url  The URL the class loader resolved
+     * @param path The requested path
+     * @return True if the resource is within the base directory, or is not a file of a directory with a base path
+     */
+    private boolean isWithinBaseDirectory(URL url, String path) {
+        if (StringUtils.isEmpty(basePath) || !"file".equals(url.getProtocol())) {
+            return true;
+        }
+        try {
+            Path file = Paths.get(url.toURI());
+            Path root = file;
+            int segments = file.getFileSystem().getPath(prefixPath(path)).normalize().getNameCount();
+            for (int i = 0; i < segments && root != null; i++) {
+                root = root.getParent();
+            }
+            if (root == null) {
+                return false;
+            }
+            Path baseDirectory = root.resolve(basePath).toRealPath();
+            return file.toRealPath().startsWith(baseDirectory);
+        } catch (URISyntaxException | IOException | RuntimeException e) {
+            return false;
+        }
+    }
+
     private boolean startsWithBase(URL url) {
         if (checkBase) {
             if (baseURL == null) {
@@ -303,7 +339,7 @@ public class DefaultClassPathResourceLoader implements ClassPathResourceLoader {
 
         if (!isDirectory) {
             URL url = classLoader.getResource(prefixPath(path));
-            if (url != null && startsWithBase(url)) {
+            if (url != null && startsWithBase(url) && isWithinBaseDirectory(url, path)) {
                 return Optional.of(url);
             }
         }
@@ -334,10 +370,13 @@ public class DefaultClassPathResourceLoader implements ClassPathResourceLoader {
         } catch (IOException e) {
             return Stream.empty();
         }
+        if (!all.hasMoreElements()) {
+            return Stream.empty();
+        }
         Stream.Builder<URL> builder = Stream.builder();
         while (all.hasMoreElements()) {
             URL url = all.nextElement();
-            if (startsWithBase(url)) {
+            if (startsWithBase(url) && isWithinBaseDirectory(url, path)) {
                 builder.accept(url);
             }
         }
@@ -358,7 +397,7 @@ public class DefaultClassPathResourceLoader implements ClassPathResourceLoader {
      */
     @Override
     public ResourceLoader forBase(String basePath) {
-        return new DefaultClassPathResourceLoader(classLoader, basePath);
+        return forBase(basePath, logEnabled);
     }
 
     /**
@@ -372,11 +411,10 @@ public class DefaultClassPathResourceLoader implements ClassPathResourceLoader {
         return new DefaultClassPathResourceLoader(classLoader, basePath, false, logEnabled);
     }
 
-    @SuppressWarnings("MagicNumber")
     private @Nullable String normalize(@Nullable String path) {
         if (path != null) {
-            if (path.startsWith("classpath:")) {
-                path = path.substring(10);
+            if (path.startsWith(PREFIX)) {
+                path = path.substring(PREFIX.length());
             }
             if (path.startsWith("/")) {
                 path = path.substring(1);
@@ -388,9 +426,19 @@ public class DefaultClassPathResourceLoader implements ClassPathResourceLoader {
         return path;
     }
 
+    private Map<String, Boolean> getIsDirectoryCache() {
+        Map<String, Boolean> cache = isDirectoryCache;
+        if (cache == null) {
+            cache = new ConcurrentLinkedHashMap.Builder<String, Boolean>()
+                .maximumWeightedCapacity(50).build();
+            isDirectoryCache = cache;
+        }
+        return cache;
+    }
+
     @SuppressWarnings("ConstantConditions")
     private boolean isDirectory(String path) {
-        return isDirectoryCache.computeIfAbsent(path, s -> {
+        return getIsDirectoryCache().computeIfAbsent(path, s -> {
             URL url = classLoader.getResource(prefixPath(path));
             if (url != null) {
                 try {
@@ -449,10 +497,9 @@ public class DefaultClassPathResourceLoader implements ClassPathResourceLoader {
         });
     }
 
-    @SuppressWarnings("MagicNumber")
     private String prefixPath(String path) {
-        if (path.startsWith("classpath:")) {
-            path = path.substring(10);
+        if (path.startsWith(PREFIX)) {
+            path = path.substring(PREFIX.length());
         }
         if (basePath != null) {
             if (path.startsWith("/")) {

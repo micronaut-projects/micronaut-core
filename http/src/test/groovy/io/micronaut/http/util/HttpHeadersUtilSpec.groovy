@@ -81,6 +81,10 @@ class HttpHeadersUtilSpec extends Specification {
         "fr-CH, fr;q=0.9, en;q=0.8, de;q=0.7, *;q=0.5" | "fr-CH"
         "fr-CH;q=0.9, en;q=0.8, de;q=0.7, *;q=0.5"     | "fr-CH"
         "*"                                            | null
+        ";;;"                                          | null
+        ",,"                                           | null
+        ",,;en"                                        | null
+        ";en"                                          | null
     }
 
     void "trace by logger name preserves masking and respects #level"(Level level) {
@@ -153,6 +157,7 @@ class HttpHeadersUtilSpec extends Specification {
         'iso-8859-1'                       || StandardCharsets.ISO_8859_1
         'utf-8, iso-8859-1;q=0.5, *;q=0.1' || StandardCharsets.UTF_8
         'utf-8, iso-8859-1;q=0.5'          || StandardCharsets.UTF_8
+        ';;;'                              || StandardCharsets.UTF_8
 
     }
 
@@ -229,5 +234,24 @@ class HttpHeadersUtilSpec extends Specification {
         "Trailers ;q=0.5, deflate"   | ["trailers"]
         "gzip"                       | []
         "trailersx, xtrailers"       | []
+    }
+
+    void "the forwarding headers are kept when Connection lists them"() {
+        given:
+        MutableHttpHeaders headers = HttpRequest.GET("/").headers
+        headers.add("Connection", "x-forwarded-for, X-Forwarded-Proto, X-Forwarded-Host, X-Forwarded-Port, X-Forwarded-Prefix, forwarded, X-Hop")
+        headers.add("X-Forwarded-For", "203.0.113.7")
+        headers.add("X-Forwarded-Proto", "https")
+        headers.add("X-Forwarded-Host", "gw.example")
+        headers.add("X-Forwarded-Port", "443")
+        headers.add("X-Forwarded-Prefix", "/api")
+        headers.add("Forwarded", "for=203.0.113.7")
+        headers.add("X-Hop", "1")
+
+        when:
+        HttpHeadersUtil.stripHopByHopHeaders(headers)
+
+        then:
+        headers.names().toList().sort() == ["Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Port", "X-Forwarded-Prefix", "X-Forwarded-Proto"]
     }
 }

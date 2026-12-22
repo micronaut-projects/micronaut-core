@@ -45,7 +45,6 @@ import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
 
 /**
@@ -66,10 +65,6 @@ public class FunctionClientAdvice implements MethodInterceptor<Object, Object> {
      */
     @Nullable
     private final AsyncFunctionDiscoveryClient asyncDiscoveryClient;
-    /**
-     * The function name of each method, which does not change.
-     */
-    private final Map<ExecutableMethod<?, ?>, String> functionNames = new ConcurrentHashMap<>();
 
     /**
      * Constructor.
@@ -124,9 +119,8 @@ public class FunctionClientAdvice implements MethodInterceptor<Object, Object> {
             body = parameterValueMap;
         }
 
-        String functionName = functionNames.computeIfAbsent(context.getExecutableMethod(), method ->
-            method.stringValue(AnnotationUtil.NAMED).orElseGet(() -> NameUtils.hyphenate(method.getMethodName(), true))
-        );
+        // The function name of the method doesn't change: the method keeps it
+        String functionName = context.getCachedValue(FunctionName.class, FunctionName::of).name();
 
         InterceptedMethod interceptedMethod = InterceptedMethod.of(context, conversionService);
         try {
@@ -174,21 +168,33 @@ public class FunctionClientAdvice implements MethodInterceptor<Object, Object> {
      */
     private CompletableFuture<@Nullable Object> invokeFnAsync(@Nullable Object body, String functionName, Argument<?> valueType) {
         return CompletionStagePublishers.compose(functionDefinition(functionName), def -> {
-            FunctionInvoker<Object, Publisher<Object>> functionInvoker = functionInvokerChooser.<Object, Publisher<Object>>choose(def)
+            FunctionInvoker functionInvoker = functionInvokerChooser.choose(def)
                 .orElseThrow(() -> new FunctionNotFoundException(def.getName()));
+            // an invoker that only returns publishers is adapted by the default invokeAsync;
+            // a stage-less invoker, like a mock that only stubs invoke, is called through its publisher
             @SuppressWarnings("unchecked")
-            Argument<Publisher<Object>> publisherType = (Argument<Publisher<Object>>) (Argument<?>) Argument.of(Publisher.class, valueType);
-            Publisher<Object> result = Objects.requireNonNull(
-                functionInvoker.invoke(def, body, publisherType),
-                "The function invoker returned no publisher"
+            CompletionStage<@Nullable Object> result = CompletionStagePublishers.orElse(
+                (CompletionStage<@Nullable Object>) functionInvoker.invokeAsync(def, body, valueType),
+                () -> invokePublisher(functionInvoker, def, body, valueType)
             );
-            return CompletionStagePublishers.map(CompletionStagePublishers.first(result, null), value -> {
-                if (value == null) {
+            return CompletionStagePublishers.map(result, value -> {
+                if (value == null && !valueType.isVoid() && valueType.getType() != Void.class) {
                     throw new FunctionNotFoundException(functionName);
                 }
                 return value;
             });
         });
+    }
+
+    @SuppressWarnings("unchecked")
+    private static CompletionStage<@Nullable Object> invokePublisher(FunctionInvoker functionInvoker, FunctionDefinition def,
+                                                                      @Nullable Object body, Argument<?> valueType) {
+        Argument<Publisher<Object>> publisherType = (Argument<Publisher<Object>>) (Argument<?>) Argument.of(Publisher.class, valueType);
+        Publisher<Object> result = Objects.requireNonNull(
+            (Publisher<Object>) functionInvoker.invoke(def, body, publisherType),
+            "The function invoker returned no publisher"
+        );
+        return CompletionStagePublishers.first(result, null);
     }
 
     /**
@@ -226,6 +232,19 @@ public class FunctionClientAdvice implements MethodInterceptor<Object, Object> {
                 throw error;
             }
             throw Exceptions.propagate(cause);
+        }
+    }
+
+
+    /**
+     * The name of the function a method invokes.
+     *
+     * @param name The function name
+     */
+    private record FunctionName(String name) {
+
+        static FunctionName of(ExecutableMethod<?, ?> method) {
+            return new FunctionName(method.stringValue(AnnotationUtil.NAMED).orElseGet(() -> NameUtils.hyphenate(method.getMethodName(), true)));
         }
     }
 

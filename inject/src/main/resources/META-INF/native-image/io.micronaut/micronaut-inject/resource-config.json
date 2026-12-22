@@ -1,10 +1,8 @@
 {
     "resources": {
         "includes": [
-            {"pattern": "META-INF/micronaut/.*$"}
-        ],
-        "excludes": [
-            {"pattern": "META-INF/micronaut/io\\.micronaut\\.inject\\.BeanDefinitionReference/.+$"}
+            {"pattern": "META-INF/micronaut/.*$"},
+            {"pattern": "io/micronaut/context/banner/micronaut-banner/.*$"}
         ]
     }
 }

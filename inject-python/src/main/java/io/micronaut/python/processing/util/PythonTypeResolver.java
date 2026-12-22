@@ -16,6 +16,8 @@
 package io.micronaut.python.processing.util;
 
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -61,6 +63,64 @@ public final class PythonTypeResolver {
 
     public PythonTypeResolver(PythonVisitorContext visitorContext) {
         this.visitorContext = visitorContext;
+    }
+
+    /**
+     * The type of a member of a Python declared annotation: the type the decorator parameter declares, as the
+     * generated Java annotation stub declares the member. A {@code list[X]} parameter is an array of {@code X},
+     * a {@code type} parameter is a {@code Class}, and a parameter with no type is given the type of its default
+     * value, a string when it has none. The rule has to agree with the stub generator, so that the element model
+     * reports the member the way the compiled annotation declares it.
+     *
+     * @param decoratorDef The decorator declaring the annotation
+     * @param memberName   The member
+     * @return The type of the member
+     * @since 5.3.0
+     */
+    public ClassElement annotationMemberType(DecoratorDef decoratorDef, String memberName) {
+        TypeRef typeRef = decoratorDef.memberTypes().get(memberName);
+        Object defaultValue = decoratorDef.members().get(memberName);
+        if (typeRef == null) {
+            if (defaultValue instanceof Boolean) {
+                return PrimitiveElement.BOOLEAN;
+            }
+            if (defaultValue instanceof Integer) {
+                return PrimitiveElement.INT;
+            }
+            if (defaultValue instanceof Long) {
+                return PrimitiveElement.LONG;
+            }
+            if (defaultValue instanceof Double || defaultValue instanceof Float) {
+                return PrimitiveElement.DOUBLE;
+            }
+            return resolve("str", Map.of());
+        }
+        if (isListType(typeRef.name()) && typeRef.typeArguments().size() == 1) {
+            return annotationMemberComponentType(typeRef.typeArguments().getFirst(), null).toArray();
+        }
+        return annotationMemberComponentType(typeRef, defaultValue);
+    }
+
+    private ClassElement annotationMemberComponentType(TypeRef typeRef, @Nullable Object defaultValue) {
+        if (isClassLiteralType(typeRef)) {
+            return visitorContext.getClassElement(Class.class).orElseGet(() -> ClassElement.of(Class.class));
+        }
+        ClassElement classElement = resolve(typeRef, Map.of());
+        if (classElement.getName().equals(Object.class.getName()) && defaultValue instanceof String) {
+            return resolve("str", Map.of());
+        }
+        return classElement;
+    }
+
+    private static boolean isListType(String typeName) {
+        return "list".equals(typeName) || "List".equals(typeName) || "typing.List".equals(typeName);
+    }
+
+    private static boolean isClassLiteralType(TypeRef typeRef) {
+        return "type".equals(typeRef.name())
+            || "typing.Type".equals(typeRef.name())
+            || "Class".equals(typeRef.name())
+            || Class.class.getName().equals(typeRef.name());
     }
 
     /**
@@ -114,6 +174,10 @@ public final class PythonTypeResolver {
             ClassElement baseType = resolvePythonTypeToJava(typeArguments.getFirst(), visitorContext, boundGenerics);
             return withTypeUseAnnotations(baseType, typeRef, typeArguments.subList(1, typeArguments.size()), visitorContext);
         }
+        if (isFinalType(name) && !typeArguments.isEmpty()) {
+            ClassElement baseType = resolvePythonTypeToJava(typeArguments.getFirst(), visitorContext, boundGenerics);
+            return withTypeUseDecorators(baseType, typeRef, typeUseDecorators, visitorContext);
+        }
         if (typeArguments.isEmpty()) {
             ClassElement boundGeneric = boundGenerics.get(name);
             if (boundGeneric != null) {
@@ -144,6 +208,10 @@ public final class PythonTypeResolver {
 
     private static boolean isAnnotatedType(String name) {
         return "Annotated".equals(name) || "typing.Annotated".equals(name);
+    }
+
+    private static boolean isFinalType(String name) {
+        return "Final".equals(name) || "typing.Final".equals(name) || "typing_extensions.Final".equals(name);
     }
 
     private static ClassElement withTypeUseAnnotations(
@@ -223,6 +291,15 @@ public final class PythonTypeResolver {
         }
         if (Set.class.getName().equals(rawName) && !typeArguments.isEmpty()) {
             return parameterizedType(rawType, Set.class, Map.of("E", resolveTypeArgument(typeArguments.get(0), visitorContext, boundGenerics)));
+        }
+        if (Collection.class.getName().equals(rawName) && !typeArguments.isEmpty()) {
+            return parameterizedType(rawType, Collection.class, Map.of("E", resolveTypeArgument(typeArguments.get(0), visitorContext, boundGenerics)));
+        }
+        if (Iterable.class.getName().equals(rawName) && !typeArguments.isEmpty()) {
+            return parameterizedType(rawType, Iterable.class, Map.of("T", resolveTypeArgument(typeArguments.get(0), visitorContext, boundGenerics)));
+        }
+        if (Iterator.class.getName().equals(rawName) && !typeArguments.isEmpty()) {
+            return parameterizedType(rawType, Iterator.class, Map.of("E", resolveTypeArgument(typeArguments.get(0), visitorContext, boundGenerics)));
         }
         if (Optional.class.getName().equals(rawName) && !typeArguments.isEmpty()) {
             return parameterizedType(rawType, Optional.class, Map.of("T", resolveTypeArgument(typeArguments.get(0), visitorContext, boundGenerics)));
@@ -309,12 +386,22 @@ public final class PythonTypeResolver {
                 visitorContext.getClassElement(ZoneOffset.class).orElse(ClassElement.of(ZoneOffset.class));
             case "UUID", "uuid.UUID" ->
                 visitorContext.getClassElement(UUID.class).orElse(ClassElement.of(UUID.class));
-            case "dict", "typing.Dict" ->
+            case "dict", "typing.Dict", "Mapping", "typing.Mapping", "collections.abc.Mapping",
+                 "MutableMapping", "typing.MutableMapping", "collections.abc.MutableMapping" ->
                 visitorContext.getClassElement(Map.class).orElse(ClassElement.of(Map.class));
-            case "list", "typing.List" ->
+            case "list", "typing.List", "Sequence", "typing.Sequence", "collections.abc.Sequence",
+                 "MutableSequence", "typing.MutableSequence", "collections.abc.MutableSequence" ->
                 visitorContext.getClassElement(List.class).orElse(ClassElement.of(List.class));
-            case "set", "typing.Set", "frozenset", "typing.FrozenSet" ->
+            case "set", "typing.Set", "frozenset", "typing.FrozenSet",
+                 "typing.MutableSet", "collections.abc.Set", "collections.abc.MutableSet",
+                 "AbstractSet", "typing.AbstractSet" ->
                 visitorContext.getClassElement(Set.class).orElse(ClassElement.of(Set.class));
+            case "Collection", "typing.Collection", "collections.abc.Collection" ->
+                visitorContext.getClassElement(Collection.class).orElse(ClassElement.of(Collection.class));
+            case "Iterable", "typing.Iterable", "collections.abc.Iterable" ->
+                visitorContext.getClassElement(Iterable.class).orElse(ClassElement.of(Iterable.class));
+            case "Iterator", "typing.Iterator", "collections.abc.Iterator" ->
+                visitorContext.getClassElement(Iterator.class).orElse(ClassElement.of(Iterator.class));
             case "typing.Optional" ->
                 visitorContext.getClassElement(Optional.class).orElse(ClassElement.of(Optional.class));
             default -> {

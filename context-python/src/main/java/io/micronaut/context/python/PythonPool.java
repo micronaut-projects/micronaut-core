@@ -23,6 +23,8 @@ import io.micronaut.context.event.BeanDestroyedEventListener;
 import io.micronaut.context.event.StartupEvent;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.order.Ordered;
+import io.micronaut.inject.BeanDefinition;
+import io.micronaut.inject.BeanDefinitionReference;
 import io.micronaut.runtime.exceptions.ApplicationStartupException;
 import io.micronaut.runtime.graceful.GracefulShutdownCapable;
 import jakarta.annotation.PostConstruct;
@@ -33,6 +35,7 @@ import org.graalvm.polyglot.Context;
 import org.graalvm.polyglot.Engine;
 import org.graalvm.polyglot.HostAccess;
 import org.graalvm.polyglot.PolyglotException;
+import org.graalvm.polyglot.Source;
 import org.graalvm.polyglot.Value;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
@@ -43,13 +46,16 @@ import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Queue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -77,6 +83,17 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
      */
     static final String PRESTART_THREAD_NAME = "python-pool-prestart";
 
+    /**
+     * The GraalPy option that lets more than one context of a process load C extension modules.
+     */
+    static final String ISOLATE_NATIVE_MODULES_OPTION = "python.IsolateNativeModules";
+
+    /**
+     * Whether the context it is evaluated in may access native code, after every customizer has run.
+     */
+    private static final Source NATIVE_ACCESS_SOURCE = Source.newBuilder(PYTHON,
+        "__graalpython__.native_access_is_available()", "micronaut-native-access.py").cached(true).buildLiteral();
+
     private static final Logger LOG = LoggerFactory.getLogger(PythonPool.class);
 
     /**
@@ -101,11 +118,13 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
      * The most contexts to default to, however many processors there are.
      */
     private static final int MAX_DEFAULT_SIZE = 8;
+
     private final Engine engine;
     private final HostAccess hostAccess;
     private final ApplicationContext applicationContext;
     private final GraalPyContextConfiguration contextConfiguration;
     private final @Nullable Duration warnThreshold;
+    private final @Nullable Duration maxWait;
 
     private final Context primaryContext;
     private final PythonApplicationRuntime runtime;
@@ -114,6 +133,24 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
     private final Queue<Context> pooledQueue = new ArrayDeque<>();
     private final List<Context> pooledContexts = new CopyOnWriteArrayList<>();
     private final Map<PythonEventLoop, Context> eventLoopContexts = new ConcurrentHashMap<>();
+    /**
+     * The contexts of terminated loops that wait to be idle before they close: still contexts of the
+     * pool for its shutdown, which must not report it drained while one executes. Guarded by this for
+     * additions, so a snapshot sees a context either here or in {@link #eventLoopContexts}.
+     */
+    private final java.util.Set<Context> retiringContexts = ConcurrentHashMap.newKeySet();
+    /**
+     * The contexts created beyond the target size for a thread that must not wait for one (see
+     * {@link #borrowWithoutWaiting()}), closed once released. Guarded by this for additions, so a
+     * snapshot of the pool sees each of them.
+     */
+    private final java.util.Set<Context> overflowContexts = ConcurrentHashMap.newKeySet();
+    /**
+     * The handles that detach the termination listeners of the event-loop contexts, by context: a loop
+     * that outlives the application (a shared loop, kept across dev-mode restarts) must not keep the
+     * closed pool and its contexts reachable through a listener.
+     */
+    private final Map<Context, Runnable> terminationListeners = new ConcurrentHashMap<>();
     private final Map<Context, Map<String, Value>> cache = new ConcurrentHashMap<>();
 
     private final Map<String, Map<String, Object>> scriptInjections = new ConcurrentHashMap<>();
@@ -128,6 +165,8 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
     private final AtomicLong waits = new AtomicLong();
     private final AtomicLong totalWaitNanos = new AtomicLong();
     private final AtomicLong maxWaitNanos = new AtomicLong();
+    private int activeContexts;
+    private int waitingThreads;
     private final AtomicBoolean gracefulShutdownStarted = new AtomicBoolean();
     private final CompletableFuture<Void> gracefulShutdown = new CompletableFuture<>();
     private final int targetSize;
@@ -136,6 +175,19 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
     /** Set once the application stops: no context is pre-started after it; guarded by this. */
     private boolean prestartStopped;
     private final AtomicReference<@Nullable Thread> prestartThread = new AtomicReference<>();
+    /**
+     * Whether C extension modules may load in one context only (see {@link #nativeModulesWarning}): a pre-started
+     * context then imports no application module, which could take the C API from the context that would
+     * otherwise have loaded the extension first. Written by {@link #init()}, before the application starts.
+     */
+    private volatile boolean nativeModulesShareOneContext = true;
+    /**
+     * Whether every context of the pool is known to load C extension modules in isolation (see
+     * {@link #isolationIsVerified}). Otherwise a pre-started context that may access native code imports no
+     * application module, whatever the primary context may do: a customizer can give each context other settings.
+     * Written by {@link #init()}, before the application starts.
+     */
+    private volatile boolean nativeModulesIsolated;
 
     /**
      * Create the pool coordinator around the primary context and shared engine.
@@ -166,6 +218,7 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
         this.contextConfiguration = contextConfiguration;
         int configuredPoolSize = configuration.size();
         this.warnThreshold = configuration.warnWait();
+        this.maxWait = configuration.maxWait();
         this.targetSize = configuration.enabled() ? (configuredPoolSize > 0 ? configuredPoolSize : computeDefaultSize()) : 0;
         this.prestart = prestartCount(configuration.prestart(), targetSize,
             applicationContext.getEnvironment().getActiveNames().contains(Environment.TEST));
@@ -293,6 +346,133 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
         }
         runtime.pool(this);
         cache.put(primaryContext, new ConcurrentHashMap<>());
+        // reported before the first request rather than left to fail the requests that happen to reach a
+        // context other than the one that loaded a C extension first
+        nativeModulesShareOneContext = warnIfNativeModulesShareOneContext();
+    }
+
+    /**
+     * Log a warning when the pooled contexts may access native code but cannot all load C extension modules.
+     * <p>
+     * Native access is read from the primary context, which pooled contexts are built like, so it reflects
+     * {@code graalpy.context.allow-native-access}, {@code allow-all-access} and every
+     * {@link GraalPyContextCustomizer}. A {@link org.graalvm.polyglot.Context.Builder} cannot be read back and
+     * GraalPy does not expose its options to Python, so {@value #ISOLATE_NATIVE_MODULES_OPTION} is recognised
+     * only where it can be configured outside the builder: the context and engine options and the
+     * {@code polyglot.} system property. Set to any value there, the choice was made and is not warned about;
+     * only {@code true}, on a platform where GraalPy can isolate native modules, lets every context load them, and
+     * only while no {@link GraalPyContextCustomizer} is registered: customizers run after the options and may turn
+     * isolation off, so the value read here could not be the one the contexts have.
+     *
+     * @return Whether only one context may be able to load C extension modules, also when that could not be determined
+     */
+    private boolean warnIfNativeModulesShareOneContext() {
+        Optional<String> isolation = isolateNativeModulesValue();
+        String osName = System.getProperty("os.name", "");
+        boolean customized = !GraalPyContextCustomizers.load(applicationContext.getClassLoader()).isEmpty();
+        if (isolationIsVerified(isolation.orElse(null), osName, customized)) {
+            nativeModulesIsolated = true;
+            return false;
+        }
+        boolean nativeAccess;
+        try {
+            nativeAccess = primaryContext.eval(NATIVE_ACCESS_SOURCE).asBoolean();
+        } catch (RuntimeException e) {
+            // the warning is advice only: never fail startup over it
+            LOG.debug("Could not determine whether the Python contexts may access native code", e);
+            return true;
+        }
+        String warning = nativeModulesWarning(nativeAccess, isolation.isPresent(), osName);
+        if (warning != null) {
+            LOG.warn(warning);
+        }
+        // with the option set to false (or unsupported), no warning, but still one context only
+        return nativeAccess;
+    }
+
+    /**
+     * Whether a configured value of {@value #ISOLATE_NATIVE_MODULES_OPTION} isolates native modules: it is {@code true}
+     * and GraalPy can isolate them on this platform, which it cannot on macOS.
+     *
+     * @param value  The configured value
+     * @param osName The name of the operating system
+     * @return Whether every context can load C extension modules
+     */
+    static boolean isolatesNativeModules(String value, String osName) {
+        return Boolean.parseBoolean(value.trim()) && !osName.toLowerCase(Locale.ROOT).startsWith("mac");
+    }
+
+    /**
+     * Whether every context of the pool is known to load C extension modules in isolation: the configured value of
+     * {@value #ISOLATE_NATIVE_MODULES_OPTION} isolates them (see {@link #isolatesNativeModules}), and no
+     * {@link GraalPyContextCustomizer}, which runs after the options are applied, could have changed it.
+     *
+     * @param value      The configured value, or {@code null} when it is not configured where it can be read
+     * @param osName     The name of the operating system
+     * @param customized Whether a context customizer is registered
+     * @return Whether the isolation of the contexts is verified
+     */
+    static boolean isolationIsVerified(@Nullable String value, String osName, boolean customized) {
+        return value != null && !customized && isolatesNativeModules(value, osName);
+    }
+
+    /**
+     * The value of {@value #ISOLATE_NATIVE_MODULES_OPTION} where it can be read.
+     *
+     * @return The value set in the context options, the engine options, or as a system property the engine reads
+     */
+    private Optional<String> isolateNativeModulesValue() {
+        String contextValue = contextConfiguration.getOptions().get(ISOLATE_NATIVE_MODULES_OPTION);
+        if (contextValue != null) {
+            return Optional.of(contextValue);
+        }
+        Optional<String> engineValue = applicationContext.findBean(GraalPyEngineFactory.GraalPyEngineConfiguration.class)
+            .map(engineConfiguration -> engineConfiguration.configuredOptions.get(ISOLATE_NATIVE_MODULES_OPTION));
+        if (engineValue.isPresent()) {
+            return engineValue;
+        }
+        // the engine reads polyglot.* system properties only while graalpy.engine.use-system-properties is on
+        boolean useSystemProperties = applicationContext.getProperty(
+            GraalPyEngineFactory.GraalPyEngineConfiguration.PREFIX + ".use-system-properties", Boolean.class).orElse(true);
+        return useSystemProperties ? Optional.ofNullable(System.getProperty("polyglot." + ISOLATE_NATIVE_MODULES_OPTION)) : Optional.empty();
+    }
+
+    /**
+     * The warning that the contexts of the pool cannot all load C extension modules.
+     * <p>
+     * Unless {@value #ISOLATE_NATIVE_MODULES_OPTION} is enabled, GraalPy lets only one context of a
+     * process load the C API, and it never releases it: once a context has imported a C extension (numpy,
+     * pydantic-core, or {@code sqlite3} of the standard library), importing one in any other context fails
+     * with {@code SystemError}. Which context gets there first depends on the traffic, so without the
+     * warning a pooled application that uses a C extension fails only some of its requests.
+     * <p>
+     * Native module isolation copies the C API and the extension modules once per context. It needs
+     * {@code patchelf} on Linux and {@code delvewheel} on Windows, and GraalPy cannot relocate the
+     * Mach-O libraries of macOS, where the only remedy is to disable the pool.
+     *
+     * @param nativeAccess Whether the contexts are allowed native access, without which no C extension loads
+     * @param isolationConfigured Whether {@value #ISOLATE_NATIVE_MODULES_OPTION} is configured, to any value
+     * @param osName The name of the operating system
+     * @return The warning, or {@code null} when there is nothing to warn about
+     */
+    static @Nullable String nativeModulesWarning(boolean nativeAccess, boolean isolationConfigured, String osName) {
+        if (!nativeAccess || isolationConfigured) {
+            // without native access no context loads a C extension; with the option set, the choice was made
+            return null;
+        }
+        String remedy;
+        if (osName.toLowerCase(Locale.ROOT).startsWith("mac")) {
+            remedy = "GraalPy cannot isolate native modules on macOS: disable the pool with "
+                + PythonPoolConfiguration.PREFIX + ".enabled = false when the application uses C extensions.";
+        } else {
+            remedy = "Enable the GraalPy option " + ISOLATE_NATIVE_MODULES_OPTION + " (graalpy.context.options.\""
+                + ISOLATE_NATIVE_MODULES_OPTION + "\" = \"true\"), which needs patchelf on Linux or delvewheel on Windows"
+                + " (delvewheel 1.13.0 or later) on the PATH or in the virtual environment, or disable the pool with "
+                + PythonPoolConfiguration.PREFIX + ".enabled = false.";
+        }
+        return "Native access is allowed and the Python context pool is enabled, but GraalPy lets only one context"
+            + " in the process load C extension modules such as numpy: importing one in any other context fails with"
+            + " SystemError. " + remedy;
     }
 
     /**
@@ -329,8 +509,9 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
         long start = System.nanoTime();
         int created = 0;
         try {
+            List<PythonContextRuntime.PythonClassReference> applicationClasses = applicationClassesToWarmUp();
             // bounded: an event loop that takes a pooled context lowers the count again
-            while (created < prestart && prestartContext()) {
+            while (created < prestart && prestartContext(applicationClasses)) {
                 created++;
             }
             if (LOG.isDebugEnabled()) {
@@ -352,10 +533,16 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
      * <p>
      * The context is created through the same single creation slot as a borrow, so a request that
      * arrives while it is being created waits for it and then borrows it, rather than creating another.
+     * <p>
+     * The application classes are imported after the slot is freed, with the context held as a borrow
+     * holds it: an import that calls back into the pool (a module that runs Python of another bean when
+     * it loads) resolves in the context it runs in rather than waiting for a creation slot this thread
+     * holds. A request that arrives meanwhile finds the context busy, as it would find a borrowed one.
      *
+     * @param applicationClasses The application classes to import into the context before it is borrowed
      * @return Whether a context was created
      */
-    private boolean prestartContext() {
+    private boolean prestartContext(List<PythonContextRuntime.PythonClassReference> applicationClasses) {
         synchronized (this) {
             while (true) {
                 if (prestartStopped || closed || gracefulShutdownStarted.get() || size.get() >= prestart) {
@@ -375,8 +562,10 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
             }
         }
         Context created = null;
+        Context held = null;
         try {
-            created = createBorrowedPooledContext(true);
+            // idle until borrowed: not counted as active
+            created = createBorrowedPooledContext(true, false, false);
             if (created != null) {
                 warmUp(created);
             }
@@ -385,12 +574,151 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
                 creatingContext = null;
                 // a closing pool has the context in its snapshot and closes it
                 if (created != null && !closed) {
-                    pooledQueue.add(created);
+                    if (applicationClasses.isEmpty()) {
+                        pooledQueue.add(created);
+                    } else {
+                        // held as a borrow holds it until the application classes are imported
+                        activeContexts++;
+                        held = created;
+                    }
                 }
                 notifyAll();
             }
         }
+        if (held != null) {
+            try {
+                importApplicationClasses(held, applicationClasses);
+            } finally {
+                release(held);
+            }
+        }
         return created != null;
+    }
+
+    /**
+     * The Python classes of the application's beans, which a pre-started context imports before its first
+     * borrow (see {@link #importApplicationClasses}).
+     * <p>
+     * Empty when C extension modules may load in one context only: importing the module of a bean that uses
+     * one could take the C API from the context that would otherwise have loaded it, and fail that context
+     * instead. Read from the bean definitions whose generated type carries {@link io.micronaut.context.python.annotation.PythonClass}, so the list
+     * holds only the classes of beans whose requirements are met, each once, also those of beans that expose only some
+     * of their types. A pre-started context that may access native code imports none of them unless native module
+     * isolation is verified (see {@link #importApplicationClasses}).
+     *
+     * @return The class references, in the order of the bean definitions
+     */
+    private List<PythonContextRuntime.PythonClassReference> applicationClassesToWarmUp() {
+        if (nativeModulesShareOneContext) {
+            LOG.debug("Pre-started Python contexts do not import the application's modules: C extension modules may load in one context only");
+            return List.of();
+        }
+        java.util.Set<PythonContextRuntime.PythonClassReference> classes = new java.util.LinkedHashSet<>();
+        try {
+            for (BeanDefinition<?> definition : applicationContext.getBeanDefinitions(ValueCoercible.class)) {
+                addApplicationClass(classes, definition.getBeanType());
+            }
+            // a bean that exposes only some of its types (@Bean(typed = ...)) is no candidate for ValueCoercible:
+            // looked up by the types it exposes, as the application looks it up, so that a bean another
+            // replaces (@Replaces) or that is disabled is not imported
+            for (Class<?> exposedType : typesExposedByPythonBeansOnly()) {
+                for (BeanDefinition<?> definition : applicationContext.getBeanDefinitions(exposedType)) {
+                    if (ValueCoercible.class.isAssignableFrom(definition.getBeanType())) {
+                        addApplicationClass(classes, definition.getBeanType());
+                    }
+                }
+            }
+        } catch (RuntimeException e) {
+            // advisory: the first borrow of each context imports what it needs, as without warming up
+            LOG.debug("Could not list the Python classes of the application's beans; pre-started contexts import them on first use", e);
+            return List.of();
+        }
+        return List.copyOf(classes);
+    }
+
+    /**
+     * The types that beans generated from Python classes expose when they do not expose themselves as
+     * {@link ValueCoercible}, as {@code @Bean(typed = ...)} declares.
+     *
+     * @return The exposed types, in the order of the bean definitions
+     */
+    private java.util.Set<Class<?>> typesExposedByPythonBeansOnly() {
+        java.util.Set<Class<?>> exposedOnly = new java.util.LinkedHashSet<>();
+        for (BeanDefinitionReference<Object> reference : applicationContext.getBeanDefinitionReferences()) {
+            java.util.Set<Class<?>> exposedTypes = reference.getExposedTypes();
+            if (!exposedTypes.isEmpty() && !exposedTypes.contains(ValueCoercible.class)
+                && ValueCoercible.class.isAssignableFrom(reference.getBeanType())
+                && reference.isPresent()) {
+                exposedOnly.addAll(exposedTypes);
+            }
+        }
+        return exposedOnly;
+    }
+
+    /**
+     * Whether a pooled context may access native code. Read from the context itself, since a
+     * {@link GraalPyContextCustomizer} runs for each context and may allow native access to one and not another.
+     *
+     * @param context The pooled context, held by the calling thread
+     * @return Whether it may access native code, also when that could not be determined
+     */
+    private static boolean mayAccessNativeCode(Context context) {
+        try {
+            return PythonContextRegistry.withTrackedExecutionFrame(context, true, () -> context.eval(NATIVE_ACCESS_SOURCE).asBoolean());
+        } catch (RuntimeException e) {
+            LOG.debug("Could not determine whether a pre-started Python context may access native code", e);
+            return true;
+        }
+    }
+
+    private static void addApplicationClass(java.util.Set<PythonContextRuntime.PythonClassReference> classes, Class<?> beanType) {
+        PythonContextRuntime.PythonClassReference classReference = PythonContextRuntime.pythonClassReference(beanType);
+        if (classReference != null) {
+            classes.add(classReference);
+        }
+    }
+
+    /**
+     * Import the modules of the application's classes into a pre-started context and resolve the classes, as
+     * the first borrow that uses each of them would: the import of the application is what a first request
+     * on a warm context still paid for. Only imports run, the way a first use imports a module; no instance
+     * is created and no method is called. A class that fails to import is left to its first use, which
+     * imports it again and reports the failure where it did before; the others are imported regardless.
+     *
+     * @param context The pre-started context, held by the calling thread and not available to borrowers
+     * @param applicationClasses The classes to import
+     */
+    private void importApplicationClasses(Context context, List<PythonContextRuntime.PythonClassReference> applicationClasses) {
+        if (!nativeModulesIsolated && mayAccessNativeCode(context)) {
+            LOG.debug("A pre-started Python context that may access native code does not import the application's modules: C extension modules may load in one context only");
+            return;
+        }
+        long start = System.nanoTime();
+        int imported = 0;
+        int failed = 0;
+        for (PythonContextRuntime.PythonClassReference classReference : applicationClasses) {
+            if (isPrestartStopped()) {
+                LOG.debug("Importing the application's classes into a pre-started Python context stopped by shutdown");
+                return;
+            }
+            try {
+                // a frame per class: a closing pool waits for the import running, not for the whole list
+                PythonContextRegistry.withTrackedExecutionFrame(context, true, () -> PythonContextRuntime.findClass(classReference, context));
+                imported++;
+            } catch (RuntimeException e) {
+                failed++;
+                if (isPrestartStopped()) {
+                    LOG.debug("Importing the application's classes into a pre-started Python context stopped by shutdown", e);
+                    return;
+                }
+                LOG.debug("Could not import the Python class [{}] into a pre-started context; its first use imports it instead",
+                    classReference.displayName(), e);
+            }
+        }
+        if (LOG.isDebugEnabled()) {
+            LOG.debug("Imported {} application class(es) into a pre-started Python context in {}ms ({} failed)",
+                imported, Duration.ofNanos(System.nanoTime() - start).toMillis(), failed);
+        }
     }
 
     /**
@@ -398,6 +726,7 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
      * bridge calls go through, which imports {@code asyncio} and other modules that are slow to load.
      * Measured on a small application this was most of the first request, far more than building the
      * context. A failure leaves the context as a borrow would find it, so the borrow imports it again.
+     * The application's own classes are imported afterwards, by {@link #importApplicationClasses}.
      *
      * @param context The pre-started context, not yet available to borrowers
      */
@@ -431,7 +760,21 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
      * @return A pooled context ready for exclusive use by the caller
      */
     Context borrow() {
-        return borrow0(true);
+        return borrow0(true, true);
+    }
+
+    /**
+     * Borrow a pooled context without waiting for one to be released: an idle context, or a new one,
+     * beyond the target size when the pool is full. For a thread that executes Python of a context
+     * another thread holds alone, such as a worker of {@code asyncio.run_in_executor}: the holder may be
+     * awaiting that very worker, so waiting for a release could wait for the holder, which waits for
+     * the worker. A context beyond the target size is closed by {@link #release(Context)} rather than
+     * kept. The borrow waits only for a context another thread is creating, which no lease holds up.
+     *
+     * @return A context ready for exclusive use by the caller
+     */
+    private Context borrowWithoutWaiting() {
+        return borrow0(true, false);
     }
 
     /**
@@ -440,8 +783,15 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
      * @param c The context previously obtained from {@link #borrow()}
      */
     void release(Context c) {
+        if (!overflowContexts.isEmpty() && overflowContexts.contains(c)) {
+            closeOverflowContext(c);
+            return;
+        }
         boolean closeNow;
         synchronized (this) {
+            if (activeContexts > 0) {
+                activeContexts--;
+            }
             if (closed) {
                 // The pool is closing or closed. A context still tracked in pooledContexts is closed by
                 // closePool once idle; one that was already removed would otherwise leak.
@@ -461,6 +811,15 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
         return size.get();
     }
 
+    /**
+     * The contexts created beyond the target size that are not closed yet.
+     *
+     * @return The number of such contexts
+     */
+    int overflowContextCount() {
+        return overflowContexts.size();
+    }
+
     int availableContextCount() {
         synchronized (this) {
             return pooledQueue.size();
@@ -468,6 +827,9 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
     }
 
     @Override
+    // resource: the pool owns its contexts and closes them, not a caller holding one;
+    // DataFlowIssue: T may be nullable, and the callback's null is the result
+    @SuppressWarnings({"resource", "DataFlowIssue"})
     public <T extends @Nullable Object> T withContext(Function<Context, T> callback) {
         Objects.requireNonNull(callback, "callback");
         if (PythonContextRuntime.isReuseContext() || targetSize <= 0) {
@@ -476,16 +838,43 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
         PythonEventLoop eventLoop = PythonAsyncioRuntime.currentEventLoopForContext();
         if (eventLoop != null) {
             Context eventLoopContext = getEventLoopContext(eventLoop);
-            // the GraalPy GIL serialises guest execution; a Java monitor held across it can deadlock.
+            // no Java monitor around the call: the GIL already serialises guest execution.
             // A tracked frame: a closing event-loop context refuses the call instead of being revived.
             return PythonContextRegistry.withTrackedExecutionFrame(eventLoopContext, () -> callback.apply(eventLoopContext));
         }
-        Context borrowed = borrow();
+        // a callback reached from guest code of a context the thread holds alone gets it; borrowing a
+        // second one would wait forever once every context is held by such a caller. That holds for a
+        // held context of any frame of the thread, also below a frame of the primary context (a
+        // withContext callback that called a static method). The primary context itself is not the
+        // caller's alone: a caller in frames of it only borrows one
+        Context held = PythonContextRegistry.leasedContext(this::isPoolContext);
+        if (held != null && held == PythonContextRegistry.currentContext()) {
+            return callback.apply(held);
+        }
+        if (held != null) {
+            // below another frame, the held context is entered again so the callback sees it as current
+            return PythonContextRegistry.withExecutionFrame(held, () -> callback.apply(held));
+        }
+        // a thread executing in a pooled context it does not hold, such as a worker of run_in_executor,
+        // shares it with the holder and the holder's other workers: it takes a context of its own, and
+        // without waiting for a release, since the holder may be awaiting it
+        boolean holdsNone = PythonContextRegistry.innermostContext(this::isPoolContext) == null;
+        Context borrowed = holdsNone ? borrow() : borrowWithoutWaiting();
         try {
-            return PythonContextRegistry.withExecutionFrame(borrowed, () -> callback.apply(borrowed));
+            return PythonContextRegistry.withLeasedExecutionFrame(borrowed, () -> callback.apply(borrowed));
         } finally {
             release(borrowed);
         }
+    }
+
+    /**
+     * Whether a context is one the pool lends for exclusive use: a pooled context or one beyond the target size.
+     *
+     * @param context A context, or a view of it
+     * @return Whether the context is one of the pool's contexts that a caller holds alone when borrowed
+     */
+    private boolean isPoolContext(Context context) {
+        return pooledContexts.contains(context) || (!overflowContexts.isEmpty() && overflowContexts.contains(context));
     }
 
     /**
@@ -534,7 +923,7 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
         }
         Context c = borrow();
         try {
-            return PythonContextRegistry.withExecutionFrame(c, () -> fn.apply(c));
+            return PythonContextRegistry.withLeasedExecutionFrame(c, () -> fn.apply(c));
         } finally {
             release(c);
         }
@@ -625,7 +1014,7 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
         Context c = borrow();
         CompletionStage<?> stage = null;
         try {
-            stage = Objects.requireNonNull(PythonContextRegistry.withExecutionFrame(c, () -> fn.apply(c)), "stage");
+            stage = Objects.requireNonNull(PythonContextRegistry.withLeasedExecutionFrame(c, () -> fn.apply(c)), "stage");
         } finally {
             if (stage == null) {
                 // the coroutine was never produced: the lease ends with the failure
@@ -635,7 +1024,10 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
         AtomicBoolean released = new AtomicBoolean();
         stage.whenComplete((ignored, ignoredFailure) -> {
             if (released.compareAndSet(false, true)) {
-                release(c);
+                // the stage can complete while Python still runs in the context: a cancel or a timeout of
+                // the caller, or the coroutine completing the future before it has unwound. The context
+                // is lent to the next caller only once nothing executes in it any longer
+                PythonContextRegistry.onNoActiveExecutions(c, () -> release(c));
             }
         });
         return stage;
@@ -813,7 +1205,7 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
         if (existing != null) {
             return existing;
         }
-        Context created = borrow0(false);
+        Context created = borrow0(false, true);
         Context result;
         boolean poolClosed;
         synchronized (this) {
@@ -832,65 +1224,184 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
         if (!result.equals(created)) {
             cache.remove(created);
             closeContext(created);
+        } else {
+            // outside the pool monitor: a loop that has terminated already runs the listener at once
+            terminationListeners.put(created, eventLoop.onTermination(() -> retireEventLoopContext(eventLoop, created)));
+            if (closed || !created.equals(eventLoopContexts.get(eventLoop))) {
+                // the pool closed, or the loop terminated, while the listener was registered: it has
+                // nothing left to do, and closePool may have detached the listeners before this one
+                detachTerminationListener(created);
+            }
         }
         return result;
+    }
+
+    private void detachTerminationListener(Context context) {
+        Runnable detach = terminationListeners.remove(context);
+        if (detach != null) {
+            detach.run();
+        }
+    }
+
+    /**
+     * Forget the context of an event loop that terminated and close it once nothing executes in it:
+     * a replacement loop gets a context of its own, so the old one would otherwise stay open until
+     * the pool closes. Marked closing at once, the context refuses new tracked calls instead of being
+     * revived; a call already running in it completes first. Runs at most once per context, and not
+     * once the pool is closing, which closes the contexts still in the map itself.
+     *
+     * @param eventLoop The terminated event loop
+     * @param context Its context
+     */
+    private void retireEventLoopContext(PythonEventLoop eventLoop, Context context) {
+        boolean retired;
+        synchronized (this) {
+            // the same monitor as closeContexts' snapshot: a context is closed by the pool or here, never both
+            retired = !closed && eventLoopContexts.remove(eventLoop, context);
+            if (retired) {
+                retiringContexts.add(context);
+            }
+        }
+        // the listener ran: the loop holds it no longer
+        terminationListeners.remove(context);
+        if (!retired) {
+            return;
+        }
+        // no monitor is held while the context closes: guest code still running in it must be able to finish
+        PythonContextRegistry.closeWhenIdle(context, () -> {
+            try {
+                GraalPyContextFactory.closeContext(context);
+            } catch (RuntimeException e) {
+                // reported by closeContext; the call whose exit closes the context, or the loop's
+                // termination, must not fail for it
+                LOG.debug("Closing the Python context of a terminated event loop failed", e);
+            } finally {
+                cache.remove(context);
+                appliedInjections.remove(context);
+                retiringContexts.remove(context);
+            }
+        });
+    }
+
+    /**
+     * Close a context created beyond the target size once nothing executes in it any longer: it is
+     * released, and the pool keeps no more contexts than its target. Guest code it started that still
+     * runs completes first.
+     *
+     * @param context The released context
+     */
+    private void closeOverflowContext(Context context) {
+        PythonContextRegistry.closeWhenIdle(context, () -> {
+            try {
+                GraalPyContextFactory.closeContext(context);
+            } catch (RuntimeException e) {
+                // reported by closeContext; the release that closes the context must not fail for it
+                LOG.debug("Closing a Python context beyond the pool target failed", e);
+            } finally {
+                cache.remove(context);
+                appliedInjections.remove(context);
+                overflowContexts.remove(context);
+            }
+        });
     }
 
     /**
      * @param pooled When {@code true}, this context should be counted towards {@link #size} and
      *               included in {@link #pooledContexts}.
+     * @param waitForRelease When {@code false}, a full pool creates a context beyond its target size
+     *               instead of waiting for a release; see {@link #borrowWithoutWaiting()}
      */
-    private Context borrow0(boolean pooled) {
+    private Context borrow0(boolean pooled, boolean waitForRelease) {
         long start = System.nanoTime();
         long lastWarned = start;
         borrows.incrementAndGet();
+        long maxWaitNanosLimit = maxWait != null && maxWait.isPositive() ? maxWait.toNanos() : 0L;
         boolean waited = false;
+        boolean overflow;
         synchronized (this) {
-            while (true) {
-                if (closed) {
-                    throw new IllegalStateException("Pool closed");
-                }
-                Context polled = pooledQueue.poll();
-                if (polled != null) {
-                    if (!pooled) {
-                        size.decrementAndGet();
-                        pooledContexts.remove(polled);
+            boolean countingWait = false;
+            try {
+                while (true) {
+                    if (closed) {
+                        throw new IllegalStateException("Pool closed");
                     }
-                    recordWait(start, waited);
-                    return polled;
-                }
-                if (creatingContext == null && (!pooled || size.get() < targetSize)) {
-                    // Serialize creation to bound the transient CPU and memory cost of GraalPy startup.
-                    creatingContext = Thread.currentThread();
-                    break;
-                }
-                waited = true;
-                try {
-                    // Another thread is creating a context; wait for it or for a release.
-                    if (warnThreshold == null || !warnThreshold.isPositive() || !LOG.isWarnEnabled()) {
-                        wait();
-                    } else {
-                        long now = System.nanoTime();
-                        Duration timeUntilWarn = Duration.ofNanos(lastWarned + warnThreshold.toNanos() - now);
-                        if (!timeUntilWarn.isPositive()) {
-                            LOG.warn("No available Python contexts; waiting {} so far (pool target: {}, current: {}, queue: {})", Duration.ofNanos(now - start), targetSize, size.get(), pooledQueue.size());
-                            lastWarned = now;
-                            timeUntilWarn = warnThreshold;
+                    Context polled = pooledQueue.poll();
+                    if (polled != null) {
+                        if (!pooled) {
+                            size.decrementAndGet();
+                            pooledContexts.remove(polled);
+                        } else {
+                            activeContexts++;
                         }
-                        // Object.wait expects whole milliseconds plus the remaining nanoseconds.
-                        wait(timeUntilWarn.toMillis(), timeUntilWarn.toNanosPart() % 1_000_000);
+                        recordWait(start, waited);
+                        return polled;
                     }
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    throw new IllegalStateException("Interrupted while waiting for a Python context", e);
+                    if (creatingContext == null && (!pooled || !waitForRelease || size.get() < targetSize)) {
+                        // Serialize creation to bound the transient CPU and memory cost of GraalPy startup.
+                        creatingContext = Thread.currentThread();
+                        overflow = pooled && size.get() >= targetSize;
+                        break;
+                    }
+                    long waitNanos = 0L;
+                    // max-wait bounds how long a borrow blocks without a context, as BlockingQueue.poll(timeout)
+                    // does: a context released or a creation slot freed by the time a timed-out waiter has
+                    // re-entered the monitor is granted above, rather than failing next to it
+                    if (maxWaitNanosLimit > 0L) {
+                        long remainingNanos = maxWaitNanosLimit - (System.nanoTime() - start);
+                        if (remainingNanos <= 0L) {
+                            recordWait(start, waited);
+                            throw new IllegalStateException("Timed out after " + maxWait + " waiting for a Python context (pool target: "
+                                + targetSize + ", current: " + size.get() + ", queue: " + pooledQueue.size() + ")");
+                        }
+                        waitNanos = remainingNanos;
+                    }
+                    waited = true;
+                    if (!countingWait) {
+                        waitingThreads++;
+                        countingWait = true;
+                    }
+                    try {
+                        // Another thread is creating a context; wait for it or for a release.
+                        if (warnThreshold != null && warnThreshold.isPositive() && LOG.isWarnEnabled()) {
+                            long now = System.nanoTime();
+                            long warnNanos = lastWarned + warnThreshold.toNanos() - now;
+                            if (warnNanos <= 0L) {
+                                LOG.warn("No available Python contexts; waiting {} so far (pool target: {}, current: {}, queue: {})", Duration.ofNanos(now - start), targetSize, size.get(), pooledQueue.size());
+                                lastWarned = now;
+                                warnNanos = warnThreshold.toNanos();
+                            }
+                            waitNanos = waitNanos > 0L ? Math.min(waitNanos, warnNanos) : warnNanos;
+                        }
+                        if (waitNanos > 0L) {
+                            // Object.wait(0, 0) means wait forever; ensure at least 1ns when a bounded wait is requested.
+                            long millis = waitNanos / 1_000_000L;
+                            int nanosPart = (int) (waitNanos % 1_000_000L);
+                            if (millis == 0L && nanosPart == 0) {
+                                nanosPart = 1;
+                            }
+                            wait(millis, nanosPart);
+                        } else {
+                            wait();
+                        }
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        throw new IllegalStateException("Interrupted while waiting for a Python context", e);
+                    }
+                    // We were notified, retry polling after checking the closed state.
                 }
-                // We were notified, retry polling after checking the closed state.
+            } finally {
+                if (countingWait) {
+                    waitingThreads--;
+                }
             }
         }
         recordWait(start, waited);
         assert creatingContext == Thread.currentThread();
         try {
-            Context created = createBorrowedPooledContext(pooled);
+            if (overflow) {
+                LOG.debug("Creating a Python context beyond the pool target of {} for a thread that must not wait for one", targetSize);
+            }
+            Context created = createBorrowedPooledContext(pooled && !overflow, pooled && !overflow, overflow);
             if (created == null) {
                 throw new IllegalStateException("Pool closed");
             }
@@ -916,16 +1427,28 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
     @Override
     public PythonPoolStatistics statistics() {
         int idle;
+        int active;
+        int waiting;
         boolean poolClosed;
         synchronized (this) {
             idle = pooledQueue.size();
+            active = activeContexts;
+            waiting = waitingThreads;
             poolClosed = closed;
         }
         return new PythonPoolStatistics(targetSize > 0, targetSize, size.get(), idle, eventLoopContexts.size(),
-            borrows.get(), waits.get(), totalWaitNanos.get() / 1_000_000, maxWaitNanos.get() / 1_000_000, poolClosed);
+            borrows.get(), waits.get(), totalWaitNanos.get() / 1_000_000, maxWaitNanos.get() / 1_000_000, poolClosed,
+            active, waiting);
     }
 
-    private @Nullable Context createBorrowedPooledContext(boolean pooled) {
+    /**
+     * @param pooled When {@code true}, the context is counted towards {@link #size} and included in {@link #pooledContexts}
+     * @param borrowed When {@code true}, the context goes straight to a borrower and is counted as active;
+     *                 a pre-started context goes to the idle queue instead
+     * @param overflow When {@code true}, the context is beyond the target size and closed once released
+     * @return The created context, or {@code null} if the pool closed meanwhile
+     */
+    private @Nullable Context createBorrowedPooledContext(boolean pooled, boolean borrowed, boolean overflow) {
         assert Thread.currentThread() == creatingContext;
 
         if (closed) {
@@ -943,6 +1466,11 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
                 if (pooled) {
                     pooledContexts.add(c);
                     size.incrementAndGet();
+                    if (borrowed) {
+                        activeContexts++;
+                    }
+                } else if (overflow) {
+                    overflowContexts.add(c);
                 }
                 return c;
             }
@@ -982,18 +1510,58 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
         }
     }
 
+    /**
+     * Waits until no context of the pool is being created, so that every context that read the application's
+     * files before they changed is registered.
+     *
+     * @param deadlineNanos The {@link System#nanoTime()} to give up at
+     * @return Whether no context is being created
+     * @throws InterruptedException if the thread is interrupted
+     */
+    boolean awaitContextCreation(long deadlineNanos) throws InterruptedException {
+        synchronized (this) {
+            while (creatingContext != null) {
+                long remaining = deadlineNanos - System.nanoTime();
+                if (remaining <= 0) {
+                    return false;
+                }
+                TimeUnit.NANOSECONDS.timedWait(this, remaining);
+            }
+            return true;
+        }
+    }
+
+    /**
+     * @return The pooled contexts created so far, borrowed or idle
+     */
+    List<Context> pooledContextsSnapshot() {
+        return List.copyOf(pooledContexts);
+    }
+
+    /**
+     * @return The contexts of the asyncio event loops, by loop
+     */
+    Map<PythonEventLoop, Context> eventLoopContextsSnapshot() {
+        return Map.copyOf(eventLoopContexts);
+    }
+
     private List<Context> snapshotIncludingPrimary() {
-        List<Context> contexts = new ArrayList<>(pooledContexts.size() + eventLoopContexts.size() + 1);
+        List<Context> contexts = new ArrayList<>(pooledContexts.size() + eventLoopContexts.size() + retiringContexts.size()
+            + overflowContexts.size() + 1);
         contexts.add(primaryContext);
         contexts.addAll(pooledContexts);
         contexts.addAll(eventLoopContexts.values());
+        // a retiring context closes by itself once idle, but it is the pool's until then, as is one
+        // beyond the target size, which its release closes
+        contexts.addAll(retiringContexts);
+        contexts.addAll(overflowContexts);
         return contexts;
     }
 
     /*
      * Guest code never runs inside a ConcurrentHashMap remapping function: the map holds a bin lock
-     * there, and Python code re-entering the runtime for the same key would fail with a recursive
-     * update, or wait for the bin while its thread owns the GIL that the loading thread waits for.
+     * there, so Python code re-entering the runtime for the same key would fail with a recursive
+     * update, and other threads would wait on the bin for as long as the guest code runs.
      * A duplicate load settles with putIfAbsent instead.
      */
     private Value getOrCreateClass(Context c, PythonContextRuntime.PythonClassReference classReference) {
@@ -1111,6 +1679,10 @@ final class PythonPool implements PythonContextExecutor, BeanDestroyedEventListe
             closed = true;
             notifyAll();
             contexts = snapshotIncludingPrimary();
+        }
+        // the pool closes its event-loop contexts itself: loops that outlive it no longer reach it
+        for (Context context : List.copyOf(terminationListeners.keySet())) {
+            detachTerminationListener(context);
         }
         PythonContextRegistry.closeWhenIdle(contexts, this::closeContexts);
     }

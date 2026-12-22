@@ -12,7 +12,6 @@ dependencies {
     testImplementation(projects.micronautContextPythonNetty)
     testImplementation(projects.micronautInjectPython)
     testImplementation(projects.micronautInjectPythonTest)
-    testImplementation(projects.micronautInjectTestUtils)
     testImplementation(projects.micronautHttpServerNetty)
     testImplementation(projects.micronautHttpClient)
     testImplementation(projects.micronautHttpClientCore)
@@ -52,7 +51,7 @@ dependencies {
         exclude(group = "io.micronaut")
     }
     testImplementation("com.h2database:h2")
-    testImplementation("jakarta.data:jakarta.data-api:1.1.0-M3")
+    testImplementation("jakarta.data:jakarta.data-api:1.1.0-M4")
     testImplementation(libs.managed.snakeyaml)
     testRuntimeOnly(libs.apiguardian)
 }

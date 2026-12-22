@@ -17,8 +17,10 @@ package io.micronaut.http.server;
 
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.async.publisher.Publishers;
+import io.micronaut.core.io.buffer.ReferenceCounted;
 import io.micronaut.core.convert.ConversionService;
 import io.micronaut.core.execution.ExecutionFlow;
+import io.micronaut.core.execution.ImperativeExecutionFlow;
 import io.micronaut.core.io.buffer.ByteBuffer;
 import io.micronaut.core.io.buffer.ReadBuffer;
 import io.micronaut.core.io.buffer.ReadBufferFactory;
@@ -46,7 +48,10 @@ import io.micronaut.http.body.MessageBodyHandlerRegistry;
 import io.micronaut.http.body.MessageBodyWriter;
 import io.micronaut.http.body.PieceWriter;
 import io.micronaut.http.body.ResponseBodyWriter;
+import io.micronaut.http.body.stream.InputStreamByteBody;
+import io.micronaut.http.exceptions.ContentLengthExceededException;
 import io.micronaut.http.exceptions.HttpStatusException;
+import io.micronaut.http.server.exceptions.NotAcceptableException;
 import io.micronaut.http.server.exceptions.response.Error;
 import io.micronaut.http.server.exceptions.response.ErrorContext;
 import io.micronaut.http.server.stream.ResponseStreams;
@@ -59,11 +64,14 @@ import org.jspecify.annotations.Nullable;
 import org.reactivestreams.Publisher;
 
 import java.io.InputStream;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.concurrent.Executor;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 import java.util.function.Function;
@@ -77,6 +85,15 @@ import java.util.function.Function;
  */
 @Internal
 public abstract class ResponseLifecycle {
+    /**
+     * The arguments of the runtime classes of the bodies: created once, not for every response.
+     */
+    private static final ClassValue<Argument<?>> BODY_ARGUMENTS = new ClassValue<>() {
+        @Override
+        protected Argument<?> computeValue(Class<?> type) {
+            return Argument.of(type);
+        }
+    };
     private static final ConcatenatingSubscriber.Separators JSON_STREAM_SEPARATORS = LeakTracker.Factory.staticInitializer(() ->
         new ConcatenatingSubscriber.Separators(null, null, ReadBufferFactory.getJdkFactory().copyOf("\n", java.nio.charset.StandardCharsets.UTF_8), null));
     private final RouteExecutor routeExecutor;
@@ -202,9 +219,10 @@ public abstract class ResponseLifecycle {
             // the route executor moves the body of a HEAD response aside
             Object headBody = body != null ? body : RouteAttributes.getHeadBody(response).orElse(null);
             response.body(null);
-            if (headBody instanceof FileCustomizableResponseType || headBody instanceof InputStream) {
+            if (headBody != null && (headBody instanceof FileCustomizableResponseType || headBody instanceof InputStream || isFullHeadBody(headBody))) {
                 // the writer of a file sets the headers of a GET response and opens the file,
-                // so write it and discard the content
+                // and the writer of an object sets its type and length (RFC 9110 9.3.2), so write
+                // it and discard the content
                 ((MutableHttpResponse<Object>) response).body(headBody);
                 return encodeBody(nettyRequest, response, headBody).map(this::discardContent);
             }
@@ -212,6 +230,12 @@ public abstract class ResponseLifecycle {
                 // the response of a HEAD request: the elements are not written; the route
                 // executor discarded the body it moved aside already
                 ResponseStreams.discard(elements, byteBodyFactory, ioExecutor());
+            } else if (headBody instanceof CloseableByteBody byteBody) {
+                // the body is not written, release it as the writer of a GET response does
+                byteBody.close();
+            } else if (body instanceof ReferenceCounted referenceCounted) {
+                // the route executor releases the bodies it moves aside, but not one set later
+                referenceCounted.release();
             }
             if (headBody instanceof BodyElements<?>) {
                 // the headers of a GET request: the media type the elements are written with
@@ -227,6 +251,14 @@ public abstract class ResponseLifecycle {
         }
     }
 
+    private void closeOnIoExecutor(ByteBodyHttpResponse<?> response) {
+        try {
+            ioExecutor().execute(response::close);
+        } catch (RejectedExecutionException e) {
+            response.close();
+        }
+    }
+
     /**
      * Discard the content of the given response to a HEAD request, keeping the headers and the
      * length of the content that a GET request would get.
@@ -237,8 +269,13 @@ public abstract class ResponseLifecycle {
     private ByteBodyHttpResponse<?> discardContent(ByteBodyHttpResponse<?> response) {
         HttpResponse<?> delegate = response instanceof HttpResponseWrapper<?> wrapper ? wrapper.getDelegate() : response;
         OptionalLong length = response.byteBody().expectedLength();
-        // closes the file or stream of the body
-        response.close();
+        // closes the file or stream of the body. Closing a stream may block, and this can run on
+        // the event loop for an async route, so a stream body is closed on the io executor
+        if (response.byteBody() instanceof InputStreamByteBody) {
+            closeOnIoExecutor(response);
+        } else {
+            response.close();
+        }
         if (delegate instanceof MutableHttpResponse<?> mutable) {
             mutable.body(null);
             if (length.isPresent() && !mutable.getHeaders().contains(HttpHeaders.CONTENT_LENGTH)) {
@@ -286,22 +323,84 @@ public abstract class ResponseLifecycle {
                 responseMediaType = mediaTypeProvider.getMediaType();
             } else if (routeInfo != null) {
                 responseMediaType = routeExecutor.resolveDefaultResponseContentType(nettyRequest, routeInfo);
+                responseMediaType = writableResponseMediaType(nettyRequest, routeInfo, messageBodyWriter, responseBodyType, body, responseMediaType);
             } else {
                 responseMediaType = MediaType.APPLICATION_JSON_TYPE;
             }
         }
+        List<MediaType> responseMediaTypes = null;
         if (messageBodyWriter == null) {
             // lookup write to use, any logic that hits this path should consider setting
             // a body writer on the response before writing
+            responseMediaTypes = Collections.singletonList(responseMediaType);
             messageBodyWriter = messageBodyHandlerRegistry
-                .findWriter(responseBodyType, Collections.singletonList(responseMediaType))
+                .findWriter(responseBodyType, responseMediaTypes)
                 .orElse(null);
         }
         if (messageBodyWriter == null || !responseBodyType.isInstance(body) || !messageBodyWriter.isWriteable(responseBodyType, responseMediaType)) {
-            responseBodyType = Argument.ofInstance(body);
-            messageBodyWriter = messageBodyHandlerRegistry.getWriter(responseBodyType, List.of(responseMediaType));
+            // the route declares no type for the body, e.g. a handler route: the runtime class of the body
+            responseBodyType = fallbackBodyType(responseBodyType, body);
+            if (responseMediaTypes == null) {
+                responseMediaTypes = Collections.singletonList(responseMediaType);
+            }
+            messageBodyWriter = messageBodyHandlerRegistry.getWriter(responseBodyType, responseMediaTypes);
         }
         return buildFinalResponse(nettyRequest, (MutableHttpResponse<Object>) response, responseBodyType, responseMediaType, body, messageBodyWriter, false);
+    }
+
+    /**
+     * When the request rejects some types (the quality {@code 0}), the negotiated type might have
+     * no writer for the body, e.g. {@code text/plain} for a POJO of a route that produces all
+     * types: the next acceptable type with a writer is chosen instead, and when there is none the
+     * response is not acceptable. Requests without rejected types keep the negotiated type.
+     *
+     * @param request          The request
+     * @param routeInfo        The route
+     * @param writer           The writer of the route, if any
+     * @param responseBodyType The declared type of the body
+     * @param body             The body
+     * @param negotiated       The negotiated type
+     * @return The type to write the body in
+     */
+    private MediaType writableResponseMediaType(HttpRequest<?> request,
+                                                RouteInfo<Object> routeInfo,
+                                                @Nullable MessageBodyWriter<Object> writer,
+                                                Argument<Object> responseBodyType,
+                                                Object body,
+                                                MediaType negotiated) {
+        List<MediaType> acceptable = routeExecutor.acceptableResponseContentTypes(request, routeInfo);
+        if (acceptable == null || canWrite(writer, responseBodyType, body, negotiated)) {
+            return negotiated;
+        }
+        for (MediaType type : acceptable) {
+            if (!type.equals(negotiated) && canWrite(writer, responseBodyType, body, type)) {
+                return type;
+            }
+        }
+        List<String> accepted = new ArrayList<>();
+        for (MediaType type : request.accept()) {
+            accepted.add(type.toString());
+        }
+        List<String> produced = new ArrayList<>();
+        for (MediaType type : routeInfo.getProduces()) {
+            produced.add(type.toString());
+        }
+        throw new NotAcceptableException(accepted, produced);
+    }
+
+    @SuppressWarnings("unchecked")
+    private boolean canWrite(@Nullable MessageBodyWriter<Object> routeWriter, Argument<Object> responseBodyType, Object body, MediaType mediaType) {
+        // the same lookups as the encoding of the body, the registry caches them
+        List<MediaType> mediaTypes = List.of(mediaType);
+        if (responseBodyType.isInstance(body)) {
+            MessageBodyWriter<Object> writer = routeWriter != null ? routeWriter : messageBodyHandlerRegistry.findWriter(responseBodyType, mediaTypes).orElse(null);
+            if (writer != null && writer.isWriteable(responseBodyType, mediaType)) {
+                return true;
+            }
+        }
+        Argument<Object> bodyType = (Argument<Object>) BODY_ARGUMENTS.get(body.getClass());
+        MessageBodyWriter<Object> writer = messageBodyHandlerRegistry.findWriter(bodyType, mediaTypes).orElse(null);
+        return writer != null && writer.isWriteable(bodyType, mediaType);
     }
 
     /**
@@ -419,7 +518,7 @@ public abstract class ResponseLifecycle {
                     writer = routeInfo.getMessageBodyWriter();
                     type = (Argument<Object>) routeInfo.getResponseBodyType();
                     if (writer == null || !type.isInstance(element) || !writer.isWriteable(type, finalMediaType)) {
-                        type = Argument.ofInstance(element);
+                        type = fallbackBodyType(type, element);
                         writer = wrap(messageBodyHandlerRegistry.getWriter(type, mediaTypes));
                     }
                 } else {
@@ -491,7 +590,12 @@ public abstract class ResponseLifecycle {
             headers.remove(HttpHeaders.TRANSFER_ENCODING);
         }
         if (request.getMethod() == HttpMethod.HEAD) {
-            byteBodyResponse.close();
+            // closing a stream may block, and this can run on the event loop
+            if (byteBodyResponse.byteBody() instanceof InputStreamByteBody) {
+                closeOnIoExecutor(byteBodyResponse);
+            } else {
+                byteBodyResponse.close();
+            }
             return ExecutionFlow.just(ByteBodyHttpResponseWrapper.wrap(response, byteBodyFactory.createEmpty()));
         }
         if (byteBodyResponse == response) {
@@ -540,7 +644,7 @@ public abstract class ResponseLifecycle {
                                                                               @Nullable RouteInfo<Object> routeInfo) {
         MediaType mediaType = response.getContentType().orElse(null);
         Publisher<Object> bodyPublisher = Publishers.convertToPublisher(conversionService, body);
-        Function<Object, ExecutionFlow<CloseableByteBody>> writePiece;
+        ResponsePieces.PieceEncoder<Object> writePiece;
         BooleanSupplier isJson;
         PieceStream pieces;
         if (routeInfo != null) {
@@ -554,16 +658,22 @@ public abstract class ResponseLifecycle {
             isJson = () -> isJsonRoute;
             MediaType finalMediaType = mediaType;
             pieces = new PieceStream(request, response, isJson);
+            MessageBodyWriter<Object> routeWriter = routeInfo.getMessageBodyWriter();
+            @SuppressWarnings("unchecked")
+            Argument<Object> declaredType = (Argument<Object>) routeInfo.getResponseBodyType();
+            boolean routeWriterValid = routeWriter != null && routeWriter.isWriteable(declaredType, finalMediaType);
+            List<MediaType> mediaTypeList = List.of(finalMediaType);
             writePiece = message -> {
-                MessageBodyWriter<Object> messageBodyWriter = routeInfo.getMessageBodyWriter();
-                @SuppressWarnings("unchecked")
-                Argument<Object> responseBodyType = (Argument<Object>) routeInfo.getResponseBodyType();
-
-                if (messageBodyWriter == null || !responseBodyType.isInstance(message) || !messageBodyWriter.isWriteable(responseBodyType, finalMediaType)) {
-                    responseBodyType = Argument.ofInstance(message);
-                    messageBodyWriter = wrap(messageBodyHandlerRegistry.getWriter(responseBodyType, List.of(finalMediaType)));
+                MessageBodyWriter<Object> messageBodyWriter;
+                Argument<Object> responseBodyType;
+                if (routeWriter != null && routeWriterValid && declaredType.isInstance(message)) {
+                    messageBodyWriter = routeWriter;
+                    responseBodyType = declaredType;
+                } else {
+                    responseBodyType = fallbackBodyType(declaredType, message);
+                    messageBodyWriter = wrap(messageBodyHandlerRegistry.getWriter(responseBodyType, mediaTypeList));
                 }
-                return pieces.write(messageBodyWriter, responseBodyType, finalMediaType, message);
+                return pieces.writeDirect(messageBodyWriter, responseBodyType, finalMediaType, message);
             };
         } else {
             MediaType finalMediaType = mediaType;
@@ -587,14 +697,86 @@ public abstract class ResponseLifecycle {
                     jsonFormattable.set(false);
                 }
                 MessageBodyWriter<Object> messageBodyWriter = messageBodyHandlerRegistry.getWriter(type, finalMediaType == null ? List.of() : List.of(finalMediaType));
-                return pieces.write(messageBodyWriter, type, finalMediaType == null ? MediaType.ALL_TYPE : finalMediaType, message);
+                return pieces.writeDirect(messageBodyWriter, type, finalMediaType == null ? MediaType.ALL_TYPE : finalMediaType, message);
             };
         }
 
-        return ResponsePieces.write(bodyPublisher, writePiece, pieces::close).map(items -> {
-            CloseableByteBody byteBody = isJson.getAsBoolean() ? concatenateJson(items) : concatenate(items);
-            return ByteBodyHttpResponseWrapper.wrap(response, byteBody);
-        }).onErrorResume(t -> (ExecutionFlow) handleStreamingError(request, t));
+        // items dropped after a cancel are released: the items of the body publisher that were not
+        // written yet; the pieces that were written already are closed by the pieces
+        ExecutionFlow<Publisher<ByteBody>> piecesFlow = ResponsePieces.writeDirect(bodyPublisher, writePiece, pieces::close, this::discardItem);
+        ImperativeExecutionFlow<Publisher<ByteBody>> immediate = piecesFlow.tryComplete();
+        ExecutionFlow<ByteBodyHttpResponse<?>> concatenated;
+        if (immediate != null) {
+            Throwable error = immediate.getError();
+            concatenated = error != null
+                ? ExecutionFlow.error(error)
+                : concatenatePieces(response, isJson, Objects.requireNonNull(immediate.getValue()));
+        } else {
+            concatenated = piecesFlow.flatMap(items -> concatenatePieces(response, isJson, items));
+        }
+        // the one recovery of both timing paths: a failure of the error response itself reaches
+        // the caller, whenever the first piece arrived
+        return concatenated.onErrorResume(t -> handleStreamingError(request, t));
+    }
+
+    /**
+     * Concatenate the pieces of a streamed body into the body of the response. The same on both
+     * timing paths of {@link #mapToHttpContent}: a failure of the concatenation, whatever its type,
+     * is a failed flow, answered as a streaming error by the caller, and the pieces that the
+     * concatenation did not take are abandoned.
+     *
+     * @param response The response
+     * @param isJson   Whether the pieces are the elements of a JSON array
+     * @param items    The pieces
+     * @return The response
+     */
+    @SuppressWarnings("java:S1181") // as the mapping of a flow, an Error of a concatenator is answered whenever the first piece arrives
+    private ExecutionFlow<ByteBodyHttpResponse<?>> concatenatePieces(MutableHttpResponse<?> response,
+                                                                     BooleanSupplier isJson,
+                                                                     Publisher<ByteBody> items) {
+        CloseableByteBody byteBody;
+        try {
+            byteBody = isJson.getAsBoolean() ? concatenateJson(items) : concatenate(items);
+        } catch (Throwable t) {
+            if (items instanceof ResponsePieces<?> pieces) {
+                // a concatenation that failed before it subscribed leaves the piece written
+                // already, and the body, to the pieces: they close it and cancel the body
+                pieces.abandon();
+            }
+            return ExecutionFlow.error(t);
+        }
+        return ExecutionFlow.just(ByteBodyHttpResponseWrapper.wrap(response, byteBody));
+    }
+
+    /**
+     * Release an item of a streamed response body that is dropped without being written.
+     *
+     * @param item The item, either an item of the body publisher or a written piece
+     */
+    protected void discardItem(Object item) {
+        if (item instanceof CloseableByteBody byteBody) {
+            byteBody.close();
+        } else if (item instanceof ReferenceCounted referenceCounted) {
+            referenceCounted.release();
+        }
+    }
+
+    /**
+     * The type to look up a fallback writer with, when the writer of the route does not write the body
+     * in the selected media type. The annotations of the route (for example a JSON view) still apply
+     * to a body of the declared type.
+     *
+     * @param declaredType The declared response body type
+     * @param body The body
+     * @return The type of the body
+     */
+    @SuppressWarnings("unchecked")
+    private static Argument<Object> fallbackBodyType(Argument<Object> declaredType, Object body) {
+        Argument<Object> type = (Argument<Object>) BODY_ARGUMENTS.get(body.getClass());
+        if (declaredType.isInstance(body) && !declaredType.getAnnotationMetadata().isEmpty()) {
+            return type.withAnnotationMetadata(declaredType.getAnnotationMetadata());
+        }
+        return type;
     }
 
     /**
@@ -673,6 +855,10 @@ public abstract class ResponseLifecycle {
             } else if (hse.getMessage() != null) {
                 errorResponse.body(hse.getMessage());
             }
+        } else if (t instanceof ContentLengthExceededException) {
+            // a streamed request body over the size limit, answered like ContentLengthExceededHandler
+            // does for a body that is read before the route returns
+            errorResponse = createContentLengthExceededResponse(request, t);
         } else {
             errorResponse = routeExecutor.createDefaultErrorResponse(request, t);
         }
@@ -695,24 +881,33 @@ public abstract class ResponseLifecycle {
         return e;
     }
 
-    private MutableHttpResponse<?> createJsonSyntaxErrorResponse(HttpRequest<?> request, Throwable t) {
-        MutableHttpResponse<?> response = HttpResponse.status(HttpStatus.BAD_REQUEST, "Invalid JSON");
-        try {
-            response = routeExecutor.getErrorResponseProcessor().processResponse(
-                ErrorContext.builder(request)
-                    .cause(t)
-                    .error(new Error() {
-                        @Override
-                        public String getMessage() {
-                            return "Invalid JSON: " + t.getMessage();
-                        }
+    private MutableHttpResponse<?> createContentLengthExceededResponse(HttpRequest<?> request, Throwable t) {
+        return processErrorResponse(request, HttpResponse.status(HttpStatus.REQUEST_ENTITY_TOO_LARGE), ErrorContext.builder(request)
+            .cause(t)
+            .errorMessage(Objects.requireNonNullElse(t.getMessage(), "Unknown error"))
+            .build());
+    }
 
-                        @Override
-                        public Optional<String> getTitle() {
-                            return Optional.of("Invalid JSON");
-                        }
-                    })
-                    .build(), response);
+    private MutableHttpResponse<?> createJsonSyntaxErrorResponse(HttpRequest<?> request, Throwable t) {
+        return processErrorResponse(request, HttpResponse.status(HttpStatus.BAD_REQUEST, "Invalid JSON"), ErrorContext.builder(request)
+            .cause(t)
+            .error(new Error() {
+                @Override
+                public String getMessage() {
+                    return "Invalid JSON: " + t.getMessage();
+                }
+
+                @Override
+                public Optional<String> getTitle() {
+                    return Optional.of("Invalid JSON");
+                }
+            })
+            .build());
+    }
+
+    private MutableHttpResponse<?> processErrorResponse(HttpRequest<?> request, MutableHttpResponse<?> response, ErrorContext errorContext) {
+        try {
+            response = routeExecutor.getErrorResponseProcessor().processResponse(errorContext, response);
         } catch (Exception e) {
             routeExecutor.logException(e);
         }
@@ -739,6 +934,21 @@ public abstract class ResponseLifecycle {
         // default error response
         return ExecutionFlow.just(wrap(messageBodyWriter)
             .write(byteBodyFactory, nettyRequest, response, responseBodyType, mediaType, body));
+    }
+
+    /**
+     * Whether the body that a route returned for a HEAD request is a single object, written
+     * whole: the writer gives the headers and the length a GET request would get. A stream is
+     * not written, and a reference counted body is released already.
+     *
+     * @param body The body moved aside by the route executor
+     * @return Whether to write the body to know the headers of the response
+     */
+    private static boolean isFullHeadBody(Object body) {
+        return !(body instanceof BodyElements<?>)
+            && !(body instanceof ReferenceCounted)
+            && !(body instanceof io.micronaut.http.body.ByteBody)
+            && !Publishers.isConvertibleToPublisher(body);
     }
 
     private static boolean isImplicitlyEmptyBody(Object body) {
@@ -779,6 +989,13 @@ public abstract class ResponseLifecycle {
             } else {
                 return ExecutionFlow.just(writeSync(writer, type, mediaType, object));
             }
+        }
+
+        Object writeDirect(MessageBodyWriter<Object> writer, Argument<Object> type, MediaType mediaType, Object object) {
+            if (writer.isBlocking()) {
+                return ExecutionFlow.async(ioExecutor(), () -> ExecutionFlow.just(writeSync(writer, type, mediaType, object)));
+            }
+            return writeSync(writer, type, mediaType, object);
         }
 
         /**

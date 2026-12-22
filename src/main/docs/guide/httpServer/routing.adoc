@@ -87,6 +87,8 @@ The following table provides examples of URI templates and what they match:
 
 |===
 
+A variable that matches a single path segment, such as `{id}` or `{id:[a-zA-Z]+}`, never matches a value that decodes to a `/`: the variable receives the decoded value, which must still be a single segment. So `/books/{id}` does not match `/books/a%2Fb`, and the request is answered with `404`, even when the route reads the raw value with `raw()` of api:http.PathVariables[]. A variable whose regular expression matches a `/`, such as `{path:.+}`, also matches an encoded one: for `/books/{path:.+}`, `/books/a%2Fb` binds `path` to `a/b`, and its raw value is `a%2Fb`. Such a variable receives the decoded value as it is, which can hold `..` segments: a route that resolves it as a path, for example against a directory, must check it.
+
 == URI Reserved Character Matching
 
 By default, URI variables as defined by the https://tools.ietf.org/html/rfc6570[RFC-6570 URI template] spec cannot include reserved characters such as `/`, `?` etc.
@@ -187,6 +189,8 @@ snippet::io.micronaut.docs.server.routes.MyRoutes[tags="imports,class", indent=0
 <1> Route definitions should subclass link:{api}/io/micronaut/web/router/DefaultRouteBuilder.html[DefaultRouteBuilder]
 <2> Use `@Inject` to inject a method with the controller to route to
 <3> Use methods such as link:{api}/io/micronaut/web/router/RouteBuilder.html[`RouteBuilder::GET(String,Class,String,Class...)`] to route to controller methods. Note that even though the issues controller is used, the route has no knowledge of its `@Controller` annotation and thus the full path must be specified.
+
+NOTE: A route given an object, like the injected controller above, targets the bean of the type of the object, not the object itself: when the route is built, the bean definition of that type is looked up, and the method is invoked on that bean. The type must therefore resolve to a single bean. To target a specific bean definition, for example one of several `@EachProperty` beans, use the variants that take a link:{api}/io/micronaut/inject/BeanDefinition.html[BeanDefinition] and an link:{api}/io/micronaut/inject/ExecutableMethod.html[ExecutableMethod], such as `RouteBuilder::GET(String,BeanDefinition,ExecutableMethod)`.
 
 TIP: Unfortunately due to type erasure, a Java method lambda reference cannot be used with the API. For Groovy there is a `GroovyRouteBuilder` class which can be subclassed that allows passing Groovy method references.
 --

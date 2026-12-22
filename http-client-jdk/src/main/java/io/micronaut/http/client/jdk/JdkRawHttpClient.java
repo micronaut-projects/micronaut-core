@@ -38,6 +38,7 @@ import io.micronaut.http.body.CloseableByteBody;
 import io.micronaut.http.body.stream.AvailableByteArrayBody;
 import io.micronaut.http.client.RawHttpClient;
 import io.micronaut.http.client.exceptions.HttpClientException;
+import io.micronaut.http.filter.FilterRunner;
 import org.reactivestreams.Publisher;
 import reactor.core.publisher.Mono;
 
@@ -48,6 +49,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
 
 /**
@@ -101,8 +103,10 @@ final class JdkRawHttpClient extends AbstractJdkHttpClient implements RawHttpCli
         }
         // the body is released however the exchange ends, also when the JDK client never reads
         // it, e.g. because the connection was refused or the request is a GET
-        return Mono.defer(() -> Mono.from(ReactiveExecutionFlow.toPublisher(pipelineClient().rawExchangeFlow(rawRequest, blockedThread))))
-            .doFinally(signal -> body.close());
+        Runnable release = releaseOnce(body);
+        return discardClosing(Mono.defer(() -> Mono.from(ReactiveExecutionFlow.toPublisher(pipelineClient().rawExchangeFlow(rawRequest, blockedThread))))
+            .doOnTerminate(release)
+            .doOnCancel(release));
     }
 
     @Override
@@ -211,9 +215,23 @@ final class JdkRawHttpClient extends AbstractJdkHttpClient implements RawHttpCli
         if (requestBody != null) {
             // released unless they were sent, e.g. when the connection is refused, also when the
             // exchange is cancelled
-            response = response.doFinally(signal -> requestBody.close());
+            Runnable release = releaseOnce(requestBody);
+            response = response.doOnTerminate(release).doOnCancel(release);
         }
-        return response;
+        return discardClosing(response);
+    }
+
+    /**
+     * A response that the exchange completes with after the subscriber cancelled, or that an
+     * operator drops, is closed: nobody takes it, and it holds the body. See
+     * {@link FilterRunner#closeDiscarded}.
+     *
+     * @param response The exchange
+     * @param <T>      The response type
+     * @return The exchange that closes a discarded response
+     */
+    private static <T> Mono<T> discardClosing(Mono<T> response) {
+        return response.doOnDiscard(Object.class, FilterRunner::closeDiscarded);
     }
 
     /**
@@ -266,6 +284,23 @@ final class JdkRawHttpClient extends AbstractJdkHttpClient implements RawHttpCli
             flow = RawHttpClientSupport.withResponseTimeout(flow, options.getResponseTimeout(), uploads.started(), uploads.uploaded());
         }
         return flow.map(RawHttpClientSupport::toMutableResponse);
+    }
+
+    /**
+     * Releases the request body of an exchange at most once. It runs from {@code doOnTerminate}
+     * and {@code doOnCancel}, not {@code doFinally}, which Reactor runs after the terminal signal
+     * has reached the subscriber: the body is released before the subscriber sees the exchange end.
+     *
+     * @param body The request body
+     * @return The release action
+     */
+    private static Runnable releaseOnce(CloseableByteBody body) {
+        AtomicBoolean released = new AtomicBoolean();
+        return () -> {
+            if (released.compareAndSet(false, true)) {
+                body.close();
+            }
+        };
     }
 
     private static Set<String> allowedRestrictedHeaders() {

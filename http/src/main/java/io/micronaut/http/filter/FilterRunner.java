@@ -29,6 +29,7 @@ import io.micronaut.http.HttpResponseWrapper;
 import io.micronaut.http.MutableHttpResponse;
 import io.micronaut.http.body.BodyElements;
 import io.micronaut.http.body.ByteBody;
+import io.micronaut.http.body.CloseableByteBody;
 import io.micronaut.http.body.stream.ReleasingBodyElements;
 import io.micronaut.http.reactive.execution.ReactiveExecutionFlow;
 import org.slf4j.Logger;
@@ -39,6 +40,7 @@ import java.util.List;
 import java.util.ListIterator;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BiFunction;
 
 /**
@@ -112,8 +114,68 @@ public class FilterRunner {
     }
 
     private static void checkOrdered(List<? extends GenericHttpFilter> filters) {
-        if (!filters.stream().allMatch(f -> f instanceof Ordered)) {
-            throw new IllegalStateException("Some filters cannot be ordered: " + filters);
+        // a loop by index, not a stream: this runs for every request that has filters to sort
+        for (int i = 0, size = filters.size(); i < size; i++) {
+            if (!(filters.get(i) instanceof Ordered)) {
+                throw new IllegalStateException("Some filters cannot be ordered: " + filters);
+            }
+        }
+    }
+
+    /**
+     * Close a value that Reactor discarded after a cancel, if it holds a response: nobody takes
+     * the response then, and it may hold a connection. For use as a discard hook, e.g. with
+     * {@link reactor.core.publisher.Mono#doOnDiscard}. The response and every response it wraps
+     * are closed if they hold resources: a response that is {@link AutoCloseable closeable}, e.g.
+     * a {@link ByteBodyHttpResponse}, and the body of a mutable response if it is
+     * {@link BodyElements} or a {@link CloseableByteBody}, e.g. one that replaced the bytes of a
+     * mutable byte body response. Each is closed once.
+     *
+     * @param value The discarded value
+     * @since 5.3.0
+     */
+    @Internal
+    public static void closeDiscarded(@Nullable Object value) {
+        HttpResponse<?> response = value instanceof FilterContext context ? context.response() : null;
+        if (response == null && value instanceof HttpResponse<?> r) {
+            response = r;
+        }
+        // the closed resources, by identity: a wrapper may hand out the body of its delegate
+        List<AutoCloseable> closed = null;
+        while (response != null) {
+            if (response instanceof AutoCloseable closeable) {
+                closed = closeOnce(closeable, closed);
+            }
+            // the body as it is held: reading the body of another response may convert it, and
+            // the body of a byte body response that still has its bytes is those bytes
+            if (response instanceof MutableHttpResponse<?> mutable
+                && !(response instanceof ByteBodyHttpResponse<?> byteBodyResponse && byteBodyResponse.hasByteBody())) {
+                Object body = mutable.body();
+                if (body instanceof BodyElements<?> || body instanceof CloseableByteBody) {
+                    closed = closeOnce((AutoCloseable) body, closed);
+                }
+            }
+            response = response instanceof HttpResponseWrapper<?> wrapper ? wrapper.getDelegate() : null;
+        }
+    }
+
+    private static List<AutoCloseable> closeOnce(AutoCloseable closeable, @Nullable List<AutoCloseable> closed) {
+        List<AutoCloseable> result = closed == null ? new ArrayList<>(2) : closed;
+        for (AutoCloseable c : result) {
+            if (c == closeable) {
+                return result;
+            }
+        }
+        result.add(closeable);
+        closeQuietly(closeable);
+        return result;
+    }
+
+    private static void closeQuietly(AutoCloseable closeable) {
+        try {
+            closeable.close();
+        } catch (Exception e) {
+            LOG.debug("Failed to close a discarded response", e);
         }
     }
 
@@ -211,6 +273,18 @@ public class FilterRunner {
     }
 
     /**
+     * Whether a filter continuation can only proceed once. A server filter must not run the
+     * downstream filters and the route more than once, a client filter can proceed again to
+     * retry the request.
+     *
+     * @return true if a continuation can only proceed once
+     * @since 5.2.21
+     */
+    protected boolean isProceedOnce() {
+        return false;
+    }
+
+    /**
      * Find filters after route is found.
      * @param request The request
      * @return The filters
@@ -264,14 +338,16 @@ public class FilterRunner {
                     if (matching.tryCompleteValue() == null) {
                         // the route match completes later: then the filters after it run, and
                         // only a failure of the route match itself is processed here
-                        return failureOf(matching).flatMap(failure -> {
+                        // in the propagated context: the route match may complete on another thread, and the
+                        // filters after it are found and enabled with the context of the request
+                        return failureOf(matching).flatMap(failure -> propagatedContext.propagate(() -> {
                             if (failure.isPresent()) {
                                 Throwable t = failure.get();
                                 ExecutionFlow<HttpResponse<?>> processed = processFailure(request, t, propagatedContext);
                                 return processed == null ? ExecutionFlow.error(t) : processed;
                             }
                             return runAfterRouteMatch(request, propagatedContext);
-                        });
+                        }));
                     }
                 }
                 return runAfterRouteMatch(request, propagatedContext);
@@ -412,7 +488,12 @@ public class FilterRunner {
             // At-least one request filter
             ExecutionFlow<FilterContext> flow;
             if (filter.hasContinuation()) {
+                // The downstream shares the iterator, a server filter can only enter it once
+                AtomicBoolean proceeded = isProceedOnce() ? new AtomicBoolean() : null;
                 flow = filter.processRequestFilter(context, newContext -> {
+                    if (proceeded != null && !proceeded.compareAndSet(false, true)) {
+                        return ExecutionFlow.error(new IllegalStateException("The filter continuation can only proceed once"));
+                    }
                     if (newContext.response() != null) {
                         return ExecutionFlow.just(newContext);
                     }
@@ -687,7 +768,8 @@ public class FilterRunner {
             }
             // the route match completes later: then the filters after it are found, once, and a
             // failure to find them is processed by the filter chain, not as one of the route match
-            return failureOf(matching).flatMap(failure -> {
+            // in the propagated context: the route match may complete on another thread
+            return failureOf(matching).flatMap(failure -> context.propagatedContext().propagate(() -> {
                 if (failure.isPresent()) {
                     ExecutionFlow<FilterContext> processed = processFailurePropagateException(failure.get(), context);
                     replaceFilters(request);
@@ -695,7 +777,7 @@ public class FilterRunner {
                 }
                 replaceFilters(request);
                 return ExecutionFlow.just(context);
-            });
+            }));
         }
 
         /**
@@ -709,7 +791,9 @@ public class FilterRunner {
             }
             List<InternalHttpFilter> postFilters = findInternalFiltersAfterRouteMatch(request);
             for (InternalHttpFilter postFilter : postFilters) {
-                filterIterator.add(postFilter);
+                if (postFilter.isEnabled(request)) {
+                    filterIterator.add(postFilter);
+                }
             }
             while (filterIterator.hasPrevious()) {
                 filterIterator.previous();

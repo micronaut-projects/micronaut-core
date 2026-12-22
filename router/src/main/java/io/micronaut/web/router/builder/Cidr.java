@@ -25,7 +25,7 @@ import java.util.Objects;
 
 /**
  * A range of IPv4 or IPv6 addresses in CIDR notation, e.g. {@code 10.0.0.0/8} or
- * {@code fd00::/8}, for {@link RouteCondition#remoteAddress(String...)}. A range is written with
+ * {@code fd00::/8}, for {@link RequestCondition#remoteAddress(String...)}. A range is written with
  * addresses, never host names: no name is ever looked up. An IPv4 address mapped to IPv6, e.g.
  * {@code ::ffff:10.0.0.1}, is an IPv4 address.
  *
@@ -183,6 +183,10 @@ public record Cidr(byte[] network, int prefix) {
             if (Character.digit(c, 16) < 0 && c != ':' && c != '.') {
                 return null;
             }
+        }
+        if (address.isEmpty() || address.charAt(0) == '.') {
+            // InetAddress parses a literal only when it starts with a hex digit or a colon, and looks anything else up
+            return null;
         }
         try {
             // a literal with a colon is parsed as an IPv6 address, it is not looked up

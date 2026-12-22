@@ -4,6 +4,8 @@ Unit tests for micronaut_processor.py, run inside GraalPy by PythonSourceUnitTes
 import ast
 import unittest
 
+import java
+
 import micronaut_processor as processor
 from micronaut_processor import MicronautAstVisitor
 
@@ -224,6 +226,22 @@ class Llama:
         self.assertEqual("The name.", llama.attributes()[0].documentation())
         self.assertEqual("Says hello.", llama.functions()[0].documentation())
 
+    def test_cleandoc_matches_inspect_cleandoc_for_whitespace_other_than_spaces(self):
+        # Python 3.13 strips only spaces in inspect.cleandoc (as the compiler strips docstrings): a line of
+        # a form feed or a no-break space, or a line indented by one, is content that keeps its margin
+        import inspect
+        docs = [
+            "First.\n    \f\n    Body.\n",
+            "First.\n    \xa0\n    Body.\n",
+            "\f First.\n  Body.\n   \xa0Indented.\n",
+            "First.\n\xa0   Body.\n    Second.\n",
+            "\tFirst.\n\tBody.\n\t\tIndented.\n",
+            "  \n\n  Only.\n  \n",
+        ]
+        for doc in docs:
+            with self.subTest(doc=doc):
+                self.assertEqual(inspect.cleandoc(doc), processor._cleandoc(doc))
+
     def test_python_defined_annotation_becomes_decorator_def(self):
         visitor, items = visit("""
 def micronaut_annotation(name, repeated=None, annotationTypeTarget=False):
@@ -265,6 +283,139 @@ class DecoratorToFunctionTest(unittest.TestCase):
         visitor, _ = visit("x = 1\n")
         node = ast.parse("@plain\ndef f(): pass").body[0].decorator_list[0]
         self.assertIsNone(processor.decorator_to_function(visitor, node))
+
+
+class _Found:
+    """The Optional the visitor context answers with."""
+
+    def __init__(self, value):
+        self.value = value
+
+    def orElse(self, default):
+        return default if self.value is None else self.value
+
+
+class _ClassPath:
+    """A visitor context knowing a fixed set of classes, recording the names it is asked for."""
+
+    def __init__(self, classes):
+        self.classes = classes
+        self.asked = []
+
+    def getClassElement(self, name):
+        self.asked.append(name)
+        return _Found(self.classes.get(name))
+
+    def getClassElements(self, package, pattern):
+        return [element for name, element in self.classes.items() if name.rsplit(".", 1)[0] == package]
+
+
+def _java_class():
+    return java.type("io.micronaut.inject.ast.ClassElement").of(java.type("io.micronaut.context.annotation.Executable"))
+
+
+def _python_class():
+    metadata = java.type("io.micronaut.inject.annotation.MutableAnnotationMetadata")()
+    metadata.addDeclaredAnnotation("io.micronaut.context.python.annotation.PythonClass", {})
+    return java.type("io.micronaut.inject.ast.ClassElement").of(java.type("io.micronaut.context.annotation.Executable"), metadata, {})
+
+
+class CompiledPythonClassImportTest(unittest.TestCase):
+    def resolve(self, classes, module_name, imported_name):
+        class_path = _ClassPath(classes)
+        visitor = MicronautAstVisitor(CollectingCallback(), "app", "module.py", class_path, None)
+        return visitor._resolve_compiled_python_class(module_name, imported_name), class_path.asked
+
+    def test_module_form_and_package_form_of_a_compiled_python_class(self):
+        self.assertEqual(
+            ("lib.greeting.Greeter", ["lib.greeting.Greeter"]),
+            self.resolve({"lib.greeting.Greeter": _python_class()}, "lib.greeting", "Greeter"))
+        self.assertEqual(
+            ("lib.Greeter", ["lib.greeting.Greeter", "lib.Greeter"]),
+            self.resolve({"lib.Greeter": _python_class()}, "lib.greeting", "Greeter"))
+
+    def test_top_level_module_classes_live_in_the_python_package(self):
+        resolved, _ = self.resolve({"python.GreetingService": _python_class()}, "greeting_service", "GreetingService")
+        self.assertEqual("python.GreetingService", resolved)
+
+    def test_a_java_class_under_the_imported_name_stops_the_search(self):
+        # from java.util import ArrayList: a Java import, so the package form (java.ArrayList) is never tried,
+        # even when a compiled Python class of that name exists
+        resolved, asked = self.resolve(
+            {"java.util.ArrayList": _java_class(), "java.ArrayList": _python_class()}, "java.util", "ArrayList")
+        self.assertIsNone(resolved)
+        self.assertEqual(["java.util.ArrayList"], asked)
+
+    def test_nothing_on_the_class_path(self):
+        resolved, asked = self.resolve({}, "lib.greeting", "Greeter")
+        self.assertIsNone(resolved)
+        self.assertEqual(["lib.greeting.Greeter", "lib.Greeter"], asked)
+
+
+class EnumBaseBindingsTest(unittest.TestCase):
+    SOURCE = (
+        "import enum\n"
+        "from enum import Enum, IntEnum\n"
+        + "".join(f"name{index} = {index}\n" for index in range(50))
+        + "class Plain:\n"
+        "    class Inner(IntEnum):\n"
+        "        A = 1\n"
+        "class Status(Enum, metaclass=Meta):\n"
+        "    OK = 1\n"
+        "class Kind(enum.Enum, helper(name3)):\n"
+        "    A = 1\n"
+    )
+
+    def test_a_class_records_only_the_bindings_of_the_names_its_bases_read(self):
+        visitor, _ = visit(self.SOURCE)
+        records = {node.name: bindings for node, bindings in visitor._enum_bindings_cache[1].values()}
+        self.assertNotIn("Plain", records)
+        self.assertEqual({"IntEnum": "enum.IntEnum"}, records["Inner"])
+        self.assertEqual({"Enum": "enum.Enum"}, records["Status"])
+        self.assertEqual({"enum": "enum", "name3": ""}, records["Kind"])
+
+    def test_blocks_that_may_stop_anywhere_keep_every_binding_they_may_make(self):
+        visitor, _ = visit(
+            "from contextlib import suppress\n"
+            "from enum import Enum as Base\n"
+            "with suppress(ImportError):\n"
+            "    from enum import StrEnum as Base\n"
+            "class Suppressed(Base):\n"
+            "    A = 'a'\n"
+            "Other = int\n"
+            "with suppress(ImportError):\n"
+            "    from enum import StrEnum as Other\n"
+            "class Unsuppressed(Other):\n"
+            "    A = 'a'\n"
+            "for index in range(2):\n"
+            "    from enum import IntEnum as Looped\n"
+            "    class InLoop(Looped):\n"
+            "        A = 1\n"
+            "class AfterLoop(Looped, index):\n"
+            "    A = 1\n"
+            "try:\n"
+            "    from enum import StrEnum as Group\n"
+            "except* ImportError:\n"
+            "    from enum import Enum as Group\n"
+            "except* OSError:\n"
+            "    pass\n"
+            "class Grouped(Group):\n"
+            "    A = 'a'\n"
+            "try:\n"
+            "    from enum import StrEnum as Caught\n"
+            "except ImportError as Caught:\n"
+            "    pass\n"
+            "class Deleted(Caught):\n"
+            "    A = 'a'\n"
+        )
+        records = {node.name: bindings for node, bindings in visitor._enum_bindings_cache[1].values()}
+        self.assertEqual({"Base": "enum.*"}, records["Suppressed"])
+        self.assertEqual({"Other": ""}, records["Unsuppressed"])
+        self.assertEqual({"Looped": "enum.IntEnum"}, records["InLoop"])
+        self.assertEqual({"Looped": "enum.IntEnum", "index": ""}, records["AfterLoop"])
+        self.assertEqual({"Group": "enum.*"}, records["Grouped"])
+        # the handler deletes the name it binds: a path through it leaves Caught unbound
+        self.assertEqual({"Caught": "enum.StrEnum"}, records["Deleted"])
 
 
 if __name__ == "__main__":

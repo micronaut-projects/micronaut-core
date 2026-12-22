@@ -15,13 +15,22 @@
  */
 package io.micronaut.web.router;
 
+import io.micronaut.context.exceptions.ConfigurationException;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import io.micronaut.core.annotation.AnnotationMetadata;
 import io.micronaut.core.annotation.Internal;
+import io.micronaut.core.propagation.PropagatedContext;
 import io.micronaut.core.type.Argument;
 import io.micronaut.core.util.ExceptionUtils;
+import io.micronaut.core.util.SupplierUtil;
 import io.micronaut.http.HttpRequest;
+import io.micronaut.http.HttpStatus;
 import io.micronaut.http.HttpRequestWrapper;
 import io.micronaut.http.filter.GenericHttpFilter;
+import io.micronaut.http.uri.RouteCaptures;
+import io.micronaut.http.uri.RouteTemplate;
+import io.micronaut.http.uri.RouteTemplateVariable;
 import io.micronaut.http.uri.UriMatchInfo;
 import io.micronaut.http.uri.UriMatchVariable;
 import io.micronaut.inject.annotation.AnnotationMetadataHierarchy;
@@ -31,11 +40,13 @@ import io.micronaut.web.router.builder.LocatedRoutes;
 import io.micronaut.web.router.builder.LocatorHandler;
 import io.micronaut.web.router.builder.RouteSettings;
 import io.micronaut.http.PathVariables;
+import io.micronaut.web.router.spi.RouteMatchSelector;
 import org.jspecify.annotations.Nullable;
 
 import java.net.URI;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -44,10 +55,13 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executor;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiConsumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 
 /**
  * The target of a locator route, see
@@ -80,6 +94,8 @@ public final class RouteLocator implements DynamicRouteTarget {
      * The request attribute of the targets that asynchronous locators located for the request.
      */
     private static final String LOCATED_ATTRIBUTE = "micronaut.router.located";
+
+    private static final Logger LOG = LoggerFactory.getLogger(RouteLocator.class);
     private static final String LOCATOR_NAME = "locator";
 
     private final @Nullable LocatorHandler<?> locator;
@@ -149,6 +165,49 @@ public final class RouteLocator implements DynamicRouteTarget {
     }
 
     /**
+     * A locator that runs on an executor, see
+     * {@link io.micronaut.web.router.builder.HttpRouteScope#locateOn(String, String, LocatorHandler, Function)}.
+     *
+     * @param assembly     The assembly of the routes, which selects the executor
+     * @param executorName The name of the executor, selected when the locator first runs, like the executor of a handler
+     * @param locator      The locator, which may block
+     * @param <T>          The type of the target
+     * @return The asynchronous locator, whose stage completes on the executor
+     */
+    public static <T> AsyncLocatorHandler<T> onExecutor(RouteAssembly assembly, String executorName, LocatorHandler<? extends T> locator) {
+        Objects.requireNonNull(locator, LOCATOR_NAME);
+        Executor executor = executor(assembly, executorName);
+        return (request, pathVariables) -> {
+            PropagatedContext context = PropagatedContext.getOrEmpty();
+            return CompletableFuture.supplyAsync(() -> context.propagate(() -> located(locator, request, pathVariables)), executor);
+        };
+    }
+
+    /**
+     * The executor of a name that runs a locator, looked up when it first runs a task.
+     *
+     * @param assembly     The assembly, which selects the executor
+     * @param executorName The name of the executor
+     * @return The executor
+     */
+    public static Executor executor(RouteAssembly assembly, String executorName) {
+        String name = RouteArguments.executorName(executorName);
+        Supplier<ExecutorService> selected = SupplierUtil.memoized(() -> Optional.ofNullable(assembly.executorSelector)
+            .flatMap(selector -> selector.select(name))
+            .orElseThrow(() -> new ConfigurationException("No executor configured for name: " + name + ", of a locator route")));
+        return task -> selected.get().execute(task);
+    }
+
+    private static <T> @Nullable T located(LocatorHandler<? extends T> locator, HttpRequest<?> request, PathVariables pathVariables) {
+        try {
+            return locator.locate(request, pathVariables);
+        } catch (Exception e) {
+            // the router answers the cause with the error routes
+            throw new CompletionException(e);
+        }
+    }
+
+    /**
      * @return The media types and the executor of the groups of the locator routes, or {@code null}
      */
     @Nullable RouteSettings groupSettings() {
@@ -207,7 +266,9 @@ public final class RouteLocator implements DynamicRouteTarget {
      * @since 5.3.0
      */
     public static String uriTemplate(UriRouteMatch<?, ?> match) {
-        String template = match.getRouteInfo().getUriMatchTemplate().toString();
+        UriRouteInfo<?, ?> route = match.getRouteInfo();
+        // the URI match template of a route of another implementation, which keeps it: no template is built per request
+        String template = route instanceof DefaultUrlRouteInfo<?, ?> ? route.getRouteTemplate().expression() : route.getUriMatchTemplate().toString();
         if (match instanceof DefaultUriRouteMatch<?, ?> defaultMatch && defaultMatch.matchInfo() instanceof LocatedUriMatchInfo located) {
             return joinTemplates(located.prefixTemplate, template);
         }
@@ -243,6 +304,32 @@ public final class RouteLocator implements DynamicRouteTarget {
     }
 
     /**
+     * The template a locator route was declared with, see
+     * {@link io.micronaut.web.router.spi.RouteMatchSelector#locatorPrefix(UriRouteInfo)}: the prefix
+     * of a locator route whose prefix is not a URI template.
+     *
+     * @param route A route
+     * @return The prefix, nested or mounted, or {@code null} if the route is not such a locator route
+     * @since 5.3.0
+     */
+    public static @Nullable RouteTemplate locatorPrefix(UriRouteInfo<?, ?> route) {
+        return route.getRouteTemplate() instanceof PrefixTemplate prefixTemplate ? prefixTemplate.prefix() : null;
+    }
+
+    /**
+     * The template of a locator route whose prefix is not a URI template: the prefix, and
+     * optionally a slash followed by the rest of the path. The router composes it, since the
+     * language of the prefix may have no variable for the rest of a path. It has the facts of the
+     * prefix, and the variable of the rest of the path.
+     *
+     * @param prefix The prefix, nested or mounted
+     * @return The template of the locator route
+     */
+    static RouteTemplate prefixTemplate(RouteTemplate prefix) {
+        return new PrefixTemplate(prefix);
+    }
+
+    /**
      * Never invoked: the router resolves a locator route to a route of the located target.
      *
      * @return Never returns
@@ -264,7 +351,37 @@ public final class RouteLocator implements DynamicRouteTarget {
         } catch (RuntimeException e) {
             throw located.failed(e);
         }
-        return target == null ? null : located.wrap(target);
+        if (target == null) {
+            located.wrapRejection();
+            return null;
+        }
+        return located.wrap(target);
+    }
+
+    @Override
+    public <T, R> RouteResolution<T, R> resolve(HttpRequest<?> request, UriRouteMatch<T, R> match,
+                                                @Nullable Predicate<UriRouteMatch<T, R>> filter) {
+        Located located = locate(request, match);
+        if (located == null) {
+            return RouteResolution.notFound();
+        }
+        RouteResolution<T, R> target;
+        try {
+            // the routes of the target are pending on the body like the routes of the router
+            target = located.routes().resolve(located.request(), null,
+                // the filter sees the match of the request, as it does for the other routes
+                filter == null ? null : targetMatch -> filter.test(located.wrap(targetMatch)));
+        } catch (RuntimeException e) {
+            throw located.failed(e);
+        }
+        return switch (target) {
+            case RouteResolution.Matched<T, R> m -> new RouteResolution.Matched<>(located.wrap(m.match()));
+            case RouteResolution.Pending<T, R> p -> new RouteResolution.Pending<>(p.pending().located(located.request(), located::wrap, located::failed));
+            case RouteResolution.NotFound<T, R> n -> {
+                located.wrapRejection();
+                yield n;
+            }
+        };
     }
 
     @Override
@@ -283,11 +400,33 @@ public final class RouteLocator implements DynamicRouteTarget {
         } catch (RuntimeException e) {
             throw located.failed(e);
         }
+        if (targetMatches.isEmpty()) {
+            located.wrapRejection();
+        }
         return located.wrap(targetMatches);
     }
 
     @Override
-    public <T, R> List<UriRouteMatch<T, R>> findAny(HttpRequest<?> request, UriRouteMatch<T, R> match) {
+    public <T, R> List<UriRouteMatch<T, R>> findAll(HttpRequest<?> request, UriRouteMatch<T, R> match,
+                                                    @Nullable Predicate<UriRouteMatch<T, R>> filter) {
+        Located located = locate(request, match);
+        if (located == null) {
+            return List.of();
+        }
+        List<UriRouteMatch<T, R>> targetMatches;
+        try {
+            targetMatches = located.routes().findAllCandidates(located.request(),
+                // the filter sees the match of the request, as it does for the other routes
+                filter == null ? null : targetMatch -> filter.test(located.wrap(targetMatch)), null);
+        } catch (RuntimeException e) {
+            throw located.failed(e);
+        }
+        return located.wrap(targetMatches);
+    }
+
+    @Override
+    public <T, R> List<UriRouteMatch<T, R>> findAny(HttpRequest<?> request, UriRouteMatch<T, R> match,
+                                                    @Nullable Predicate<UriRouteMatch<T, R>> filter) {
         Located located;
         try {
             located = locate(request, match);
@@ -303,7 +442,10 @@ public final class RouteLocator implements DynamicRouteTarget {
         }
         List<UriRouteMatch<T, R>> targetMatches;
         try {
-            targetMatches = located.routes().findAny(located.request(), null);
+            targetMatches = filter == null
+                ? located.routes().findAny(located.request(), null, null)
+                // the filter sees the match of the request, as it does for the other routes
+                : located.routes().findAny(located.request(), targetMatch -> filter.test(located.wrap(targetMatch)), null);
         } catch (RuntimeException e) {
             if (pendingLocation(e) == null) {
                 throw located.failed(e);
@@ -328,7 +470,8 @@ public final class RouteLocator implements DynamicRouteTarget {
         Location location = Location.of(request, locatorMatch);
         LocationKey key = new LocationKey(this, request.getPath());
         Object target;
-        DefaultPathVariables pathVariables = new DefaultPathVariables(location.decodedValues(), locatorMatch.conversionService, location.owner());
+        DefaultPathVariables pathVariables = DefaultPathVariables.ofLocator(location.decodedValues(), location.rawValues(), locatorMatch.conversionService, location.owner(),
+            location.locatorCaptures(), locatorMatch.matchInfo().getRouteCaptures());
         try {
             target = locator != null
                 ? locateSync(location, key, pathVariables)
@@ -496,6 +639,9 @@ public final class RouteLocator implements DynamicRouteTarget {
             Completion completion = new Completion(key);
             Outcome pending = new Outcome(null, null, located, completion, location);
             completion.waitFor(outcomes, pending);
+            if (stage instanceof AbandonableStage abandonable) {
+                completion.owned.set(abandonable);
+            }
             // the locator is not called again until the stage completes
             outcomes.put(key, pending);
             stage.whenComplete(completion);
@@ -564,10 +710,13 @@ public final class RouteLocator implements DynamicRouteTarget {
                 continue;
             }
             Completion completion = outcome.completion();
-            if (completion != null) {
-                completion.release();
+            try {
+                if (completion != null) {
+                    completion.release();
+                }
+            } finally {
+                pending.complete(Boolean.TRUE);
             }
-            pending.complete(Boolean.TRUE);
         }
     }
 
@@ -627,6 +776,44 @@ public final class RouteLocator implements DynamicRouteTarget {
      * @param route   A route of the table the request is matched with
      * @return The route at the location of the request, or the route for any other request
      */
+    /**
+     * @param request A request
+     * @return Whether it is a request a locator route located: its routes have the settings of the location
+     */
+    static boolean isLocated(HttpRequest<?> request) {
+        return request instanceof LocatedRequest<?>;
+    }
+
+    /**
+     * @param request A request
+     * @return The route selector the routes of the location of a located request inherit, or
+     * {@code null} for any other request
+     */
+    static @Nullable RouteMatchSelector locatedSelector(HttpRequest<?> request) {
+        return request instanceof LocatedRequest<?> located ? located.location().inheritance().selector() : null;
+    }
+
+    /**
+     * @param request A request
+     * @return The order of the route selector the routes of the location of a located request
+     * inherit, or {@code null}
+     */
+    static @Nullable Comparator<UriRouteInfo<?, ?>> locatedSelectorOrder(HttpRequest<?> request) {
+        return request instanceof LocatedRequest<?> located ? located.location().inheritance().selectorOrder() : null;
+    }
+
+    /**
+     * The route the media type checks of a request see, see the other overload.
+     *
+     * @param request The request
+     * @param route   A route
+     * @return The route at the location of the request, or the route for any other request
+     */
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    static UriRouteInfo<?, ?> atLocationOf(HttpRequest<?> request, UriRouteInfo<?, ?> route) {
+        return atLocation(request, (UriRouteInfo) route);
+    }
+
     static UriRouteInfo<Object, Object> atLocation(HttpRequest<?> request, UriRouteInfo<Object, Object> route) {
         if (request instanceof LocatedRequest<?> located && route instanceof DefaultUrlRouteInfo<Object, Object> info) {
             return info.inheriting(located.location.inheritance);
@@ -691,6 +878,23 @@ public final class RouteLocator implements DynamicRouteTarget {
     }
 
     /**
+     * The stage of an asynchronous locator that belongs to one request, e.g. of a locator that
+     * reads the body of the request: unlike a stage a locator may share with other requests, it
+     * is abandoned when the request is, see {@link #abandonPendingLocations(HttpRequest)}, so that
+     * it releases what it holds of the request, while the stages it waits for, which may be
+     * shared, keep running.
+     *
+     * @since 5.3.0
+     */
+    @Internal
+    public interface AbandonableStage {
+        /**
+         * Release what the stage holds of its request; the stage is no longer waited for.
+         */
+        void abandon();
+    }
+
+    /**
      * Records the outcome of the stage of an asynchronous locator. The stage references it until
      * it completes, and it references the request until it is released: a request abandoned
      * while the stage is pending is not kept by the stage.
@@ -701,6 +905,10 @@ public final class RouteLocator implements DynamicRouteTarget {
          * The outcome the stage completes, until it does or the request is abandoned.
          */
         private final AtomicReference<@Nullable Waiting> waiting = new AtomicReference<>();
+        /**
+         * The stage of the locator, when it is the request's own, see {@link AbandonableStage}.
+         */
+        private final AtomicReference<@Nullable AbandonableStage> owned = new AtomicReference<>();
 
         /**
          * @param key The key of the outcome
@@ -731,10 +939,19 @@ public final class RouteLocator implements DynamicRouteTarget {
         }
 
         /**
-         * Stop referencing the request.
+         * Stop referencing the request, and abandon the stage of the locator if it is the request's own.
          */
         void release() {
             waiting.set(null);
+            AbandonableStage stage = owned.getAndSet(null);
+            if (stage != null) {
+                try {
+                    stage.abandon();
+                } catch (RuntimeException e) {
+                    // the other locations of the request are abandoned too, and the request ends
+                    LOG.warn("Failed to abandon the stage of a route locator", e);
+                }
+            }
         }
     }
 
@@ -776,7 +993,17 @@ public final class RouteLocator implements DynamicRouteTarget {
          * @param <R>   The return type
          * @return The match of the request
          */
-        @SuppressWarnings("unchecked")
+        /**
+         * The rejection of the request by a route selector of the target's table, as the match of
+         * the request, with the variables and the scopes of the location, see {@link RouteRejections}.
+         */
+        void wrapRejection() {
+            DefaultUriRouteMatch<?, ?> rejection = RouteRejections.get(request);
+            if (rejection != null && wrap(rejection) instanceof DefaultUriRouteMatch<?, ?> wrapped) {
+                RouteRejections.set(request, wrapped);
+            }
+        }
+
         <T, R> UriRouteMatch<T, R> wrap(UriRouteMatch<T, R> match) {
             if (!(match instanceof DefaultUriRouteMatch<T, R> innerMatch) || !(match.getRouteInfo() instanceof DefaultUrlRouteInfo<?, ?> route)) {
                 return match;
@@ -787,15 +1014,19 @@ public final class RouteLocator implements DynamicRouteTarget {
                 return match;
             }
             Location location = request.location();
-            Map<String, Object> values = location.withPrefixValues(inner.getVariableValues());
+            Map<String, Object> values = location.withPrefixValues(inner.getVariableValues(), inner.getVariables());
             List<UriMatchVariable> variables = new ArrayList<>(location.variables());
             variables.addAll(inner.getVariables());
             // the route with the settings of the location, built once per location like the route of a group
             DefaultUrlRouteInfo<?, ?> located = route.inheriting(location.inheritance());
             LocatedUriMatchInfo info = new LocatedUriMatchInfo(location.original().getPath(), values, variables, target,
                 location.filters(), location.errorScopes(),
-                located == route ? location.inheritance().annotationMetadata() : AnnotationMetadata.EMPTY_METADATA, location.prefixTemplate());
-            return (UriRouteMatch<T, R>) located.resolvedMatch(info);
+                located == route ? location.inheritance().annotationMetadata() : AnnotationMetadata.EMPTY_METADATA, location.prefixTemplate(),
+                inner.getRouteCaptures(), location.locatorCaptures());
+            // the media type a route selector of the target's table negotiated is kept, and its rejection
+            UriRouteMatch<T, R> wrapped = (UriRouteMatch<T, R>) located.resolvedMatch(info, innerMatch.selectedMediaType());
+            HttpStatus rejection = innerMatch.rejectionStatus();
+            return rejection != null && wrapped instanceof DefaultUriRouteMatch<T, R> wrappedMatch ? wrappedMatch.withRejectionStatus(rejection) : wrapped;
         }
 
         /**
@@ -829,10 +1060,13 @@ public final class RouteLocator implements DynamicRouteTarget {
      * @param errorScopes   The groups with error or status routes of the locator routes, the closest first
      * @param inheritance   What the located routes inherit from the groups of the locator routes, outer locator first
      * @param prefixTemplate The URI template of the prefixes, empty for the root
+     * @param locatorCaptures The captures of the templates of the locator routes, outer first, each in the
+     *                       path its locator route matched: the rest of the path after the outer prefixes
      */
     record Location(HttpRequest<?> original, String remainder, @Nullable Object owner, Map<String, Object> rawValues,
                     Map<String, Object> decodedValues, List<UriMatchVariable> variables, List<GenericHttpFilter> filters,
-                    List<RouteAssembly.RouteGroup> errorScopes, LocationInheritance inheritance, String prefixTemplate) {
+                    List<RouteAssembly.RouteGroup> errorScopes, LocationInheritance inheritance, String prefixTemplate,
+                    List<RouteCaptures> locatorCaptures) {
 
         /**
          * @param request      The request, a {@link LocatedRequest} for a locator route of a located table
@@ -851,33 +1085,50 @@ public final class RouteLocator implements DynamicRouteTarget {
             Map<String, Object> decoded = new LinkedHashMap<>();
             // the filters of the groups of the locator routes that located this one, then of this locator route
             List<GenericHttpFilter> filters = new ArrayList<>();
+            List<RouteCaptures> locatorCaptures = new ArrayList<>(2);
             if (parent != null) {
                 Location outer = parent.location;
                 rawValues.putAll(outer.rawValues);
                 variables.addAll(outer.variables);
                 decoded.putAll(outer.decodedValues);
                 filters.addAll(outer.filters);
+                locatorCaptures.addAll(outer.locatorCaptures);
             }
-            matchInfo.getVariableValues().forEach((name, value) -> {
-                if (!REMAINDER.equals(name)) {
-                    rawValues.put(name, value);
-                }
-            });
             for (UriMatchVariable variable : matchInfo.getVariables()) {
                 if (!REMAINDER.equals(variable.getName())) {
                     variables.add(variable);
+                    // a variable of this prefix shadows the one of an outer prefix, also when it
+                    // is absent, which a template may leave out of the values
+                    rawValues.remove(variable.getName());
+                    decoded.remove(variable.getName());
                 }
             }
+            matchInfo.getVariableValues().forEach((name, value) -> {
+                if (REMAINDER.equals(name)) {
+                    return;
+                }
+                if (value == null) {
+                    // an optional variable that is absent has no value, as for a match, and
+                    // shadows the variable of the same name of an outer prefix
+                    rawValues.remove(name);
+                } else {
+                    rawValues.put(name, value);
+                }
+            });
             locatorMatch.getVariableValues().forEach((name, value) -> {
                 if (!REMAINDER.equals(name)) {
                     decoded.put(name, value);
                 }
             });
+            RouteCaptures captures = matchInfo.getRouteCaptures();
+            if (captures != null) {
+                locatorCaptures.add(captures);
+            }
             // the groups with error routes of this locator route, then of the locator routes that located it
             List<RouteAssembly.RouteGroup> errorScopes = new ArrayList<>(1);
             // what the located routes inherit from the locator routes that located this one, overridden by this locator route
             LocationInheritance inheritance = inheritance(parent, locatorMatch);
-            String prefixTemplate = RouteLocator.prefixTemplate(locatorMatch.getRouteInfo().getUriMatchTemplate().toString());
+            String prefixTemplate = RouteLocator.prefixTemplate(locatorMatch.getRouteInfo().getRouteTemplate().expression());
             if (locatorMatch.getRouteInfo() instanceof DefaultUrlRouteInfo<?, ?> locatorRoute) {
                 filters.addAll(locatorRoute.routeFilters);
                 RouteAssembly.RouteGroup errorScope = locatorRoute.errorScope;
@@ -888,10 +1139,10 @@ public final class RouteLocator implements DynamicRouteTarget {
             if (parent != null) {
                 errorScopes.addAll(parent.location.errorScopes);
                 return new Location(parent.location.original, remainder, parent.target, rawValues, decoded, variables,
-                    List.copyOf(filters), List.copyOf(errorScopes), inheritance, joinTemplates(parent.location.prefixTemplate, prefixTemplate));
+                    List.copyOf(filters), List.copyOf(errorScopes), inheritance, joinTemplates(parent.location.prefixTemplate, prefixTemplate), List.copyOf(locatorCaptures));
             }
             return new Location(request, remainder, null, rawValues, decoded, variables, List.copyOf(filters), List.copyOf(errorScopes),
-                inheritance, prefixTemplate);
+                inheritance, prefixTemplate, List.copyOf(locatorCaptures));
         }
 
         /**
@@ -917,24 +1168,33 @@ public final class RouteLocator implements DynamicRouteTarget {
          * The variables of a match of the rest of the path, with those of the prefixes: the
          * variables the handler of a located route gets, and its constraints see.
          *
-         * @param values The raw values of the variables of the match of the rest of the path
+         * @param values   The raw values of the variables of the match of the rest of the path
+         * @param declared The variables of the template of the match: they shadow the variables
+         *                 of the prefixes of the same names, also when they are absent, which a
+         *                 template may leave out of the values
          * @return The raw values of the variables of the prefixes, then of the match
          */
-        Map<String, Object> withPrefixValues(Map<String, Object> values) {
-            Map<String, Object> all = new LinkedHashMap<>(rawValues);
-            all.putAll(values);
-            return all;
+        Map<String, Object> withPrefixValues(Map<String, Object> values, List<UriMatchVariable> declared) {
+            return shadowed(rawValues, values, declared);
         }
 
         /**
          * The variables the constraints of a located route see: the decoded values of the
          * prefixes, the values the handler gets, with the variables of the match.
          *
-         * @param values The values of the variables of the match of the rest of the path
+         * @param values   The values of the variables of the match of the rest of the path
+         * @param declared The variables of the template of the match, see {@link #withPrefixValues(Map, List)}
          * @return The decoded values of the variables of the prefixes, then of the match
          */
-        Map<String, Object> withDecodedPrefixValues(Map<String, Object> values) {
-            Map<String, Object> all = new LinkedHashMap<>(decodedValues);
+        Map<String, Object> withDecodedPrefixValues(Map<String, Object> values, List<UriMatchVariable> declared) {
+            return shadowed(decodedValues, values, declared);
+        }
+
+        private static Map<String, Object> shadowed(Map<String, Object> prefixValues, Map<String, Object> values, List<UriMatchVariable> declared) {
+            Map<String, Object> all = new LinkedHashMap<>(prefixValues);
+            for (UriMatchVariable variable : declared) {
+                all.remove(variable.getName());
+            }
             all.putAll(values);
             return all;
         }
@@ -999,11 +1259,22 @@ public final class RouteLocator implements DynamicRouteTarget {
          * The URI template of the prefixes of the locator routes, empty for the root.
          */
         private final String prefixTemplate;
+        /**
+         * The captures of the template of the route in the rest of the path, or {@code null}.
+         */
+        private final @Nullable RouteCaptures routeCaptures;
+        /**
+         * The captures of the templates of the locator routes, outer first.
+         */
+        private final List<RouteCaptures> locatorCaptures;
 
         @SuppressWarnings("java:S107") // what a located match has
         LocatedUriMatchInfo(String uri, Map<String, Object> values, List<UriMatchVariable> variables, Object target,
                             List<GenericHttpFilter> filters, List<RouteAssembly.RouteGroup> errorScopes,
-                            AnnotationMetadata annotationMetadata, String prefixTemplate) {
+                            AnnotationMetadata annotationMetadata, String prefixTemplate, @Nullable RouteCaptures routeCaptures,
+                            List<RouteCaptures> locatorCaptures) {
+            this.locatorCaptures = locatorCaptures;
+            this.routeCaptures = routeCaptures;
             this.uri = uri;
             this.values = values;
             this.variables = variables;
@@ -1071,6 +1342,146 @@ public final class RouteLocator implements DynamicRouteTarget {
         @Override
         public Map<String, UriMatchVariable> getVariableMap() {
             return variableMap;
+        }
+
+        @Override
+        public @Nullable RouteCaptures getRouteCaptures() {
+            return routeCaptures;
+        }
+
+        @Override
+        public List<RouteCaptures> getLocatorRouteCaptures() {
+            return locatorCaptures;
+        }
+    }
+
+    /**
+     * The template of a locator route whose prefix is not a URI template, see
+     * {@link #prefixTemplate(RouteTemplate)}.
+     */
+    static final class PrefixTemplate implements RouteTemplate {
+        private final RouteTemplate prefix;
+        private final String expression;
+        private final List<RouteTemplateVariable> variables;
+
+        PrefixTemplate(RouteTemplate prefix) {
+            this.prefix = prefix;
+            String prefixExpression = prefix.expression();
+            while (prefixExpression.endsWith("/")) {
+                prefixExpression = prefixExpression.substring(0, prefixExpression.length() - 1);
+            }
+            // for display only: it is not parsed again
+            this.expression = prefixExpression + TEMPLATE_SUFFIX;
+            List<RouteTemplateVariable> all = new ArrayList<>(prefix.variables());
+            all.add(RouteTemplateVariable.of(REMAINDER, true, RouteTemplateVariable.Location.PATH, false, false));
+            this.variables = List.copyOf(all);
+        }
+
+        /**
+         * @return The prefix as it was declared, nested or mounted
+         */
+        RouteTemplate prefix() {
+            return prefix;
+        }
+
+        @Override
+        public String expression() {
+            return expression;
+        }
+
+        @Override
+        public List<RouteTemplateVariable> variables() {
+            return variables;
+        }
+
+        /**
+         * Match the prefix with the longest part of the path it matches that ends before a slash
+         * or at the end.
+         *
+         * @param path The path
+         * @return The captures of the prefix and the rest of the path, or {@code null}
+         */
+        @Override
+        public @Nullable RouteCaptures match(String path) {
+            // the raw path without the query: the prefix applies the rules of its language
+            int query = path.indexOf('?');
+            String normalized = query < 0 ? path : path.substring(0, query);
+            if (normalized.isEmpty()) {
+                normalized = "/";
+            }
+            RouteCaptures captures = prefix.matchPrefix(normalized);
+            if (captures == null) {
+                return null;
+            }
+            String matched = captures.path();
+            int length = matched.length();
+            String rest;
+            if (length >= normalized.length() && matched.equals(normalized)) {
+                rest = null;
+            } else if ("/".equals(matched)) {
+                // the root: the rest is all of the path
+                rest = normalized.substring(1);
+            } else if (normalized.startsWith(matched) && normalized.charAt(length) == '/') {
+                rest = normalized.substring(length + 1);
+            } else {
+                throw new IllegalStateException("The prefix template " + prefix.expression() + " matched '" + matched
+                    + "', which is not a prefix of the path '" + normalized + "' that ends before a slash");
+            }
+            List<@Nullable String> values = new ArrayList<>(captures.values());
+            values.add(rest);
+            if (!captures.hasOffsets()) {
+                return RouteCaptures.of(normalized, variables, values);
+            }
+            // the prefix is the start of the path: its offsets apply, and the rest follows the slash after it
+            int count = captures.variables().size();
+            int[] offsets = new int[2 * (count + 1)];
+            for (int i = 0; i < count; i++) {
+                offsets[2 * i] = captures.start(i);
+                offsets[2 * i + 1] = captures.end(i);
+            }
+            offsets[2 * count] = rest == null ? -1 : normalized.length() - rest.length();
+            offsets[2 * count + 1] = rest == null ? -1 : normalized.length();
+            return RouteCaptures.of(normalized, variables, values, offsets);
+        }
+
+        @Override
+        public RouteTemplate mount(String mountPrefix) {
+            return new PrefixTemplate(prefix.mount(mountPrefix));
+        }
+
+        @Override
+        public String requiredPrefix() {
+            return prefix.requiredPrefix();
+        }
+
+        @Override
+        public int rawLength() {
+            return prefix.rawLength();
+        }
+
+        @Override
+        public int pathVariableCount() {
+            return prefix.pathVariableCount();
+        }
+
+        @Override
+        public int patternVariableCount() {
+            return prefix.patternVariableCount();
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            return o instanceof PrefixTemplate other && prefix.equals(other.prefix);
+        }
+
+        @Override
+        public int hashCode() {
+            return prefix.hashCode();
+        }
+
+        @Override
+        public String toString() {
+            return expression;
         }
     }
 }

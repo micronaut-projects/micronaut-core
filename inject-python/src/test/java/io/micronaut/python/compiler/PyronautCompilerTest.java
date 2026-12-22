@@ -26,6 +26,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
 import java.util.jar.JarEntry;
 import java.util.jar.JarOutputStream;
 import javax.tools.ToolProvider;
@@ -33,6 +34,7 @@ import javax.tools.ToolProvider;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 final class PyronautCompilerTest {
@@ -48,6 +50,61 @@ final class PyronautCompilerTest {
         try (var input = classLoader.getResourceAsStream(
             "META-INF/GRAALPY-VFS/micronaut-application/src/__main__.py"
         )) {
+            assertNotNull(input);
+            assertEquals(source, new String(input.readAllBytes(), StandardCharsets.UTF_8));
+        }
+    }
+
+    @Test
+    void compilesDependencyPythonPackageWithoutExecutingItsInitializer(@TempDir Path directory) throws Exception {
+        assertCompilesDependencyPythonImport(directory, "micronaut.library_helper", "micronaut/library_helper/__init__.py");
+    }
+
+    @Test
+    void compilesDependencyPythonModuleWithoutExecutingIt(@TempDir Path directory) throws Exception {
+        assertCompilesDependencyPythonImport(directory, "micronaut.library_module", "micronaut/library_module.py");
+    }
+
+    private static void assertCompilesDependencyPythonImport(Path directory, String moduleName, String modulePath) throws Exception {
+        String vfs = "META-INF/GRAALPY-VFS/micronaut-application/";
+        String resource = vfs + "src/" + modulePath;
+        String dependencySource = """
+            def helper():
+                return "dependency"
+
+            raise AssertionError("Dependency Python must not execute during compilation")
+            """;
+        String filesList = "/" + vfs + "\n/" + vfs + "src/\n/" + vfs + "src/micronaut/\n";
+        if (modulePath.endsWith("/__init__.py")) {
+            filesList += "/" + resource.substring(0, resource.lastIndexOf('/') + 1) + "\n";
+        }
+        filesList += "/" + resource + "\n";
+        Path dependency = directory.resolve("python-library.jar");
+        try (JarOutputStream jar = new JarOutputStream(Files.newOutputStream(dependency))) {
+            jar.putNextEntry(new JarEntry(resource));
+            jar.write(dependencySource.getBytes(StandardCharsets.UTF_8));
+            jar.closeEntry();
+            jar.putNextEntry(new JarEntry(vfs + "fileslist.txt"));
+            jar.write(filesList.getBytes(StandardCharsets.UTF_8));
+            jar.closeEntry();
+        }
+
+        String source = """
+            from %s import helper
+
+            class Consumer:
+                def value(self) -> str:
+                    return helper()
+            """.formatted(moduleName);
+        ClassLoader classLoader = PyronautCompiler.builder()
+            .pythonCode(source)
+            .classpath(List.of(dependency.toFile()))
+            .build()
+            .buildClassLoader();
+
+        assertNotNull(classLoader.loadClass("pyronaut_application.PyronautMain"));
+        assertNotNull(classLoader.getResource(resource));
+        try (var input = classLoader.getResourceAsStream(vfs + "src/__main__.py")) {
             assertNotNull(input);
             assertEquals(source, new String(input.readAllBytes(), StandardCharsets.UTF_8));
         }
@@ -248,6 +305,145 @@ final class PyronautCompilerTest {
     }
 
     @Test
+    void acceptsPackageInitialisersHoldingOnlyADocstring(@TempDir Path directory) throws Exception {
+        assertPackageInitialisersHoldingOnlyADocstringAreAccepted(directory, false);
+    }
+
+    @Test
+    void acceptsPackageInitialisersHoldingOnlyADocstringWhenCompilingIncrementally(@TempDir Path directory) throws Exception {
+        // the incremental scanner reads every source, the latin-1 marker included, before the compiler does
+        assertPackageInitialisersHoldingOnlyADocstringAreAccepted(directory, true);
+    }
+
+    @Test
+    void removingAPackageMarkerInAnIncrementalBuildRemovesItsPackageFromTheFilesList(@TempDir Path directory) throws Exception {
+        Path python = Files.createDirectories(directory.resolve("python"));
+        Path plugins = Files.createDirectories(python.resolve("plugins"));
+        Files.writeString(plugins.resolve("__init__.py"), "\"\"\"Plugins.\"\"\"\n");
+        Path extras = Files.createDirectories(python.resolve("extras"));
+        Files.writeString(extras.resolve("__init__.py"), "");
+        Path output = Files.createDirectories(directory.resolve("output"));
+        PyronautCompiler.Builder builder = PyronautCompiler.builder()
+            .pythonSrc(python.toString())
+            .targetDir(output.toFile())
+            .incremental(true)
+            .incrementalCacheDirectory(directory.resolve("cache").toFile());
+        builder.build().compile();
+        assertTrue(readFilesList(output).stream().anyMatch(entry -> entry.contains("extras/__init__.py")));
+
+        Files.delete(extras.resolve("__init__.py"));
+        Files.delete(extras);
+        builder.build().compile();
+
+        // the files list is rebuilt after the stale initialiser is deleted, so it names only files on disk
+        List<String> entries = readFilesList(output);
+        assertTrue(entries.stream().anyMatch(entry -> entry.contains("plugins/__init__.py")), entries::toString);
+        assertTrue(entries.stream().noneMatch(entry -> entry.contains("extras/")), entries::toString);
+        Path vfsRoot = output.resolve("META-INF/GRAALPY-VFS/micronaut-application");
+        for (String entry : entries) {
+            String relative = entry.replaceFirst("^/?META-INF/GRAALPY-VFS/micronaut-application/?", "").replaceFirst("^/", "");
+            assertTrue(Files.exists(vfsRoot.resolve(relative)), () -> "files list names a missing file: " + entry);
+        }
+    }
+
+    private static List<String> readFilesList(Path output) throws Exception {
+        return Files.readAllLines(output.resolve("META-INF/GRAALPY-VFS/micronaut-application/fileslist.txt")).stream()
+            .filter(line -> !line.isBlank())
+            .toList();
+    }
+
+    private static void assertPackageInitialisersHoldingOnlyADocstringAreAccepted(Path directory, boolean incremental) throws Exception {
+        Path python = Files.createDirectories(directory.resolve("python"));
+        Path bookshelf = Files.createDirectories(python.resolve("bookshelf"));
+        Path catalog = Files.createDirectories(bookshelf.resolve("catalog"));
+        Files.writeString(bookshelf.resolve("__init__.py"), "");
+        Files.writeString(catalog.resolve("__init__.py"), """
+            # The book catalog.
+            \"""Books and their authors.\"""
+            """);
+        Files.writeString(catalog.resolve("book.py"), "class Book:\n    title: str = ''\n");
+        Path shelves = Files.createDirectories(bookshelf.resolve("shelves"));
+        Files.writeString(shelves.resolve("__init__.py"), "from __future__ import annotations\npass\n");
+        Files.writeString(shelves.resolve("shelf.py"), "class Shelf:\n    label: str = ''\n");
+        // a package with nothing but its marker
+        Path plugins = Files.createDirectories(python.resolve("plugins"));
+        Files.writeString(plugins.resolve("__init__.py"), "\"\"\"Plugins are added later.\"\"\"\n");
+        // the marker is decoded as its coding declaration says
+        Path legacy = Files.createDirectories(python.resolve("legacy"));
+        Files.write(legacy.resolve("__init__.py"), "# -*- coding: latin-1 -*-\n\"\"\"Caf\u00e9 helpers.\"\"\"\n".getBytes(StandardCharsets.ISO_8859_1));
+        Files.writeString(legacy.resolve("helpers.py"), "def shout(text):\n    return text.upper()\n");
+
+        Path output = Files.createDirectories(directory.resolve("output"));
+        PyronautCompiler.builder()
+            .pythonSrc(python.toString())
+            .targetDir(output.toFile())
+            .incremental(incremental)
+            .incrementalCacheDirectory(directory.resolve("cache").toFile())
+            .build()
+            .compile();
+
+        // the generated initialiser stands in for the marker, exporting the classes of the package
+        Path initialiser = output.resolve("META-INF/GRAALPY-VFS/micronaut-application/src/bookshelf/catalog/__init__.py");
+        assertTrue(Files.readString(initialiser).startsWith("# Generated by the Python compiler."));
+        assertFalse(Files.readString(initialiser).contains("Books and their authors."));
+        // `pass` and `from __future__` imports also only mark a package
+        Path shelvesInitialiser = output.resolve("META-INF/GRAALPY-VFS/micronaut-application/src/bookshelf/shelves/__init__.py");
+        assertTrue(Files.readString(shelvesInitialiser).startsWith("# Generated by the Python compiler."));
+        // a marked package keeps an initialiser without a module exporting a class: one with only subpackages,
+        // one with nothing but its marker and one with only functions
+        for (String markedPackage : List.of("bookshelf", "plugins", "legacy")) {
+            Path generated = output.resolve("META-INF/GRAALPY-VFS/micronaut-application/src/" + markedPackage + "/__init__.py");
+            assertTrue(Files.isRegularFile(generated), markedPackage);
+            assertTrue(Files.readString(generated).startsWith("# Generated by the Python compiler."), markedPackage);
+        }
+    }
+
+    @Test
+    void rejectsPackageInitialisersThatOnlyLookLikeMarkers(@TempDir Path directory) throws Exception {
+        // a relative import of a sibling module named __future__ is code; an unknown or misplaced future feature
+        // is a syntax error that parsing alone does not report
+        Map<String, String> initialisers = Map.of(
+            "from .__future__ import annotations\n", "[bookshelf/__init__.py] contains code",
+            "from __future__ import annotationz\n", "[bookshelf/__init__.py] is not valid Python: future feature annotationz is not defined (line 1)",
+            "pass\nfrom __future__ import annotations\n", "[bookshelf/__init__.py] is not valid Python: from __future__ imports must occur at the beginning of the file (line 2)"
+        );
+        for (Map.Entry<String, String> initialiser : initialisers.entrySet()) {
+            Path python = Files.createDirectories(directory.resolve("python-" + initialiser.getValue().hashCode()));
+            Path bookshelf = Files.createDirectories(python.resolve("bookshelf"));
+            Files.writeString(bookshelf.resolve("__init__.py"), initialiser.getKey());
+            Files.writeString(bookshelf.resolve("book.py"), "class Book:\n    title: str = ''\n");
+
+            PyronautCompiler compiler = PyronautCompiler.builder()
+                .pythonSrc(python.toString())
+                .targetDir(Files.createDirectories(python.resolveSibling(python.getFileName() + "-output")).toFile())
+                .build();
+            RuntimeException failure = assertThrows(RuntimeException.class, compiler::compile, initialiser.getKey());
+
+            String message = failure.getMessage() + " " + failure.getCause();
+            assertTrue(message.contains(initialiser.getValue()), message);
+        }
+    }
+
+    @Test
+    void rejectsPackageInitialisersWithCodeAndSaysWhatToDoInstead(@TempDir Path directory) throws Exception {
+        Path python = Files.createDirectories(directory.resolve("python"));
+        Path bookshelf = Files.createDirectories(python.resolve("bookshelf"));
+        Files.writeString(bookshelf.resolve("__init__.py"), "\"\"\"Books.\"\"\"\nfrom .book import Book\n");
+        Files.writeString(bookshelf.resolve("book.py"), "class Book:\n    title: str = ''\n");
+
+        PyronautCompiler compiler = PyronautCompiler.builder()
+            .pythonSrc(python.toString())
+            .targetDir(Files.createDirectories(directory.resolve("output")).toFile())
+            .build();
+        RuntimeException failure = assertThrows(RuntimeException.class, compiler::compile);
+
+        String message = failure.getMessage() + " " + failure.getCause();
+        assertTrue(message.contains("[bookshelf/__init__.py] contains code"), message);
+        assertTrue(message.contains("empty or holds only a docstring, pass or from __future__ imports is accepted"), message);
+        assertTrue(message.contains("Move the code"), message);
+    }
+
+    @Test
     void generatedJavaInterfaceBridgeInvokesPythonMethod(@TempDir Path directory) throws Exception {
         Path javaSource = Files.createDirectories(directory.resolve("java").resolve("callback"));
         Files.writeString(javaSource.resolve("Callback.java"), """
@@ -318,6 +514,46 @@ final class PyronautCompilerTest {
         String generated = Files.readString(findGeneratedSource(output, "Sender.java"));
         assertEquals(0, generated.split("sendAsync\\(String email\\)", -1).length - 1);
         assertEquals(1, generated.split("sendAsync\\(String email,", -1).length - 1);
+    }
+
+    @Test
+    void passBodiedClassWithJavaClassAndInterfaceBasesCompilesToClass(@TempDir Path directory) throws Exception {
+        Path javaSource = Files.createDirectories(directory.resolve("java").resolve("layout"));
+        Files.writeString(javaSource.resolve("Container.java"), """
+            package layout;
+
+            public class Container {
+            }
+            """);
+        Files.writeString(javaSource.resolve("Layout.java"), """
+            package layout;
+
+            public interface Layout {
+                default String describe() {
+                    return "layout";
+                }
+            }
+            """);
+        Path pythonSource = Files.createDirectories(directory.resolve("python"));
+        Files.writeString(pythonSource.resolve("wizard.py"), """
+            from layout import Container, Layout
+
+            class WizardLayout(Container, Layout):
+                pass
+            """);
+        Path output = Files.createDirectories(directory.resolve("output"));
+
+        PyronautCompiler.builder()
+            .javaSrc(directory.resolve("java").toString())
+            .pythonSrc(pythonSource.toString())
+            .targetDir(output.toFile())
+            .build()
+            .compile();
+
+        String generated = Files.readString(findGeneratedSource(output, "WizardLayout.java"));
+        assertFalse(generated.contains("interface WizardLayout"), generated);
+        assertTrue(generated.contains("class WizardLayout extends Container implements"), generated);
+        assertTrue(generated.contains("Layout"), generated);
     }
 
     @Test
@@ -472,6 +708,34 @@ final class PyronautCompilerTest {
         assertTrue(filesList.contains("__main__.py"));
         assertTrue(filesList.contains("__pycache__/__main__."));
         assertTrue(filesList.contains(".pyc"));
+    }
+
+    @Test
+    void theBytecodeOptionOfTheCompilerOptionsTurnsBytecodeOnAndOff() throws Exception {
+        // a compiler that compiles a project again in process passes the setting of the build that compiled it first
+        String on = filesList(PyronautCompiler.builder()
+            .pythonCode("answer = 42")
+            .options(java.util.List.of("-A" + io.micronaut.python.processing.PythonAnnotationProcessor.BYTECODE_OPTION + "=true"))
+            .build()
+            .buildClassLoader());
+        assertTrue(on.contains("__pycache__/__main__."), on);
+        String off = filesList(PyronautCompiler.builder()
+            .pythonCode("answer = 42")
+            .compilePythonBytecode(true)
+            .options(java.util.List.of("-A" + io.micronaut.python.processing.PythonAnnotationProcessor.BYTECODE_OPTION + "=false"))
+            .build()
+            .buildClassLoader());
+        assertFalse(off.contains(".pyc"), off);
+        // declared, so that javac does not report it as an option no processor recognised
+        assertTrue(new io.micronaut.python.processing.PythonAnnotationProcessor().getSupportedOptions()
+            .contains(io.micronaut.python.processing.PythonAnnotationProcessor.BYTECODE_OPTION));
+    }
+
+    private static String filesList(ClassLoader classLoader) throws Exception {
+        try (var input = classLoader.getResourceAsStream("META-INF/GRAALPY-VFS/micronaut-application/fileslist.txt")) {
+            assertNotNull(input);
+            return new String(input.readAllBytes(), StandardCharsets.UTF_8);
+        }
     }
 
     @Test

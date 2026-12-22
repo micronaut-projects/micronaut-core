@@ -165,6 +165,7 @@ class ManualHttpServiceDefinitionSpec extends Specification {
         given:
         ApplicationContext ctx = ApplicationContext.run(
                 'micronaut.http.services.foo.http2.max-header-list-size': 16384,
+                'micronaut.http.services.foo.http2.initial-window-size': 262144,
                 'micronaut.http.services.foo.http2.ping-interval-read': '30s',
         )
 
@@ -172,6 +173,7 @@ class ManualHttpServiceDefinitionSpec extends Specification {
 
         expect:
         clientConfiguration.http2Configuration.maxHeaderListSize == 16384
+        clientConfiguration.http2Configuration.initialWindowSize == 262144
         clientConfiguration.http2Configuration.pingIntervalRead == Duration.ofSeconds(30)
 
         cleanup:
@@ -182,12 +184,14 @@ class ManualHttpServiceDefinitionSpec extends Specification {
         given:
         ApplicationContext ctx = ApplicationContext.run(
                 'micronaut.http.client.http2.max-header-list-size': 32768,
+                'micronaut.http.client.http2.initial-window-size': 262144,
                 'micronaut.http.client.http2.ping-interval-read': '30s',
                 'micronaut.http.client.http2.ping-interval-write': '40s',
                 'micronaut.http.client.http2.ping-interval-idle': '50s',
                 'micronaut.http.services.foo.url': 'http://localhost',
                 'micronaut.http.services.bar.url': 'http://localhost',
                 'micronaut.http.services.bar.http2.max-header-list-size': 65536,
+                'micronaut.http.services.bar.http2.initial-window-size': 524288,
                 'micronaut.http.services.bar.http2.ping-interval-write': '60s',
         )
 
@@ -196,13 +200,58 @@ class ManualHttpServiceDefinitionSpec extends Specification {
 
         expect:
         foo.http2Configuration.maxHeaderListSize == 32768
+        foo.http2Configuration.initialWindowSize == 262144
         foo.http2Configuration.pingIntervalRead == Duration.ofSeconds(30)
         foo.http2Configuration.pingIntervalWrite == Duration.ofSeconds(40)
         foo.http2Configuration.pingIntervalIdle == Duration.ofSeconds(50)
         bar.http2Configuration.maxHeaderListSize == 65536
+        bar.http2Configuration.initialWindowSize == 524288
         bar.http2Configuration.pingIntervalRead == Duration.ofSeconds(30)
         bar.http2Configuration.pingIntervalWrite == Duration.ofSeconds(60)
         bar.http2Configuration.pingIntervalIdle == Duration.ofSeconds(50)
+
+        cleanup:
+        ctx.close()
+    }
+
+    void 'test service connection pool configuration inherits global values and allows overrides'() {
+        given:
+        ApplicationContext ctx = ApplicationContext.run(
+                'micronaut.http.client.pool.max-concurrent-http1-connections': 5,
+                'micronaut.http.client.pool.max-pending-acquires': 1000,
+                'micronaut.http.client.pool.acquire-timeout': '500ms',
+                'micronaut.http.services.foo.url': 'http://localhost',
+                'micronaut.http.services.bar.url': 'http://localhost',
+                'micronaut.http.services.bar.pool.max-concurrent-http1-connections': 20,
+        )
+
+        ServiceHttpClientConfiguration foo = ctx.getBean(ServiceHttpClientConfiguration, Qualifiers.byName("foo"))
+        ServiceHttpClientConfiguration bar = ctx.getBean(ServiceHttpClientConfiguration, Qualifiers.byName("bar"))
+
+        expect:
+        foo.connectionPoolConfiguration.maxConcurrentHttp1Connections == 5
+        foo.connectionPoolConfiguration.maxPendingAcquires == 1000
+        foo.connectionPoolConfiguration.acquireTimeout.get() == Duration.ofMillis(500)
+        bar.connectionPoolConfiguration.maxConcurrentHttp1Connections == 20
+        bar.connectionPoolConfiguration.maxPendingAcquires == 1000
+        bar.connectionPoolConfiguration.acquireTimeout.get() == Duration.ofMillis(500)
+
+        cleanup:
+        ctx.close()
+    }
+
+    void 'test service connection pool inherits a globally disabled pool'() {
+        given:
+        ApplicationContext ctx = ApplicationContext.run(
+                'micronaut.http.client.pool.enabled': false,
+                'micronaut.http.services.foo.url': 'http://localhost',
+                'micronaut.http.services.bar.url': 'http://localhost',
+                'micronaut.http.services.bar.pool.enabled': true,
+        )
+
+        expect:
+        !ctx.getBean(ServiceHttpClientConfiguration, Qualifiers.byName("foo")).connectionPoolConfiguration.enabled
+        ctx.getBean(ServiceHttpClientConfiguration, Qualifiers.byName("bar")).connectionPoolConfiguration.enabled
 
         cleanup:
         ctx.close()

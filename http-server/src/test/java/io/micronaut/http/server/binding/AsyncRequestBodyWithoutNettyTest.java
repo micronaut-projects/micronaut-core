@@ -17,6 +17,8 @@ package io.micronaut.http.server.binding;
 
 import io.micronaut.context.ApplicationContext;
 import io.micronaut.core.convert.ConversionContext;
+import io.micronaut.core.convert.exceptions.ConversionErrorException;
+import io.micronaut.core.io.buffer.ReadBuffer;
 import io.micronaut.core.type.Argument;
 import io.micronaut.http.BasicHttpAttributes;
 import io.micronaut.core.io.buffer.ByteArrayBufferFactory;
@@ -25,12 +27,21 @@ import io.micronaut.http.HttpRequest;
 import io.micronaut.http.HttpRequestWrapper;
 import io.micronaut.http.MediaType;
 import io.micronaut.http.ServerHttpRequest;
+import io.micronaut.http.HttpResponse;
+import io.micronaut.http.body.AsyncRequestBody;
 import io.micronaut.http.body.BodyElements;
 import io.micronaut.http.body.ByteBody;
 import io.micronaut.http.body.ByteBodyFactory;
 import io.micronaut.http.body.CloseableByteBody;
+import io.micronaut.http.codec.CodecException;
 import io.micronaut.http.server.exceptions.UnsupportedMediaException;
 import io.micronaut.http.simple.SimpleHttpRequest;
+import io.micronaut.web.router.RouteAttributes;
+import io.micronaut.web.router.RouteInfo;
+import io.micronaut.web.router.Router;
+import io.micronaut.web.router.builder.HttpRouteBuilder;
+import io.micronaut.web.router.builder.HttpRoutes;
+import io.micronaut.http.PathVariables;
 import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
@@ -47,6 +58,7 @@ import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
@@ -158,10 +170,95 @@ class AsyncRequestBodyWithoutNettyTest {
         assertInstanceOf(UnsupportedMediaException.class, failure);
     }
 
+    @Test
+    void anElementThatDoesNotDecodeIsAConversionError() throws Exception {
+        // a JSON null is not an element: the reader fails with a CodecException, which is a bad
+        // request, as the failure to decode a whole body is
+        Throwable failure = firstElementFailure("[null]", MediaType.APPLICATION_JSON_TYPE);
+
+        ConversionErrorException conversionError = assertInstanceOf(ConversionErrorException.class, failure);
+        assertInstanceOf(CodecException.class, conversionError.getCause());
+    }
+
+    @Test
+    void aFailureOfTheBodyIsSignalledAsItIs() throws Exception {
+        // the same exception from the body, not from the reader, is not a failure to decode
+        CodecException failure = new CodecException("The body failed");
+        SimpleHttpRequest<Object> request = new SimpleHttpRequest<>(HttpMethod.POST, "/body", null);
+        request.contentType(MediaType.APPLICATION_JSON_TYPE);
+
+        assertSame(failure, firstElementFailure(new OtherServerRequest(request, BODIES.adapt(Flux.<ReadBuffer>error(failure)))));
+    }
+
+    @Test
+    void aRequestWithoutAContentTypeIsReadAsTheRouteConsumes() throws Exception {
+        assertEquals(Map.of("a", 1), readBody(null, "/consumes-json"));
+    }
+
+    @Test
+    void aRequestWithoutAContentTypeIsReadAsJsonByARouteThatDeclaresNone() throws Exception {
+        assertEquals(Map.of("a", 1), readBody(null, "/consumes-nothing"));
+    }
+
+    @Test
+    void theContentTypeOfTheRequestIsNotReplacedByTheRoute() {
+        // the route consumes JSON, the request says it is text: the JSON reader is not used
+        assertThrows(ExecutionException.class, () -> readBody(MediaType.TEXT_PLAIN_TYPE, "/consumes-json"));
+    }
+
+    @Test
+    void aRouteThatConsumesSeveralTypesDoesNotChooseOne() {
+        assertThrows(ExecutionException.class, () -> readBody(null, "/consumes-several"));
+    }
+
+    @Test
+    void aRouteThatConsumesAnyTypeDoesNotChooseOne() {
+        assertThrows(ExecutionException.class, () -> readBody(null, "/consumes-any"));
+    }
+
+    /**
+     * Handler routes whose handler takes an {@link io.micronaut.http.body.AsyncRequestBody}: the route has no
+     * reader for the type that is read later.
+     */
+    @jakarta.inject.Singleton
+    @io.micronaut.context.annotation.Requires(property = "spec.name", value = "async-body-routes")
+    static class Routes implements HttpRoutes {
+        @Override
+        public void routes(HttpRouteBuilder routes) {
+            routes.POST("/consumes-json").consumes(MediaType.APPLICATION_JSON_TYPE).body().handleAsync(AsyncRequestBodyWithoutNettyTest::answer);
+            routes.POST("/consumes-nothing").body().handleAsync(AsyncRequestBodyWithoutNettyTest::answer);
+            routes.POST("/consumes-several").consumes(MediaType.APPLICATION_JSON_TYPE, MediaType.TEXT_PLAIN_TYPE).body().handleAsync(AsyncRequestBodyWithoutNettyTest::answer);
+            routes.POST("/consumes-any").consumes(MediaType.ALL_TYPE).body().handleAsync(AsyncRequestBodyWithoutNettyTest::answer);
+        }
+    }
+
+    private static CompletableFuture<HttpResponse<?>> answer(HttpRequest<?> request, PathVariables pathVariables, AsyncRequestBody body) {
+        return CompletableFuture.<HttpResponse<?>>completedFuture(HttpResponse.ok());
+    }
+
+    private static Object readBody(MediaType contentType, String uri) throws Exception {
+        try (ApplicationContext ctx = ApplicationContext.run(Map.of("spec.name", "async-body-routes"));
+             OtherServerRequest server = request("{\"a\":1}", contentType)) {
+            // the route the router matched, as the server does before it binds the body
+            RouteInfo<?> route = ctx.getBean(Router.class).findClosest(HttpRequest.POST(uri, null)).getRouteInfo();
+            RouteAttributes.setRouteInfo(server, route);
+            DefaultAsyncRequestBody body = new DefaultAsyncRequestBody(server, server, ctx.getBean(AsyncRequestBodyFactory.class));
+            try {
+                return body.body(Map.class).toCompletableFuture().get(10, TimeUnit.SECONDS);
+            } finally {
+                body.releaseBody().toCompletableFuture().get(10, TimeUnit.SECONDS);
+            }
+        }
+    }
+
     private static Throwable firstElementFailure(String content, MediaType contentType) throws Exception {
+        return firstElementFailure(request(content, contentType));
+    }
+
+    private static Throwable firstElementFailure(OtherServerRequest request) throws Exception {
         try (ApplicationContext ctx = ApplicationContext.run();
-             OtherServerRequest server = request(content, contentType)) {
-            DefaultAsyncRequestBody body = new DefaultAsyncRequestBody(server, server, ctx.getBean(AsyncRequestBodyArgumentBinder.class));
+             OtherServerRequest server = request) {
+            DefaultAsyncRequestBody body = new DefaultAsyncRequestBody(server, server, ctx.getBean(AsyncRequestBodyFactory.class));
             try (BodyElements<Map> elements = body.elements(Map.class)) {
                 ExecutionException e = assertThrows(ExecutionException.class, () -> elements.next().toCompletableFuture().get(10, TimeUnit.SECONDS));
                 return e.getCause();
@@ -174,7 +271,7 @@ class AsyncRequestBodyWithoutNettyTest {
     private static void assertJsonElements(String content, MediaType contentType) throws Exception {
         try (ApplicationContext ctx = ApplicationContext.run();
              OtherServerRequest server = request(content, contentType)) {
-            DefaultAsyncRequestBody body = new DefaultAsyncRequestBody(server, server, ctx.getBean(AsyncRequestBodyArgumentBinder.class));
+            DefaultAsyncRequestBody body = new DefaultAsyncRequestBody(server, server, ctx.getBean(AsyncRequestBodyFactory.class));
             try (BodyElements<Map> elements = body.elements(Map.class)) {
                 assertEquals(Optional.of(Map.of("a", 1)), elements.next().toCompletableFuture().get(10, TimeUnit.SECONDS));
                 assertEquals(Optional.of(Map.of("a", 2)), elements.next().toCompletableFuture().get(10, TimeUnit.SECONDS));
@@ -187,7 +284,9 @@ class AsyncRequestBodyWithoutNettyTest {
 
     private static OtherServerRequest request(String content, MediaType contentType) {
         SimpleHttpRequest<Object> request = new SimpleHttpRequest<>(HttpMethod.POST, "/body", null);
-        request.contentType(contentType);
+        if (contentType != null) {
+            request.contentType(contentType);
+        }
         return new OtherServerRequest(request, content);
     }
 
@@ -198,8 +297,12 @@ class AsyncRequestBodyWithoutNettyTest {
         private final CloseableByteBody body;
 
         OtherServerRequest(HttpRequest<Object> delegate, String content) {
+            this(delegate, BODIES.copyOf(content, StandardCharsets.UTF_8));
+        }
+
+        OtherServerRequest(HttpRequest<Object> delegate, CloseableByteBody body) {
             super(delegate);
-            this.body = BODIES.copyOf(content, StandardCharsets.UTF_8);
+            this.body = body;
         }
 
         @Override

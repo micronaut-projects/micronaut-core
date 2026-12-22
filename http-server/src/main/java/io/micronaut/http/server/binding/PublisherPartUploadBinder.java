@@ -81,13 +81,13 @@ public final class PublisherPartUploadBinder implements TypedRequestArgumentBind
         if (contentTypeClass == StreamingFileUpload.class) {
             // Publisher<StreamingFileUpload>
             publisher = Flux.from(formFactory.get().getOrCreateCompleter(request).subscribeField(inputName, new FormRouteCompleter.SubscriptionMetadata(FormRouteCompleter.SubscriptionMode.ASYNC, argument)))
-                .map(f -> formFactory.get().streamFileUpload(f))
+                .map(f -> formFactory.get().streamFileUpload(formFactory.get().limitFileSize(request, f)))
                 .doOnDiscard(StreamingFileUpload.class, StreamingFileUpload::close);
         } else if (contentTypeClass == Publisher.class) {
             // Publisher<Publisher<…>>
             Argument<?> nestedType = contentArgument.getFirstTypeVariable().orElse(Argument.OBJECT_ARGUMENT);
             publisher = Flux.from(formFactory.get().getOrCreateCompleter(request).subscribeField(inputName, new FormRouteCompleter.SubscriptionMetadata(FormRouteCompleter.SubscriptionMode.ASYNC, argument)))
-                .mapNotNull(f -> Flux.from(f.byteBody().toReadBufferPublisher()).map(rb -> {
+                .mapNotNull(f -> Flux.from(formFactory.get().limitFileSize(request, f).byteBody().toReadBufferPublisher()).map(rb -> {
                     if (nestedType.isAssignableFrom(ReadBuffer.class)) {
                         return rb;
                     } else {
@@ -98,6 +98,7 @@ public final class PublisherPartUploadBinder implements TypedRequestArgumentBind
                 }));
         } else if (contentTypeClass == PartData.class) {
             publisher = Flux.from(formFactory.get().getOrCreateCompleter(request).subscribeField(inputName, new FormRouteCompleter.SubscriptionMetadata(FormRouteCompleter.SubscriptionMode.ASYNC, argument)))
+                .map(raw -> formFactory.get().limitFileSize(request, raw))
                 .concatMap(raw -> Flux.from(raw.byteBody().toReadBufferPublisher())
                     .map(rb -> new PartData(raw.metadata(), rb.move())))
                 .doOnDiscard(PartData.class, PartData::close);
@@ -108,15 +109,15 @@ public final class PublisherPartUploadBinder implements TypedRequestArgumentBind
             publisher = Flux.from(Publishers.bufferNow(Flux.from(formFactory.get().getOrCreateCompleter(request).subscribeField(inputName, new FormRouteCompleter.SubscriptionMetadata(FormRouteCompleter.SubscriptionMode.ASYNC_NO_BACKPRESSURE, argument)))
                 // completeFileUpload rejects a part without a file name with the same 400 a single
                 // @Part CompletedFileUpload gets, instead of treating the malformed request as a server error
-                .flatMap(f -> ReactiveExecutionFlow.toPublisher(formFactory.get().completeFileUpload(request, f)))));
+                .flatMapSequential(f -> ReactiveExecutionFlow.toPublisher(formFactory.get().completeFileUpload(request, f)))));
         } else if (contentTypeClass == CompletedAttribute.class) {
             // Publisher<CompletedAttribute>
             publisher = Flux.from(Publishers.bufferNow(Flux.from(formFactory.get().getOrCreateCompleter(request).subscribeField(inputName, new FormRouteCompleter.SubscriptionMetadata(FormRouteCompleter.SubscriptionMode.ASYNC_NO_BACKPRESSURE, argument)))
-                .flatMap(f -> ReactiveExecutionFlow.toPublisher(formFactory.get().completeAttribute(request, f)))));
+                .flatMapSequential(f -> ReactiveExecutionFlow.toPublisher(formFactory.get().completeAttribute(request, f)))));
         } else {
             // Publisher<CompletedPart> or anything else
             Flux<CompletedPart> cpublisher = Flux.from(Publishers.bufferNow(Flux.from(formFactory.get().getOrCreateCompleter(request).subscribeField(inputName, new FormRouteCompleter.SubscriptionMetadata(FormRouteCompleter.SubscriptionMode.ASYNC_NO_BACKPRESSURE, argument)))
-                .flatMap(f -> ReactiveExecutionFlow.toPublisher(formFactory.get().completePart(request, f)))));
+                .flatMapSequential(f -> ReactiveExecutionFlow.toPublisher(formFactory.get().completePart(request, f)))));
             if (contentTypeClass == CompletedPart.class) {
                 publisher = cpublisher;
             } else {

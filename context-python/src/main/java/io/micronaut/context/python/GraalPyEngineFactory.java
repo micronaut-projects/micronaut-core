@@ -15,9 +15,11 @@
  */
 package io.micronaut.context.python;
 
+import io.micronaut.context.BeanProvider;
 import io.micronaut.context.annotation.ConfigurationBuilder;
 import io.micronaut.context.annotation.ConfigurationProperties;
 import io.micronaut.context.annotation.Factory;
+import io.micronaut.context.env.Environment;
 import io.micronaut.context.event.BeanDestroyedEvent;
 import io.micronaut.context.event.BeanDestroyedEventListener;
 import io.micronaut.core.convert.format.MapFormat;
@@ -25,16 +27,16 @@ import io.micronaut.core.naming.conventions.StringConvention;
 import jakarta.inject.Named;
 import jakarta.inject.Singleton;
 import org.graalvm.polyglot.Engine;
+import org.graalvm.polyglot.HostAccess;
 import org.graalvm.polyglot.PolyglotException;
 import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.util.HashSet;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
-import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -53,12 +55,21 @@ final class GraalPyEngineFactory implements BeanDestroyedEventListener<Engine> {
      * Context-level configuration is intentionally kept out of the shared engine
      * so package collaborators can create isolated Python contexts while still
      * sharing compiled code, instruments, and engine-level resources.
+     * <p>
+     * In the test mode of a development launcher, the application contexts the tests of a class loader
+     * generation start share one engine, which stays warm across them; see {@link GraalPyWarmEngine}.
      *
+     * @param engineConfiguration The engine configuration
+     * @param hostAccess The host access of the contexts, which a warm engine is kept with, resolved only then: a
+     *                   target type mapping may depend on the engine
+     * @param environment The environment
      * @return The shared Python polyglot engine.
      */
     @Singleton
     @Named(PythonContextRuntime.PYTHON)
-    Engine pythonEngine(GraalPyEngineConfiguration engineConfiguration) {
+    Engine pythonEngine(GraalPyEngineConfiguration engineConfiguration,
+                        @Named(PythonContextRuntime.PYTHON) BeanProvider<HostAccess> hostAccess,
+                        Environment environment) {
         if (PythonContextRuntime.isInitialized() && PythonContextRuntime.isReuseContext()) {
             // A reusable bootstrap context brings its own engine. Sharing it keeps compiled code
             // and one compiler queue for the primary and the pooled contexts; the reusable context
@@ -67,6 +78,15 @@ final class GraalPyEngineFactory implements BeanDestroyedEventListener<Engine> {
             LOG.info("Sharing the GraalPy engine of the reusable context using the {} runtime", engine.getImplementationName());
             return engine;
         }
+        if (GraalPyWarmEngine.isEnabled(environment)) {
+            // test mode: the contexts the tests of the generation start share an engine, which stays warm across them
+            return GraalPyWarmEngine.engine(hostAccess.get(), environment.getProperties(GraalPyEngineConfiguration.PREFIX, StringConvention.RAW),
+                () -> createPythonEngine(engineConfiguration));
+        }
+        return createPythonEngine(engineConfiguration);
+    }
+
+    private static Engine createPythonEngine(GraalPyEngineConfiguration engineConfiguration) {
         // Keep defaults; options and instruments are configured on contexts.
         LOG.debug("Creating GraalPy Engine");
         long now = System.currentTimeMillis();
@@ -88,6 +108,12 @@ final class GraalPyEngineFactory implements BeanDestroyedEventListener<Engine> {
      * @return A new Python polyglot engine.
      */
     static Engine buildPythonEngine(GraalPyEngineConfiguration engineConfiguration) {
+        // the first engine of the JVM initializes the polyglot runtime, which registers JVM-wide shutdown hooks on
+        // this thread: they would keep its context class loader, the application's, until the JVM exits
+        return GraalPyContextFactory.withContextClassLoader(GraalPyEngineFactory.class.getClassLoader(), () -> doBuildPythonEngine(engineConfiguration));
+    }
+
+    private static Engine doBuildPythonEngine(GraalPyEngineConfiguration engineConfiguration) {
         Engine.Builder builder = engineConfiguration.builder
             .exceptionHandler(GraalPyExceptionHandler.RETHROW_HOST_RUNTIME_EXCEPTION)
             .logHandler(new GraalPySlf4jLogHandler());
@@ -112,7 +138,7 @@ final class GraalPyEngineFactory implements BeanDestroyedEventListener<Engine> {
     static Map<String, String> optionalOptionsToApply(GraalPyEngineConfiguration engineConfiguration) {
         Map<String, String> supported = new LinkedHashMap<>();
         for (Map.Entry<String, String> option : engineConfiguration.optionalOptions.entrySet()) {
-            if (engineConfiguration.configuredOptions.contains(option.getKey())) {
+            if (engineConfiguration.configuredOptions.containsKey(option.getKey())) {
                 LOG.debug("Engine option {} is configured explicitly, not applying the default {}", option.getKey(), option.getValue());
             } else if (isEngineOptionSupported(option.getKey())) {
                 supported.put(option.getKey(), option.getValue());
@@ -174,6 +200,11 @@ final class GraalPyEngineFactory implements BeanDestroyedEventListener<Engine> {
     @Override
     public void onDestroyed(@NonNull BeanDestroyedEvent<Engine> event) {
         Engine engine = event.getBean();
+        if (GraalPyWarmEngine.isWarm(engine)) {
+            // kept for the next context of the generation, which closes it when a context of another generation retires it
+            LOG.debug("Keeping the warm GraalPy engine open for the next context of the generation");
+            return;
+        }
         PythonContextRegistry.onNoContexts(engine, () -> closeEngine(engine));
     }
 
@@ -187,7 +218,7 @@ final class GraalPyEngineFactory implements BeanDestroyedEventListener<Engine> {
      *
      * @param engine The engine to close.
      */
-    private static void closeEngine(Engine engine) {
+    static void closeEngine(Engine engine) {
         try {
             engine.close(false);
         } catch (PolyglotException e) {
@@ -213,9 +244,9 @@ final class GraalPyEngineFactory implements BeanDestroyedEventListener<Engine> {
         final Map<String, String> optionalOptions = new LinkedHashMap<>();
 
         /**
-         * Option names configured explicitly through {@code graalpy.engine.options}.
+         * Options configured explicitly through {@code graalpy.engine.options}, by name.
          */
-        final Set<String> configuredOptions = new HashSet<>();
+        final Map<String, String> configuredOptions = new HashMap<>();
 
         @ConfigurationBuilder(prefixes = "", excludes = {"out", "in", "err", "exceptionHandler", "messageTransport"})
         Engine.Builder builder = Engine.newBuilder(
@@ -239,7 +270,7 @@ final class GraalPyEngineFactory implements BeanDestroyedEventListener<Engine> {
         void setOptions(@MapFormat(keyFormat = StringConvention.RAW, transformation = MapFormat.MapTransformation.FLAT) @Nullable Map<String, String> options) {
             if (options != null) {
                 GraalPyEngineFactory.LOG.debug("Using GraalPy engine options {}", options);
-                configuredOptions.addAll(options.keySet());
+                configuredOptions.putAll(options);
                 builder.options(options);
             }
         }

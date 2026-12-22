@@ -1,0 +1,192 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.inject.beans
+
+import io.micronaut.annotation.processing.test.AbstractTypeElementSpec
+import io.micronaut.core.beans.BeanIntrospection
+import io.micronaut.core.beans.BeanIntrospectionProviders
+import io.micronaut.core.beans.BeanIntrospectionReference
+import io.micronaut.core.beans.BeanIntrospectionsProvider
+import io.micronaut.core.naming.NameUtils
+import io.micronaut.core.reflect.exception.InstantiationException
+
+import static io.micronaut.core.beans.BeanIntrospection.FORCE_NULL
+
+/**
+ * A Java type declares no parameter defaults: {@link BeanIntrospection#FORCE_NULL} is passed as {@code null}, as a
+ * {@code null} is.
+ */
+class ProvidedArgumentsIntrospectionSpec extends AbstractTypeElementSpec {
+
+    private static final String PERSON = '''
+package test;
+
+import io.micronaut.core.annotation.Introspected;
+import org.jspecify.annotations.Nullable;
+
+@Introspected
+record Person(String name, @Nullable String nickname, int age) {
+}
+'''
+
+    void "FORCE_NULL behaves as null for a type without defaults"() {
+        given:
+        BeanIntrospection introspection = buildBeanIntrospection('test.Person', PERSON)
+
+        when:
+        def person = introspection.instantiate(true, ['Fred', FORCE_NULL, 7] as Object[])
+
+        then:
+        person.name() == 'Fred'
+        person.nickname() == null
+        person.age() == 7
+
+        when:
+        introspection.instantiate(true, ['Fred', null, FORCE_NULL] as Object[])
+
+        then:
+        thrown(InstantiationException)
+
+        when:
+        introspection.instantiate(true, [FORCE_NULL, null, 7] as Object[])
+
+        then:
+        thrown(InstantiationException)
+    }
+
+    void "a builder accepts FORCE_NULL for a type without defaults"() {
+        given:
+        BeanIntrospection introspection = buildBeanIntrospection('test.Person', PERSON)
+
+        when:
+        def person = introspection.builder().with('name', 'Fred').with('nickname', 'Freddy').with('nickname', FORCE_NULL).with('age', 7).build()
+
+        then:
+        person.name() == 'Fred'
+        person.nickname() == null
+        person.age() == 7
+    }
+
+    void "a type created only by its own builder keeps the builder's default for an omitted argument"() {
+        given:
+        // the introspection of the builder is found through BeanIntrospection.getIntrospection, which cannot
+        // list the in-memory class loader of this harness: point it at the generated introspections
+        ClassLoader classLoader = buildClassLoader('test.Contact', CONTACT)
+        BeanIntrospectionsProvider originalProvider = BeanIntrospectionProviders.get()
+        List<String> names = ['test.Contact', 'test.Contact$Builder'].collect { introspectionNameFor(it) }
+        BeanIntrospectionProviders.set({ ClassLoader loader ->
+            if (loader != classLoader) {
+                return originalProvider.provide(loader)
+            }
+            return names.collect { (BeanIntrospectionReference<Object>) loader.loadClass(it).newInstance() }
+        } as BeanIntrospectionsProvider)
+        BeanIntrospection introspection = (BeanIntrospection) classLoader.loadClass(introspectionNameFor('test.Contact')).newInstance()
+
+        when:
+        def omitted = introspection.instantiate(true, ['Fred', null] as Object[])
+        def explicit = introspection.instantiate(true, ['Fred', FORCE_NULL] as Object[])
+        def omittedName = introspection.instantiate(true, [null, FORCE_NULL] as Object[])
+
+        then: 'without FORCE_NULL a nullable argument left unset is passed as null, as before'
+        omitted.name == 'Fred'
+        omitted.nickname == null
+        explicit.name == 'Fred'
+        explicit.nickname == null
+
+        and: 'with FORCE_NULL an argument left unset keeps the builder default'
+        omittedName.name == 'anonymous'
+        omittedName.nickname == null
+
+        when: 'presence from the builder'
+        def unset = introspection.builder().with('name', FORCE_NULL).with('unknown', FORCE_NULL).build()
+
+        then:
+        unset.name == null
+        unset.nickname == 'nick'
+
+        cleanup:
+        BeanIntrospectionProviders.set(originalProvider)
+    }
+
+    void "a type without constructor arguments"() {
+        given:
+        BeanIntrospection introspection = buildBeanIntrospection('test.Empty', '''
+package test;
+
+@io.micronaut.core.annotation.Introspected
+public class Empty {
+}
+''')
+
+        expect:
+        introspection.instantiate(true, [] as Object[]) != null
+
+        when:
+        introspection.instantiate(true, [FORCE_NULL] as Object[])
+
+        then:
+        thrown(InstantiationException)
+    }
+
+    private static final String CONTACT = '''
+package test;
+
+import io.micronaut.core.annotation.Introspected;
+import org.jspecify.annotations.Nullable;
+
+@Introspected(builder = @Introspected.IntrospectionBuilder(builderClass = Contact.Builder.class))
+public final class Contact {
+    private final String name;
+    private final @Nullable String nickname;
+
+    private Contact(String name, @Nullable String nickname) {
+        this.name = name;
+        this.nickname = nickname;
+    }
+
+    public String getName() {
+        return name;
+    }
+
+    public @Nullable String getNickname() {
+        return nickname;
+    }
+
+    public static final class Builder {
+        private String name = "anonymous";
+        private @Nullable String nickname = "nick";
+
+        public Builder name(@Nullable String name) {
+            this.name = name;
+            return this;
+        }
+
+        public Builder nickname(@Nullable String nickname) {
+            this.nickname = nickname;
+            return this;
+        }
+
+        public Contact build() {
+            return new Contact(name, nickname);
+        }
+    }
+}
+'''
+
+    private static String introspectionNameFor(String beanClassName) {
+        "${NameUtils.getPackageName(beanClassName)}.\$${NameUtils.getSimpleName(beanClassName)}\$Introspection"
+    }
+}

@@ -79,6 +79,14 @@ public sealed interface BeanDefinitionService permits DefaultBeanDefinitionServi
     Iterable<BeanDefinition<Object>> getProcessedBeans(BeanContext beanContext);
 
     /**
+     * Returns whether any bean definition is eligible for parallel creation during startup.
+     *
+     * @return true if at least one parallel bean definition exists
+     * @since 5.3.0
+     */
+    boolean hasParallelBeans();
+
+    /**
      * Returns bean definitions that are safe to be instantiated in parallel during startup.
      *
      * @param beanContext the bean context to eliminate disabled beans
@@ -93,6 +101,16 @@ public sealed interface BeanDefinitionService permits DefaultBeanDefinitionServi
      * @return an iterable of bean definitions that should be treated as target proxy candidates
      */
     Iterable<BeanDefinition<Object>> getTargetProxyBeans(BeanContext beanContext);
+
+    /**
+     * Returns the enabled bean definitions that replace another, those declaring
+     * {@link io.micronaut.context.annotation.Replaces}.
+     *
+     * @param beanContext the bean context to eliminate disabled beans
+     * @return an iterable of the bean definitions that replace another
+     * @since 5.3
+     */
+    Iterable<BeanDefinition<Object>> getReplacingBeans(BeanContext beanContext);
 
     /**
      * Returns a disabled beans.

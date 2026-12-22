@@ -30,6 +30,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.net.InetAddress;
+import java.nio.charset.Charset;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -37,10 +38,10 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
-import java.util.stream.Stream;
 
 import static io.micronaut.context.env.Environment.AMAZON_EC2;
 import static io.micronaut.context.env.Environment.ANDROID;
@@ -140,15 +141,19 @@ final class DefaultEnvironmentAndPackageDeducer implements EnvironmentNamesDeduc
     }
 
     private void deduceEnvironmentsAndPackage(Set<String> environments) {
+        final boolean deduceEnvironments = shouldDeduceEnvironments();
         if (environments.contains(Environment.FUNCTION)) {
-            performFunctionDeduction(environments);
+            if (deduceEnvironments) {
+                performFunctionDeduction(environments);
+            }
         } else {
-            final boolean deduceEnvironments = shouldDeduceEnvironments();
             if (configuration.isDeducePackage() || deduceEnvironments) {
                 performStackTraceInspection(configuration.isDeducePackage(), deduceEnvironments, environments);
             }
-            boolean deduceComputePlatform = shouldDeduceCloudEnvironment() && !environments.contains(ANDROID);
-            performEnvironmentDeduction(deduceComputePlatform, environments);
+            if (deduceEnvironments && !environments.contains(ANDROID)) {
+                boolean deduceComputePlatform = shouldDeduceCloudEnvironment();
+                performEnvironmentDeduction(deduceComputePlatform, environments);
+            }
         }
     }
 
@@ -281,41 +286,42 @@ final class DefaultEnvironmentAndPackageDeducer implements EnvironmentNamesDeduc
     }
 
     private void performStackTraceInspection(boolean deducePackage, boolean deduceEnvironments, Set<String> environments) {
-        StackTraceElement[] stackTrace = Thread.currentThread().getStackTrace();
-        int len = stackTrace.length;
-        for (int i = 0; i < len; i++) {
-            StackTraceElement stackTraceElement = stackTrace[i];
-            String className = stackTraceElement.getClassName();
-
-            analyzeStackTraceElement(deducePackage, deduceEnvironments, environments, stackTrace, len, i, stackTraceElement, className);
-        }
-    }
-
-    private void analyzeStackTraceElement(boolean deducePackage, boolean deduceEnvironments, Set<String> environments, StackTraceElement[] stackTrace, int len, int i, StackTraceElement stackTraceElement, String className) {
-        if (deducePackage) {
-            if (className.startsWith("io.micronaut")) {
-                int nextIndex = i + 1;
-                if (nextIndex < len) {
-                    StackTraceElement next = stackTrace[nextIndex];
-                    if (!next.getClassName().startsWith("io.micronaut")) {
-                        packageName = NameUtils.getPackageName(next.getClassName());
+        StackWalker.getInstance().walk(frames -> {
+            boolean foundTest = !deduceEnvironments || environments.contains(TEST);
+            boolean foundAndroid = !deduceEnvironments || environments.contains(ANDROID);
+            boolean prevIsMicronaut = false;
+            boolean prevIsSpock = false;
+            var it = frames.iterator();
+            while (it.hasNext()) {
+                StackWalker.StackFrame frame = it.next();
+                String className = frame.getClassName();
+                if (deducePackage) {
+                    boolean isMicronaut = className.startsWith("io.micronaut");
+                    if (prevIsMicronaut && !prevIsSpock && !isMicronaut) {
+                        packageName = NameUtils.getPackageName(className);
+                    }
+                    prevIsMicronaut = isMicronaut;
+                    prevIsSpock = frame.getMethodName().contains("$spock_");
+                    if (prevIsSpock) {
+                        packageName = NameUtils.getPackageName(className);
+                    }
+                }
+                if (deduceEnvironments) {
+                    if (!foundTest && (className.startsWith("org.spockframework")
+                        || className.startsWith("org.junit")
+                        || className.startsWith("io.kotlintest")
+                        || className.startsWith("io.kotest"))) {
+                        environments.add(TEST);
+                        foundTest = true;
+                    }
+                    if (!foundAndroid && className.startsWith("com.android")) {
+                        environments.add(ANDROID);
+                        foundAndroid = true;
                     }
                 }
             }
-
-            if (stackTraceElement.getMethodName().contains("$spock_")) {
-                packageName = NameUtils.getPackageName(className);
-            }
-        }
-        if (deduceEnvironments) {
-            if (Stream.of("org.spockframework", "org.junit", "io.kotlintest", "io.kotest").anyMatch(className::startsWith)) {
-                environments.add(TEST);
-            }
-
-            if (className.startsWith("com.android")) {
-                environments.add(ANDROID);
-            }
-        }
+            return null;
+        });
     }
 
     private static ComputePlatform determineCloudProvider() {
@@ -330,7 +336,7 @@ final class DefaultEnvironmentAndPackageDeducer implements EnvironmentNamesDeduc
 
         }
         boolean isWindows = Objects.requireNonNullElse(CachedEnvironment.getProperty("os.name"), "unknown")
-            .toLowerCase().startsWith("windows");
+            .toLowerCase(Locale.ROOT).startsWith("windows");
 
         if (isWindows ? isEC2Windows() : isEC2Linux()) {
             return ComputePlatform.AMAZON_EC2;
@@ -368,7 +374,24 @@ final class DefaultEnvironmentAndPackageDeducer implements EnvironmentNamesDeduc
 
     @SuppressWarnings("MagicNumber")
     private static boolean isOracleCloudLinux() {
-        return readFile(ORACLE_CLOUD_ASSET_TAG_FILE).toLowerCase().contains("oraclecloud");
+        return isOracleCloudAssetTag(readFile(ORACLE_CLOUD_ASSET_TAG_FILE));
+    }
+
+    /**
+     * @param assetTag The chassis asset tag
+     * @return Whether the asset tag is the one of Oracle Cloud
+     */
+    static boolean isOracleCloudAssetTag(CharSequence assetTag) {
+        return assetTag.toString().toLowerCase(Locale.ROOT).contains("oraclecloud");
+    }
+
+    /**
+     * @param exitValue The exit value of the command printing the chassis asset tag
+     * @param stdout    The output of the command
+     * @return Whether the command succeeded and printed the asset tag of Oracle Cloud
+     */
+    static boolean isOracleCloudAssetTagOutput(int exitValue, CharSequence stdout) {
+        return exitValue == 0 && isOracleCloudAssetTag(stdout);
     }
 
     private static Optional<Process> runWindowsCmd(String cmd) {
@@ -380,7 +403,7 @@ final class DefaultEnvironmentAndPackageDeducer implements EnvironmentNamesDeduc
             Process process = builder.start();
             return Optional.of(process);
         } catch (IOException ignore) {
-
+            // the command could not be run, the caller treats it as a negative probe
         }
         return Optional.empty();
     }
@@ -391,7 +414,7 @@ final class DefaultEnvironmentAndPackageDeducer implements EnvironmentNamesDeduc
         try {
             //Read out dir output
             InputStream is = process.getInputStream();
-            InputStreamReader isr = new InputStreamReader(is);
+            InputStreamReader isr = new InputStreamReader(is, Charset.defaultCharset());
             BufferedReader br = new BufferedReader(isr);
             String line;
             while ((line = br.readLine()) != null) {
@@ -415,9 +438,7 @@ final class DefaultEnvironmentAndPackageDeducer implements EnvironmentNamesDeduc
         //Wait to get exit value
         try {
             int exitValue = process.waitFor();
-            if (exitValue == 0 && stdout.toString().toLowerCase().contains("oraclecloud")) {
-                return true;
-            }
+            return isOracleCloudAssetTagOutput(exitValue, stdout);
         } catch (InterruptedException e) {
             // test negative
             Thread.currentThread().interrupt();
@@ -426,13 +447,8 @@ final class DefaultEnvironmentAndPackageDeducer implements EnvironmentNamesDeduc
     }
 
     private static boolean isEC2Linux() {
-        if (readFile(EC2_LINUX_HYPERVISOR_FILE).startsWith("ec2")) {
-            return true;
-        } else if (readFile(EC2_LINUX_BIOS_VENDOR_FILE).toLowerCase().startsWith("amazon ec2")) {
-            return true;
-        }
-
-        return false;
+        return readFile(EC2_LINUX_HYPERVISOR_FILE).startsWith("ec2")
+            || readFile(EC2_LINUX_BIOS_VENDOR_FILE).toLowerCase(Locale.ROOT).startsWith("amazon ec2");
     }
 
     private static String readFile(String path) {
@@ -441,7 +457,7 @@ final class DefaultEnvironmentAndPackageDeducer implements EnvironmentNamesDeduc
             if (!Files.exists(pathPath)) {
                 return "";
             }
-            return new String(Files.readAllBytes(pathPath)).trim();
+            return new String(Files.readAllBytes(pathPath), Charset.defaultCharset()).trim();
         } catch (IOException e) {
             return "";
         }

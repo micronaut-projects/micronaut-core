@@ -32,37 +32,46 @@ public enum BeanResolutionTraceMode {
     /**
      * No debug enabled (the default).
      */
-    NONE(null),
+    NONE,
 
     /**
      * When log mode is enabled output will be
      * written to a logger named {@code io.micronaut.context.resolution} at DEBUG level.
      */
-    LOG(new ConsoleBeanResolutionTracer.LoggingBeanResolutionTracer()),
+    LOG,
 
     /**
      * With standard out debug output will be written to {@link System#out} avoiding any log formatting.
      */
-    STANDARD_OUT(new ConsoleBeanResolutionTracer.SystemOutBeanResolutionTracer());
+    STANDARD_OUT;
 
     static final Logger LOGGER = LoggerFactory.getLogger("io.micronaut.inject");
     private static final String MODE_SYS_PROP = "micronaut.inject.trace.mode";
     private static final String MODE_ENV_VAR = "MICRONAUT_INJECT_TRACE_MODE";
     private static final String CLASSES_SYS_PROP = "micronaut.inject.trace";
     private static final String CLASSES_ENV_VAR = "MICRONAUT_INJECT_TRACE";
+    private static final String TRACERS_SYS_PROP = "micronaut.inject.trace.tracers";
+    private static final String TRACERS_ENV_VAR = "MICRONAUT_INJECT_TRACE_TRACERS";
 
-    private final @Nullable BeanResolutionTracer resolutionTracer;
-
-    BeanResolutionTraceMode(@Nullable BeanResolutionTracer resolutionTracer) {
-        this.resolutionTracer = resolutionTracer;
-    }
+    @SuppressWarnings("java:S3077") // the tracer is created once: volatile only publishes it
+    private volatile @Nullable BeanResolutionTracer resolutionTracer;
 
     /**
      * Obtain the tracer for the mode.
      * @return The tracer.
      */
     Optional<BeanResolutionTracer> getTracer() {
-        return Optional.ofNullable(resolutionTracer);
+        if (this == NONE) {
+            return Optional.empty();
+        }
+        BeanResolutionTracer tracer = resolutionTracer;
+        if (tracer == null) {
+            tracer = this == LOG
+                ? new ConsoleBeanResolutionTracer.LoggingBeanResolutionTracer()
+                : new ConsoleBeanResolutionTracer.SystemOutBeanResolutionTracer();
+            resolutionTracer = tracer;
+        }
+        return Optional.of(tracer);
     }
 
     /**
@@ -104,5 +113,19 @@ public enum BeanResolutionTraceMode {
             return Set.of(classes.split(","));
         }
         return Set.of();
+    }
+
+    /**
+     * Whether the tracers discovered with {@link java.util.ServiceLoader} are enabled by default, which the system
+     * property {@code micronaut.inject.trace.tracers} or the environment variable
+     * {@code MICRONAUT_INJECT_TRACE_TRACERS} set to {@code true} does.
+     *
+     * @return Whether discovery is enabled
+     */
+    static boolean isTracerDiscoveryEnabledByDefault() {
+        String enabled = Optional
+            .ofNullable(CachedEnvironment.getProperty(TRACERS_SYS_PROP))
+            .orElseGet(() -> CachedEnvironment.getenv(TRACERS_ENV_VAR));
+        return Boolean.parseBoolean(enabled);
     }
 }

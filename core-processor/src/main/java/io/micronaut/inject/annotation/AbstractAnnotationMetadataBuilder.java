@@ -57,6 +57,7 @@ import java.util.Set;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -86,19 +87,17 @@ public abstract class AbstractAnnotationMetadataBuilder<T, A> {
     private static final Map<String, List<AnnotationTransformer<?>>> ANNOTATION_TRANSFORMERS = new HashMap<>(5);
     private static final Map<String, List<AnnotationRemapper>> ANNOTATION_REMAPPERS = new HashMap<>(5);
     private static final List<AnnotationRemapper> ALL_ANNOTATION_REMAPPERS = new ArrayList<>(5);
+    private static final Pattern EXPRESSION_COMPILED_PATTERN = Pattern.compile(EXPRESSION_PATTERN);
     private static final Map<Object, CachedAnnotationMetadata> MUTATED_ANNOTATION_METADATA = new HashMap<>(100);
+    private static boolean hasRecordedMutations;
+    private static boolean hasAnyMutation;
     private static final Map<String, Map<CharSequence, Object>> ANNOTATION_DEFAULTS = new HashMap<>(20);
     /**
-     * The members of each annotation type that are annotated {@link NonBinding}, by annotation name: read once
-     * from the member declarations and recorded on every occurrence of the annotation.
-     */
-    private static final Map<String, Set<String>> NON_BINDING_MEMBERS = new HashMap<>(20);
-    /**
-     * The annotation types whose members' metadata is being built. Building it reads the annotations on the
-     * members, and an occurrence of an annotation type read there reads its own members in turn, so two
-     * annotation types whose members are annotated with each other would otherwise read each other without end.
-     * The members of a type that is already being read are not read again: the occurrence they belong to is
-     * nested in a member's metadata, which nothing resolves by.
+     * The annotation types whose members' declared annotations are being read for an {@link InstantiatedMember}
+     * (see {@link #buildMemberMetadata(String, Object)}). Reading them reads an occurrence of an annotation type
+     * found there, which reads its own members in turn, so two annotation types whose members are annotated with
+     * each other would otherwise read each other without end. The members of a type that is already being read
+     * are not read again: the occurrence they belong to is nested in a member's metadata, which nothing resolves by.
      */
     private static final Set<String> READING_MEMBERS = new HashSet<>(4);
     private static final String ALIAS_FOR_MEMBER = "member";
@@ -166,6 +165,16 @@ public abstract class AbstractAnnotationMetadataBuilder<T, A> {
      * {@link #clearProcessedAnnotationTypes()}.</p>
      */
     private final Map<String, T> processedAnnotationTypes = new HashMap<>();
+    /**
+     * Whether the stereotypes of an annotation type, computed for an occurrence nested in a member or in a
+     * repeatable container, retain anything, so that the annotations that do not are not computed again.
+     */
+    private final Map<String, Boolean> retainingAnnotationTypes = new HashMap<>();
+    /**
+     * Whether an annotation set as a stereotype without stereotypes of its own retains anything once processed as an
+     * occurrence, so that the annotations that do not are not processed again.
+     */
+    private final Map<String, Boolean> retainingOccurrences = new HashMap<>();
 
     /**
      * Default constructor.
@@ -269,20 +278,30 @@ public abstract class AbstractAnnotationMetadataBuilder<T, A> {
      */
     public final Map<CharSequence, Object> getAnnotationDefaultValues(String annotationName) {
         return getAnnotationMirror(annotationName)
-            .map(annotationType -> {
-                Map<? extends T, ?> annotationDefaultValues = readAnnotationDefaultValues(annotationName, annotationType, true);
-                Map<CharSequence, Object> defaultValues = getAnnotationDefaults(
-                    annotationType,
-                    annotationName,
-                    annotationDefaultValues,
-                    new HashMap<>()
-                );
-                if (defaultValues == null || defaultValues.isEmpty()) {
-                    return Collections.<CharSequence, Object>emptyMap();
-                }
-                return Collections.unmodifiableMap(defaultValues);
-            })
+            .map(annotationType -> getAnnotationDefaultValues(annotationName, annotationType))
             .orElse(Collections.emptyMap());
+    }
+
+    /**
+     * Resolves the default values declared by the given annotation type, including empty string defaults.
+     *
+     * @param annotationName The annotation type name
+     * @param annotationType The native annotation type
+     * @return The default values by member name, in declaration order; empty when the type declares none
+     * @since 5.3.0
+     */
+    public final Map<CharSequence, Object> getAnnotationDefaultValues(String annotationName, T annotationType) {
+        Map<? extends T, ?> annotationDefaultValues = readAnnotationDefaultValues(annotationName, annotationType, true);
+        Map<CharSequence, Object> defaultValues = getAnnotationDefaults(
+            annotationType,
+            annotationName,
+            annotationDefaultValues,
+            new HashMap<>()
+        );
+        if (defaultValues == null || defaultValues.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        return Collections.unmodifiableMap(defaultValues);
     }
 
     /**
@@ -309,19 +328,48 @@ public abstract class AbstractAnnotationMetadataBuilder<T, A> {
     }
 
     /**
-     * Build the metadata for the given parameter element. The metadata is keyed by the type that <em>declares</em>
-     * the method, not by the type the method is reached through: a parameter of an inherited method is the same
+     * Build the metadata for the given parameter element read through the type that declares its method. The
+     * metadata is shared by every type the method is read through: a parameter of an inherited method is the same
      * parameter whether it is read through the declaring class or through a subclass, so a mutation made through
-     * one must be visible through the other. Unlike a method, a parameter's metadata never includes the owning
-     * type's annotations, so nothing distinguishes it per owner.
+     * the declaring class is visible through every subclass.
      *
      * @param declaringType    The type declaring the method
      * @param methodElement    The method element
      * @param parameterElement The parameter element
      * @return The {@link AnnotationMetadata}
+     * @see #lookupOrBuildForParameter(Object, Object, Object, Object)
      */
     public CachedAnnotationMetadata lookupOrBuildForParameter(T declaringType, T methodElement, T parameterElement) {
         return lookupOrBuild(new Key3<>(declaringType, methodElement, parameterElement), parameterElement);
+    }
+
+    /**
+     * Build the metadata for the given parameter element read through the given owning type. A mutation made
+     * through the type declaring the method is shared, as with
+     * {@link #lookupOrBuildForParameter(Object, Object, Object)}, and is visible through every type the method is
+     * read through. A mutation made through a subclass belongs to that subclass only: a visitor annotating the
+     * parameters of one bean must not annotate the same inherited parameter read through another subclass, nor
+     * through the declaring type. Once the owning type holds such a mutation, the parameter read or mutated
+     * through the owning type uses it, and a later mutation made through the declaring type is no longer seen
+     * through that owning type.
+     *
+     * @param owningType       The type the method is read through
+     * @param declaringType    The type declaring the method
+     * @param methodElement    The method element
+     * @param parameterElement The parameter element
+     * @return The {@link AnnotationMetadata}
+     * @since 5.3.0
+     */
+    public CachedAnnotationMetadata lookupOrBuildForParameter(T owningType, T declaringType, T methodElement, T parameterElement) {
+        if (owningType.equals(declaringType)) {
+            return lookupOrBuild(new Key3<>(declaringType, methodElement, parameterElement), parameterElement);
+        }
+        return lookupOrBuildForOwner(
+            new Key3<>(declaringType, methodElement, parameterElement),
+            new OwnerKey3<>(owningType, methodElement, parameterElement),
+            parameterElement,
+            true
+        );
     }
 
     /**
@@ -331,7 +379,61 @@ public abstract class AbstractAnnotationMetadataBuilder<T, A> {
      * @return The {@link AnnotationMetadata}
      */
     public CachedAnnotationMetadata lookupOrBuildForType(T typeElement) {
-        return lookupOrBuild(typeElement, typeElement);
+        return lookupOrBuild(getTypeCacheKey(typeElement), typeElement);
+    }
+
+    /**
+     * The cache key under which the metadata of a type is stored, the key the element annotation metadata
+     * factory of the implementation uses for a class, so that a lookup by the native type finds the metadata a
+     * visitor mutated through the class element. The default is the type itself.
+     *
+     * @param typeElement The type
+     * @return The cache key
+     * @since 5.3.0
+     */
+    protected Object getTypeCacheKey(T typeElement) {
+        return typeElement;
+    }
+
+    /**
+     * The key under which a mutation of the metadata cached under the given cache key is also recorded, so that
+     * the declaration looked up again in a later processing round, under a cache key of that round, finds the
+     * metadata a visitor mutated in an earlier round. Only mutated metadata is recorded under it; metadata merely
+     * built stays under the cache key of its round.
+     *
+     * <p>An implementation whose cache keys identify a declaration in every round of a compilation need not
+     * override this. One whose cache keys hold objects of a round answers a key that identifies the same
+     * declaration in every round of the compilation, and only of that compilation, or {@code null} for an element
+     * that has no such identity.</p>
+     *
+     * @param cacheKey The cache key
+     * @return The key the mutation is recorded under, or {@code null} for no record beyond the cache key
+     * @since 5.3.0
+     */
+    @Nullable
+    protected Object getMutationKey(Object cacheKey) {
+        return null;
+    }
+
+    @Nullable
+    private CachedAnnotationMetadata findMutated(Object key) {
+        CachedAnnotationMetadata cachedAnnotationMetadata = MUTATED_ANNOTATION_METADATA.get(key);
+        if (cachedAnnotationMetadata != null || !hasRecordedMutations) {
+            return cachedAnnotationMetadata;
+        }
+        return findRecordedMutation(key, getMutationKey(key));
+    }
+
+    @Nullable
+    private CachedAnnotationMetadata findRecordedMutation(Object key, @Nullable Object mutationKey) {
+        if (mutationKey == null) {
+            return null;
+        }
+        CachedAnnotationMetadata recorded = MUTATED_ANNOTATION_METADATA.get(mutationKey);
+        if (recorded != null) {
+            MUTATED_ANNOTATION_METADATA.put(key, recorded);
+        }
+        return recorded;
     }
 
     /**
@@ -361,12 +463,15 @@ public abstract class AbstractAnnotationMetadataBuilder<T, A> {
 
     /**
      * Build the metadata for the given field element read through the given owning type, excluding any class
-     * metadata. A mutation made on the field itself is keyed by the declaring type, as with
+     * metadata. A mutation made through the type declaring the field is shared, as with
      * {@link #lookupOrBuildForField(Object, Object)}, and is visible through every type the field is read through.
-     * A mutation made on the field as a component of a bean property belongs to the owning type: a bean property is
-     * resolved for the type it is read through, as its accessor methods are, so annotating the property of a super
-     * type must not annotate the same property read through a subclass. Once the owning type holds such a mutation,
-     * the field read or mutated through the owning type uses it.
+     * A mutation made through a subclass belongs to that subclass only: a visitor annotating the fields of one bean
+     * must not annotate the same inherited field read through another subclass, nor through the declaring type.
+     * A mutation made on the field as a component of a bean property belongs to the owning type whichever type it
+     * is made through: a bean property is resolved for the type it is read through, as its accessor methods are, so
+     * annotating the property of a super type must not annotate the same property read through a subclass. Once
+     * the owning type holds such a mutation, the field read or mutated through the owning type uses it, and a
+     * later mutation made through the declaring type is no longer seen through that owning type.
      *
      * @param owningType        The type the field is read through
      * @param declaringType     The type declaring the field
@@ -376,7 +481,12 @@ public abstract class AbstractAnnotationMetadataBuilder<T, A> {
      * @since 5.2.1
      */
     public CachedAnnotationMetadata lookupOrBuildForField(T owningType, T declaringType, T element, boolean propertyComponent) {
-        return lookupOrBuildForOwner(new Key2<>(declaringType, element), new OwnerKey2<>(owningType, element), element, propertyComponent);
+        return lookupOrBuildForOwner(
+            new Key2<>(declaringType, element),
+            new OwnerKey2<>(owningType, element),
+            element,
+            propertyComponent || !owningType.equals(declaringType)
+        );
     }
 
     /**
@@ -398,6 +508,14 @@ public abstract class AbstractAnnotationMetadataBuilder<T, A> {
     /**
      * Lookup or build new annotation metadata.
      *
+     * <p>The entry is cached before the metadata is built, holding empty metadata until the build completes.
+     * Building reads the annotations of the element, and a mapper, transformer or remapper of one of them may read
+     * the metadata of the annotation interface or of its members, which can lead back to the element being built:
+     * two annotation interfaces whose members are annotated with each other, for one. A lookup of an element whose
+     * build is in progress is answered with that entry rather than starting the build over, so the metadata it
+     * sees is what the build has established so far, which is nothing. The entry is dropped again when the build
+     * fails, so that a later lookup builds it anew.</p>
+     *
      * @param key     The cache key
      * @param element The type element
      * @return The annotation metadata
@@ -405,13 +523,25 @@ public abstract class AbstractAnnotationMetadataBuilder<T, A> {
      */
     public CachedAnnotationMetadata lookupOrBuild(Object key, T element) {
         CachedAnnotationMetadata cachedAnnotationMetadata = MUTATED_ANNOTATION_METADATA.get(key);
-        if (cachedAnnotationMetadata == null) {
-            AnnotationMetadata annotationMetadata = buildInternal(element);
-            cachedAnnotationMetadata = new DefaultCachedAnnotationMetadata(annotationMetadata);
-            // Don't use `computeIfAbsent` as it can lead to a concurrent exception because the cache is accessed during in `buildInternal`
-            MUTATED_ANNOTATION_METADATA.put(key, cachedAnnotationMetadata);
+        if (cachedAnnotationMetadata != null) {
+            return cachedAnnotationMetadata;
         }
-        return cachedAnnotationMetadata;
+        if (hasRecordedMutations) {
+            CachedAnnotationMetadata recorded = findRecordedMutation(key, getMutationKey(key));
+            if (recorded != null) {
+                return recorded;
+            }
+        }
+        DefaultCachedAnnotationMetadata building = new DefaultCachedAnnotationMetadata(AnnotationMetadata.EMPTY_METADATA, key);
+        // Don't use `computeIfAbsent` as it can lead to a concurrent exception because the cache is accessed during in `buildInternal`
+        MUTATED_ANNOTATION_METADATA.put(key, building);
+        try {
+            building.built(buildInternal(element));
+        } catch (RuntimeException e) {
+            MUTATED_ANNOTATION_METADATA.remove(key, building);
+            throw e;
+        }
+        return building;
     }
 
     protected final AnnotationMetadata buildInternal(T element) {
@@ -740,9 +870,17 @@ public abstract class AbstractAnnotationMetadataBuilder<T, A> {
         final String annotationTypeName = getAnnotationTypeName(annotationType);
         Map<? extends T, ?> annotationValues = readAnnotationRawValues(annotationType);
         T theType = getTypeForAnnotation(annotationType);
+        // A nested annotation carries no native type, the retention of what it composes resolves it by name
+        processedAnnotationTypes.putIfAbsent(annotationTypeName, theType);
+        // a nested annotation records its non-binding members as an annotation of the element does, so that a
+        // binding member holding it is compared without them
+        Set<String> nonBindingMembers = getNonBindingMembers(annotationTypeName, theType, annotationValues);
         if (annotationValues.isEmpty()) {
             Map<CharSequence, Object> annotationDefaults = resolveAnnotationDefaults(theType, annotationTypeName, resolvedDefaults);
-            return new AnnotationValue<>(annotationTypeName, Collections.emptyMap(), annotationDefaults);
+            Map<CharSequence, Object> values = nonBindingMembers.isEmpty()
+                ? Collections.emptyMap()
+                : Map.of(AnnotationUtil.NON_BINDING_ATTRIBUTE, nonBindingMembers.toArray(String[]::new));
+            return new AnnotationValue<>(annotationTypeName, values, annotationDefaults);
         }
 
         Map<CharSequence, Object> resolvedValues = CollectionUtils.newLinkedHashMap(annotationValues.size());
@@ -773,6 +911,9 @@ public abstract class AbstractAnnotationMetadataBuilder<T, A> {
                     annotationValue,
                     resolvedValues);
 
+        }
+        if (!nonBindingMembers.isEmpty()) {
+            resolvedValues.put(AnnotationUtil.NON_BINDING_ATTRIBUTE, nonBindingMembers.toArray(String[]::new));
         }
         Map<CharSequence, Object> annotationDefaults = resolveAnnotationDefaults(theType, annotationTypeName, resolvedDefaults);
         return new AnnotationValue<>(annotationTypeName, resolvedValues, annotationDefaults);
@@ -809,9 +950,17 @@ public abstract class AbstractAnnotationMetadataBuilder<T, A> {
      * @return if value contains evaluated expression
      */
     protected boolean isEvaluatedExpression(@Nullable Object value) {
-        return (value instanceof String str && str.matches(EXPRESSION_PATTERN))
-                   || (value instanceof String[] strArray &&
-                           Arrays.stream(strArray).anyMatch(this::isEvaluatedExpression));
+        if (value instanceof String str) {
+            return str.indexOf("#{") >= 0 && EXPRESSION_COMPILED_PATTERN.matcher(str).matches();
+        }
+        if (value instanceof String[] strArray) {
+            for (String s : strArray) {
+                if (s != null && s.indexOf("#{") >= 0 && EXPRESSION_COMPILED_PATTERN.matcher(s).matches()) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     /**
@@ -829,6 +978,12 @@ public abstract class AbstractAnnotationMetadataBuilder<T, A> {
                                                        Object initialAnnotationValue) {
         String originatingClassName = getOriginatingClassName(originatingElement);
         if (originatingClassName != null) {
+            String element = getExpressionElementName(originatingElement);
+            if (element != null) {
+                String exprClassName = EvaluatedExpressionClassNames.name(originatingClassName, element, annotationName, memberName, initialAnnotationValue);
+                EvaluatedExpressionClassNames.originatingElementRead(exprClassName, isReadFromClassFile(originatingElement));
+                return new EvaluatedExpressionReference(initialAnnotationValue, annotationName, memberName, exprClassName);
+            }
             String packageName = NameUtils.getPackageName(originatingClassName);
             String simpleClassName = NameUtils.getSimpleName(originatingClassName);
             String exprClassName = "%s.$%s%s".formatted(packageName, simpleClassName, EvaluatedExpressionReferenceCounter.EXPR_SUFFIX);
@@ -844,6 +999,38 @@ public abstract class AbstractAnnotationMetadataBuilder<T, A> {
 
     @Nullable
     protected abstract String getOriginatingClassName(T orginatingElement);
+
+    /**
+     * Describes the annotated element for the name of the class of an evaluated expression declared on it, see
+     * {@link EvaluatedExpressionClassNames}: segments separated by {@code $}, the kind of the element first, with the
+     * erased signature of a method or constructor in parentheses, for example {@code type}, {@code field$name},
+     * {@code method$name(java.lang.String,int)} or {@code constructor(int)$param0}. A parameter is described by its
+     * index, which a class file keeps, rather than by its name. The description is the same whether the element is
+     * compiled from a source or read from a class file.
+     *
+     * @param originatingElement The annotated element
+     * @return The description, or {@code null} to number the expression classes of the class instead
+     * @since 5.3.0
+     */
+    @Internal
+    @Nullable
+    protected String getExpressionElementName(T originatingElement) {
+        return null;
+    }
+
+    /**
+     * Whether the class declaring the annotated element is read from a class file rather than compiled from a source
+     * of the compilation. The compilation of that class wrote the classes of the evaluated expressions of the element,
+     * which are then not written again when they are found.
+     *
+     * @param originatingElement The annotated element
+     * @return Whether it is read from a class file
+     * @since 5.3.0
+     */
+    @Internal
+    protected boolean isReadFromClassFile(T originatingElement) {
+        return false;
+    }
 
     /**
      * Get the annotation member.
@@ -1112,7 +1299,8 @@ public abstract class AbstractAnnotationMetadataBuilder<T, A> {
 
         return new ProcessedAnnotation(
                 annotationType,
-                new AnnotationValue<>(annotationName, annotationValues, defaultValues, retentionPolicy)
+                new AnnotationValue<>(annotationName, annotationValues, defaultValues, retentionPolicy),
+                true
         );
     }
 
@@ -1121,51 +1309,92 @@ public abstract class AbstractAnnotationMetadataBuilder<T, A> {
      * {@link AnnotationUtil#NON_BINDING_ATTRIBUTE} itself, which is what every occurrence of the annotation
      * records under that attribute. Every member is read, written or not, so that an occurrence leaving a
      * non-binding member at its default records it as non-binding too: a lookup that writes the member can
-     * then see that it does not take part in the comparison. The members are read once per annotation type and
-     * cached with the annotation defaults.
+     * then see that it does not take part in the comparison.
      *
      * <p>The members of an annotation type are the ones the occurrence writes and the ones that have a default,
-     * which between them are all of them, so the two are read rather than the type asked for its members.
-     * Reading a member's metadata reads the annotations on it, so an annotation type that is already being read
-     * further up the stack, because a member of another annotation type is annotated with it, answers no
-     * members rather than reading itself again; the answer is not cached, and the occurrence it is given to is
-     * the one nested in a member's metadata, which nothing resolves by.</p>
+     * which between them are all of them, so the two are read rather than the type asked for its members. The
+     * metadata of a member is the compilation's view of it, the one a {@link io.micronaut.inject.visitor.TypeElementVisitor}
+     * reads and mutates through the annotation interface's elements (see
+     * {@link #getAnnotationMemberMetadata(String, Object, Object)}), so that a member a visitor marks
+     * {@link NonBinding} while the compilation runs is recorded on the occurrences read afterwards. That view is
+     * cached per element for the compilation cycle, and the answer is not cached any further: it is derived from
+     * it on every occurrence, as the view may change between two.</p>
      *
      * @param annotationName The annotation name
      * @param annotationType The annotation type
      * @param elementValues  The members the occurrence writes
      * @return The non-binding members, or an empty set when there are none
      */
-    private Set<String> getNonBindingMembers(String annotationName, T annotationType, Map<? extends T, ?> elementValues) {
-        Set<String> cached = NON_BINDING_MEMBERS.get(annotationName);
-        if (cached != null) {
-            return cached;
-        }
-        if (READING_MEMBERS.contains(annotationName)) {
+    private Set<String> getNonBindingMembers(String annotationName, T annotationType, @Nullable Map<? extends T, ?> elementValues) {
+        Map<? extends T, ?> defaultMembers = readAnnotationDefaultValues(annotationName, annotationType, true);
+        boolean hasDefaults = !defaultMembers.isEmpty();
+        boolean hasWritten = elementValues != null && !elementValues.isEmpty();
+        if (!hasDefaults && !hasWritten) {
             return Collections.emptySet();
         }
-        Set<String> nonBindingMembers = new LinkedHashSet<>(2);
-        Set<T> members = new LinkedHashSet<>(readAnnotationDefaultValues(annotationName, annotationType, true).keySet());
-        if (elementValues != null) {
-            members.addAll(elementValues.keySet());
-        }
-        for (T member : members) {
-            if (member != null && hasAnnotations(member) && buildMemberMetadata(annotationName, member).hasAnnotation(NonBinding.class)) {
-                nonBindingMembers.add(getElementName(member));
+        Set<String> nonBindingMembers = null;
+        if (hasDefaults) {
+            for (T member : defaultMembers.keySet()) {
+                if (member != null && (hasAnnotations(member) || hasAnyMutation)
+                    && getAnnotationMemberMetadata(annotationName, annotationType, member).hasAnnotation(NonBinding.class)) {
+                    if (nonBindingMembers == null) {
+                        nonBindingMembers = new LinkedHashSet<>(2);
+                    }
+                    nonBindingMembers.add(getElementName(member));
+                }
             }
         }
-        if (!nonBindingMembers.isEmpty()) {
-            nonBindingMembers.add(AnnotationUtil.NON_BINDING_ATTRIBUTE);
+        if (elementValues != null && !elementValues.isEmpty()) {
+            for (T member : elementValues.keySet()) {
+                if (member != null && (!hasDefaults || !defaultMembers.containsKey(member))
+                    && (hasAnnotations(member) || hasAnyMutation)
+                    && getAnnotationMemberMetadata(annotationName, annotationType, member).hasAnnotation(NonBinding.class)) {
+                    if (nonBindingMembers == null) {
+                        nonBindingMembers = new LinkedHashSet<>(2);
+                    }
+                    nonBindingMembers.add(getElementName(member));
+                }
+            }
         }
-        Set<String> result = nonBindingMembers.isEmpty() ? Collections.emptySet() : Collections.unmodifiableSet(nonBindingMembers);
-        NON_BINDING_MEMBERS.put(annotationName, result);
-        return result;
+        if (nonBindingMembers == null) {
+            return Collections.emptySet();
+        }
+        nonBindingMembers.add(AnnotationUtil.NON_BINDING_ATTRIBUTE);
+        return Collections.unmodifiableSet(nonBindingMembers);
+    }
+
+    /**
+     * The compilation's view of the metadata of a member of an annotation type: the metadata the member's
+     * element answers, with the mutations a {@link io.micronaut.inject.visitor.TypeElementVisitor} made to it.
+     * The metadata is looked up, and built when it is not cached yet, under the key the member's element uses
+     * (see {@link #lookupOrBuildForMethod(Object, Object)}), so that a mutation made through the element is
+     * seen here and a build made here is reused by the element.
+     *
+     * <p>Building the metadata reads the annotations on the member, and an occurrence of an annotation type
+     * found there reads its own members in turn, which may lead back to this member: a member annotated with
+     * its own annotation type, or two annotation types whose members are annotated with each other. The build of
+     * a member that is already being built answers empty metadata rather than starting over (see
+     * {@link #lookupOrBuild(Object, Object)}), so an occurrence nested in a member's metadata may not record the
+     * non-binding members of its type; nothing resolves by one.</p>
+     *
+     * <p>An implementation whose annotation members are not keyed as methods overrides this to look the
+     * metadata up under the key the member's element uses.</p>
+     *
+     * @param annotationName The annotation type the member belongs to
+     * @param annotationType The annotation type
+     * @param member         The member
+     * @return The metadata
+     * @since 5.3.0
+     */
+    protected AnnotationMetadata getAnnotationMemberMetadata(String annotationName, T annotationType, T member) {
+        return lookupOrBuildForMethod(annotationType, member).getAnnotationMetadata();
     }
 
     /**
      * The metadata of a member of an annotation type, from the annotations declared on the member other than
-     * the annotation type itself. The members of an annotation type that is already being read, further up the
-     * stack, answer no metadata rather than being read again (see {@link #READING_MEMBERS}).
+     * the annotation type itself, read for an {@link InstantiatedMember}. The members of an annotation type that
+     * is already being read, further up the stack, answer no metadata rather than being read again (see
+     * {@link #READING_MEMBERS}).
      *
      * @param annotationName The annotation type the member belongs to
      * @param member         The member
@@ -1394,6 +1623,15 @@ public abstract class AbstractAnnotationMetadataBuilder<T, A> {
         if (AnnotationUtil.INTERNAL_ANNOTATION_NAMES.contains(annotationValue.getAnnotationName()) || context.isProcessed(annotationValue)) {
             return Stream.empty();
         }
+        if (isImplicitRepeatableContainer(annotationValue)) {
+            String repeatedName = annotationValue.getAnnotations(AnnotationMetadata.VALUE_MEMBER).getFirst().getAnnotationName();
+            context.repeatableToContainer.put(repeatedName, annotationValue.getAnnotationName());
+            return Stream.concat(
+                processAnnotation(context, processedAnnotation.withAnnotationValue(containerWithoutOccurrences(annotationValue))),
+                containedOccurrences(annotationValue)
+                    .flatMap(occurrence -> processAnnotation(context, toProcessedAnnotation(occurrence)))
+            );
+        }
         if (processedAnnotation.getAnnotationType() != null) {
             String repeatableContainer = getRepeatableContainerNameForType(processedAnnotation.getAnnotationType());
             if (repeatableContainer != null) {
@@ -1416,7 +1654,7 @@ public abstract class AbstractAnnotationMetadataBuilder<T, A> {
         processedAnnotation = addStereotypes(context, processedAnnotation, stereotypesProvided, introducedAliases);
         // Next step is transforming, starting from the stereotypes moving up in the hierarchy.
         return transform(context, processedAnnotation)
-                .flatMap(this::flattenRepeatable)
+                .flatMap(annotation -> flattenRepeatable(context, annotation))
                 .map(this::addDefaults);
     }
 
@@ -1427,9 +1665,10 @@ public abstract class AbstractAnnotationMetadataBuilder<T, A> {
         List<ProcessedAnnotation> stereotypes = Collections.emptyList();
         if (processedAnnotation.getAnnotationValue().getStereotypes() != null) {
             stereotypes = processedAnnotation.getAnnotationValue().getStereotypes().stream()
-                .map(this::toProcessedAnnotation)
-                .flatMap(this::flattenRepeatable)
-                .map(this::addDefaults)
+                .flatMap(stereotype -> isImplicitRepeatableContainer(stereotype)
+                    // an implicit container gets the aliases, remappers and stereotypes of its occurrences, as a declared one does
+                    ? processAnnotation(context, toProcessedAnnotation(stereotype))
+                    : flattenRepeatable(context, toProcessedAnnotation(stereotype)).map(this::addDefaults))
                 .toList();
         }
         if (!stereotypesProvided) {
@@ -1544,6 +1783,7 @@ public abstract class AbstractAnnotationMetadataBuilder<T, A> {
 
     private ProcessedAnnotation addDefaults(ProcessedAnnotation processedAnnotation) {
         processedAnnotation = addNonBindingMembers(processedAnnotation);
+        processedAnnotation = addNestedDefaults(processedAnnotation);
         if (processedAnnotation.getAnnotationValue().getDefaultValues() != null) {
             return processedAnnotation;
         }
@@ -1560,33 +1800,92 @@ public abstract class AbstractAnnotationMetadataBuilder<T, A> {
     }
 
     /**
+     * The annotation with the annotations its members hold, directly or in an array, completed as the annotation
+     * itself is: with the defaults of their types and their non-binding members. Only a nested annotation that
+     * carries no defaults is completed, one a visitor built with {@link AnnotationValue#builder(String)} and added
+     * inside another annotation: a nested annotation read from the sources carries them already (see
+     * {@link #readNestedAnnotationValue(Object, Object, Map)}). One whose type is not on the classpath is left as
+     * it is.
+     */
+    private ProcessedAnnotation addNestedDefaults(ProcessedAnnotation processedAnnotation) {
+        Map<CharSequence, Object> completedMembers = null;
+        for (Map.Entry<CharSequence, Object> entry : processedAnnotation.getAnnotationValue().getValues().entrySet()) {
+            Object value = entry.getValue();
+            Object completed = value;
+            if (value instanceof AnnotationValue<?> nested) {
+                completed = addNestedAnnotationDefaults(nested);
+            } else if (value instanceof AnnotationValue<?>[] nestedValues) {
+                AnnotationValue<?>[] completedValues = null;
+                for (int i = 0; i < nestedValues.length; i++) {
+                    AnnotationValue<?> completedValue = addNestedAnnotationDefaults(nestedValues[i]);
+                    if (completedValue != nestedValues[i]) {
+                        if (completedValues == null) {
+                            completedValues = nestedValues.clone();
+                        }
+                        completedValues[i] = completedValue;
+                    }
+                }
+                if (completedValues != null) {
+                    completed = completedValues;
+                }
+            }
+            if (completed != value) {
+                if (completedMembers == null) {
+                    completedMembers = new LinkedHashMap<>(4);
+                }
+                completedMembers.put(entry.getKey(), completed);
+            }
+        }
+        if (completedMembers == null) {
+            return processedAnnotation;
+        }
+        Map<CharSequence, Object> members = completedMembers;
+        return processedAnnotation.mutateAnnotationValue(builder -> builder.members(members));
+    }
+
+    private AnnotationValue<?> addNestedAnnotationDefaults(AnnotationValue<?> nested) {
+        if (nested.getDefaultValues() != null) {
+            return nested;
+        }
+        ProcessedAnnotation processed = toProcessedAnnotation(nested);
+        if (processed.annotationType == null) {
+            return nested;
+        }
+        return addDefaults(processed).getAnnotationValue();
+    }
+
+    /**
      * The annotation with its non-binding members recorded, for an occurrence that was not read from a mirror:
      * one a visitor added, one a mapper or transformer produced, or one a retained tree was read back with. An
      * occurrence that already records them, or whose type is not on the classpath, is left as it is.
      */
     private ProcessedAnnotation addNonBindingMembers(ProcessedAnnotation processedAnnotation) {
+        if (processedAnnotation.nonBindingResolved) {
+            return processedAnnotation;
+        }
         AnnotationValue<?> annotationValue = processedAnnotation.getAnnotationValue();
         T annotationType = processedAnnotation.annotationType;
         if (annotationType == null || annotationValue.contains(AnnotationUtil.NON_BINDING_ATTRIBUTE)) {
-            return processedAnnotation;
+            return processedAnnotation.withNonBindingResolved();
         }
         String annotationName = annotationValue.getAnnotationName();
-        Set<String> nonBindingMembers = NON_BINDING_MEMBERS.get(annotationName);
-        if (nonBindingMembers == null) {
-            Map<T, Object> writtenMembers = new LinkedHashMap<>();
-            for (CharSequence memberName : annotationValue.getValues().keySet()) {
+        Map<CharSequence, Object> values = annotationValue.getValues();
+        Map<T, Object> writtenMembers = null;
+        if (!values.isEmpty()) {
+            writtenMembers = new LinkedHashMap<>(values.size());
+            for (CharSequence memberName : values.keySet()) {
                 T member = getAnnotationMember(annotationType, memberName);
                 if (member != null) {
                     writtenMembers.put(member, memberName);
                 }
             }
-            nonBindingMembers = getNonBindingMembers(annotationName, annotationType, writtenMembers);
         }
+        Set<String> nonBindingMembers = getNonBindingMembers(annotationName, annotationType, writtenMembers);
         if (nonBindingMembers.isEmpty()) {
-            return processedAnnotation;
+            return processedAnnotation.withNonBindingResolved();
         }
         String[] recorded = nonBindingMembers.toArray(String[]::new);
-        return processedAnnotation.mutateAnnotationValue(builder -> builder.member(AnnotationUtil.NON_BINDING_ATTRIBUTE, recorded));
+        return processedAnnotation.withNonBindingResolved().mutateAnnotationValue(builder -> builder.member(AnnotationUtil.NON_BINDING_ATTRIBUTE, recorded));
     }
 
     private List<ProcessedAnnotation> extractStereotypes(ProcessingContext context,
@@ -1640,27 +1939,59 @@ public abstract class AbstractAnnotationMetadataBuilder<T, A> {
                 .flatMap(annotation -> processAnnotationTransformers(context, annotation));
     }
 
-    private Stream<ProcessedAnnotation> flattenRepeatable(ProcessedAnnotation processedAnnotation) {
+    private Stream<ProcessedAnnotation> flattenRepeatable(ProcessingContext context, ProcessedAnnotation processedAnnotation) {
         // In a case of a repeatable container process it as a stream of repeatable annotation values
         AnnotationValue<?> annotationValue = processedAnnotation.getAnnotationValue();
         if (isRepeatableAnnotationContainer(annotationValue)) {
+            String repeatedName = annotationValue.getAnnotations(AnnotationMetadata.VALUE_MEMBER).getFirst().getAnnotationName();
+            String nativeContainer = findRepeatableContainerNameForType(repeatedName);
+            context.repeatableToContainer.put(repeatedName, nativeContainer == null ? annotationValue.getAnnotationName() : nativeContainer);
             // Repeatable annotations container is being added with values
             // We will add every repeatable annotation separately to properly detect its container and run transformations
-            Map<CharSequence, Object> containerValues = new LinkedHashMap<>(annotationValue.getValues());
-            containerValues.remove(AnnotationMetadata.VALUE_MEMBER);
             return Stream.concat(
-                    Stream.of(
-                            // Add repeatable container for possible stereotype annotation retrieval
-                            // and additional members defined in the container annotation
-                            toProcessedAnnotation(new AnnotationValue<>(
-                                    annotationValue.getAnnotationName(),
-                                    containerValues,
-                                    getRetentionPolicy(annotationValue.getAnnotationName())))
-                    ),
-                    annotationValue.getAnnotations(AnnotationMetadata.VALUE_MEMBER).stream().map(this::toProcessedAnnotation)
+                    // Add repeatable container for possible stereotype annotation retrieval
+                    // and additional members defined in the container annotation
+                    Stream.of(toProcessedAnnotation(containerWithoutOccurrences(annotationValue))),
+                    containedOccurrences(annotationValue).map(this::toProcessedAnnotation)
             );
         }
         return Stream.of(processedAnnotation);
+    }
+
+    /**
+     * A repeatable container without the occurrences of its value: its other members, its defaults and the
+     * stereotypes it was supplied with, retained when it retained them.
+     *
+     * @param container The container
+     * @return The container without its occurrences
+     */
+    private AnnotationValue<?> containerWithoutOccurrences(AnnotationValue<?> container) {
+        String name = container.getAnnotationName();
+        Map<CharSequence, Object> containerValues = new LinkedHashMap<>(container.getValues());
+        containerValues.remove(AnnotationMetadata.VALUE_MEMBER);
+        List<AnnotationValue<?>> stereotypes = container.getStereotypes();
+        if (stereotypes != null) {
+            // supplied stereotypes are stored as they are, so they get the defaults of their types here
+            stereotypes = stereotypes.stream()
+                .<AnnotationValue<?>>map(stereotype -> addDefaults(toProcessedAnnotation(stereotype)).getAnnotationValue())
+                .toList();
+        }
+        if (stereotypes != null && container.contains(AnnotationUtil.STEREOTYPES_MEMBER)) {
+            containerValues.put(AnnotationUtil.STEREOTYPES_MEMBER, stereotypes.toArray(new AnnotationValue<?>[0]));
+        }
+        return new AnnotationValue<>(name, containerValues, container.getDefaultValues(), getRetentionPolicy(name), stereotypes);
+    }
+
+    /**
+     * The occurrences a repeatable container holds, each with the retention of its type: read nested, they carry
+     * the default retention, so a source-only annotation would otherwise reach the runtime metadata.
+     *
+     * @param container The container
+     * @return The occurrences
+     */
+    private Stream<AnnotationValue<?>> containedOccurrences(AnnotationValue<?> container) {
+        return container.getAnnotations(AnnotationMetadata.VALUE_MEMBER).stream()
+            .map(occurrence -> AnnotationValue.builder(occurrence, getRetentionPolicy(occurrence.getAnnotationName())).build());
     }
 
     /**
@@ -1672,17 +2003,39 @@ public abstract class AbstractAnnotationMetadataBuilder<T, A> {
         if (repeatableAnnotations.isEmpty()) {
             return false;
         }
-        String repeatableAnnotationName = null;
+        String repeatableAnnotationName = repeatableAnnotations.getFirst().getAnnotationName();
         for (AnnotationValue<Annotation> repeatableAnnotation : repeatableAnnotations) {
-            if (repeatableAnnotationName == null) {
-                repeatableAnnotationName = repeatableAnnotation.getAnnotationName();
-            } else if (!repeatableAnnotationName.equals(repeatableAnnotation.getAnnotationName())) {
+            if (!repeatableAnnotationName.equals(repeatableAnnotation.getAnnotationName())) {
                 // Unexpected state: different repeatable name
                 return false;
             }
         }
-        // The container should be this annotation value name
-        return repeatableAnnotationName != null && findRepeatableContainerNameForType(repeatableAnnotationName) != null;
+        String container = findRepeatableContainerNameForType(repeatableAnnotationName);
+        return container != null || isImplicitRepeatableContainer(annotationValue);
+    }
+
+    private boolean isImplicitRepeatableContainer(AnnotationValue<?> annotationValue) {
+        List<AnnotationValue<Annotation>> occurrences = annotationValue.getAnnotations(AnnotationMetadata.VALUE_MEMBER);
+        if (occurrences.isEmpty()) {
+            return false;
+        }
+        String repeatedName = occurrences.getFirst().getAnnotationName();
+        for (AnnotationValue<?> occurrence : occurrences) {
+            if (!repeatedName.equals(occurrence.getAnnotationName())) {
+                return false;
+            }
+        }
+        // A container declared by @Repeatable takes precedence over remapper declarations.
+        if (findRepeatableContainerNameForType(repeatedName) != null) {
+            return false;
+        }
+        for (AnnotationRemapper remapper : getAnnotationRemappers(NameUtils.getPackageName(annotationValue.getAnnotationName()))) {
+            if (remapper instanceof RepeatableAnnotationRemapper repeatableRemapper
+                && repeatableRemapper.isRepeatableAnnotationContainer(annotationValue, getVisitorContext())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private ProcessedAnnotation processAliases(ProcessedAnnotation processedAnnotation,
@@ -1692,36 +2045,48 @@ public abstract class AbstractAnnotationMetadataBuilder<T, A> {
             return processedAnnotation;
         }
         AnnotationValue<?> annotationValue = processedAnnotation.getAnnotationValue();
-        Map<CharSequence, Object> newValues = new LinkedHashMap<>(annotationValue.getValues());
-        for (Map.Entry<CharSequence, Object> entry : annotationValue.getValues().entrySet()) {
-            CharSequence key = entry.getKey();
-            Object value = entry.getValue();
-            T member = getAnnotationMember(annotationType, key);
-            if (member != null) {
-                handleAnnotationAlias(
-                        annotationType,
-                        newValues,
-                        member,
-                        value,
-                        introducedAnnotations
-                );
+        Map<CharSequence, Object> originalValues = annotationValue.getValues();
+        Map<CharSequence, Object> defaultValues = annotationValue.getDefaultValues();
+        if (originalValues.isEmpty() && (defaultValues == null || defaultValues.isEmpty())) {
+            return processedAnnotation;
+        }
+        Map<CharSequence, Object> newValues = null;
+        if (!originalValues.isEmpty()) {
+            for (Map.Entry<CharSequence, Object> entry : originalValues.entrySet()) {
+                CharSequence key = entry.getKey();
+                Object value = entry.getValue();
+                T member = getAnnotationMember(annotationType, key);
+                if (member != null && hasAnnotations(member)) {
+                    if (newValues == null) {
+                        newValues = new LinkedHashMap<>(originalValues);
+                    }
+                    handleAnnotationAlias(
+                            annotationType,
+                            newValues,
+                            member,
+                            value,
+                            introducedAnnotations
+                    );
+                }
             }
         }
 
         // Aliases marked with `applyDefault` also apply when the member is not explicitly set,
         // using the member's default value (e.g. jakarta.validation.OverridesAttribute semantics)
-        Map<CharSequence, Object> defaultValues = annotationValue.getDefaultValues();
         if (defaultValues != null && !defaultValues.isEmpty()) {
             for (Map.Entry<CharSequence, Object> entry : defaultValues.entrySet()) {
                 CharSequence key = entry.getKey();
                 Object defaultValue = entry.getValue();
-                if (defaultValue == null || newValues.containsKey(key)) {
+                if (defaultValue == null || (newValues != null ? newValues.containsKey(key) : originalValues.containsKey(key))) {
                     continue;
                 }
                 T member = getAnnotationMember(annotationType, key);
                 if (member != null && hasAnnotations(member)) {
                     for (AnnotationValue<AliasFor> aliasFor : getMemberAliases(annotationType, member)) {
                         if (aliasFor.booleanValue("applyDefault").orElse(false)) {
+                            if (newValues == null) {
+                                newValues = new LinkedHashMap<>(originalValues);
+                            }
                             processAnnotationAlias(newValues, defaultValue, aliasFor, introducedAnnotations);
                         }
                     }
@@ -1730,10 +2095,11 @@ public abstract class AbstractAnnotationMetadataBuilder<T, A> {
         }
 
         // @AliasFor can modify the annotation values by aliasing to a member from the same annotation
-        if (newValues.equals(annotationValue.getValues())) {
+        if (newValues == null || newValues.equals(originalValues)) {
             return processedAnnotation;
         }
-        return processedAnnotation.mutateAnnotationValue(builder -> builder.members(newValues));
+        Map<CharSequence, Object> updatedValues = newValues;
+        return processedAnnotation.mutateAnnotationValue(builder -> builder.members(updatedValues));
     }
 
     private List<AnnotationValue<AliasFor>> getMemberAliases(T originatingElement, T annotationMember) {
@@ -1839,12 +2205,17 @@ public abstract class AbstractAnnotationMetadataBuilder<T, A> {
     /**
      * Whether the given annotation is {@link Retainable}, which is the case when the marker is present anywhere
      * in its stereotype closure. An occurrence whose stereotypes were not computed, such as one flattened out of
-     * a container, is answered from the metadata of its annotation type.
+     * a container, is answered from the metadata of its annotation type. An occurrence carrying a retained tree,
+     * such as one read from the metadata of an annotation type, composes retainable annotations, although the
+     * marker itself is not in the tree.
      *
      * @param annotationValue The annotation value
      * @return Whether the annotations composing it retain it
      */
     private boolean isRetainable(AnnotationValue<?> annotationValue) {
+        if (!retainedTree(annotationValue).isEmpty()) {
+            return true;
+        }
         List<AnnotationValue<?>> stereotypes = annotationValue.getStereotypes();
         if (stereotypes == null) {
             String annotationName = annotationValue.getAnnotationName();
@@ -1861,43 +2232,224 @@ public abstract class AbstractAnnotationMetadataBuilder<T, A> {
     }
 
     /**
-     * The values of an annotation composing {@link Retainable} annotations, with those occurrences moved into the
-     * reserved {@link AnnotationUtil#STEREOTYPES_MEMBER} member, where they are read back with
-     * {@link AnnotationValue#getStereotypes()}. Each retained occurrence keeps its own retainable stereotypes in
-     * turn; the marker itself and annotations that are not retainable are left out.
+     * The retained tree an annotation value carries in the reserved {@link AnnotationUtil#STEREOTYPES_MEMBER} member.
      *
-     * @param annotationValue The annotation value, with its stereotypes computed
-     * @return The values carrying the retained stereotypes, or {@code null} when nothing is retainable
+     * @param annotationValue The annotation value
+     * @return The retained annotations, empty when the value carries none
+     */
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private static List<AnnotationValue<?>> retainedTree(AnnotationValue<?> annotationValue) {
+        if (!annotationValue.contains(AnnotationUtil.STEREOTYPES_MEMBER)) {
+            return List.of();
+        }
+        return (List) annotationValue.getAnnotations(AnnotationUtil.STEREOTYPES_MEMBER);
+    }
+
+    /**
+     * The values of an annotation as they are stored: the {@link Retainable} annotations composing it moved into
+     * the reserved {@link AnnotationUtil#STEREOTYPES_MEMBER} member, where they are read back with
+     * {@link AnnotationValue#getStereotypes()}, and every annotation nested in its members, alone or in an array,
+     * retained by the same rules. Each retained occurrence keeps its own retainable stereotypes in turn; the
+     * marker itself and annotations that are not retainable are left out.
+     *
+     * @param annotationValue The annotation value
+     * @return The values carrying the retained stereotypes, or {@code null} when nothing is retained
      */
     @Nullable
     private Map<CharSequence, Object> withRetainedStereotypes(AnnotationValue<?> annotationValue) {
-        List<AnnotationValue<?>> stereotypes = annotationValue.getStereotypes();
-        if (stereotypes == null || stereotypes.isEmpty()) {
-            return null;
-        }
-        List<AnnotationValue<?>> retained = new ArrayList<>(stereotypes.size());
-        for (AnnotationValue<?> stereotype : stereotypes) {
-            if (!RETAINABLE.equals(stereotype.getAnnotationName()) && isRetainable(stereotype)) {
-                retained.add(retainedStereotype(stereotype));
-            }
-        }
-        if (retained.isEmpty()) {
-            return null;
-        }
-        Map<CharSequence, Object> values = new LinkedHashMap<>(annotationValue.getValues());
-        values.put(AnnotationUtil.STEREOTYPES_MEMBER, retained.toArray(AnnotationValue[]::new));
-        return values;
+        return withRetainedStereotypes(annotationValue, new HashSet<>());
     }
 
-    private AnnotationValue<?> retainedStereotype(AnnotationValue<?> stereotype) {
-        Map<CharSequence, Object> values = withRetainedStereotypes(stereotype);
+    /**
+     * The values of an annotation with the retained stereotypes, see {@link #withRetainedStereotypes(AnnotationValue)}.
+     * An occurrence whose stereotypes were not computed, the contents of a repeatable container and annotations
+     * nested in members, has them computed from its annotation type, with its own member values applied through
+     * aliases, as for an occurrence declared on an element.
+     *
+     * @param annotationValue The annotation value
+     * @param enclosing       The names of the annotations the value is retained in, which an annotation nested in
+     *                        an occurrence of its own type does not retain again
+     * @return The values carrying the retained stereotypes, or {@code null} when nothing is retained
+     */
+    @Nullable
+    private Map<CharSequence, Object> withRetainedStereotypes(AnnotationValue<?> annotationValue, Set<String> enclosing) {
+        String annotationName = annotationValue.getAnnotationName();
+        if (!enclosing.add(annotationName)) {
+            return null;
+        }
+        try {
+            Map<CharSequence, Object> values = null;
+            List<AnnotationValue<?>> stereotypes = annotationValue.getStereotypes();
+            // The annotations of a retained tree were retained, and are again, without the marker that retained them
+            List<AnnotationValue<?>> retainedTree = retainedTree(annotationValue);
+            if (stereotypes == null) {
+                stereotypes = computeStereotypes(annotationValue);
+            } else if (retainedTree.isEmpty()) {
+                stereotypes = processProvidedStereotypes(annotationValue, stereotypes);
+            }
+            List<AnnotationValue<?>> retained = new ArrayList<>(stereotypes.size());
+            for (AnnotationValue<?> stereotype : stereotypes) {
+                if (!RETAINABLE.equals(stereotype.getAnnotationName())
+                    && (retainedTree.contains(stereotype) || isRetainable(stereotype))) {
+                    retained.add(retainedValue(stereotype, enclosing));
+                }
+            }
+            if (!retained.isEmpty()) {
+                values = new LinkedHashMap<>(annotationValue.getValues());
+                values.put(AnnotationUtil.STEREOTYPES_MEMBER, retained.toArray(AnnotationValue[]::new));
+            }
+            for (Map.Entry<CharSequence, Object> entry : annotationValue.getValues().entrySet()) {
+                Object member = entry.getValue();
+                Object retainedMember = retainedMember(member, enclosing);
+                if (retainedMember != member) {
+                    if (values == null) {
+                        values = new LinkedHashMap<>(annotationValue.getValues());
+                    }
+                    values.put(entry.getKey(), retainedMember);
+                }
+            }
+            return values;
+        } finally {
+            enclosing.remove(annotationName);
+        }
+    }
+
+    /**
+     * A member value with the annotations it holds retained.
+     *
+     * @param member    The member value
+     * @param enclosing The names of the enclosing annotations
+     * @return The retained member value, or the given one when nothing is retained
+     */
+    private Object retainedMember(Object member, Set<String> enclosing) {
+        if (member instanceof AnnotationValue<?> nested) {
+            return retainedValue(nested, enclosing);
+        }
+        if (member instanceof AnnotationValue<?>[] nestedValues) {
+            AnnotationValue<?>[] retained = null;
+            for (int i = 0; i < nestedValues.length; i++) {
+                AnnotationValue<?> nested = retainedValue(nestedValues[i], enclosing);
+                if (nested != nestedValues[i]) {
+                    if (retained == null) {
+                        retained = Arrays.copyOf(nestedValues, nestedValues.length);
+                    }
+                    retained[i] = nested;
+                }
+            }
+            return retained == null ? member : retained;
+        }
+        return member;
+    }
+
+    private AnnotationValue<?> retainedValue(AnnotationValue<?> annotationValue, Set<String> enclosing) {
+        Map<CharSequence, Object> values = withRetainedStereotypes(annotationValue, enclosing);
+        if (values == null && annotationValue.getStereotypes() == null) {
+            return annotationValue;
+        }
         return new AnnotationValue<>(
-            stereotype.getAnnotationName(),
-            values == null ? stereotype.getValues() : values,
-            stereotype.getDefaultValues(),
-            stereotype.getRetentionPolicy(),
+            annotationValue.getAnnotationName(),
+            values == null ? annotationValue.getValues() : values,
+            annotationValue.getDefaultValues(),
+            annotationValue.getRetentionPolicy(),
             null
         );
+    }
+
+    /**
+     * The stereotypes of an annotation that was not processed as an occurrence of its own, such as one held by a
+     * member, computed as {@link #processAnnotation(ProcessingContext, ProcessedAnnotation)} computes them: from
+     * the annotation type, with the aliases of the annotation applied. An annotation type whose stereotypes were
+     * found to retain nothing is not computed again.
+     *
+     * @param annotationValue The annotation value
+     * @return The stereotypes
+     */
+    private List<AnnotationValue<?>> computeStereotypes(AnnotationValue<?> annotationValue) {
+        String annotationName = annotationValue.getAnnotationName();
+        if (Boolean.FALSE.equals(retainingAnnotationTypes.get(annotationName))) {
+            return List.of();
+        }
+        ProcessedAnnotation processedAnnotation = addDefaults(toReadProcessedAnnotation(annotationValue));
+        if (processedAnnotation.annotationType == null) {
+            return List.of();
+        }
+        List<IntroducedAlias> introducedAliases = new ArrayList<>(3);
+        processedAnnotation = processAliases(processedAnnotation, introducedAliases);
+        ProcessingContext context = new ProcessingContext(getVisitorContext()).withParent(annotationValue);
+        List<AnnotationValue<?>> computed = addStereotypes(context, processedAnnotation, false, introducedAliases)
+            .getAnnotationValue()
+            .getStereotypes();
+        List<AnnotationValue<?>> stereotypes = computed == null ? List.of() : computed;
+        // Decided from the computed tree, as for an occurrence declared on an element: the metadata of the
+        // annotation type is not reliably resolved by name in every implementation
+        retainingAnnotationTypes.computeIfAbsent(annotationName, name -> containsRetainable(stereotypes));
+        return stereotypes;
+    }
+
+    /**
+     * The stereotypes set on an annotation value outside the processing of its type, such as the ones a remapper
+     * sets on the annotations held by a container, with each one that carries no stereotypes of its own processed as
+     * a stereotype declared on the annotation type is: its own stereotypes computed and the mappers, remappers and
+     * transformers applied, which is what makes an annotation like a validation constraint retainable. An annotation
+     * whose processed occurrence retains nothing is kept as it was set, and is not processed again.
+     *
+     * @param annotationValue The annotation value
+     * @param stereotypes     The stereotypes set on it
+     * @return The stereotypes, the ones that retain something processed
+     */
+    private List<AnnotationValue<?>> processProvidedStereotypes(AnnotationValue<?> annotationValue,
+                                                                List<AnnotationValue<?>> stereotypes) {
+        List<AnnotationValue<?>> processed = null;
+        for (int i = 0; i < stereotypes.size(); i++) {
+            AnnotationValue<?> stereotype = stereotypes.get(i);
+            String stereotypeName = stereotype.getAnnotationName();
+            List<AnnotationValue<?>> occurrences = null;
+            if (stereotype.getStereotypes() == null
+                && !RETAINABLE.equals(stereotypeName)
+                && !Boolean.FALSE.equals(retainingOccurrences.get(stereotypeName))) {
+                ProcessingContext context = new ProcessingContext(getVisitorContext()).withParent(annotationValue);
+                List<AnnotationValue<?>> processedOccurrences = processAnnotation(context, toReadProcessedAnnotation(stereotype))
+                    .<AnnotationValue<?>>map(ProcessedAnnotation::getAnnotationValue)
+                    .toList();
+                boolean retaining = containsRetainable(processedOccurrences);
+                retainingOccurrences.putIfAbsent(stereotypeName, retaining);
+                if (retaining) {
+                    occurrences = processedOccurrences;
+                }
+            }
+            if (occurrences != null) {
+                if (processed == null) {
+                    processed = new ArrayList<>(stereotypes.subList(0, i));
+                }
+                processed.addAll(occurrences);
+            } else if (processed != null) {
+                processed.add(stereotype);
+            }
+        }
+        return processed == null ? stereotypes : processed;
+    }
+
+    /**
+     * An annotation value to process, with the native type the annotation was read with, which is the one an
+     * occurrence declared on an element is processed with; resolving it by name gives another view of the type in
+     * some implementations.
+     *
+     * @param annotationValue The annotation value
+     * @return The processed annotation
+     */
+    private ProcessedAnnotation toReadProcessedAnnotation(AnnotationValue<?> annotationValue) {
+        T readType = processedAnnotationTypes.get(annotationValue.getAnnotationName());
+        return readType == null ? toProcessedAnnotation(annotationValue) : new ProcessedAnnotation(readType, annotationValue);
+    }
+
+    private static boolean containsRetainable(List<AnnotationValue<?>> stereotypes) {
+        for (AnnotationValue<?> stereotype : stereotypes) {
+            List<AnnotationValue<?>> nested = stereotype.getStereotypes();
+            if (RETAINABLE.equals(stereotype.getAnnotationName()) || nested != null && containsRetainable(nested)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -1927,7 +2479,7 @@ public abstract class AbstractAnnotationMetadataBuilder<T, A> {
         if (element == null) {
             return List.of();
         }
-        CachedAnnotationMetadata modifiedStereotypes = MUTATED_ANNOTATION_METADATA.get(element);
+        CachedAnnotationMetadata modifiedStereotypes = findMutated(getTypeCacheKey(element));
         if (modifiedStereotypes == null || modifiedStereotypes.isEmpty() || !modifiedStereotypes.isMutated()) {
             return List.of();
         }
@@ -2113,6 +2665,14 @@ public abstract class AbstractAnnotationMetadataBuilder<T, A> {
         return new ProcessedAnnotation(annotationType, av);
     }
 
+    private static void recordAnyMutation() {
+        hasAnyMutation = true;
+    }
+
+    private static void recordMutation(Object mutationKey, CachedAnnotationMetadata metadata) {
+        MUTATED_ANNOTATION_METADATA.putIfAbsent(mutationKey, metadata);
+        hasRecordedMutations = true;
+    }
 
     /**
      * Used to clear mutated metadata at the end of a compilation cycle.
@@ -2120,6 +2680,8 @@ public abstract class AbstractAnnotationMetadataBuilder<T, A> {
     @Internal
     public static void clearMutated() {
         MUTATED_ANNOTATION_METADATA.clear();
+        hasRecordedMutations = false;
+        hasAnyMutation = false;
     }
 
     /**
@@ -2153,6 +2715,8 @@ public abstract class AbstractAnnotationMetadataBuilder<T, A> {
     @Internal
     public void clearProcessedAnnotationTypes() {
         processedAnnotationTypes.clear();
+        retainingAnnotationTypes.clear();
+        retainingOccurrences.clear();
     }
 
     /**
@@ -2161,7 +2725,6 @@ public abstract class AbstractAnnotationMetadataBuilder<T, A> {
     @Internal
     public static void clearCaches() {
         ANNOTATION_DEFAULTS.clear();
-        NON_BINDING_MEMBERS.clear();
     }
 
     /**
@@ -2221,17 +2784,12 @@ public abstract class AbstractAnnotationMetadataBuilder<T, A> {
     public AnnotationMetadata removeAnnotation(AnnotationMetadata annotationMetadata,
                                                String annotationType) {
         return modify(annotationMetadata, metadata -> {
-            T annotationMirror = getAnnotationMirror(annotationType).orElse(null);
-            if (annotationMirror != null) {
-                String repeatableName = getRepeatableContainerNameForType(annotationMirror);
-                if (repeatableName != null) {
-                    metadata.removeAnnotation(repeatableName);
-                } else {
-                    metadata.removeAnnotation(annotationType);
-                }
-            } else {
-                metadata.removeAnnotation(annotationType);
+            String container = metadata.findRepeatableAnnotation(annotationType)
+                .orElseGet(() -> findRepeatableContainerNameForType(annotationType));
+            if (container != null) {
+                metadata.removeAnnotation(container);
             }
+            metadata.removeAnnotation(annotationType);
         });
     }
 
@@ -2246,17 +2804,12 @@ public abstract class AbstractAnnotationMetadataBuilder<T, A> {
     public AnnotationMetadata removeStereotype(AnnotationMetadata annotationMetadata,
                                                String annotationType) {
         return modify(annotationMetadata, metadata -> {
-            T annotationMirror = getAnnotationMirror(annotationType).orElse(null);
-            if (annotationMirror != null) {
-                String repeatableName = getRepeatableContainerNameForType(annotationMirror);
-                if (repeatableName != null) {
-                    metadata.removeStereotype(repeatableName);
-                } else {
-                    metadata.removeStereotype(annotationType);
-                }
-            } else {
-                metadata.removeStereotype(annotationType);
+            String container = metadata.findRepeatableAnnotation(annotationType)
+                .orElseGet(() -> findRepeatableContainerNameForType(annotationType));
+            if (container != null) {
+                metadata.removeStereotype(container);
             }
+            metadata.removeStereotype(annotationType);
         });
     }
 
@@ -2345,26 +2898,38 @@ public abstract class AbstractAnnotationMetadataBuilder<T, A> {
         @Nullable
         private final T annotationType;
         private final AnnotationValue<?> annotationValue;
+        private final boolean nonBindingResolved;
 
         private ProcessedAnnotation(@Nullable T annotationType,
                                     AnnotationValue<?> annotationValue) {
+            this(annotationType, annotationValue, false);
+        }
+
+        private ProcessedAnnotation(@Nullable T annotationType,
+                                    AnnotationValue<?> annotationValue,
+                                    boolean nonBindingResolved) {
             this.annotationType = annotationType;
             this.annotationValue = annotationValue;
+            this.nonBindingResolved = nonBindingResolved;
             if (annotationType != null) {
                 processedAnnotationTypes.putIfAbsent(annotationValue.getAnnotationName(), annotationType);
             }
         }
 
+        public ProcessedAnnotation withNonBindingResolved() {
+            return nonBindingResolved ? this : new ProcessedAnnotation(annotationType, annotationValue, true);
+        }
+
         public ProcessedAnnotation withAnnotationValue(AnnotationValue<?> annotationValue) {
-            return new ProcessedAnnotation(annotationType, annotationValue);
+            return new ProcessedAnnotation(annotationType, annotationValue, false);
         }
 
         public ProcessedAnnotation withAnnotationType(@Nullable T annotationType) {
-            return new ProcessedAnnotation(annotationType, annotationValue);
+            return new ProcessedAnnotation(annotationType, annotationValue, nonBindingResolved);
         }
 
         public ProcessedAnnotation mutateAnnotationValue(Function<AnnotationValueBuilder<?>, AnnotationValueBuilder<?>> fn) {
-            return new ProcessedAnnotation(annotationType, fn.apply(annotationValue.mutate()).build());
+            return new ProcessedAnnotation(annotationType, fn.apply(annotationValue.mutate()).build(), nonBindingResolved);
         }
 
         @Nullable
@@ -2490,6 +3055,23 @@ public abstract class AbstractAnnotationMetadataBuilder<T, A> {
     }
 
     /**
+     * Key used to reference the metadata a parameter is mutated with for one owning type. The first element is the
+     * owning type so that {@link #clearMutated(Object)} can drop the entry when that type is cleared.
+     *
+     * @param owningType The owning type
+     * @param e2         The element 2
+     * @param e3         The element 3
+     * @param <T>        the element type
+     */
+    @Internal
+    private record OwnerKey3<T>(T owningType, T e2, T e3) implements Iterable<T> {
+        @Override
+        public Iterator<T> iterator() {
+            return List.of(owningType, e2, e3).iterator();
+        }
+    }
+
+    /**
      * The metadata of a member read through one owning type: the metadata mutated for the owning type when there
      * is one, otherwise the metadata shared by every owning type. The shared metadata is built when the entry is
      * looked up, while the element can still be read, and the metadata of the owning type is looked for until it
@@ -2502,6 +3084,9 @@ public abstract class AbstractAnnotationMetadataBuilder<T, A> {
         private final boolean ownerMutation;
         @Nullable
         private CachedAnnotationMetadata owned;
+        @Nullable
+        private Object ownerMutationKey;
+        private boolean ownerMutationKeyResolved;
 
         OwnerCachedAnnotationMetadata(Object sharedKey, Object ownerKey, T element, boolean ownerMutation) {
             this.shared = lookupOrBuild(sharedKey, element);
@@ -2512,8 +3097,20 @@ public abstract class AbstractAnnotationMetadataBuilder<T, A> {
         private CachedAnnotationMetadata current() {
             if (owned == null) {
                 owned = MUTATED_ANNOTATION_METADATA.get(ownerKey);
+                if (owned == null && hasRecordedMutations) {
+                    owned = findRecordedMutation(ownerKey, ownerMutationKey());
+                }
             }
             return owned != null ? owned : shared;
+        }
+
+        @Nullable
+        private Object ownerMutationKey() {
+            if (!ownerMutationKeyResolved) {
+                ownerMutationKey = getMutationKey(ownerKey);
+                ownerMutationKeyResolved = true;
+            }
+            return ownerMutationKey;
         }
 
         @Override
@@ -2528,8 +3125,10 @@ public abstract class AbstractAnnotationMetadataBuilder<T, A> {
 
         @Override
         public void update(AnnotationMetadata annotationMetadata) {
-            if (ownerMutation && !MUTATED_ANNOTATION_METADATA.containsKey(ownerKey)) {
-                MUTATED_ANNOTATION_METADATA.put(ownerKey, new DefaultCachedAnnotationMetadata(annotationMetadata));
+            if (ownerMutation && current() == shared) {
+                DefaultCachedAnnotationMetadata entry = new DefaultCachedAnnotationMetadata(annotationMetadata, ownerKey);
+                MUTATED_ANNOTATION_METADATA.put(ownerKey, entry);
+                owned = entry;
             }
             current().update(annotationMetadata);
         }
@@ -2545,17 +3144,26 @@ public abstract class AbstractAnnotationMetadataBuilder<T, A> {
         }
     }
 
-    private static final class DefaultCachedAnnotationMetadata implements CachedAnnotationMetadata {
+    private final class DefaultCachedAnnotationMetadata implements CachedAnnotationMetadata {
         @Nullable
         private AnnotationMetadata annotationMetadata;
+        private final Object cacheKey;
+        @Nullable
+        private Object mutationKey;
+        private boolean mutationKeyResolved;
         private boolean isMutated;
         private boolean cleared;
 
-        public DefaultCachedAnnotationMetadata(AnnotationMetadata annotationMetadata) {
+        /**
+         * @param annotationMetadata The metadata
+         * @param cacheKey           The cache key used to lazily compute the mutation key if updated
+         */
+        DefaultCachedAnnotationMetadata(AnnotationMetadata annotationMetadata, Object cacheKey) {
             if (annotationMetadata instanceof AbstractAnnotationMetadataBuilder.CachedAnnotationMetadata) {
                 throw new IllegalStateException();
             }
             this.annotationMetadata = annotationMetadata;
+            this.cacheKey = cacheKey;
         }
 
         @Override
@@ -2578,6 +3186,26 @@ public abstract class AbstractAnnotationMetadataBuilder<T, A> {
             }
             this.annotationMetadata = annotationMetadata;
             isMutated = true;
+            recordAnyMutation();
+            if (!mutationKeyResolved) {
+                mutationKey = getMutationKey(cacheKey);
+                mutationKeyResolved = true;
+            }
+            if (mutationKey != null) {
+                recordMutation(mutationKey, this);
+            }
+        }
+
+        /**
+         * The metadata the build of the element completed with. A mutation made while the build was in progress,
+         * through the entry already cached, replaced the metadata the element was being built with, and is kept.
+         *
+         * @param annotationMetadata The built metadata
+         */
+        void built(AnnotationMetadata annotationMetadata) {
+            if (!isMutated) {
+                this.annotationMetadata = annotationMetadata;
+            }
         }
 
         @Override

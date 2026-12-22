@@ -69,6 +69,10 @@ public final class PythonExceptions {
         return suppressed != null && TRUFFLE_LAZY_STACK_TRACE.equals(suppressed.getClass().getName());
     }
 
+    private static boolean isBookkeeping(Throwable suppressed) {
+        return isTruffleStackTrace(suppressed) || suppressed instanceof GraalPyExceptionHandler.PythonCallSite;
+    }
+
     /**
      * The exceptions the application suppressed on a throwable that crossed Python.
      * <p>
@@ -77,7 +81,9 @@ public final class PythonExceptions {
      * throwable: {@link Throwable#addSuppressed(Throwable)} and {@link Throwable#getSuppressed()} are
      * final, there is no removal, and the field behind them is in {@code java.base/java.lang}, which is
      * not open. This is the view of the suppressed exceptions without it, for code that reports or
-     * serializes them; the genuine entries keep their order.
+     * serializes them; the genuine entries keep their order. The Python call site Micronaut records on a
+     * Java exception thrown below Python code is left out as well: it is there for logs, not an
+     * exception the application suppressed.
      *
      * @param throwable The throwable
      * @return The suppressed exceptions of the application
@@ -87,7 +93,7 @@ public final class PythonExceptions {
         Throwable[] all = throwable.getSuppressed();
         int genuine = 0;
         for (Throwable suppressed : all) {
-            if (!isTruffleStackTrace(suppressed)) {
+            if (!isBookkeeping(suppressed)) {
                 genuine++;
             }
         }
@@ -100,11 +106,31 @@ public final class PythonExceptions {
         Throwable[] kept = new Throwable[genuine];
         int index = 0;
         for (Throwable suppressed : all) {
-            if (!isTruffleStackTrace(suppressed)) {
+            if (!isBookkeeping(suppressed)) {
                 kept[index++] = suppressed;
             }
         }
         return kept;
+    }
+
+    /**
+     * Returns the original Python exception carried by a Java failure when it belongs to the calling
+     * Python context. A proxy must raise this object on the Python side to preserve its type,
+     * identity and traceback. Exceptions from another context retain their Java representation.
+     *
+     * @param failure The failure returning through a Java proxy
+     * @return The original Python exception, or {@code null}
+     * @since 5.2.22
+     */
+    public static @Nullable Value original(Throwable failure) {
+        Value guest = null;
+        if (failure instanceof ValueCoercible coercible) {
+            guest = coercible.asPolyglotValue();
+        } else if (failure instanceof PolyglotException polyglot && polyglot.isGuestException()) {
+            guest = polyglot.getGuestObject();
+        }
+        return guest != null && PythonCoercion.isValueInContext(guest, Context.getCurrent()) && guest.isException()
+            ? guest : null;
     }
 
     /**
@@ -172,6 +198,28 @@ public final class PythonExceptions {
             return null;
         }
         return asString(exception);
+    }
+
+    /**
+     * The message {@link #message(Value)} reads from a Python exception created with the given
+     * arguments by a class whose {@code str()} is {@code BaseException.__str__}, computed without
+     * creating it: {@code null} without arguments, the {@code str()} of a single argument, the
+     * {@code repr()} of the tuple of several. A compiled raise of such a class creates the generated
+     * Java exception alone, with this message; its Python exception is created when it is first needed.
+     *
+     * @param arguments The arguments of the exception: strings, integers, floats, booleans or {@code null} (None)
+     * @return The message, or {@code null}
+     * @since 5.3.0
+     */
+    @UsedByGeneratedCode
+    public static @Nullable String argumentsMessage(@Nullable Object[] arguments) {
+        if (arguments.length == 0) {
+            return null;
+        }
+        if (arguments.length == 1) {
+            return PythonStatic.str(arguments[0]);
+        }
+        return PythonStatic.repr(PythonStatic.tuple(arguments));
     }
 
     /**

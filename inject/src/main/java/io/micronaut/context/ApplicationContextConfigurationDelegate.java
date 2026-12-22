@@ -17,6 +17,7 @@ package io.micronaut.context;
 
 import io.micronaut.context.env.EnvironmentNamesDeducer;
 import io.micronaut.context.env.EnvironmentPackagesDeducer;
+import io.micronaut.context.env.PropertySourceLoader;
 import io.micronaut.context.env.PropertySourcesLocator;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.io.ResourceLoadStrategy;
@@ -67,6 +68,11 @@ class ApplicationContextConfigurationDelegate implements ApplicationContextConfi
     }
 
     @Override
+    public boolean isDeducePackage() {
+        return delegate.isDeducePackage();
+    }
+
+    @Override
     public boolean isDeduceCloudEnvironment() {
         return delegate.isDeduceCloudEnvironment();
     }
@@ -79,6 +85,11 @@ class ApplicationContextConfigurationDelegate implements ApplicationContextConfi
     @Override
     public boolean isEnableDefaultPropertySources() {
         return delegate.isEnableDefaultPropertySources();
+    }
+
+    @Override
+    public boolean isPropertySourceLoaderAllowed(PropertySourceLoader loader) {
+        return delegate.isPropertySourceLoaderAllowed(loader);
     }
 
     @Override
@@ -104,6 +115,11 @@ class ApplicationContextConfigurationDelegate implements ApplicationContextConfi
     @Override
     public ClassPathResourceLoader getResourceLoader() {
         return delegate.getResourceLoader();
+    }
+
+    @Override
+    public boolean isEnvironmentLoggingEnabled() {
+        return delegate.isEnvironmentLoggingEnabled();
     }
 
     @Override
@@ -147,8 +163,23 @@ class ApplicationContextConfigurationDelegate implements ApplicationContextConfi
     }
 
     @Override
+    public boolean isConfigImportEnabled() {
+        return delegate.isConfigImportEnabled();
+    }
+
+    @Override
     public BeanResolutionTraceConfiguration getTraceConfiguration() {
         return delegate.getTraceConfiguration();
+    }
+
+    @Override
+    public List<BeanResolutionTracer> getBeanResolutionTracers() {
+        return delegate.getBeanResolutionTracers();
+    }
+
+    @Override
+    public boolean isBeanResolutionTracerDiscoveryEnabled() {
+        return delegate.isBeanResolutionTracerDiscoveryEnabled();
     }
 
     @Override
@@ -187,6 +218,16 @@ class ApplicationContextConfigurationDelegate implements ApplicationContextConfi
     }
 
     @Override
+    public boolean beanDependencyTrackingEnabled() {
+        return delegate.beanDependencyTrackingEnabled();
+    }
+
+    @Override
+    public Collection<BeanRegistration<?>> getRetainedRegistrations() {
+        return delegate.getRetainedRegistrations();
+    }
+
+    @Override
     public @Nullable Predicate<QualifiedBeanType<?>> beansPredicate() {
         return delegate.beansPredicate();
     }
@@ -194,6 +235,11 @@ class ApplicationContextConfigurationDelegate implements ApplicationContextConfi
     @Override
     public @Nullable Predicate<BeanConfiguration> beanConfiguraionsPredicate() {
         return delegate.beanConfiguraionsPredicate();
+    }
+
+    @Override
+    public BeanDefinitionsProvider getBeanDefinitionsProvider() {
+        return delegate.getBeanDefinitionsProvider();
     }
 
     @Override

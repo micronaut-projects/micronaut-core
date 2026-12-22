@@ -61,16 +61,20 @@ class NamedGreeter(GreetingBase):
         javaCode.contains('public NamedGreeter(String name, int count) {\n    this(PythonContextRuntime.newInstance(NamedGreeter.__PYTHON_CLASS_REFERENCE, (Object) name, (Object) count));')
 
         and: 'a Python object already bound to a Java instance keeps it'
-        javaCode.contains('NamedGreeter bound = PythonJavaBases.bound(arg1, NamedGreeter.class);')
+        javaCode.contains('NamedGreeter bound = PythonJavaBases.bound(content, NamedGreeter.class);')
+
+        and: 'a Java Optional passed where the class is expected is its content, or None when it is empty'
+        javaCode.contains('Value content = PythonConversion.optionalContent(arg1);')
 
         and: 'the Python override is bridged and the base implementation reachable non-virtually'
         javaCode.contains('public String greet() {')
         javaCode.contains('public Object micronautInvokeJavaBaseMethod(String name, List<Value> arguments) throws Exception {')
-        javaCode.contains('if ("greet".equals(name)) {')
+        javaCode.contains('switch (name)')
+        javaCode.contains('case "greet" -> {')
         javaCode.contains('return super.greet();')
-        javaCode.contains('if (arguments.size() == 1 && ValueCoercibles.matchesArgument(arguments.get(0), java.lang.String.class)) {\n        return super.join(PythonConversion.isNone(arguments.get(0)) ? null : arguments.get(0).asString());')
-        javaCode.contains('if (arguments.size() == 1 && ValueCoercibles.matchesArgument(arguments.get(0), int.class)) {\n        return super.join(arguments.get(0).asInt());')
-        javaCode.contains('if (arguments.size() == 2) {\n        return super.join(PythonConversion.isNone(arguments.get(0)) ? null : arguments.get(0).asString(), arguments.get(1).asInt());')
+        javaCode.contains('if (arguments.size() == 1 && ValueCoercibles.matchesArgument(arguments.get(0), java.lang.String.class)) {\n            return super.join(PythonConversion.isNone(arguments.get(0)) ? null : arguments.get(0).asString());')
+        javaCode.contains('if (arguments.size() == 1 && ValueCoercibles.matchesArgument(arguments.get(0), int.class)) {\n            return super.join(arguments.get(0).asInt());')
+        javaCode.contains('if (arguments.size() == 2) {\n            return super.join(PythonConversion.isNone(arguments.get(0)) ? null : arguments.get(0).asString(), arguments.get(1).asInt());')
         javaCode.contains('return super.protectedHook();')
         javaCode.contains('throw PythonJavaBases.noSuchMethod("io.micronaut.python.annotation.processing.test.javabases.GreetingBase", name, arguments);')
         !javaCode.contains('super.staticHelper(')

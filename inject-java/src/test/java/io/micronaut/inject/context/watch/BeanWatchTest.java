@@ -301,10 +301,17 @@ class BeanWatchTest {
             }
             assertNull(reference.get(), "the registry keeps the prototype that registered a watch reachable");
 
-            // and its watches are closed before the next change of any kind is delivered
-            int resourcesBefore = WatchingPrototype.RESOURCE_CHANGES.get();
+            // and a change of any kind closes its watches, once the reference that was cleared is enqueued
             Path root = Path.of("build", "watching-prototype").toAbsolutePath();
-            beanContext.notifyResourceChange(new ResourceChange(ResourceKind.STATIC, List.of(root), List.of(root.resolve("app.css")), List.of(), false));
+            ResourceChange change = new ResourceChange(ResourceKind.STATIC, List.of(root), List.of(root.resolve("app.css")), List.of(), false);
+            beanContext.notifyResourceChange(change);
+            deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+            while (resourceWatch.isActive() && System.nanoTime() < deadline) {
+                Thread.sleep(10);
+                beanContext.notifyResourceChange(change);
+            }
+            int resourcesBefore = WatchingPrototype.RESOURCE_CHANGES.get();
+            beanContext.notifyResourceChange(change);
             assertFalse(resourceWatch.isActive());
             assertFalse(watch.isActive());
             assertEquals(resourcesBefore, WatchingPrototype.RESOURCE_CHANGES.get());
@@ -334,6 +341,31 @@ class BeanWatchTest {
             beanContext.notifyDefinitionChange(List.of(definition), List.of(definition));
             assertEquals(Set.of("tick", "tock"), Set.copyOf(processor.processed));
             assertEquals(2, processor.processed.size());
+        }
+    }
+
+    @Test
+    void aProcessorThatIsAWatcherIsAdaptedUnlessItWatchesItself() {
+        Map<String, Object> properties = new java.util.HashMap<>(DEVELOPMENT);
+        properties.put("spec.watchers", true);
+        try (ApplicationContext context = ApplicationContext.run(properties)) {
+            DefaultBeanContext beanContext = (DefaultBeanContext) context;
+            SelfWatchingTickProcessor watching = context.getBean(SelfWatchingTickProcessor.class);
+            UnwatchedTickProcessor unwatched = context.getBean(UnwatchedTickProcessor.class);
+
+            // both were given the startup pass; only the one without a watch of its own needs the adapter
+            assertEquals(Set.of("tick", "tock"), Set.copyOf(watching.processed));
+            assertEquals(Set.of("tick", "tock"), Set.copyOf(unwatched.processed));
+            assertFalse(beanContext.adaptedProcessors().contains(watching));
+            assertTrue(beanContext.adaptedProcessors().contains(unwatched));
+
+            // a reload: the watching processor learns it from its watch, the other is fed the additions
+            BeanDefinition<Ticker> definition = context.getBeanDefinition(Ticker.class);
+            int batches = watching.changes.size();
+            beanContext.notifyDefinitionChange(List.of(definition), List.of(definition));
+            assertEquals(batches + 1, watching.changes.size());
+            assertEquals(2, watching.processed.size());
+            assertEquals(4, unwatched.processed.size());
         }
     }
 

@@ -18,6 +18,7 @@ package io.micronaut.context.env;
 import io.micronaut.context.env.exp.RandomPropertyExpressionResolver;
 import io.micronaut.context.exceptions.ConfigurationException;
 import org.jspecify.annotations.Nullable;
+import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.convert.ConversionService;
 import io.micronaut.core.io.service.SoftServiceLoader;
 import io.micronaut.core.naming.NameUtils;
@@ -110,8 +111,11 @@ public class DefaultPropertyPlaceholderResolver implements PropertyPlaceholderRe
 
     @Override
     public Optional<String> resolvePlaceholders(String str) {
+        if (str.indexOf(PREFIX) == -1) {
+            return Optional.of(str);
+        }
         List<Segment> segments = buildSegments(str, false);
-        StringBuilder value = new StringBuilder();
+        StringBuilder value = new StringBuilder(str.length());
         for (Segment segment: segments) {
             Optional<String> resolved = segment.findValue(String.class);
             if (resolved.isPresent()) {
@@ -125,13 +129,41 @@ public class DefaultPropertyPlaceholderResolver implements PropertyPlaceholderRe
 
     @Override
     public String resolveRequiredPlaceholders(String str) throws ConfigurationException {
+        if (str.indexOf(PREFIX) == -1) {
+            return str;
+        }
         List<Segment> segments = buildSegments(str);
         return resolveRequiredPlaceholdersString(segments);
     }
 
     @Override
     public Object resolveRequiredPlaceholdersObject(String str) throws ConfigurationException {
+        if (str.indexOf(PREFIX) == -1) {
+            return str;
+        }
         List<Segment> segments = buildSegments(str);
+        return resolveRequiredPlaceholdersObject(segments);
+    }
+
+    /**
+     * Resolves the placeholders of a property's text as {@link #resolveRequiredPlaceholdersObject(String)}
+     * does. The expression resolvers that remember what an expression resolves to keep it in the
+     * given memory.
+     *
+     * @param str    The text
+     * @param memory The memory of the expressions of the text
+     * @return The resolved value
+     * @throws ConfigurationException If the placeholders cannot be resolved
+     */
+    Object resolveRequiredPlaceholdersObject(String str, PlaceholderMemory memory) throws ConfigurationException {
+        if (str.indexOf(PREFIX) == -1) {
+            return str;
+        }
+        List<Segment> segments = buildSegments(str, true, memory);
+        return resolveRequiredPlaceholdersObject(segments);
+    }
+
+    private static Object resolveRequiredPlaceholdersObject(List<Segment> segments) {
         if (segments.size() == 1) {
             return segments.getFirst().getValue(Object.class);
         }
@@ -184,32 +216,47 @@ public class DefaultPropertyPlaceholderResolver implements PropertyPlaceholderRe
      * @return The list of segments
      * @since 4.2.0
      */
-    private List<Segment> buildSegments(String str, boolean failOnIncomplete) {
-        List<Segment> segments = new ArrayList<>();
-        String value = str;
-        int i = value.indexOf(PREFIX);
+    @Internal
+    public List<Segment> buildSegments(String str, boolean failOnIncomplete) {
+        return buildSegments(str, failOnIncomplete, null);
+    }
+
+    /**
+     * Split a placeholder value into logic segments.
+     *
+     * @param str The placeholder
+     * @param failOnIncomplete True if should fail on incomplete placeholder, empty list will be returned otherwise
+     * @param memory The memory of the expressions of the text, {@code null} if nothing is remembered
+     * @return The list of segments
+     */
+    private List<Segment> buildSegments(String str, boolean failOnIncomplete, @Nullable PlaceholderMemory memory) {
+        int i = str.indexOf(PREFIX);
+        if (i == -1) {
+            return str.isEmpty() ? List.of() : List.of(new RawSegment(str));
+        }
+        List<Segment> segments = new ArrayList<>(4);
+        int pos = 0;
+        int len = str.length();
         while (i > -1) {
-            //the text before the prefix
-            if (i > 0) {
-                String rawSegment = value.substring(0, i);
-                segments.add(new RawSegment(rawSegment));
+            // the text before the prefix
+            if (i > pos) {
+                segments.add(new RawSegment(str.substring(pos, i)));
             }
-            //everything after the prefix
-            value = value.substring(i + PREFIX.length());
-            int suffixIdx = value.indexOf(SUFFIX);
+            int exprStart = i + PREFIX.length();
+            int suffixIdx = str.indexOf(SUFFIX, exprStart);
             if (suffixIdx > -1) {
-                String expr = value.substring(0, suffixIdx).trim();
-                segments.add(new PlaceholderSegment(expr));
-                value = value.substring(suffixIdx + SUFFIX.length());
+                String expr = str.substring(exprStart, suffixIdx).trim();
+                segments.add(new PlaceholderSegment(expr, memory, segments.size()));
+                pos = suffixIdx + SUFFIX.length();
             } else if (failOnIncomplete) {
                 throw new ConfigurationException("Incomplete placeholder definitions detected: " + str);
             } else {
                 return List.of();
             }
-            i = value.indexOf(PREFIX);
+            i = str.indexOf(PREFIX, pos);
         }
-        if (!value.isEmpty()) {
-            segments.add(new RawSegment(value));
+        if (pos < len) {
+            segments.add(new RawSegment(str.substring(pos)));
         }
         return segments;
     }
@@ -225,8 +272,26 @@ public class DefaultPropertyPlaceholderResolver implements PropertyPlaceholderRe
      */
     @Nullable
     protected <T> T resolveExpression(String context, String expression, Class<T> type) {
+        return resolveExpression(context, expression, type, null);
+    }
+
+    /**
+     * Resolves a single expression, which the expression resolvers that remember what an
+     * expression resolves to keep in the given memory.
+     *
+     * @param context The context of the expression
+     * @param expression The expression
+     * @param type The class
+     * @param memory The memory of the expression, {@code null} if nothing is remembered
+     * @param <T> The type the expression should be converted to
+     * @return The resolved and converted expression
+     */
+    @Nullable
+    private <T> T resolveExpression(String context, String expression, Class<T> type, RememberingPropertyExpressionResolver.@Nullable Memory memory) {
         for (PropertyExpressionResolver expressionResolver : getExpressionResolvers()) {
-            Optional<T> value = expressionResolver.resolve(environment, conversionService, expression, type);
+            Optional<T> value = memory != null && expressionResolver instanceof RememberingPropertyExpressionResolver remembering
+                ? remembering.resolve(environment, conversionService, expression, type, memory)
+                : expressionResolver.resolve(environment, conversionService, expression, type);
             if (value.isPresent()) {
                 return value.get();
             }
@@ -284,6 +349,23 @@ public class DefaultPropertyPlaceholderResolver implements PropertyPlaceholderRe
                 }
             }
         }
+    }
+
+    /**
+     * Where the expressions of the placeholders of a property's text keep what they resolve to,
+     * for the {@link RememberingPropertyExpressionResolver}s.
+     */
+    @FunctionalInterface
+    interface PlaceholderMemory {
+
+        /**
+         * The memory of an expression of the text.
+         *
+         * @param placeholder The index of the placeholder among the segments of the text
+         * @param expression  The index of the expression among those of the placeholder
+         * @return The memory of the expression
+         */
+        RememberingPropertyExpressionResolver.Memory forExpression(int placeholder, int expression);
     }
 
     /**
@@ -376,6 +458,9 @@ public class DefaultPropertyPlaceholderResolver implements PropertyPlaceholderRe
         private final List<String> expressions = new ArrayList<>();
         @Nullable
         private String defaultValue;
+        @Nullable
+        private final PlaceholderMemory memory;
+        private final int index;
 
         /**
          * Default constructor.
@@ -384,7 +469,18 @@ public class DefaultPropertyPlaceholderResolver implements PropertyPlaceholderRe
          *                    any prefix or suffix
          */
         PlaceholderSegment(String placeholder) {
+            this(placeholder, null, 0);
+        }
+
+        /**
+         * @param placeholder The placeholder value without any prefix or suffix
+         * @param memory      The memory of the expressions of the text, {@code null} if nothing is remembered
+         * @param index       The index of the placeholder among the segments of the text
+         */
+        PlaceholderSegment(String placeholder, @Nullable PlaceholderMemory memory, int index) {
             this.placeholder = placeholder;
+            this.memory = memory;
+            this.index = index;
             findExpressions(placeholder);
         }
 
@@ -398,8 +494,12 @@ public class DefaultPropertyPlaceholderResolver implements PropertyPlaceholderRe
 
         @Override
         public <T> T getValue(Class<T> type) throws ConfigurationException {
-            for (String expression: expressions) {
-                T value = resolveExpression(placeholder, expression, type);
+            for (int i = 0; i < expressions.size(); i++) {
+                String expression = expressions.get(i);
+                // the expressions are resolved in order, so one is only resolved if those before it are not set
+                T value = memory == null
+                    ? resolveExpression(placeholder, expression, type)
+                    : resolveExpression(placeholder, expression, type, memory.forExpression(index, i));
                 if (value != null) {
                     return value;
                 }
@@ -434,13 +534,22 @@ public class DefaultPropertyPlaceholderResolver implements PropertyPlaceholderRe
         private void findExpressions(String placeholder) {
             String defaultValue = null;
             String expression;
-            Matcher matcher = ESCAPE_SEQUENCE.matcher(placeholder);
-
             boolean escaped = false;
-            if (matcher.find()) {
-                defaultValue = matcher.group(2);
-                expression = matcher.group(1);
-                escaped = true;
+            if (placeholder.indexOf(":`") > -1) {
+                Matcher matcher = ESCAPE_SEQUENCE.matcher(placeholder);
+                if (matcher.find()) {
+                    defaultValue = matcher.group(2);
+                    expression = matcher.group(1);
+                    escaped = true;
+                } else {
+                    int j = placeholder.indexOf(COLON);
+                    if (j > -1) {
+                        defaultValue = placeholder.substring(j + 1);
+                        expression = placeholder.substring(0, j);
+                    } else {
+                        expression = placeholder;
+                    }
+                }
             } else {
                 int j = placeholder.indexOf(COLON);
                 if (j > -1) {
@@ -454,7 +563,7 @@ public class DefaultPropertyPlaceholderResolver implements PropertyPlaceholderRe
             expressions.add(expression);
 
             if (defaultValue != null) {
-                if (!escaped && (ESCAPE_SEQUENCE.matcher(defaultValue).find() || defaultValue.indexOf(COLON) > -1)) {
+                if (!escaped && (defaultValue.indexOf(COLON) > -1 || (defaultValue.indexOf(":`") > -1 && ESCAPE_SEQUENCE.matcher(defaultValue).find()))) {
                     findExpressions(defaultValue);
                 } else {
                     this.defaultValue = defaultValue;

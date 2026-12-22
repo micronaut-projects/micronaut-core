@@ -59,6 +59,12 @@ public final class InterceptorBindingQualifier<T> extends FilteringQualifier<T> 
     public static final String META_BINDING_VALUES = "$bindingValues";
     public static final String META_MEMBER_INTERCEPTOR_TYPE = "interceptorType";
     private static final String META_BIND_MEMBERS = "bindMembers";
+    private static final String META_MATCH_ALL_OCCURRENCES = "matchAllOccurrences";
+    /**
+     * Sentinel stored in {@link #supportedAnnotationNames} when a binding matches by annotation name alone,
+     * allowing {@link #doesQualify} to resolve presence and bound occurrences with a single map lookup.
+     */
+    private static final List<AnnotationValue<?>> MATCH_BY_NAME = List.of();
     private final Map<String, List<AnnotationValue<?>>> supportedAnnotationNames;
     private final Set<String> supportedInterceptorTypes;
 
@@ -79,12 +85,23 @@ public final class InterceptorBindingQualifier<T> extends FilteringQualifier<T> 
         if (annotationValues.isEmpty()) {
             annotationValues = annotationMetadata.getAnnotationValuesByName(AnnotationUtil.ANN_INTERCEPTOR_BINDING);
         }
-        supportedAnnotationNames = findSupportedAnnotations(annotationValues, annotationMetadata);
-        Set<String> supportedInterceptorTypes = CollectionUtils.newHashSet(annotationValues.size());
-        for (AnnotationValue<?> annotationValue : annotationValues) {
-            annotationValue.annotationClassValue(META_MEMBER_INTERCEPTOR_TYPE).map(AnnotationClassValue::getName).ifPresent(supportedInterceptorTypes::add);
+        if (annotationValues.isEmpty()) {
+            this.supportedAnnotationNames = Collections.emptyMap();
+            this.supportedInterceptorTypes = Collections.emptySet();
+            return;
         }
-        this.supportedInterceptorTypes = supportedInterceptorTypes;
+        this.supportedAnnotationNames = findSupportedAnnotations(annotationValues, annotationMetadata);
+        Set<String> interceptorTypes = null;
+        for (AnnotationValue<?> annotationValue : annotationValues) {
+            AnnotationClassValue<?> classValue = annotationValue.annotationClassValue(META_MEMBER_INTERCEPTOR_TYPE).orElse(null);
+            if (classValue != null) {
+                if (interceptorTypes == null) {
+                    interceptorTypes = CollectionUtils.newHashSet(annotationValues.size());
+                }
+                interceptorTypes.add(classValue.getName());
+            }
+        }
+        this.supportedInterceptorTypes = interceptorTypes != null ? interceptorTypes : Collections.emptySet();
     }
 
     /**
@@ -112,34 +129,42 @@ public final class InterceptorBindingQualifier<T> extends FilteringQualifier<T> 
      */
     private InterceptorBindingQualifier(AnnotationMetadata[] interceptionPoints) {
         final Map<String, List<AnnotationValue<?>>> annotationNames = new LinkedHashMap<>();
-        final Set<String> interceptorTypes = new LinkedHashSet<>();
+        Set<String> interceptorTypes = null;
         for (AnnotationMetadata interceptionPoint : interceptionPoints) {
             final Collection<AnnotationValue<Annotation>> annotationValues = interceptionPoint.getAnnotationValuesByName(AnnotationUtil.ANN_INTERCEPTOR_BINDING);
-            findSupportedAnnotations(annotationValues, interceptionPoint).forEach((name, occurrences) -> {
-                if (!annotationNames.containsKey(name)) {
-                    annotationNames.put(name, occurrences == null ? null : new ArrayList<>(occurrences));
-                    return;
-                }
-                final List<AnnotationValue<?>> merged = annotationNames.get(name);
+            if (annotationValues.isEmpty()) {
+                continue;
+            }
+            for (Map.Entry<String, List<AnnotationValue<?>>> entry : findSupportedAnnotations(annotationValues, interceptionPoint).entrySet()) {
+                String name = entry.getKey();
+                List<AnnotationValue<?>> occurrences = entry.getValue();
+                List<AnnotationValue<?>> merged = annotationNames.get(name);
                 if (merged == null) {
-                    return;
-                }
-                if (occurrences == null) {
-                    annotationNames.put(name, null);
-                } else {
-                    for (AnnotationValue<?> occurrence : occurrences) {
-                        if (!merged.contains(occurrence)) {
-                            merged.add(occurrence);
+                    annotationNames.put(name, occurrences == MATCH_BY_NAME ? MATCH_BY_NAME : new ArrayList<>(occurrences));
+                } else if (merged != MATCH_BY_NAME) {
+                    if (occurrences == MATCH_BY_NAME) {
+                        annotationNames.put(name, MATCH_BY_NAME);
+                    } else {
+                        for (AnnotationValue<?> occurrence : occurrences) {
+                            if (!merged.contains(occurrence)) {
+                                merged.add(occurrence);
+                            }
                         }
                     }
                 }
-            });
+            }
             for (AnnotationValue<?> annotationValue : annotationValues) {
-                annotationValue.annotationClassValue(META_MEMBER_INTERCEPTOR_TYPE).map(AnnotationClassValue::getName).ifPresent(interceptorTypes::add);
+                AnnotationClassValue<?> classValue = annotationValue.annotationClassValue(META_MEMBER_INTERCEPTOR_TYPE).orElse(null);
+                if (classValue != null) {
+                    if (interceptorTypes == null) {
+                        interceptorTypes = new LinkedHashSet<>();
+                    }
+                    interceptorTypes.add(classValue.getName());
+                }
             }
         }
         this.supportedAnnotationNames = annotationNames;
-        this.supportedInterceptorTypes = interceptorTypes;
+        this.supportedInterceptorTypes = interceptorTypes != null ? interceptorTypes : Collections.emptySet();
     }
 
     /**
@@ -166,11 +191,16 @@ public final class InterceptorBindingQualifier<T> extends FilteringQualifier<T> 
             }
             final List<AnnotationValue<?>> occurrences = resolveBoundOccurrences(annotationValue, annotationMetadata);
             if (occurrences != null) {
-                supportedAnnotationNames.computeIfAbsent(name, k -> new ArrayList<>(5)).addAll(occurrences);
+                List<AnnotationValue<?>> existing = supportedAnnotationNames.get(name);
+                if (existing == null || existing == MATCH_BY_NAME) {
+                    existing = new ArrayList<>(occurrences.size());
+                    supportedAnnotationNames.put(name, existing);
+                }
+                existing.addAll(occurrences);
             } else {
                 // an annotation carrying both @Around and @InterceptorBinding(bindMembers = true) records a
                 // second binding which binds no members, and it must not discard the occurrences of the first
-                supportedAnnotationNames.putIfAbsent(name, null);
+                supportedAnnotationNames.putIfAbsent(name, MATCH_BY_NAME);
             }
         }
         return supportedAnnotationNames;
@@ -178,26 +208,28 @@ public final class InterceptorBindingQualifier<T> extends FilteringQualifier<T> 
 
     @Override
     public boolean doesQualify(Class<T> beanType, BeanType<T> candidate) {
-        if (supportedInterceptorTypes.contains(candidate.getBeanType().getName())) {
+        if (!supportedInterceptorTypes.isEmpty() && supportedInterceptorTypes.contains(candidate.getBeanType().getName())) {
             return true;
         }
         if (supportedAnnotationNames.isEmpty()) {
             return false;
         }
         final AnnotationMetadata annotationMetadata = candidate.getAnnotationMetadata();
-        Collection<AnnotationValue<Annotation>> interceptorValues = resolveInterceptorAnnotationValues(annotationMetadata);
+        List<AnnotationValue<Annotation>> interceptorValues = annotationMetadata.getAnnotationValuesByName(AnnotationUtil.ANN_INTERCEPTOR_BINDING);
+        if (interceptorValues.isEmpty()) {
+            return false;
+        }
         for (AnnotationValue<?> interceptorBinding : interceptorValues) {
             final String annotationName = interceptorBinding.stringValue().orElse(null);
-            if (annotationName == null || !supportedAnnotationNames.containsKey(annotationName)) {
-                continue;
-            }
-            final List<AnnotationValue<?>> bound = supportedAnnotationNames.get(annotationName);
-            if (bound == null) {
-                return true;
-            }
-            final List<AnnotationValue<?>> candidateOccurrences = resolveBoundOccurrences(interceptorBinding, annotationMetadata);
-            if (candidateOccurrences == null || anyMatch(candidateOccurrences, bound)) {
-                return true;
+            final List<AnnotationValue<?>> bound = annotationName != null ? supportedAnnotationNames.get(annotationName) : null;
+            if (bound != null) {
+                if (bound == MATCH_BY_NAME) {
+                    return true;
+                }
+                final List<AnnotationValue<?>> candidateOccurrences = resolveBoundOccurrences(interceptorBinding, annotationMetadata);
+                if (candidateOccurrences == null || anyMatch(candidateOccurrences, bound)) {
+                    return true;
+                }
             }
         }
         return false;
@@ -231,7 +263,10 @@ public final class InterceptorBindingQualifier<T> extends FilteringQualifier<T> 
      * @param annotationMetadata The metadata of the element the binding was declared on
      * @param declaredOverrides  Whether, for a hierarchy such as a method under its class, an occurrence declared
      *                           on the most specific element replaces the ones above it, the way the bindings
-     *                           themselves are resolved for an interception point
+     *                           themselves are resolved for an interception point. A repeatable binding annotation
+     *                           is resolved this way only when its binding sets {@code matchAllOccurrences}, which
+     *                           also reads the occurrences from the metadata as compiled, without resolving
+     *                           placeholders or evaluating expressions.
      * @return The occurrences to compare, or {@code null} to compare by name
      * @see #resolveBoundOccurrences(AnnotationValue, AnnotationMetadata)
      * @since 5.2.0
@@ -241,6 +276,36 @@ public final class InterceptorBindingQualifier<T> extends FilteringQualifier<T> 
     public static List<AnnotationValue<?>> resolveBoundOccurrences(AnnotationValue<?> binding,
                                                                    @Nullable AnnotationMetadata annotationMetadata,
                                                                    boolean declaredOverrides) {
+        return resolveOccurrences(binding, annotationMetadata, declaredOverrides, false);
+    }
+
+    /**
+     * The occurrences of the binding annotation a binding compares members with, in the given metadata, as
+     * {@link #resolveBoundOccurrences(AnnotationValue, AnnotationMetadata, boolean)} resolves them but with the
+     * members marked {@code io.micronaut.context.annotation.NonBinding} kept, together with their
+     * {@link AnnotationUtil#NON_BINDING_ATTRIBUTE} list. {@link AnnotationValue#matches(AnnotationValue)} leaves
+     * them out, and also out of an occurrence on the other side which does not list them, such as one built at
+     * runtime.
+     *
+     * @param binding            The interceptor binding
+     * @param annotationMetadata The metadata of the element the binding was declared on
+     * @param declaredOverrides  Whether an occurrence declared on the most specific element replaces the ones above it
+     * @return The occurrences to compare, or {@code null} to compare by name
+     * @since 5.3.0
+     */
+    @Internal
+    @Nullable
+    public static List<AnnotationValue<?>> resolveDeclaredOccurrences(AnnotationValue<?> binding,
+                                                                      @Nullable AnnotationMetadata annotationMetadata,
+                                                                      boolean declaredOverrides) {
+        return resolveOccurrences(binding, annotationMetadata, declaredOverrides, true);
+    }
+
+    @Nullable
+    private static List<AnnotationValue<?>> resolveOccurrences(AnnotationValue<?> binding,
+                                                               @Nullable AnnotationMetadata annotationMetadata,
+                                                               boolean declaredOverrides,
+                                                               boolean keepNonBinding) {
         final AnnotationValue<?> copy = binding.getAnnotation(META_BINDING_VALUES).orElse(null);
         if (copy != null) {
             return List.of(copy);
@@ -249,37 +314,62 @@ public final class InterceptorBindingQualifier<T> extends FilteringQualifier<T> 
         if (annotationName == null || annotationMetadata == null || !binding.booleanValue(META_BIND_MEMBERS).orElse(false)) {
             return null;
         }
+        final boolean matchAllOccurrences = binding.booleanValue(META_MATCH_ALL_OCCURRENCES).orElse(false);
+        // the metadata of a bean or method can be wrapped to resolve placeholders or evaluate expressions, and such
+        // a wrapper hides the hierarchy of the element and does not know which annotations repeat: a binding
+        // matching every occurrence reads the occurrences as compiled, on the interceptor and the interception point
+        final AnnotationMetadata metadata = matchAllOccurrences
+            ? annotationMetadata.getTargetAnnotationMetadata()
+            : annotationMetadata;
         final Set<AnnotationValue<?>> occurrences = new LinkedHashSet<>(4);
         if (declaredOverrides
-            && annotationMetadata instanceof AnnotationMetadataHierarchy hierarchy
-            && !annotationMetadata.isRepeatableAnnotation(annotationName)) {
-            collectOccurrences(hierarchy.getDeclaredMetadata(), annotationName, occurrences);
+            && metadata instanceof AnnotationMetadataHierarchy hierarchy
+            && (matchAllOccurrences || !metadata.isRepeatableAnnotation(annotationName))) {
+            collectOccurrences(hierarchy.getDeclaredMetadata(), annotationName, keepNonBinding, occurrences);
             if (occurrences.isEmpty()) {
-                collectOccurrences(hierarchy.getRootMetadata(), annotationName, occurrences);
+                collectOccurrences(hierarchy.getRootMetadata(), annotationName, keepNonBinding, occurrences);
             }
         } else {
-            collectOccurrences(annotationMetadata, annotationName, occurrences);
+            collectOccurrences(metadata, annotationName, keepNonBinding, occurrences);
         }
         return occurrences.isEmpty() ? null : new ArrayList<>(occurrences);
     }
 
     private static void collectOccurrences(AnnotationMetadata annotationMetadata,
                                            String annotationName,
+                                           boolean keepNonBinding,
                                            Set<AnnotationValue<?>> occurrences) {
         if (annotationMetadata.isRepeatableAnnotation(annotationName)) {
             for (AnnotationValue<?> declared : annotationMetadata.getAnnotationValuesByName(annotationName)) {
-                occurrences.add(boundMembers(declared));
+                occurrences.add(boundMembers(declared, keepNonBinding));
             }
-        } else {
-            annotationMetadata.findAnnotation(annotationName).ifPresent(declared -> occurrences.add(boundMembers(declared)));
+            collectRetained(annotationMetadata, annotationName, keepNonBinding, occurrences);
+            return;
         }
+        if (annotationMetadata.hasAnnotation(annotationName)) {
+            annotationMetadata.findAnnotation(annotationName).ifPresent(declared -> occurrences.add(boundMembers(declared, keepNonBinding)));
+        }
+        int declared = occurrences.size();
+        collectRetained(annotationMetadata, annotationName, keepNonBinding, occurrences);
+        if (occurrences.size() == declared && !annotationMetadata.hasAnnotation(annotationName)) {
+            // only composed, by annotations retaining nothing as compiled before the retained tree: the stereotype
+            // the metadata flattens them into, which merges the members of every composing annotation, is all there is
+            annotationMetadata.findAnnotation(annotationName).ifPresent(flattened -> occurrences.add(boundMembers(flattened, keepNonBinding)));
+        }
+    }
+
+    private static void collectRetained(AnnotationMetadata annotationMetadata,
+                                        String annotationName,
+                                        boolean keepNonBinding,
+                                        Set<AnnotationValue<?>> occurrences) {
         for (AnnotationValue<?> composing : annotationMetadata.getAnnotationValuesByStereotype(annotationName)) {
-            collectRetained(composing, annotationName, occurrences);
+            collectRetained(composing, annotationName, keepNonBinding, occurrences);
         }
     }
 
     private static void collectRetained(AnnotationValue<?> composing,
                                         String annotationName,
+                                        boolean keepNonBinding,
                                         Set<AnnotationValue<?>> occurrences) {
         final List<AnnotationValue<?>> stereotypes = composing.getStereotypes();
         if (stereotypes == null) {
@@ -287,14 +377,17 @@ public final class InterceptorBindingQualifier<T> extends FilteringQualifier<T> 
         }
         for (AnnotationValue<?> stereotype : stereotypes) {
             if (annotationName.equals(stereotype.getAnnotationName())) {
-                occurrences.add(boundMembers(stereotype));
+                occurrences.add(boundMembers(stereotype, keepNonBinding));
             } else {
-                collectRetained(stereotype, annotationName, occurrences);
+                collectRetained(stereotype, annotationName, keepNonBinding, occurrences);
             }
         }
     }
 
-    private static AnnotationValue<?> boundMembers(AnnotationValue<?> occurrence) {
+    private static AnnotationValue<?> boundMembers(AnnotationValue<?> occurrence, boolean keepNonBinding) {
+        if (keepNonBinding) {
+            return occurrence;
+        }
         final String[] nonBinding = occurrence.stringValues(AnnotationUtil.NON_BINDING_ATTRIBUTE);
         if (nonBinding.length == 0) {
             return occurrence;
@@ -369,20 +462,5 @@ public final class InterceptorBindingQualifier<T> extends FilteringQualifier<T> 
             return supportedAnnotationNames.keySet().stream().map((name) -> "@InterceptorBinding(" + NameUtils.getShortenedName(name) + ")").collect(Collectors.joining(" ")) +
                     supportedInterceptorTypes.stream().map((type) -> "@InterceptorBinding(interceptorType = " + NameUtils.getShortenedName(type) + ")").collect(Collectors.joining(" "));
         }
-    }
-
-    private static Collection<AnnotationValue<Annotation>> resolveInterceptorAnnotationValues(AnnotationMetadata annotationMetadata) {
-        List<AnnotationValue<Annotation>> bindings = annotationMetadata.getAnnotationValuesByName(AnnotationUtil.ANN_INTERCEPTOR_BINDING);
-        if (CollectionUtils.isEmpty(bindings)) {
-            return Collections.emptyList();
-        }
-        List<AnnotationValue<Annotation>> result = new ArrayList<>(bindings.size());
-        for (AnnotationValue<Annotation> av : bindings) {
-            if (av.stringValue().isEmpty()) {
-                continue;
-            }
-            result.add(av);
-        }
-        return result;
     }
 }

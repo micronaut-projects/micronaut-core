@@ -37,6 +37,7 @@ import io.netty.buffer.ByteBufAllocator;
 import io.netty.buffer.ByteBuf;
 import io.netty.handler.codec.http.HttpContent;
 import io.netty.util.LeakPresenceDetector;
+import io.netty.util.ReferenceCountUtil;
 import org.jspecify.annotations.Nullable;
 import org.reactivestreams.Publisher;
 
@@ -53,14 +54,22 @@ import java.util.concurrent.Executor;
 final class NettyResponseLifecycle extends ResponseLifecycle {
     private final RoutingInBoundHandler routingInBoundHandler;
     private final NettyHttpRequest<?> request;
+    private final NettyByteBodyFactory nettyByteBodyFactory;
 
     public NettyResponseLifecycle(RoutingInBoundHandler routingInBoundHandler, NettyHttpRequest<?> request) {
+        this(routingInBoundHandler, request, new NettyByteBodyFactory(request.getChannelHandlerContext().channel()));
+    }
+
+    NettyResponseLifecycle(RoutingInBoundHandler routingInBoundHandler,
+                           NettyHttpRequest<?> request,
+                           NettyByteBodyFactory byteBodyFactory) {
         super(routingInBoundHandler.routeExecutor,
             routingInBoundHandler.messageBodyHandlerRegistry,
             routingInBoundHandler.conversionService,
-            new NettyByteBodyFactory(request.getChannelHandlerContext().channel()));
+            byteBodyFactory);
         this.routingInBoundHandler = routingInBoundHandler;
         this.request = request;
+        this.nettyByteBodyFactory = byteBodyFactory;
     }
 
     @Override
@@ -83,8 +92,17 @@ final class NettyResponseLifecycle extends ResponseLifecycle {
         return super.encodeNoBody(response);
     }
 
+    @Override
+    protected void discardItem(Object item) {
+        if (item instanceof io.netty.util.ReferenceCounted) {
+            ReferenceCountUtil.release(item);
+        } else {
+            super.discardItem(item);
+        }
+    }
+
     private NettyByteBodyFactory byteBodyFactory() {
-        return new NettyByteBodyFactory(request.getChannelHandlerContext().channel());
+        return nettyByteBodyFactory;
     }
 
     @Override

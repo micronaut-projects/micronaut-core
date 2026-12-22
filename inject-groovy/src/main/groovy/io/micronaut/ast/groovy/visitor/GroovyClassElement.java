@@ -368,6 +368,23 @@ public class GroovyClassElement extends AbstractGroovyElement implements Arrayab
     }
 
     @Override
+    public boolean isRawType() {
+        GenericsType[] redirectTypes = classNode.redirect().getGenericsTypes();
+        if (redirectTypes == null || redirectTypes.length == 0) {
+            return false;
+        }
+        // Copied without any arguments by withTypeArguments
+        Map<String, ClassElement> typeArguments = getTypeArguments();
+        if (typeArguments.isEmpty()) {
+            return true;
+        }
+        // Written without arguments: the resolver then leaves every variable as a raw placeholder. A type written
+        // with arguments is not raw, whatever its arguments resolve to
+        return classNode.getGenericsTypes() == null && typeArguments.values().stream()
+            .allMatch(argument -> argument instanceof GenericPlaceholderElement placeholder && placeholder.isRawType());
+    }
+
+    @Override
     public Collection<ClassElement> getInterfaces() {
         final ClassNode[] interfaces = classNode.getInterfaces();
         if (ArrayUtils.isNotEmpty(interfaces)) {
@@ -642,7 +659,7 @@ public class GroovyClassElement extends AbstractGroovyElement implements Arrayab
                     value.propertyName,
                     value.type.equals(PrimitiveElement.BOOLEAN)
                 );
-                value.getter = MethodElement.of(
+                value.getter = new GroovyPropertyAccessorElement(MethodElement.of(
                     this,
                     value.field.getDeclaringType(),
                     methodAnnotationMetadataProvider,
@@ -653,14 +670,14 @@ public class GroovyClassElement extends AbstractGroovyElement implements Arrayab
                     getterName,
                     value.field.isStatic(),
                     value.field.isFinal()
-                );
+                ), value.field);
                 value.readAccessKind = BeanProperties.AccessKind.METHOD;
             } else if (nativePropertiesOnly) {
                 value.getter = null;
                 value.readAccessKind = null;
             }
             if (value.field != null && !value.field.isFinal() && !isRecord() && value.writeAccessKind != BeanProperties.AccessKind.METHOD) {
-                value.setter = MethodElement.of(
+                value.setter = new GroovyPropertyAccessorElement(MethodElement.of(
                     this,
                     value.field.getDeclaringType(),
                     methodAnnotationMetadataProvider,
@@ -672,7 +689,7 @@ public class GroovyClassElement extends AbstractGroovyElement implements Arrayab
                     value.field.isStatic(),
                     value.field.isFinal(),
                     ParameterElement.of(value.field.getGenericType(), value.propertyName, methodAnnotationMetadataProvider, visitorContext.getAnnotationMetadataBuilder())
-                );
+                ), value.field);
                 value.writeAccessKind = BeanProperties.AccessKind.METHOD;
             } else if (nativePropertiesOnly) {
                 value.setter = null;

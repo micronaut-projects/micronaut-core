@@ -22,15 +22,18 @@ import io.micronaut.core.convert.ArgumentConversionContext;
 import io.micronaut.core.convert.ConversionContext;
 import io.micronaut.core.convert.ConversionError;
 import io.micronaut.core.convert.ConversionService;
+import io.micronaut.core.convert.exceptions.ConversionErrorException;
 import io.micronaut.core.convert.value.ConvertibleValues;
 import io.micronaut.core.execution.ExecutionFlow;
 import io.micronaut.core.execution.DelayedExecutionFlow;
 import io.micronaut.core.io.buffer.ByteBuffer;
 import io.micronaut.core.io.buffer.ReferenceCounted;
 import io.micronaut.core.propagation.PropagatedContext;
+import io.micronaut.core.type.Argument;
 import io.micronaut.http.BasicHttpAttributes;
 import io.micronaut.http.HttpHeaders;
 import io.micronaut.http.HttpRequest;
+import io.micronaut.http.LifecycleHttpRequest;
 import io.micronaut.http.MediaType;
 import io.micronaut.http.ServerHttpRequest;
 import io.micronaut.http.bind.binders.DefaultBodyAnnotationBinder;
@@ -51,6 +54,7 @@ import io.micronaut.web.router.RouteAttributes;
 import io.micronaut.web.router.RouteInfo;
 import org.jspecify.annotations.Nullable;
 
+import java.nio.charset.Charset;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -79,6 +83,13 @@ public class ServerBodyAnnotationBinder<T> extends DefaultBodyAnnotationBinder<T
         super(conversionService);
         this.bodyHandlerRegistry = bodyHandlerRegistry;
         this.formFactory = formFactory;
+    }
+
+    /**
+     * @return The limit of a body, or of an element of a streamed body, that is buffered in memory
+     */
+    long maxRequestBufferSize() {
+        return formFactory.get().getConfiguration().getMaxRequestBufferSize();
     }
 
     @Override
@@ -173,6 +184,7 @@ public class ServerBodyAnnotationBinder<T> extends DefaultBodyAnnotationBinder<T
                     // A body reader produces the value for the complete argument, including type arguments
                     pending.convertedToArgumentType = reader != null;
                     return transform(source, server, context, reader, imm).map(value -> {
+                        releaseIfRouteNotInvoked(server, value.orElse(null));
                         pending.result = value;
                         pending.completed = true;
                         return null;
@@ -182,6 +194,40 @@ public class ServerBodyAnnotationBinder<T> extends DefaultBodyAnnotationBinder<T
                 }
             })));
         return pending;
+    }
+
+    /**
+     * A refcounted argument value is owned by the route. Release it with the request if the route
+     * is never invoked.
+     *
+     * @param server The server request whose bytes are the body
+     * @param value  The bound value
+     */
+    void releaseIfRouteNotInvoked(ServerHttpRequest<?> server, @Nullable Object value) {
+        if (value == null) {
+            return;
+        }
+        Runnable release = releaseOf(value);
+        if (release == null) {
+            return;
+        }
+        LifecycleHttpRequest<?> lifecycle = server instanceof LifecycleHttpRequest<?> l ? l : formRequest(server);
+        if (lifecycle != null) {
+            UnconsumedArgumentRelease.add(lifecycle, release);
+        }
+    }
+
+    /**
+     * How to release a bound argument value that the route owns, if it is refcounted.
+     *
+     * @param value The bound value
+     * @return The release, or {@code null} if the value is not refcounted
+     */
+    protected @Nullable Runnable releaseOf(Object value) {
+        if (value instanceof io.micronaut.core.io.buffer.ReferenceCounted rc) {
+            return rc::release;
+        }
+        return null;
     }
 
     /**
@@ -241,16 +287,27 @@ public class ServerBodyAnnotationBinder<T> extends DefaultBodyAnnotationBinder<T
                                            FormCapableHttpRequest<?> formRequest, ArgumentConversionContext<T> context,
                                            AvailableByteBody imm) {
             Map<@Nullable String, Object> values = new LinkedHashMap<>();
+            Charset defaultCharset = formRequest.getCharacterEncoding();
             // Read one field at a time without waiting on the decoding or buffering thread.
             // The map is only touched by the serialized completion chain.
             DelayedExecutionFlow<Void> collected = DelayedExecutionFlow.create();
-            var collector = new FormFieldFlows.Concat<RawFormField, Void>(field ->
-                InternalByteBody.bufferFlow(field.byteBody()).map(bytes -> {
+            var collector = new FormFieldFlows.Concat<RawFormField, Void>(field -> {
+                if (field.byteBody() instanceof AvailableByteBody abb) {
+                    try (field) {
+                        Charset charset = UploadContent.charset(field.metadata(), defaultCharset);
+                        addFormValue(values, field.metadata().name(), abb.toString(charset));
+                    }
+                    return ExecutionFlow.empty();
+                }
+                return InternalByteBody.bufferFlow(field.byteBody()).map(bytes -> {
                     try (bytes) {
-                        addFormValue(values, field.metadata().name(), bytes.toString(formRequest.getCharacterEncoding()));
+                        // decoded with the charset of the part, else of the request, like FormData
+                        Charset charset = UploadContent.charset(field.metadata(), defaultCharset);
+                        addFormValue(values, field.metadata().name(), bytes.toString(charset));
                     }
                     return null;
-                }), RawFormField::close,
+                });
+            }, RawFormField::close,
                 ignored -> { },
                 error -> {
                     if (error == null) {
@@ -278,13 +335,25 @@ public class ServerBodyAnnotationBinder<T> extends DefaultBodyAnnotationBinder<T
                 });
             PropagatedContext propagatedContext = PropagatedContext.getOrEmpty();
             var immediate = collected.tryComplete();
-            ExecutionFlow<Void> completion = immediate == null ? collected : immediate;
-            return completion.map(ignored ->
-                ServerHttpRequestContext.withRequest(propagatedContext, request).propagate(() -> {
-                    Optional<T> converted = conversionService.convert(values, context);
-                    cacheDecodedBody(request, server, converted.orElse(null));
-                    return converted;
-                }));
+            if (immediate != null) {
+                Throwable error = immediate.getError();
+                if (error != null) {
+                    return ExecutionFlow.error(error);
+                }
+                // the caller may not run with the request bound either, e.g. the binder of a
+                // CompletableFuture body, whose body is buffered on the event loop
+                return ExecutionFlow.just(convertForm(propagatedContext, request, server, values, context));
+            }
+            return collected.map(ignored -> convertForm(propagatedContext, request, server, values, context));
+    }
+
+    private Optional<T> convertForm(PropagatedContext propagatedContext, HttpRequest<?> request, ServerHttpRequest<?> server,
+                                    Map<@Nullable String, Object> values, ArgumentConversionContext<T> context) {
+        return ServerHttpRequestContext.withRequest(propagatedContext, request).propagate(() -> {
+            Optional<T> converted = conversionService.convert(values, context);
+            cacheDecodedBody(request, server, converted.orElse(null));
+            return converted;
+        });
     }
 
     @SuppressWarnings("unchecked")
@@ -341,16 +410,41 @@ public class ServerBodyAnnotationBinder<T> extends DefaultBodyAnnotationBinder<T
             success = true;
             return result;
         } catch (CodecException ce) {
-            if (ce.getCause() instanceof Exception e) {
-                context.reject(e);
-            } else {
-                context.reject(ce);
-            }
+            context.reject(decodingFailureCause(ce));
             return null;
         } finally {
             if (!success && byteBuffer instanceof ReferenceCounted rc) {
                 rc.release();
             }
         }
+    }
+
+    /**
+     * The failure a body is rejected with when its reader fails to decode it: the cause of the
+     * {@link CodecException}, e.g. the checked exception of a JSON mapper, or the exception.
+     *
+     * @param failure The failure of the reader
+     * @return The cause the body is rejected with
+     */
+    static Exception decodingFailureCause(CodecException failure) {
+        return failure.getCause() instanceof Exception e ? e : failure;
+    }
+
+    /**
+     * The failure of an element of a body that is read element by element, answered like the
+     * failure to decode a whole body: a {@link CodecException} of the reader of the elements is a
+     * {@link ConversionErrorException}, a bad request. Any other failure, e.g. of the input of
+     * the body, is returned as it is.
+     *
+     * @param argument The argument the elements are read for
+     * @param failure  The failure
+     * @return The failure to signal
+     */
+    static Throwable elementDecodingFailure(Argument<?> argument, Throwable failure) {
+        if (failure instanceof CodecException ce) {
+            Exception cause = decodingFailureCause(ce);
+            return new ConversionErrorException(argument, () -> cause);
+        }
+        return failure;
     }
 }

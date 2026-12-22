@@ -228,6 +228,7 @@ class AsyncRequestBodyPartsReleaseTest {
             writeChunk(out, first.substring(withheld) + file("d2.txt", DOC2) + end());
             out.write(lastChunk());
             out.flush();
+            awaitBodyDiscarded(socket, out);
             assertEquals("0", probe.files(probe.destinations()));
         }
     }
@@ -545,6 +546,7 @@ class AsyncRequestBodyPartsReleaseTest {
             writeChunk(out, first.substring(withheld) + file("d2.txt", DOC2) + end());
             out.write(lastChunk());
             out.flush();
+            awaitBodyDiscarded(socket, out);
             assertEquals("0", probe.files(probe.destinations()));
         }
     }
@@ -653,6 +655,20 @@ class AsyncRequestBodyPartsReleaseTest {
             "micronaut.executors.blocking.number-of-threads", 1);
     }
 
+    /**
+     * Wait until the server is done with the body of the request that was answered before its end
+     * arrived: the next request on the connection is served once the rest of that body was
+     * discarded, so the test does not end, and close the server, while buffers are in flight.
+     */
+    private static void awaitBodyDiscarded(Socket socket, OutputStream out) throws IOException {
+        out.write(chunkedHead("/parts-release/skip"));
+        writeChunk(out, field("name", "Next") + end());
+        out.write(lastChunk());
+        out.flush();
+        Response next = Response.read(socket.getInputStream());
+        assertEquals(200, next.status(), next.head());
+    }
+
     private static ByteBodyHttpResponse<?> exchange(ApplicationContext ctx, String path, Publisher<ReadBuffer> body) throws Exception {
         EmbeddedServer server = ctx.getBean(EmbeddedServer.class);
         RawHttpClient client = ctx.getBean(RawHttpClient.class);
@@ -723,10 +739,12 @@ class AsyncRequestBodyPartsReleaseTest {
 
     /**
      * The delimiter of the next part, which ends the part before it: a part sent with it can be
-     * read whole. The next part is then sent without it, see {@link #rest}.
+     * read whole. The next part is then sent without it, see {@link #rest}. The delimiter line
+     * includes its line break: until the bytes after the boundary arrive, the decoder cannot tell
+     * the delimiter from content that continues the boundary (e.g. {@code --boundaryX}).
      */
     private static String next() {
-        return "--" + BOUNDARY;
+        return "--" + BOUNDARY + "\r\n";
     }
 
     /**

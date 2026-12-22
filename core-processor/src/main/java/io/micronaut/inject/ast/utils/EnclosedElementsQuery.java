@@ -54,8 +54,8 @@ import java.util.function.Predicate;
 @Internal
 public abstract class EnclosedElementsQuery<C, N> {
 
-    private static final int MAX_ITEMS_IN_CACHE = 200;
-    private static final int MAX_RESULTS = 20;
+    private static final int MAX_ITEMS_IN_CACHE = 512;
+    private static final int MAX_RESULTS = 64;
     private final Map<CacheKey, Element> elementsCache = new LinkedHashMap<>();
     private final Map<QueryResultKey, List<?>> resultsCache = new LinkedHashMap<>();
 
@@ -187,7 +187,13 @@ public abstract class EnclosedElementsQuery<C, N> {
                 // Let's try to load the result without predicates and cache it, then apply predicates
                 List<T> valuesWithoutPredicates = (List<T>) resultsCache.get(queryWithoutPredicatesResultKey);
                 if (valuesWithoutPredicates != null) {
-                    return valuesWithoutPredicates.stream().filter(filter).toList();
+                    List<T> filtered = new ArrayList<>(valuesWithoutPredicates.size());
+                    for (T value : valuesWithoutPredicates) {
+                        if (filter.test(value)) {
+                            filtered.add(value);
+                        }
+                    }
+                    return filtered;
                 }
                 elements = getAllElements(nativeClassType, (t1, t2) -> reduceElements(t1, t2, resultWithoutPredicates), resultWithoutPredicates);
                 // This collection is before predicates are applied, we can store it and reuse

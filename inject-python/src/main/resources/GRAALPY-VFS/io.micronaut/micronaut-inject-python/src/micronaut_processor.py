@@ -1,10 +1,15 @@
 import ast
 import builtins
-import inspect
+import enum
 import keyword
+import sys
 import os
+import re
+import types
 import java
 from collections import OrderedDict
+
+from micronaut_facades import SCOPE_NODES, _bound_by, matches_every_subject, scope_bindings
 
 PYTHON_KEYWORD_METHOD_ALIASES = {
     f"{name}_": name
@@ -24,18 +29,35 @@ DecoratorDef = java.type("io.micronaut.python.processing.model.DecoratorDef")
 ArgumentsDef = java.type("io.micronaut.python.processing.model.ArgumentsDef")
 ArgumentDef = java.type("io.micronaut.python.processing.model.ArgumentDef")
 DefaultFactoryDef = java.type("io.micronaut.python.processing.model.DefaultFactoryDef")
+UnevaluatedDefaultDef = java.type("io.micronaut.python.processing.model.UnevaluatedDefaultDef")
+ExcludedFromInitDef = java.type("io.micronaut.python.processing.model.ExcludedFromInitDef")
+AssignedInInitDef = java.type("io.micronaut.python.processing.model.AssignedInInitDef")
 ReturnDef = java.type("io.micronaut.python.processing.model.ReturnDef")
 TypeRef = java.type("io.micronaut.python.processing.model.TypeRef")
 ScriptDef = java.type("io.micronaut.python.processing.model.ScriptDef")
+SourceSpan = java.type("io.micronaut.python.processing.model.SourceSpan")
+PythonDiagnostic = java.type("io.micronaut.python.processing.diagnostic.PythonDiagnostic")
 SuperArgumentDef = java.type("io.micronaut.python.processing.model.SuperArgumentDef")
 _AnnotationTypes = java.type("io.micronaut.python.processing.util.PythonAnnotationTypes")
 _JavaTypes = java.type("io.micronaut.python.processing.util.PythonJavaTypes")
 ElementQuery = java.type("io.micronaut.inject.ast.ElementQuery")
+TypeVar = java.type("io.micronaut.python.processing.model.TypeVar")
 
 
 _JAVA_INT_MIN = -2 ** 31
 _JAVA_INT_MAX = 2 ** 31 - 1
 
+# CPython reports the columns of AST nodes as UTF-8 byte offsets, GraalPy as character offsets; the
+# probe finds out which, so the spans always count characters. It runs on first use, not at import:
+# a module imported from its bytecode cache must not need the compiler.
+_ast_columns_are_bytes = None
+
+
+def ast_columns_are_bytes():
+    global _ast_columns_are_bytes
+    if _ast_columns_are_bytes is None:
+        _ast_columns_are_bytes = ast.parse('"\u00e9"; x\n').body[1].col_offset == 6
+    return _ast_columns_are_bytes
 # The Java types other than the default that a Python type can be declared to map to with Annotated, as in
 # Annotated[datetime, Instant]: an aware datetime is an absolute instant, which LocalDateTime cannot hold.
 # The runtime converts between each pair.
@@ -229,13 +251,49 @@ def is_abc_type_name(type_name):
     return type_name in ("abc.ABC", "ABC")
 
 
+def _cleandoc(doc):
+    """
+    ``inspect.cleandoc``: the common indentation of the lines after the first removed, the first line
+    stripped, the blank lines at both ends dropped. Its own copy: importing ``inspect`` costs every
+    fresh context a fifth of a second, for this one function.
+    """
+    lines = doc.expandtabs().split("\n")
+    margin = sys.maxsize
+    for line in lines[1:]:
+        content = len(line.lstrip(" "))
+        if content:
+            margin = min(margin, len(line) - content)
+    if lines:
+        lines[0] = lines[0].lstrip(" ")
+    if margin < sys.maxsize:
+        for i in range(1, len(lines)):
+            lines[i] = lines[i][margin:]
+    while lines and not lines[-1]:
+        lines.pop()
+    while lines and not lines[0]:
+        lines.pop(0)
+    return "\n".join(lines)
+
+
 class MicronautAstVisitor(ast.NodeVisitor):
 
-    def __init__(self, callback, package_name="", file_name = "Script.py", visitor_context=None, source_root=""):
+    def __init__(self, callback, package_name="", file_name = "Script.py", visitor_context=None, source_root="",
+                 source_path=None, source_text=None, type_checker=None, caches=None):
         self.callback = callback
+        # the lookups shared by the modules of one compilation: the Java class elements of the compiled
+        # Python classes the modules import, which every importing module would otherwise ask javac for
+        self._caches = caches if caches is not None else {}
+        # The type checker collecting the definitions of the compilation, or None when nothing is checked
+        self.type_checker = type_checker
         self.package_name = package_name
         self.visitor_context = visitor_context
         self.source_root = source_root or ""
+        # Where the definitions come from: the path of the source when it has one, else its name. The
+        # source text is needed on a runtime whose AST counts UTF-8 bytes rather than characters (see _span).
+        self.source_path = source_path or file_name or "Unknown"
+        self._source_lines = re.split(r"\r\n|\r|\n", source_text) if source_text is not None else None
+        if type_checker is not None:
+            type_checker.begin_module(self.source_path, self)
         # maintain insertion order
         self.known_decorators = OrderedDict()
         self.known_decorator_functions = OrderedDict()
@@ -243,6 +301,10 @@ class MicronautAstVisitor(ast.NodeVisitor):
         self.python_annotation_decorators = set()
         self.current_class = None
         self.current_class_attributes = []
+        # attribute name -> source of a default that is not a literal (an enum member, a call, a name)
+        self.current_class_unevaluated_defaults = {}
+        # names of the dataclass fields declared with field(init=False), which __init__ does not take
+        self.current_class_non_init_fields = set()
         self.current_class_properties = {}  # Track properties being built: name -> PropertyDef
         self.last_attribute = None  # Track last processed attribute for docstring handling
         self.in_function = False  # Track if we're inside a function definition
@@ -252,12 +314,14 @@ class MicronautAstVisitor(ast.NodeVisitor):
         self.imported_types = {}  # Track imported types: simple_name -> full_qualified_name
         self.annotated_aliases = {}  # Module-level aliases of Annotated[...]: alias name -> the Annotated subscript
         self.imported_source_files = {}  # Track local Python imports: simple_name -> source file
+        self.imported_source_modules = {}  # Track local Python module imports: bound name -> source file
         self.local_annotation_definition_cache = {}
         self.local_annotation_source_loading = set()
         self.local_classes = set()  # Track class names defined in this file
         self.local_constant_values = {}  # Track local class constants visible to annotation expressions
-        self.unresolved_member_errors = []  # Decorator members referencing a Java class member that does not exist
+        self.module_node = None  # The module's AST once visited: how it binds its names, for the static compilation
         self.annotation_instance_assignments = {}  # Module-level names bound to an annotation call, to diagnose Annotated[..., NAME]
+        self.diagnostics = []  # The problems found in the module, as located PythonDiagnostic values
         self.current_class_nested_types = {}  # Track nested classes visible in the current class body
         # Script handling
         self.current_script = None
@@ -266,6 +330,37 @@ class MicronautAstVisitor(ast.NodeVisitor):
         self.current_script_function_candidates = []
         self.current_script_decorators = []
         self.script_name = file_name
+
+    def _span(self, node):
+        """
+        The location of a node in the original source, or None for a node the transformer generated
+        (marked _mn_generated) or a node without a position. Lines are one-based; columns are one-based
+        character offsets, the end column exclusive.
+        """
+        if node is None or getattr(node, "_mn_generated", False):
+            return None
+        line = getattr(node, "lineno", None)
+        if line is None:
+            return None
+        end_line = getattr(node, "end_lineno", None) or line
+        column = self._char_column(line, getattr(node, "col_offset", 0))
+        end_offset = getattr(node, "end_col_offset", None)
+        end_column = self._char_column(end_line, end_offset) if end_offset is not None else column + 1
+        return SourceSpan(self.source_path, line, column + 1, end_line, end_column + 1)
+
+    def _char_column(self, line, column):
+        """
+        The character offset of an AST column: a byte offset on a runtime whose AST counts UTF-8 bytes,
+        already a character offset otherwise.
+        """
+        if not column or not ast_columns_are_bytes() or self._source_lines is None or line < 1 or line > len(self._source_lines):
+            return column or 0
+        return len(self._source_lines[line - 1].encode("utf-8")[:column].decode("utf-8", "replace"))
+
+    def _module_span(self):
+        last = self._source_lines[-1] if self._source_lines else ""
+        lines = len(self._source_lines) if self._source_lines else 1
+        return SourceSpan(self.source_path, 1, 1, lines, len(last) + 1)
 
     def _resolve_top_level_import(self, module_name, imported_name):
         """
@@ -300,6 +395,16 @@ class MicronautAstVisitor(ast.NodeVisitor):
         """
         if self.visitor_context is None or not module_name:
             return None
+        cache = self._caches.setdefault("compiled", {})
+        # the source root is part of the answer: a top-level module of another root may be a package of this one
+        key = (self.source_root, module_name, imported_name)
+        if key in cache:
+            return cache[key]
+        resolved = self._resolve_compiled_python_class_uncached(module_name, imported_name)
+        cache[key] = resolved
+        return resolved
+
+    def _resolve_compiled_python_class_uncached(self, module_name, imported_name):
         candidates = [f"{module_name}.{imported_name}"]
         if "." in module_name:
             candidates.append(f"{module_name.rsplit('.', 1)[0]}.{imported_name}")
@@ -309,8 +414,10 @@ class MicronautAstVisitor(ast.NodeVisitor):
             candidates.append(f"python.{imported_name}")
         for candidate in candidates:
             class_element = self.visitor_context.getClassElement(candidate).orElse(None)
-            if class_element is not None and _JavaTypes.isPythonClass(class_element):
-                return candidate
+            if class_element is not None:
+                # a Java class of that name: the import is a Java import, not a compiled Python class
+                # (asking javac for the package form of a Java import would search the class path in vain)
+                return candidate if _JavaTypes.isPythonClass(class_element) else None
         return None
 
     def _is_compiled_python_package(self, name):
@@ -347,6 +454,16 @@ class MicronautAstVisitor(ast.NodeVisitor):
             return f"{absolute_module}.{imported_name}"
 
         return f"{base_pkg}.{imported_name}" if base_pkg else imported_name
+
+    def _track_imported_source_module(self, binding, source_file):
+        # only an import of the module itself binds a name module-level calls see: import pathlib as defs inside a
+        # function binds a local of that function, and leaves the module's defs as it was
+        if self.in_function or self.current_class is not None:
+            return
+        if source_file is None:
+            self.imported_source_modules.pop(binding, None)
+        else:
+            self.imported_source_modules[binding] = source_file
 
     def _source_file_for_import(self, level, module_name):
         if not self.source_root:
@@ -397,8 +514,7 @@ class MicronautAstVisitor(ast.NodeVisitor):
             return
 
         try:
-            with open(module_file, "r", encoding="utf-8") as source_file:
-                tree = ast.parse(source_file.read(), filename=module_file)
+            tree = _parsed_module_ast(self, module_file)
         except (OSError, SyntaxError, ValueError):
             return
 
@@ -418,8 +534,8 @@ class MicronautAstVisitor(ast.NodeVisitor):
                 self.in_function = True
                 try:
                     is_async = isinstance(node, ast.AsyncFunctionDef)
-                    # Handle property decorators
-                    if self.current_class is not None:
+                    # Handle property decorators (a function defined inside a method is not a member)
+                    if self.current_class is not None and not was_in_function:
                         property_info = self._parse_property_decorators(node)
                         if property_info:
                             if is_async:
@@ -435,10 +551,10 @@ class MicronautAstVisitor(ast.NodeVisitor):
                         member_types = extract_arg_types(self, node)
                         # Filter out micronaut_annotation decorators as they are internal helpers
                         stereotypes = [
-                            decorator_to_function(self, d)
+                            dec
                             for d in node.decorator_list
-                            if (decorator_to_function(self, d) is not None and
-                                not is_micronaut_annotation_decorator(d))
+                            if not is_micronaut_annotation_decorator(d)
+                            and (dec := decorator_to_function(self, d)) is not None
                         ]
                         annotation_name = qualify_local_annotation_name(
                             self,
@@ -465,15 +581,15 @@ class MicronautAstVisitor(ast.NodeVisitor):
                                 self.annotation_type_target_decorators.add(annotation_name)
                                 self.annotation_type_target_decorators.add(node.name)
 
-                        decorator_def = DecoratorDef(node.name, annotation_name, repeated_name, arg_dict, stereotypes, member_decorators, member_types)
+                        decorator_def = DecoratorDef(node.name, annotation_name, repeated_name, arg_dict, stereotypes, member_decorators, member_types).withSpan(self._span(node))
                         self.known_decorators[node.name] = decorator_def
                         self.callback.apply(decorator_def)
                         return node
                     else:
                         decorators = [
-                            decorator_to_function(self, d)
+                            dec
                             for d in node.decorator_list
-                            if decorator_to_function(self, d) is not None
+                            if (dec := decorator_to_function(self, d)) is not None
                         ]
 
                         # Parse function arguments and return type
@@ -497,8 +613,8 @@ class MicronautAstVisitor(ast.NodeVisitor):
 
                         # only an async generator changes the bridge (a Publisher); a plain generator keeps its declared type
                         is_generator = is_async and has_yield(node)
-                        func_def = JavaFuncDef(node.name, arguments, decorators, return_type, "", func_type_params, func_doc, is_abstract, is_static, is_async, has_return_value(node), is_placeholder, is_generator)
-                        if self.current_class is not None:
+                        func_def = JavaFuncDef(node.name, arguments, decorators, return_type, "", func_type_params, func_doc, is_abstract, is_static, is_async, has_return_value(node), is_placeholder, is_generator).withSpan(self._span(node))
+                        if self.current_class is not None and not was_in_function:
                             if node.name == "__init__":
                                 if is_async:
                                     raise ValueError("Async constructors are not supported")
@@ -511,6 +627,8 @@ class MicronautAstVisitor(ast.NodeVisitor):
                             else:
                                 self.current_class = self.current_class.withFunction(func_def)
                         elif self.current_class is None and not was_in_function and node.name != 'micronaut_annotation':
+                            if self.type_checker is not None:
+                                self.type_checker.add_function(self.source_path, func_def, node)
                             if self._is_script_function(node):
                                 self._handle_script_function(func_def)
                             else:
@@ -540,6 +658,12 @@ class MicronautAstVisitor(ast.NodeVisitor):
                     self._handle_script_ann_assign(node)
                 return node
             case ast.ImportFrom():
+                # from annotations import defaults as defs binds a module of the application: its decorators are called
+                # through the name it is bound to. Any other binding replaces the module the name may have held.
+                for alias in node.names:
+                    submodule = ".".join(part for part in (node.module, alias.name) if part)
+                    self._track_imported_source_module(alias.asname or alias.name,
+                                                       self._source_file_for_import(node.level, submodule))
                 # Track imported types for name resolution
                 if node.module:
                     for alias in node.names:
@@ -609,6 +733,11 @@ class MicronautAstVisitor(ast.NodeVisitor):
                     else:
                         # For 'import module', the module name becomes available
                         self.imported_types[alias.name] = mod_name
+                    # a module of the application: its decorators are called through the name it is bound to. Any
+                    # other module replaces the one the name may have held: import pathlib after
+                    # import annotations.paths as pathlib.
+                    self._track_imported_source_module(alias.asname or alias.name,
+                                                       self._source_file_for_import(0, alias.name))
                     # Also expose the last segment of a dotted module for attribute-style usage:
                     # e.g., `import micronaut.context.annotation` allows `annotation.Executable`
                     if '.' in alias.name:
@@ -636,13 +765,15 @@ class MicronautAstVisitor(ast.NodeVisitor):
             case ast.Module():
                 # Process the module and create script element if we have script-level constructs
                 self.current_class = None
+                self.module_node = node
                 self.annotated_aliases.update(self._collect_annotated_aliases(node.body))
                 self.local_classes.update(
                     stmt.name for stmt in node.body if isinstance(stmt, ast.ClassDef)
                 )
                 result = super().visit(node)
-                if self.unresolved_member_errors:
-                    raise ValueError(self.unresolved_member_errors[0])
+                self._report_dynamic_decorators(node)
+                if self.type_checker is not None:
+                    self.type_checker.add_module(self.source_path, self.current_script_decorators)
 
                 # A MicronautTest module owns all of its top-level functions. Other
                 # scripts retain the existing decorated-function-only behavior.
@@ -665,8 +796,10 @@ class MicronautAstVisitor(ast.NodeVisitor):
                         self.current_script_attributes,
                         None,
                         self.current_script_decorators
-                    )
+                    ).withSpan(self._module_span())
                     self.callback.apply(script_def)
+                    if self.type_checker is not None:
+                        self.type_checker.set_script(self.source_path, script_def)
 
                     # Reset script state
                     self.current_script = None
@@ -721,6 +854,8 @@ class MicronautAstVisitor(ast.NodeVisitor):
 
         previous_class = self.current_class
         previous_class_attributes = self.current_class_attributes
+        previous_class_unevaluated_defaults = self.current_class_unevaluated_defaults
+        previous_class_non_init_fields = self.current_class_non_init_fields
         previous_class_properties = self.current_class_properties
         previous_nested_types = self.current_class_nested_types
         previous_last_attribute = self.last_attribute
@@ -733,8 +868,11 @@ class MicronautAstVisitor(ast.NodeVisitor):
             decorators = []
             for d in node.decorator_list:
                 if self._is_dataclass_decorator(d):
-                    # Keep the marker spelling understood by the Java element model, including aliases.
-                    decorators.append(DecoratorDef("dataclass", "dataclasses.dataclass", None, {}, []))
+                    # Keep the marker spelling understood by the Java element model, including aliases;
+                    # @dataclass(init=False) keeps its init member, which tells the class element that the
+                    # class inherits its __init__
+                    members = {"init": False} if self._is_no_init_dataclass_decorator(d) else {}
+                    decorators.append(DecoratorDef("dataclass", "dataclasses.dataclass", None, members, []))
                     continue
                 # First try to get it as a Micronaut decorator
                 micronaut_decorator = decorator_to_function(self, d)
@@ -745,7 +883,7 @@ class MicronautAstVisitor(ast.NodeVisitor):
                     decorator_name = extract_decorator_name(d)
                     if decorator_name:
                         # Create a DecoratorDef for non-Micronaut decorators
-                        simple_decorator = DecoratorDef(decorator_name, decorator_name, None, {}, [])
+                        simple_decorator = DecoratorDef(decorator_name, decorator_name, None, {}, []).withSpan(self._span(d))
                         decorators.append(simple_decorator)
 
             # Extract base classes
@@ -764,8 +902,10 @@ class MicronautAstVisitor(ast.NodeVisitor):
                 self._is_frozen_dataclass_decorator(dec)
                 for dec in node.decorator_list
             )
-            self.current_class = JavaClassDef(class_name, self.package_name, bases, decorators, type_params, [], [], [], None, frozen_dataclass, False, [], class_doc)
+            self.current_class = JavaClassDef(class_name, self.package_name, bases, decorators, type_params, [], [], [], None, frozen_dataclass, False, [], class_doc).withSpan(self._span(node))
             self.current_class_attributes = []
+            self.current_class_unevaluated_defaults = {}
+            self.current_class_non_init_fields = set()
             self.current_class_properties = {}
             self.last_attribute = None
 
@@ -779,7 +919,9 @@ class MicronautAstVisitor(ast.NodeVisitor):
                 result = super().visit(node)
             finally:
                 # Check if this is a dataclass and generate constructor if needed
-                is_dataclass = any(self._is_dataclass_decorator(dec) for dec in node.decorator_list)
+                # @dataclass(init=False) generates no __init__: the class inherits one, as in Python
+                is_dataclass = any(self._is_dataclass_decorator(dec) and not self._is_no_init_dataclass_decorator(dec)
+                                   for dec in node.decorator_list)
 
                 if is_dataclass:
                     # Data's MappedEntity mapper supplies identity indexes; do not shadow it
@@ -805,10 +947,15 @@ class MicronautAstVisitor(ast.NodeVisitor):
                     for attr in self.current_class_attributes:
                         # Only annotated attributes are dataclass fields; an unannotated
                         # class attribute (typed from its literal) is a plain class variable
-                        if attr.annotation() is not None and attr.typeName() and attr.typeName() != "None":
+                        if not attr.isStatic() and attr.annotation() is not None and attr.typeName() and attr.typeName() != "None" \
+                                and attr.name() not in self.current_class_non_init_fields:
                             # Create argument with same name as attribute
                             # a default factory is called by Python: it is not a value the generated code can reproduce
                             default_value = DefaultFactoryDef(attr.defaultFactoryName()) if attr.defaultFactoryName() is not None else attr.value()
+                            unevaluated_default = self.current_class_unevaluated_defaults.get(attr.name())
+                            if unevaluated_default is not None:
+                                # Python evaluates it: the generated code cannot reproduce it, nor take it for None
+                                default_value = UnevaluatedDefaultDef(unevaluated_default)
                             arg_def = ArgumentDef.of(
                                 attr.name(),  # arg_name
                                 attr.annotation() or "",  # annotation
@@ -856,6 +1003,8 @@ class MicronautAstVisitor(ast.NodeVisitor):
 
                 completed_class = self.current_class
                 self.callback.apply(completed_class)
+                if self.type_checker is not None:
+                    self.type_checker.add_class(self.source_path, completed_class, node)
                 if previous_class is not None:
                     # Keep Python nesting in the AST model. Micronaut's bean definition writer
                     # discovers nested configuration readers through enclosed ClassElement
@@ -866,6 +1015,8 @@ class MicronautAstVisitor(ast.NodeVisitor):
         finally:
             self.current_class = previous_class
             self.current_class_attributes = previous_class_attributes
+            self.current_class_unevaluated_defaults = previous_class_unevaluated_defaults
+            self.current_class_non_init_fields = previous_class_non_init_fields
             self.current_class_properties = previous_class_properties
             self.current_class_nested_types = previous_nested_types
             self.last_attribute = previous_last_attribute
@@ -886,6 +1037,17 @@ class MicronautAstVisitor(ast.NodeVisitor):
     def _is_dataclass_decorator(self, decorator):
         target = decorator.func if isinstance(decorator, ast.Call) else decorator
         return self._resolved_callable_name(target) == "dataclasses.dataclass"
+
+    def _is_no_init_dataclass_decorator(self, decorator):
+        """
+        Whether a decorator is @dataclass(init=False), which generates no __init__.
+        """
+        if not isinstance(decorator, ast.Call) or not self._is_dataclass_decorator(decorator):
+            return False
+        for keyword in decorator.keywords:
+            if keyword.arg == "init" and isinstance(keyword.value, ast.Constant):
+                return keyword.value.value is False
+        return False
 
     def _is_frozen_dataclass_decorator(self, decorator):
         if not isinstance(decorator, ast.Call) or not self._is_dataclass_decorator(decorator):
@@ -913,7 +1075,7 @@ class MicronautAstVisitor(ast.NodeVisitor):
                 type_name = self._literal_type(node.value)
 
                 self._track_current_class_constant(attr_name, node.value)
-                attr_def = JavaAttributeDef(attr_name, None, type_name, value, True, [], None, is_static, None)
+                attr_def = JavaAttributeDef(attr_name, None, type_name, value, True, [], None, is_static, None).withSpan(self._span(node))
                 self.current_class_attributes.append(attr_def)
 
     def _handle_ann_assign(self, node):
@@ -956,9 +1118,15 @@ class MicronautAstVisitor(ast.NodeVisitor):
                         nullable_decorator = DecoratorDef("Nullable", "jakarta.annotation.Nullable", None, {}, [])
                         decorators.append(nullable_decorator)
 
-                # Determine if static (heuristic)
-                # For Micronaut properties, treat annotated attributes as instance fields
-                is_static = False
+                # Only a top-level ClassVar is static; Annotated[ClassVar[T], ...] is a dataclass field.
+                type_node = node.annotation
+                if isinstance(type_node, ast.Constant) and isinstance(type_node.value, str):
+                    type_node = self._parse_forward_reference_type(type_node.value)
+                if isinstance(type_node, ast.Subscript):
+                    type_node = type_node.value
+                is_static = type_node is not None and self._extract_type_name(type_node) in ("typing.ClassVar", "typing_extensions.ClassVar")
+                if is_static:
+                    type_name = type_name.typeArguments()[0] if type_name.typeArguments() else TypeRef("object")
 
                 if node.value:
                     self._track_current_class_constant(attr_name, node.value)
@@ -982,7 +1150,24 @@ class MicronautAstVisitor(ast.NodeVisitor):
                     has_default = default is not None or factory is not None or None in keywords
                     value = literal_attribute_value(default) if default is not None else None
                     default_factory_name = self._callable_name(factory) if factory is not None else None
-                attr_def = JavaAttributeDef(attr_name, annotation, type_name, value, has_default, decorators, None, is_static, None, default_factory_name)
+                    init = keywords.get("init")
+                    if isinstance(init, ast.Constant) and init.value is False:
+                        self.current_class_non_init_fields.add(attr_name)
+                        # the value of a field(...) call is not a literal: record that the field is not an __init__
+                        # argument, which tells the class element that only Python initializes the field, whatever
+                        # the signature of __init__ (generated or written by hand)
+                        value = ExcludedFromInitDef(ast.unparse(node.value))
+                    elif default is not None and not self._literal_constant_value(default)[0]:
+                        self.current_class_unevaluated_defaults[attr_name] = ast.unparse(default)
+                    elif factory is not None and default_factory_name is None:
+                        # a factory the processor cannot name (a lambda): Python calls it
+                        self.current_class_unevaluated_defaults[attr_name] = ast.unparse(factory)
+                    elif None in keywords:
+                        # **options the processor cannot read: Python applies what they declare
+                        self.current_class_unevaluated_defaults[attr_name] = ast.unparse(node.value)
+                elif has_default and not self._literal_constant_value(node.value)[0]:
+                    self.current_class_unevaluated_defaults[attr_name] = ast.unparse(node.value)
+                attr_def = JavaAttributeDef(attr_name, annotation, type_name, value, has_default, decorators, None, is_static, None, default_factory_name).withSpan(self._span(node))
                 self.current_class_attributes.append(attr_def)
                 self.last_attribute = attr_def
 
@@ -1100,10 +1285,18 @@ class MicronautAstVisitor(ast.NodeVisitor):
         the processor reads annotations from source and never evaluates the module, so the name resolves to
         nothing and the constraint would be dropped without a word. Recording it here lets
         ``_parse_annotated_metadata`` say so.
+
+        Any other call -- ``STATE = Path(os.environ.get("STATE", "/tmp/state"))`` -- is runtime code the
+        processor has no use for, and its arguments are not read: they need not be constants.
         """
         if self.current_class is not None or not isinstance(value_node, ast.Call):
             return
-        if convert_ast_call_to_decorator(value_node, self) is None:
+        callable_reference = extract_decorator_name(value_node.func)
+        if callable_reference is None or not _resolves_to_annotation_type(self, callable_reference):
+            return
+        # The reference names an annotation, so convert the call as one: convert_ast_call_to_decorator looks only at
+        # imported and known names, and would miss CustomSerde.Serializable(...) when only CustomSerde is imported.
+        if decorator_to_function(self, value_node) is None:
             return
         for target in targets:
             if isinstance(target, ast.Name):
@@ -1129,7 +1322,7 @@ class MicronautAstVisitor(ast.NodeVisitor):
                     self.last_attribute.value(),
                     self.last_attribute.hasDefaultValue(),
                     self.last_attribute.decorators(),
-                    inspect.cleandoc(docstring),
+                    _cleandoc(docstring),
                     self.last_attribute.isStatic(),
                     None,
                     self.last_attribute.defaultFactoryName()
@@ -1171,8 +1364,9 @@ class MicronautAstVisitor(ast.NodeVisitor):
             # Constructor-assigned instance attributes need to be part of the Python
             # source model so generated stubs expose host-readable bean properties.
             # Do not copy injection decorators like @Parameter to the attribute; the
-            # constructor parameter remains the injection point.
-            attr_def = JavaAttributeDef(attr_name, parameter.annotation(), parameter.typeAnnotation(), None, False, [], parameter.documentation(), False, None)
+            # constructor parameter remains the injection point. The value marks an attribute the class body does
+            # not declare: it is not a dataclass field a dataclass subclass takes as an __init__ argument.
+            attr_def = JavaAttributeDef(attr_name, parameter.annotation(), parameter.typeAnnotation(), AssignedInInitDef(stmt.value.id), False, [], parameter.documentation(), False, None).withSpan(self._span(stmt))
             self.current_class_attributes.append(attr_def)
             existing_attributes.add(attr_name)
 
@@ -1310,7 +1504,7 @@ class MicronautAstVisitor(ast.NodeVisitor):
                 is_static = False  # Script attributes should be injectable
                 type_name = None  # No type annotation for simple assignments
 
-                attr_def = JavaAttributeDef(attr_name, None, type_name, value, True, [], None, is_static, None)
+                attr_def = JavaAttributeDef(attr_name, None, type_name, value, True, [], None, is_static, None).withSpan(self._span(node))
                 self.current_script_attributes.append(attr_def)
 
     def _handle_script_ann_assign(self, node):
@@ -1362,7 +1556,7 @@ class MicronautAstVisitor(ast.NodeVisitor):
                 # Script attributes are typically static
                 is_static = False
 
-                attr_def = JavaAttributeDef(attr_name, annotation, type_name, value, has_value, decorators, None, is_static, None)
+                attr_def = JavaAttributeDef(attr_name, annotation, type_name, value, has_value, decorators, None, is_static, None).withSpan(self._span(node))
                 self.current_script_attributes.append(attr_def)
 
     def _declare_injected_argument(self, func_node, arg, type_annotation, markers):
@@ -1379,10 +1573,12 @@ class MicronautAstVisitor(ast.NodeVisitor):
         elif self.current_class is not None and is_static_method(func_node):
             unsupported = "a static or class method"
         if unsupported is not None:
-            self.unresolved_member_errors.append(
+            self.diagnostics.append(PythonDiagnostic.error(
+                "injected-parameter",
                 f"The parameter [{arg.arg}] of [{func_node.name}] is injected with Inject(), which {unsupported} "
-                f"does not support: inject the bean into an attribute instead"
-            )
+                f"does not support: inject the bean into an attribute instead",
+                self._span(arg)
+            ))
             return False
         name = f"micronaut_inject_{func_node.name}_{arg.arg}"
         annotation = ast.unparse(arg.annotation) if arg.annotation is not None else ""
@@ -1408,11 +1604,588 @@ class MicronautAstVisitor(ast.NodeVisitor):
             decorator = self._parse_metadata_call(node)
             return [decorator] if decorator is not None else None
         if isinstance(node, (ast.Name, ast.Attribute)) and self._names_annotation(node):
-            self.unresolved_member_errors.append(
+            self.diagnostics.append(PythonDiagnostic.error(
+                "annotation-not-called",
                 f"The annotation [{ast.unparse(node)}] is a default value without being called: write "
-                f"[{ast.unparse(node)}()] to apply it to the parameter or attribute as a marker"
-            )
+                f"[{ast.unparse(node)}()] to apply it to the parameter or attribute as a marker",
+                self._span(node)
+            ))
         return None
+
+    def _report_dynamic_decorators(self, module):
+        """
+        Warn where a known route or bean decorator is applied while the code runs: called as a function
+        (``http.get("/items")(handler)``), or on a function or class defined inside a loop, a function body,
+        or a conditional, ``try`` or ``with`` block. The processor reads decorators from source and sees only
+        those applied with ``@`` to a definition at module level or in a class body, so such a registration is
+        ignored, and a route answers 404 with no message. A name bound in an enclosing function, such as a
+        parameter that shadows an imported decorator, is not the decorator and is not reported.
+        """
+        # what a node binds and how a statement leaves, by node, for loops; the loops and finally blocks being
+        # read, innermost last, and the bindings at each point an exception may leave the try and with bodies
+        # being read, in the function being read
+        summaries = {}
+        flows = {}
+        frames = []
+        tries = []
+
+        def report(node, decorator, how):
+            self.diagnostics.append(PythonDiagnostic.warning(
+                "dynamic-decorator",
+                f"The decorator [{ast.unparse(decorator)}] is {how}, so it is applied when the code runs and "
+                "the compiler does not see it: the registration is ignored. Apply it with @ to a function or "
+                "class defined at module level or in a class body",
+                self._span(node)
+            ))
+
+        def names_annotation(expression, local_names):
+            parts = []
+            root = expression
+            while isinstance(root, ast.Attribute):
+                parts.insert(0, root.attr)
+                root = root.value
+            if isinstance(root, ast.Name) and root.id in local_names:
+                # bound in an enclosing function: an import of the decorator there is still the decorator
+                imported = local_names[root.id]
+                if imported is _OUTER:
+                    return self._names_annotation(expression)
+                if imported is None or imported is _UNBOUND:
+                    return False
+                full_name = self._resolve_dotted_name(imported.split('.') + parts)
+                return find_known_decorator_by_annotation_name(self, full_name) is not None
+            return self._names_annotation(expression)
+
+        def check_definition(definition, scope, local_names):
+            for decorator in definition.decorator_list:
+                target = decorator.func if isinstance(decorator, ast.Call) else decorator
+                if names_annotation(target, local_names):
+                    report(decorator, target, f"applied to [{definition.name}] {scope}")
+
+        def fork(local_names):
+            # the bindings of one path through the code
+            branch = _FunctionScope(local_names)
+            branch.own = getattr(local_names, "own", frozenset())
+            branch.closure = getattr(local_names, "closure", {})
+            branch.dead = getattr(local_names, "dead", False)
+            branch.initial = getattr(local_names, "initial", {})
+            branch.enclosing = getattr(local_names, "enclosing", None)
+            return branch
+
+        def outside_class(local_names):
+            # the scope the functions, lambdas and comprehensions of a class body see: not the class body's own
+            enclosing = getattr(local_names, "enclosing", None)
+            return local_names if enclosing is None else enclosing
+
+        def merge(local_names, branches):
+            # where paths join, a name holds the value every path that gets there gives it, or one that is not known;
+            # a path that returned, raised, broke or continued does not get there
+            live = [branch for branch in branches if not branch.dead]
+            local_names.dead = not live
+            for name in local_names.own:
+                local_names[name] = single({branch.get(name) for branch in live})
+
+        def single(values):
+            # a path on which the name is not bound yet cannot call it, so it does not make the value unknown
+            if len(values) > 1:
+                values.discard(_UNBOUND)
+            return values.pop() if len(values) == 1 else None
+
+        def bound_values(node):
+            # the values a statement or expression may bind to each name of the scope it runs in, once per node
+            key = id(node)
+            summary = summaries.get(key)
+            if summary is not None:
+                return summary
+            summary = {}
+
+            def bind(name, value):
+                summary.setdefault(name, set()).add(value)
+
+            nested = ()
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                bind(node.name, None)
+            elif isinstance(node, (ast.Lambda, ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)):
+                # only an assignment expression in a comprehension binds outside it
+                for named in ast.walk(node):
+                    if isinstance(named, ast.NamedExpr) and isinstance(named.target, ast.Name):
+                        bind(named.target.id, None)
+            elif isinstance(node, ast.AnnAssign) and node.value is None:
+                pass
+            else:
+                nested = ast.iter_child_nodes(node)
+                if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
+                    bind(node.id, None)
+                elif isinstance(node, ast.Import):
+                    for alias in node.names:
+                        bind(alias.asname or alias.name.split('.')[0], alias.name if alias.asname else alias.name.split('.')[0])
+                elif isinstance(node, ast.ImportFrom):
+                    for alias in node.names:
+                        if alias.name != '*':
+                            bind(alias.asname or alias.name,
+                                 f"{node.module}.{alias.name}" if node.level == 0 and node.module else None)
+                elif isinstance(node, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)) and node.name:
+                    bind(node.name, None)
+                elif isinstance(node, ast.MatchMapping) and node.rest:
+                    bind(node.rest, None)
+            for child in nested:
+                for name, values in bound_values(child).items():
+                    summary.setdefault(name, set()).update(values)
+            summaries[key] = summary
+            return summary
+
+        # how a statement leaves ("normal", "break", "continue", "return" or "raise") and, for each way, what each
+        # name it may bind may hold then: the values, and whether every path that leaves that way binds it
+        def effect(node, definite=True):
+            if node is None:
+                return {}
+            # an assignment expression may be skipped by a short-circuit or a conditional expression
+            definite = definite and not any(isinstance(inner, ast.NamedExpr) for inner in ast.walk(node))
+            return {name: (values, definite) for name, values in bound_values(node).items()}
+
+        def maybe(first):
+            return {name: (values, False) for name, (values, _) in first.items()}
+
+        def compose(first, second):
+            # what the names hold after the first, then the second
+            result = dict(first)
+            for name, (values, definite) in second.items():
+                if definite or name not in first:
+                    result[name] = (values, definite)
+                else:
+                    result[name] = (first[name][0] | values, first[name][1])
+            return result
+
+        def alternative(first, second):
+            # what the names hold after one or the other
+            result = {}
+            for name in first.keys() | second.keys():
+                if name in first and name in second:
+                    result[name] = (first[name][0] | second[name][0], first[name][1] and second[name][1])
+                else:
+                    result[name] = ((first.get(name) or second.get(name))[0], False)
+            return result
+
+        def then(first, second):
+            result = {kind: value for kind, value in first.items() if kind != "normal"}
+            if "normal" in first:
+                for kind, value in second.items():
+                    composed = compose(first["normal"], value)
+                    result[kind] = alternative(result[kind], composed) if kind in result else composed
+            return result
+
+        def either(*flows):
+            result = {}
+            for flow in flows:
+                for kind, value in flow.items():
+                    result[kind] = alternative(result[kind], value) if kind in result else value
+            return result
+
+        def may_raise(statement):
+            return not (isinstance(statement, (ast.Pass, ast.Break, ast.Continue, ast.Global, ast.Nonlocal))
+                        or isinstance(statement, ast.Return)
+                        and (statement.value is None or isinstance(statement.value, ast.Constant)))
+
+        def flow_of(statements):
+            result = {"normal": {}}
+            for statement in statements:
+                result = then(result, flow_statement(statement))
+            return result
+
+        def flow_statement(statement):
+            key = id(statement)
+            result = flows.get(key)
+            if result is None:
+                result = compute_flow(statement)
+                if may_raise(statement):
+                    result = either(result, {"raise": {}})
+                flows[key] = result
+            return result
+
+        def iteration(loop):
+            # what the names hold when an iteration goes on to the next one: at the end of the body or a continue
+            is_while = isinstance(loop, ast.While)
+            body = flow_of(loop.body) if is_while else then({"normal": effect(loop.target)}, flow_of(loop.body))
+            went_on = None
+            for kind in ("normal", "continue"):
+                if kind in body:
+                    went_on = body[kind] if went_on is None else alternative(went_on, body[kind])
+            return body, went_on
+
+        def compute_flow(statement):
+            if isinstance(statement, ast.Return):
+                return {"return": effect(statement.value)}
+            if isinstance(statement, ast.Raise):
+                return {"raise": maybe(effect(statement))}
+            if isinstance(statement, ast.Break):
+                return {"break": {}}
+            if isinstance(statement, ast.Continue):
+                return {"continue": {}}
+            if isinstance(statement, ast.If):
+                if self._is_type_checking_guard(statement.test):
+                    return flow_of(statement.orelse)
+                return then({"normal": effect(statement.test, False)},
+                            either(flow_of(statement.body), flow_of(statement.orelse)))
+            if isinstance(statement, (ast.For, ast.AsyncFor, ast.While)):
+                is_while = isinstance(statement, ast.While)
+                body, went_on = iteration(statement)
+                if is_while and went_on is not None:
+                    # the test runs again before the next iteration
+                    went_on = compose(went_on, effect(statement.test, False))
+                # before the loop runs its else block or breaks, it has run any number of iterations
+                ran = compose(effect(statement.test if is_while else statement.iter, not is_while),
+                              maybe(went_on or {}))
+                result = {}
+                if not (is_while and isinstance(statement.test, ast.Constant) and statement.test.value):
+                    result = then({"normal": ran}, flow_of(statement.orelse))
+                if "break" in body:
+                    result = either(result, {"normal": compose(ran, body["break"])})
+                for kind in ("return", "raise"):
+                    if kind in body:
+                        result = either(result, {kind: compose(ran, body[kind])})
+                return result
+            if isinstance(statement, ast.Match):
+                # as visit_match reads it: a case binds its captures, a failed guard keeps them for the cases
+                # after it, and no case runs only if none of them is unguarded and irrefutable
+                pending = {}
+                cases = []
+                for case in statement.cases:
+                    matched = compose(pending, effect(case.pattern))
+                    if case.guard is not None:
+                        matched = compose(matched, effect(case.guard, False))
+                    cases.append(then({"normal": matched}, flow_of(case.body)))
+                    if case.guard is not None:
+                        pending = alternative(pending, matched)
+                    elif irrefutable(case.pattern):
+                        pending = None
+                        break
+                if pending is not None:
+                    cases.append({"normal": pending})
+                return then({"normal": effect(statement.subject, False)}, either(*cases))
+            if isinstance(statement, (ast.Try, ast.TryStar)):
+                body = flow_of(statement.body)
+                result = then(body, flow_of(statement.orelse))
+                if "raise" in body:
+                    for handler in statement.handlers:
+                        caught = compose(body["raise"], effect(handler.type, False))
+                        if handler.name:
+                            caught = compose(caught, {handler.name: ({None}, True)})
+                        result = either(result, then({"normal": caught}, flow_of(handler.body)))
+                if not statement.finalbody:
+                    return result
+                final = flow_of(statement.finalbody)
+                resumed = {}
+                for kind, value in result.items():
+                    for final_kind, final_value in then({"normal": value}, final).items():
+                        exit_kind = kind if final_kind == "normal" else final_kind
+                        resumed = either(resumed, {exit_kind: final_value})
+                return resumed
+            if isinstance(statement, (ast.With, ast.AsyncWith)):
+                items = {}
+                for item in statement.items:
+                    items = compose(items, effect(item))
+                body = flow_of(statement.body)
+                result = then({"normal": items}, body)
+                if "raise" in body:
+                    # the context manager may suppress an exception raised in the body
+                    result = either(result, {"normal": compose(items, body["raise"])})
+                return result
+            return {"normal": effect(statement)}
+
+        def resume(value, local_names):
+            # the names after a statement that leaves as value says, from what they held before it
+            for name, (values, definite) in value.items():
+                if name in local_names.own:
+                    local_names[name] = single(set(values) | (set() if definite else {local_names.get(name)}))
+            return local_names
+
+        def leave(kind, local_names):
+            # a return, break or continue runs the finally blocks it leaves first
+            for frame in reversed(frames):
+                if frame["kind"] == "finally":
+                    frame["exits"].append((kind, fork(local_names)))
+                    break
+                if kind != "return" and frame["kind"] == "loop":
+                    frame[kind].append(fork(local_names))
+                    break
+            local_names.dead = True
+
+        def visit_function(function, scope, local_names, body_scope):
+            # decorators, defaults and annotations are evaluated where the function is defined, the body in its scope
+            arguments = function.args
+            outer = [*arguments.defaults, *(d for d in arguments.kw_defaults if d is not None)]
+            if not isinstance(function, ast.Lambda):
+                outer += function.decorator_list
+                outer += [a.annotation for a in (*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs,
+                                                 arguments.vararg, arguments.kwarg)
+                          if a is not None and a.annotation is not None]
+                if function.returns is not None:
+                    outer.append(function.returns)
+            for expression in outer:
+                visit(expression, scope, local_names)
+            inner = _function_scope(function, outside_class(local_names))
+            # the loops and try blocks of the enclosing code do not reach into the body
+            enclosing_frames, enclosing_tries = frames[:], tries[:]
+            frames.clear()
+            tries.clear()
+            try:
+                for statement in (function.body if isinstance(function.body, list) else [function.body]):
+                    visit(statement, body_scope, inner)
+            finally:
+                frames[:] = enclosing_frames
+                tries[:] = enclosing_tries
+
+        def visit_comprehension(comprehension, scope, local_names):
+            # the first iterable is evaluated in the enclosing scope, the rest in the comprehension's own scope
+            generators = comprehension.generators
+            visit(generators[0].iter, scope, local_names)
+            inner = fork(outside_class(local_names))
+            for generator in generators:
+                for node in ast.walk(generator.target):
+                    if isinstance(node, ast.Name):
+                        inner[node.id] = None
+            for index, generator in enumerate(generators):
+                if index > 0:
+                    visit(generator.iter, scope, inner)
+                for condition in generator.ifs:
+                    visit(condition, scope, inner)
+            elements = [comprehension.key, comprehension.value] if isinstance(comprehension, ast.DictComp) \
+                else [comprehension.elt]
+            for element in elements:
+                visit(element, scope, inner)
+
+        def rebind(child, local_names):
+            # a function body is read in order: an import or assignment changes the name from that statement on
+            own = local_names.own
+            if isinstance(child, ast.Import):
+                for alias in child.names:
+                    name = alias.asname or alias.name.split('.')[0]
+                    if name in own:
+                        local_names[name] = alias.name if alias.asname else name
+            elif isinstance(child, ast.ImportFrom):
+                for alias in child.names:
+                    name = alias.asname or alias.name
+                    if name in own:
+                        local_names[name] = f"{child.module}.{alias.name}" \
+                            if child.level == 0 and child.module and alias.name != '*' else None
+            elif isinstance(child, ast.Name) and isinstance(child.ctx, (ast.Store, ast.Del)) and child.id in own:
+                local_names[child.id] = None if isinstance(child.ctx, ast.Store) \
+                    else getattr(local_names, "initial", {}).get(child.id, _UNBOUND)
+
+        def bind_definition(definition, local_names):
+            # a def or class binds its name once its decorators have run
+            if definition.name in local_names.own:
+                local_names[definition.name] = None
+
+        def visit_loop(loop, scope, local_names):
+            is_while = isinstance(loop, ast.While)
+            # an iteration starts with what the loop had before it, or with what an earlier iteration that went on
+            # to the next one bound: one that ran to the end of the body or continued, not one that broke
+            _, went_on = iteration(loop)
+            if is_while:
+                # the test runs before every iteration, so it sees the same
+                if went_on is not None:
+                    merge(local_names, [fork(local_names), resume(went_on, fork(local_names))])
+                visit(loop.test, scope, local_names)
+            else:
+                visit(loop.iter, scope, local_names)
+            start = fork(local_names)
+            entry = fork(local_names)
+            if went_on is not None and not is_while:
+                merge(entry, [start, resume(went_on, fork(start))])
+            frames.append({"kind": "loop", "break": [], "continue": []})
+            try:
+                if not is_while:
+                    visit(loop.target, scope, entry)
+                visit_all(loop.body, scope, entry)
+            finally:
+                exits = frames.pop()
+            # the loop ends when its test fails, before the first iteration or after any other, and runs its else
+            # block then; a break leaves it without the else block
+            normal = fork(local_names)
+            merge(normal, [start, entry] + exits["continue"])
+            if is_while and isinstance(loop.test, ast.Constant) and loop.test.value:
+                normal.dead = True
+            visit_all(loop.orelse, scope, normal)
+            merge(local_names, [normal] + exits["break"])
+
+        def irrefutable(pattern):
+            if isinstance(pattern, ast.MatchAs):
+                return pattern.pattern is None or irrefutable(pattern.pattern)
+            return isinstance(pattern, ast.MatchOr) and any(irrefutable(option) for option in pattern.patterns)
+
+        def visit_match(match, scope, local_names):
+            visit(match.subject, scope, local_names)
+            # the path on which no case has run yet: a case whose guard fails has bound its captures already
+            pending = fork(local_names)
+            branches = []
+            for case in match.cases:
+                branch = fork(pending)
+                # the names the pattern captures are bound before the guard and the body run
+                for node in ast.walk(case.pattern):
+                    name = node.rest if isinstance(node, ast.MatchMapping) \
+                        else node.name if isinstance(node, (ast.MatchAs, ast.MatchStar)) else None
+                    if name and name in branch.own:
+                        branch[name] = None
+                visit(case.pattern, scope, branch)
+                failed = None
+                if case.guard is not None:
+                    visit(case.guard, scope, branch)
+                    failed = fork(branch)
+                visit_all(case.body, scope, branch)
+                branches.append(branch)
+                if failed is not None:
+                    merge(pending, [fork(pending), failed])
+                elif irrefutable(case.pattern):
+                    pending.dead = True
+            # no case may run
+            branches.append(pending)
+            merge(local_names, branches)
+
+        def visit_try(statement, scope, local_names):
+            final = None
+            if statement.finalbody:
+                # the finally block also runs when the code before it raises, returns, breaks or continues
+                final = {"kind": "finally", "exits": [], "raised": []}
+                frames.append(final)
+                tries.append(final["raised"])
+            try:
+                # an exception may leave the body before any of its statements, so a handler starts with the
+                # bindings of any of those points
+                exits = [fork(local_names)]
+                tries.append(exits)
+                body = fork(local_names)
+                try:
+                    visit_all(statement.body, scope, body)
+                finally:
+                    tries.pop()
+                exits.append(fork(body))
+                handler_entry = fork(local_names)
+                merge(handler_entry, exits)
+                branches = []
+                for handler in statement.handlers:
+                    branch = fork(handler_entry)
+                    if handler.type is not None:
+                        visit(handler.type, scope, branch)
+                    if handler.name and handler.name in branch.own:
+                        branch[handler.name] = None
+                    visit_all(handler.body, scope, branch)
+                    branches.append(branch)
+                visit_all(statement.orelse, scope, body)
+                merge(local_names, [body] + branches)
+            finally:
+                if final is not None:
+                    tries.pop()
+                    frames.pop()
+            if final is None:
+                return
+            entry = fork(local_names)
+            merge(entry, [fork(local_names)] + final["raised"] + [state for _, state in final["exits"]])
+            visit_all(statement.finalbody, scope, entry)
+            # each path goes on from the finally block with what the block leaves it, if the block ends normally
+            final_flow = flow_of(statement.finalbody)
+            for kind, state in final["exits"]:
+                if not state.dead and "normal" in final_flow:
+                    leave(kind, resume(final_flow["normal"], state))
+            if "normal" in final_flow:
+                resume(final_flow["normal"], local_names)
+            else:
+                local_names.dead = True
+
+        def visit_with(statement, scope, local_names):
+            for item in statement.items:
+                visit(item.context_expr, scope, local_names)
+                if item.optional_vars is not None:
+                    visit(item.optional_vars, scope, local_names)
+            # the context manager may suppress an exception raised in the body, and the code after the block runs
+            suppressed = []
+            tries.append(suppressed)
+            try:
+                visit_all(statement.body, scope, local_names)
+            finally:
+                tries.pop()
+            merge(local_names, [fork(local_names)] + suppressed)
+
+        def visit(child, scope, local_names):
+            if isinstance(child, ast.stmt) and may_raise(child):
+                for exits in tries:
+                    exits.append(fork(local_names))
+            rebind(child, local_names)
+            if (isinstance(child, ast.Call) and isinstance(child.func, ast.Call)
+                    and names_annotation(child.func.func, local_names)):
+                report(child, child.func.func, "called as a function")
+            if isinstance(child, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
+                # the value is evaluated before the targets are bound; an annotation alone binds nothing
+                if child.value is not None:
+                    visit(child.value, scope, local_names)
+                    targets = child.targets if isinstance(child, ast.Assign) else [child.target]
+                    for target in targets:
+                        visit(target, scope, local_names)
+                if isinstance(child, ast.AnnAssign):
+                    visit(child.annotation, scope, local_names)
+            elif isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                if scope is not None:
+                    check_definition(child, scope, local_names)
+                visit_function(child, scope, local_names, f"inside the function [{child.name}]")
+                bind_definition(child, local_names)
+            elif isinstance(child, ast.Lambda):
+                visit_function(child, scope, local_names, scope)
+            elif isinstance(child, (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)):
+                visit_comprehension(child, scope, local_names)
+            elif isinstance(child, ast.ClassDef):
+                if scope is not None:
+                    check_definition(child, scope, local_names)
+                # the class body runs now, in a scope of its own that it reads in order; the loops and try blocks of
+                # the enclosing code see the class statement, which may raise, not the bindings of its body
+                body = _class_scope(child, outside_class(local_names))
+                body.dead = local_names.dead
+                enclosing_frames, enclosing_tries = frames[:], tries[:]
+                frames.clear()
+                tries.clear()
+                try:
+                    walk(child, scope, body)
+                finally:
+                    frames[:] = enclosing_frames
+                    tries[:] = enclosing_tries
+                bind_definition(child, local_names)
+            elif isinstance(child, (ast.For, ast.AsyncFor, ast.While)):
+                visit_loop(child, scope or "inside a loop", local_names)
+            elif isinstance(child, ast.If) and self._is_type_checking_guard(child.test):
+                # the guarded body never runs; its else branch does
+                visit_all(child.orelse, scope or "inside a conditional block", local_names)
+            elif isinstance(child, ast.If):
+                inner = scope or "inside a conditional block"
+                visit(child.test, inner, local_names)
+                body = fork(local_names)
+                visit_all(child.body, inner, body)
+                orelse = fork(local_names)
+                visit_all(child.orelse, inner, orelse)
+                merge(local_names, [body, orelse])
+            elif isinstance(child, ast.Match):
+                visit_match(child, scope or "inside a conditional block", local_names)
+            elif isinstance(child, (ast.Try, ast.TryStar)):
+                visit_try(child, scope or "inside a try block", local_names)
+            elif isinstance(child, (ast.With, ast.AsyncWith)):
+                visit_with(child, scope or "inside a with block", local_names)
+            elif isinstance(child, ast.Return):
+                walk(child, scope, local_names)
+                leave("return", local_names)
+            elif isinstance(child, ast.Raise):
+                walk(child, scope, local_names)
+                local_names.dead = True
+            elif isinstance(child, (ast.Break, ast.Continue)):
+                leave("break" if isinstance(child, ast.Break) else "continue", local_names)
+            else:
+                walk(child, scope, local_names)
+
+        def walk(node, scope, local_names):
+            for child in ast.iter_child_nodes(node):
+                visit(child, scope, local_names)
+
+        def visit_all(nodes, scope, local_names):
+            for node in nodes:
+                visit(node, scope, local_names)
+
+        walk(module, None, _FunctionScope())
 
     def _names_annotation(self, node):
         """Whether an expression names an annotation: a generated or Python-defined decorator, or a qualified one."""
@@ -1436,9 +2209,9 @@ class MicronautAstVisitor(ast.NodeVisitor):
             return False
 
         decorators = [
-            decorator_to_function(self, d)
+            dec
             for d in node.decorator_list
-            if decorator_to_function(self, d) is not None
+            if (dec := decorator_to_function(self, d)) is not None
         ]
         if not decorators:
             return False
@@ -1480,40 +2253,287 @@ class MicronautAstVisitor(ast.NodeVisitor):
             )
         if decorator is None:
             return
-        self.current_script_decorators.append(decorator)
+        self.current_script_decorators.append(decorator.withSpan(self._span(node)))
 
+
+    # Flag and IntFlag are left out: a combination such as Mode.READ | Mode.WRITE is a member of
+    # the Python enum that no constant of a Java enum can stand for.
+    _ENUM_BASE_NAMES = frozenset({'Enum', 'IntEnum', 'StrEnum', 'ReprEnum'})
 
     def _is_enum_class(self, node):
         """
-        Determine if the given ClassDef node represents an enum class.
-        An enum class typically inherits from enum.Enum.
+        Determine if the given ClassDef node represents an enum class: a base bound to
+        enum.Enum, IntEnum, StrEnum or ReprEnum by an import of the enum module, under its own
+        name, an alias, a star import (``from enum import *``) or through the module
+        (``enum.Enum``, ``import enum as e``). A base reads the binding in effect where the class
+        statement runs: a name the scope binds in any other way before it, an assignment
+        (``IntEnum = int``), a definition or another import, is not the enum module's.
         """
+        bindings = self._enum_bindings_at(node)
         for base in node.bases:
-            if isinstance(base, ast.Name) and base.id == 'Enum':
-                return True
-            elif isinstance(base, ast.Attribute):
-                # Handle enum.Enum
-                if (isinstance(base.value, ast.Name) and base.value.id == 'enum' and
-                    base.attr == 'Enum'):
+            if isinstance(base, ast.Name):
+                if bindings.get(base.id) in self._ENUM_BASES:
                     return True
+            elif (isinstance(base, ast.Attribute) and base.attr in self._ENUM_BASE_NAMES
+                  and isinstance(base.value, ast.Name) and bindings.get(base.value.id) == 'enum'):
+                return True
         return False
+
+    # A name that every path binds to one of the supported enum bases, though not the same one on each: the
+    # generated Java enum is the same for each of them, its constants the class's members.
+    _ANY_ENUM_BASE = 'enum.*'
+
+    _ENUM_BASES = frozenset(f'enum.{name}' for name in _ENUM_BASE_NAMES) | {_ANY_ENUM_BASE}
+
+    # the compound statements whose blocks may run in part, more than once or not at all
+    _ENUM_BINDING_BRANCHES = (ast.If, ast.For, ast.AsyncFor, ast.While, ast.With, ast.AsyncWith,
+                              ast.Try, ast.TryStar, ast.Match)
+
+    def _enum_bindings_at(self, node):
+        """
+        What the names the bases of a class statement read are bound to where it runs: ``enum.<member>``
+        for a name an import from the enum module binds, ``enum`` for a name ``import enum`` binds, and an
+        empty string for a name bound in any other way; an unbound name is left out. Computed once per
+        module, in source order; a class without bases records nothing.
+        """
+        tree = self.module_node
+        cached = getattr(self, "_enum_bindings_cache", None)
+        if cached is None or cached[0] is not tree:
+            recorded = {}
+            if tree is not None:
+                self._record_enum_bindings(tree.body, {}, None, recorded, set())
+            cached = (tree, recorded)
+            self._enum_bindings_cache = cached
+        recorded = cached[1].get(id(node))
+        return recorded[1] if recorded is not None and recorded[0] is node else {}
+
+    def _record_enum_bindings(self, statements, local, module, recorded, rebound, declared_global=frozenset()):
+        """
+        Walks the statements of one scope in source order, updating ``local``, the scope's own bindings, and
+        recording for each class statement the bindings of the names its bases read. The module's scope has no
+        ``module``. A class body is a scope of its own over ``module``: a name it does not bind (yet), or declares
+        global, is the module's. A function that declares a name global may rebind the module's name whenever it
+        runs, so for every statement after its definition: ``rebound`` collects those names as the walk goes. The
+        blocks of a compound statement are walked path by path, and their bindings joined where the paths meet.
+        """
+        for statement in statements:
+            self._record_enum_statement(statement, local, module, recorded, rebound, declared_global)
+            for name in declared_global:
+                local.pop(name, None)
+            rebound.update(name for node in ast.walk(statement) if isinstance(node, ast.Global) for name in node.names)
+
+    def _record_enum_statement(self, statement, local, module, recorded, rebound, declared_global):
+        """Records the class statements of one statement and updates ``local`` with what it binds."""
+        def walk(statements, start):
+            self._record_enum_bindings(statements, start, module, recorded, rebound, declared_global)
+            return start
+
+        if isinstance(statement, ast.ClassDef):
+            read = {name.id for base in statement.bases for name in ast.walk(base) if isinstance(name, ast.Name)}
+            if read:
+                recorded[id(statement)] = (statement, {
+                    name: value for name in read
+                    if (value := self._enum_binding(name, local, module, rebound)) is not None
+                })
+            # the body runs once, now, over the module's bindings as they stand
+            self._record_enum_bindings(statement.body, {}, local if module is None else module, recorded, rebound,
+                                       self._declared_global(statement.body))
+            local[statement.name] = ''
+        elif isinstance(statement, (ast.Import, ast.ImportFrom)):
+            local.update(self._enum_import_bindings(statement))
+        elif isinstance(statement, ast.If):
+            self._bind_other_names([statement.test], local)
+            # an absent else is a path that leaves every binding in place
+            ends = [walk(arm, dict(local)) for arm in (statement.body, statement.orelse)]
+            self._join_enum_bindings(local, ends)
+        elif isinstance(statement, (ast.Try, ast.TryStar)):
+            # a handler runs from wherever the body stopped; an exception it raises leaves the statement, and so
+            # does one the else block raises
+            raised = self._enum_bindings_anywhere(statement.body, local)
+            ends = [walk(statement.body + statement.orelse, dict(local))]
+            for handler in statement.handlers:
+                start = dict(raised)
+                if isinstance(statement, ast.TryStar) and len(ends) > 1:
+                    # one exception group may run several except* handlers, each after the ones before it
+                    self._join_enum_bindings(start, [raised] + ends[1:])
+                if handler.name:
+                    start[handler.name] = ''
+                end = walk(handler.body, start)
+                if handler.name:
+                    # the name of the exception is deleted when the handler completes
+                    end.pop(handler.name, None)
+                ends.append(end)
+            self._join_enum_bindings(local, ends)
+            walk(statement.finalbody, local)
+        elif isinstance(statement, ast.Match):
+            self._bind_other_names([statement.subject], local)
+            # a pattern that fails to match may have bound some of its names, a guard that fails any of its own
+            tried = self._enum_bindings_anywhere(
+                [case.pattern for case in statement.cases]
+                + [case.guard for case in statement.cases if case.guard is not None], local)
+            ends = []
+            for case in statement.cases:
+                start = dict(tried)
+                self._bind_other_names([case.pattern] + ([case.guard] if case.guard is not None else []), start)
+                ends.append(walk(case.body, start))
+            if not matches_every_subject(statement):
+                ends.append(tried)
+            self._join_enum_bindings(local, ends)
+        elif isinstance(statement, self._ENUM_BINDING_BRANCHES):
+            # a loop may run its blocks any number of times and stop at any statement, and a context manager may
+            # suppress an exception raised at any statement of its body: each block starts, and the statement
+            # ends, with any binding the statement may make
+            anywhere = self._enum_bindings_anywhere([statement], local)
+            for block in (statement.body, getattr(statement, 'orelse', [])):
+                walk(block, dict(anywhere))
+            local.update(anywhere)
+        else:
+            self._bind_other_names([statement], local)
+
+    class _PartlyBound:
+        """
+        A scope's binding of a name on some of the paths to where the walk stands: on the others the scope leaves the
+        name unbound, and a read of it finds what the enclosing scope, or the builtins, give it then.
+        """
+        __slots__ = ('value',)
+
+        def __init__(self, value):
+            self.value = value
+
+    _BUILTIN_NAMES = frozenset(dir(builtins))
+
+    def _enum_binding(self, name, local, module, rebound):
+        """What a name is bound to where the walk stands, or None where it is unbound."""
+        entry = local.get(name)
+        if module is not None:
+            # a class body reads its own binding, else the module's, as the module's stands now
+            if isinstance(entry, str):
+                return entry
+            enclosing = self._enum_binding(name, module, None, rebound)
+        elif name in rebound:
+            return ''
+        elif isinstance(entry, str):
+            return entry
+        else:
+            # a builtin is none of the enum module's
+            enclosing = '' if name in self._BUILTIN_NAMES else None
+        if entry is None or enclosing is None:
+            return enclosing if entry is None else entry.value
+        return self._join_enum_values({entry.value, enclosing})
+
+    def _join_enum_bindings(self, local, ends):
+        """Sets ``local`` to the bindings where the paths that end with the bindings ``ends`` meet."""
+        joined = {name: self._join_enum_entries([end.get(name) for end in ends]) for name in set().union(*ends)}
+        local.clear()
+        local.update(joined)
+
+    def _join_enum_entries(self, entries):
+        """
+        One entry for a name a scope binds as ``entries`` do on the paths that meet: None where a path leaves it
+        unbound, a :class:`_PartlyBound` where some path may.
+        """
+        values = set()
+        partly = False
+        for entry in entries:
+            if isinstance(entry, str):
+                values.add(entry)
+            else:
+                partly = True
+                if entry is not None:
+                    values.add(entry.value)
+        if not values:
+            return None
+        value = self._join_enum_values(values)
+        return self._PartlyBound(value) if partly else value
+
+    def _join_enum_values(self, values):
+        """
+        One binding for a name that may have any of ``values``: the one, an enum base where every one is, or
+        none of the enum module's.
+        """
+        if len(values) == 1:
+            return next(iter(values))
+        return self._ANY_ENUM_BASE if values <= self._ENUM_BASES else ''
+
+    def _enum_bindings_anywhere(self, nodes, local):
+        """``local`` updated with what the walk may have bound having stopped anywhere in ``nodes``."""
+        possible = {}
+        for node in nodes:
+            for name, value in self._enum_bindings_in(node):
+                possible.setdefault(name, []).append(value)
+        anywhere = dict(local)
+        for name, values in possible.items():
+            anywhere[name] = self._join_enum_entries([local.get(name)] + values)
+        return anywhere
+
+    @staticmethod
+    def _bind_other_names(nodes, local):
+        """Binds the names the nodes bind in their scope other than by an import to none of the enum module's."""
+        local.update(dict.fromkeys(scope_bindings(nodes), ''))
+
+    @staticmethod
+    def _declared_global(body):
+        """The names a class body declares global, outside the scopes nested in it."""
+        names = set()
+        pending = list(body)
+        while pending:
+            node = pending.pop()
+            if isinstance(node, ast.Global):
+                names.update(node.names)
+            elif not isinstance(node, SCOPE_NODES):
+                pending.extend(ast.iter_child_nodes(node))
+        return frozenset(names)
+
+    def _enum_bindings_in(self, statement):
+        """The names a node and the nodes in it bind in its scope, each with what one binding binds it to."""
+        found = []
+        pending = [statement]
+        while pending:
+            node = pending.pop()
+            if isinstance(node, (ast.Import, ast.ImportFrom)):
+                found.extend(self._enum_import_bindings(node).items())
+                continue
+            names = set()
+            _bound_by(node, names)
+            found.extend((name, '') for name in names)
+            if not isinstance(node, SCOPE_NODES):
+                # the body of a definition, a lambda or a comprehension binds names of its own scope
+                pending.extend(ast.iter_child_nodes(node))
+        return found
+
+    @staticmethod
+    def _enum_import_bindings(statement):
+        """What an import binds its names to: a member of the enum module, the module, or neither."""
+        bound = {}
+        if isinstance(statement, ast.ImportFrom):
+            from_enum = statement.module == 'enum' and statement.level == 0
+            for alias in statement.names:
+                if alias.name == '*':
+                    if from_enum:
+                        bound.update({name: f'enum.{name}' for name in enum.__all__})
+                else:
+                    bound[alias.asname or alias.name] = f'enum.{alias.name}' if from_enum else ''
+        else:
+            for alias in statement.names:
+                bound[alias.asname or alias.name.split('.')[0]] = 'enum' if alias.name == 'enum' else ''
+        return bound
 
     def _extract_enum_values(self, node):
         """
         Extract enum values from the class body.
-        Enum values are typically uppercase assignments to names.
+        Supports both regular assignments and annotated assignments (``NAME: T = value``).
         """
         enum_values = []
         for item in node.body:
-            if isinstance(item, ast.Assign):
-                # Check if this is a simple assignment to a name
-                if (len(item.targets) == 1 and isinstance(item.targets[0], ast.Name)):
-                    name = item.targets[0].id
-                    # Skip special/private attributes
-                    if not name.startswith('_') and not name.startswith('__'):
-                        # For enums, values are typically uppercase or specific patterns
-                        # For now, collect all non-private assignments as potential enum values
-                        enum_values.append(name)
+            target = None
+            if isinstance(item, ast.Assign) and len(item.targets) == 1:
+                target = item.targets[0]
+            elif isinstance(item, ast.AnnAssign) and item.value is not None:
+                target = item.target
+            if isinstance(target, ast.Name):
+                name = target.id
+                if not name.startswith('_'):
+                    enum_values.append(name)
         return enum_values
 
     def _is_annotated_name(self, node):
@@ -1593,12 +2613,14 @@ class MicronautAstVisitor(ast.NodeVisitor):
                             if (decorator_reference in self.annotation_instance_assignments
                                     and decorator_reference not in self.known_decorators
                                     and decorator_reference not in self.imported_types):
-                                self.unresolved_member_errors.append(
+                                self.diagnostics.append(PythonDiagnostic.error(
+                                    "annotation-alias",
                                     f"[{decorator_reference}] in Annotated[...] is a name bound to "
                                     f"[{self.annotation_instance_assignments[decorator_reference]}], not an annotation. "
                                     "Annotations are read from source and never evaluated, so this one would be "
-                                    "dropped, taking any constraint it carries with it. Write the annotation inline."
-                                )
+                                    "dropped, taking any constraint it carries with it. Write the annotation inline.",
+                                    self._span(metadata)
+                                ))
                                 continue
                             decorator = self.to_decorator_from_reference(decorator_reference)
                             decorators.append(decorator)
@@ -1718,7 +2740,9 @@ class MicronautAstVisitor(ast.NodeVisitor):
         if len(tail) == 1:
             nested_type = self.java_type_assignments.get(tail[0])
             if nested_type and (
-                base == root
+                # a root that is not a known name; an imported module (import pathlib) maps to itself too, and
+                # pathlib.Path is not the Path this module defines
+                (base == root and root not in self.imported_types)
                 or nested_type.startswith(f"{base}.")
                 or nested_type.startswith(f"{base}$")
             ):
@@ -1853,11 +2877,17 @@ class MicronautAstVisitor(ast.NodeVisitor):
             left = self._extract_type_name(type_node.left)
             right = self._extract_type_name(type_node.right)
             return left == 'None' or right == 'None'
+        elif isinstance(type_node, ast.Subscript) and self._is_typing_union_name(self._extract_type_name(type_node.value)):
+            # Union[str, None]
+            return any(self._is_nullable_union_type(arg) for arg in self._extract_subscript_args(type_node))
         elif isinstance(type_node, ast.Name):
             return type_node.id == 'None'
         elif isinstance(type_node, ast.Constant) and type_node.value is None:
             return True
         return False
+
+    def _is_typing_union_name(self, type_name):
+        return type_name in ("Union", "typing.Union")
 
     def _is_nullable_type_annotation(self, type_annotation):
         """
@@ -1868,12 +2898,9 @@ class MicronautAstVisitor(ast.NodeVisitor):
             # Legacy string handling
             return type_annotation == 'None' or any(part.strip() == 'None' for part in type_annotation.split('|'))
         elif hasattr(type_annotation, 'name'):
-            # TypeRef object: None itself, a union containing None, or a nullable type argument
-            return (
-                type_annotation.isNone()
-                or type_annotation.isNullableUnion()
-                or any(self._is_nullable_type_annotation(type_arg) for type_arg in type_annotation.typeArguments())
-            )
+            # TypeRef object: None itself or a union containing None; a nullable type argument
+            # (list[str | None]) makes the elements nullable, not the attribute
+            return type_annotation.isNone() or type_annotation.isNullableUnion()
         else:
             return False
 
@@ -1962,8 +2989,8 @@ class MicronautAstVisitor(ast.NodeVisitor):
         Creates or updates PropertyDef instances in self.current_class_properties.
         """
         if property_name not in self.current_class_properties:
-            # Create new property
-            self.current_class_properties[property_name] = PropertyDef(property_name)
+            # Create new property, located at its first accessor
+            self.current_class_properties[property_name] = PropertyDef(property_name).withSpan(self._span(func_node))
 
         property_def = self.current_class_properties[property_name]
 
@@ -1973,22 +3000,24 @@ class MicronautAstVisitor(ast.NodeVisitor):
         func_doc = self._extract_docstring(func_node)
 
         decorators = [
-            decorator_to_function(self, d)
+            dec
             for d in func_node.decorator_list
             if not self._is_python_property_decorator(d, func_node.name)
-            and decorator_to_function(self, d) is not None
+            and (dec := decorator_to_function(self, d)) is not None
         ]
 
         is_abstract = is_abstract_method(func_node)
         is_static = is_static_method(func_node)
 
-        func_def = JavaFuncDef(func_node.name, arguments, decorators, return_type_annotation, "", [], func_doc, is_abstract, is_static, False, has_return_value(func_node), is_placeholder_method(func_node), None)
+        func_def = JavaFuncDef(func_node.name, arguments, decorators, return_type_annotation, "", [], func_doc, is_abstract, is_static, False, has_return_value(func_node), is_placeholder_method(func_node), None).withSpan(self._span(func_node))
 
         # Update the property based on type
         if property_type == "getter":
             property_def = property_def.withGetter(func_def)
         elif property_type == "setter":
             property_def = property_def.withSetter(func_def)
+        elif property_type == "deleter":
+            property_def = property_def.withDeleter(func_def)
 
         self.current_class_properties[property_name] = property_def
 
@@ -1999,7 +3028,6 @@ class MicronautAstVisitor(ast.NodeVisitor):
         Handles both Python 3.12+ type_params and Generic[T] syntax.
         """
         type_params = []
-        TypeVar = java.type("io.micronaut.python.processing.model.TypeVar")
 
         def add_type_var(name):
             if any(existing.name() == name for existing in type_params):
@@ -2031,8 +3059,11 @@ class MicronautAstVisitor(ast.NodeVisitor):
                     type_var = TypeVar(name, bound, constraints)
                     type_params.append(type_var)
         else:
-            # Check for Generic[T] syntax in bases (Python < 3.12)
-            for base in node.bases:
+            # Check for Generic[T] syntax in bases (Python < 3.12). A Generic[...] base fixes the order of the type
+            # parameters, whatever the other bases name before it: class C(Base[B, A], Generic[A, B]) is C<A, B>
+            generic_bases = [base for base in node.bases if isinstance(base, ast.Subscript)
+                             and isinstance(base.value, ast.Name) and base.value.id == 'Generic']
+            for base in (generic_bases or node.bases):
                 if isinstance(base, ast.Subscript):
                     # Check if it's Generic[...]
                     if isinstance(base.value, ast.Name) and base.value.id == 'Generic':
@@ -2064,7 +3095,6 @@ class MicronautAstVisitor(ast.NodeVisitor):
         Handles Python 3.12+ type_params syntax and older syntax by parsing from type annotations.
         """
         type_params = []
-        TypeVar = java.type("io.micronaut.python.processing.model.TypeVar")
 
         # Check if the function node has type_params (Python 3.12+)
         if hasattr(func_node, 'type_params') and func_node.type_params:
@@ -2145,7 +3175,7 @@ class MicronautAstVisitor(ast.NodeVisitor):
                     # Create TypeVar objects for each parameter name
                     if param_name and param_name not in seen:
                         seen.add(param_name)
-                        type_params.append(self.type_vars.get(param_name) or java.type("io.micronaut.python.processing.model.TypeVar")(param_name, None, []))
+                        type_params.append(self.type_vars.get(param_name) or TypeVar(param_name, None, []))
 
         return type_params
 
@@ -2156,8 +3186,6 @@ class MicronautAstVisitor(ast.NodeVisitor):
         """
         if not (isinstance(call_node, ast.Call) and isinstance(call_node.func, ast.Name) and call_node.func.id == 'TypeVar'):
             return None
-
-        TypeVar = java.type("io.micronaut.python.processing.model.TypeVar")
 
         # Extract arguments
         args = call_node.args
@@ -2269,6 +3297,9 @@ class MicronautAstVisitor(ast.NodeVisitor):
             type_args = self._extract_subscript_args(type_node)
             # Recursively parse each type argument
             type_arg_defs = [self._parse_type(arg) for arg in type_args]
+            if self._is_typing_union_name(base_name):
+                # Union[str, None] is str | None
+                return TypeRef.unionOf(type_arg_defs)
             return TypeRef(base_name, type_arg_defs)
         elif isinstance(type_node, ast.BinOp) and isinstance(type_node.op, ast.BitOr):
             # PEP 604 unions stay structured: TypeRef("|", [members...]), None included, so the Java
@@ -2372,7 +3403,7 @@ class MicronautAstVisitor(ast.NodeVisitor):
             if isinstance(first_stmt, ast.Expr) and isinstance(first_stmt.value, ast.Constant):
                 # Python 3.8+ uses ast.Constant for string literals
                 if isinstance(first_stmt.value.value, str):
-                    return inspect.cleandoc(first_stmt.value.value)
+                    return _cleandoc(first_stmt.value.value)
         return None
 
     def parse_function_arguments(self, func_node):
@@ -2450,7 +3481,7 @@ class MicronautAstVisitor(ast.NodeVisitor):
             # Get parameter documentation
             param_doc = param_docs.get(arg_name, None)
 
-            argument = ArgumentDef.of(arg_name, annotation, type_annotation, default_value, has_default, decorators, param_doc)
+            argument = ArgumentDef.of(arg_name, annotation, type_annotation, default_value, has_default, decorators, param_doc).withSpan(self._span(arg))
             arguments.append(argument.withInjected(True) if injected else argument)
 
         vararg = func_node.args.vararg
@@ -2468,7 +3499,7 @@ class MicronautAstVisitor(ast.NodeVisitor):
                     type_annotation = self._parse_type(vararg.annotation)
             param_doc = param_docs.get(vararg.arg, None)
             arguments.append(
-                ArgumentDef.of(vararg.arg, annotation, type_annotation, None, False, decorators, param_doc).withVariadic(True)
+                ArgumentDef.of(vararg.arg, annotation, type_annotation, None, False, decorators, param_doc).withVariadic(True).withSpan(self._span(vararg))
             )
 
         return ArgumentsDef.of(arguments)
@@ -2521,8 +3552,18 @@ def is_nested_annotation_member_import(visitor, annotation_name):
         return False
 
 def decorator_to_function(visitor, node):
-    DecoratorDef = java.type("io.micronaut.python.processing.model.DecoratorDef")
+    """
+    The DecoratorDef a decorator expression resolves to, located at that expression, or None when the
+    expression is not a decorator the processor knows.
+    """
+    decorator = _resolve_decorator(visitor, node)
+    if decorator is None or visitor is None or not hasattr(visitor, "_span"):
+        return decorator
+    span = visitor._span(node)
+    return decorator.withSpan(span) if span is not None else decorator
 
+
+def _resolve_decorator(visitor, node):
     match node:
         # when only a decorator is specified it is represented as ast.Name with an ID
         case ast.Name():
@@ -2761,17 +3802,58 @@ def _names_a_real_annotation(visitor, annotation_name):
     Whether ``annotation_name`` is an annotation rather than any other call the walker passes through here.
 
     This path also sees ordinary calls in a module body -- ``print(f'...')`` arrives as a member of
-    ``@print`` -- and those are not annotations, carry no metadata and must not be diagnosed.
+    ``@print``, ``Path(os.environ.get(...))`` as a member of ``@pathlib.Path`` -- and those are not
+    annotations, carry no metadata and must not be diagnosed.
     """
     if not annotation_name:
         return False
-    simple_name = annotation_name.split(".")[-1]
-    return (
-        simple_name in visitor.known_decorators
-        or simple_name in visitor.imported_types
-        or annotation_name in visitor.imported_types
-        or find_known_decorator_by_annotation_name(visitor, annotation_name) is not None
-    )
+    return _resolves_to_annotation_type(visitor, annotation_name)
+
+
+def _resolves_to_annotation_type(visitor, reference):
+    """
+    Whether a callable reference -- ``Named``, ``inject.Named``, ``jakarta.inject.Named`` -- names an annotation:
+    a decorator the processor knows, a decorator defined in an imported Python module or a Java annotation type.
+
+    Being imported is not enough: ``from pathlib import Path`` is an import too, and ``Path(...)`` is runtime code
+    the processor neither reads nor evaluates. Without a visitor context nothing can be looked up, so an imported
+    name keeps counting as an annotation, as it always has.
+
+    Only an unqualified reference names a decorator of this module by its simple name: ``pathlib.Path`` is not the
+    module's own ``Path`` decorator.
+    """
+    parts = reference.split(".")
+    simple_name = parts[-1]
+    if len(parts) == 1 and simple_name in visitor.known_decorators:
+        return True
+    resolved = visitor._resolve_dotted_name(parts) if hasattr(visitor, "_resolve_dotted_name") else reference
+    if find_known_decorator_by_annotation_name(visitor, resolved) is not None:
+        return True
+    visitor_context = getattr(visitor, "visitor_context", None)
+    if visitor_context is None:
+        return simple_name in visitor.imported_types or reference in visitor.imported_types
+    cache = visitor._caches.setdefault("annotation_types", {}) if isinstance(getattr(visitor, "_caches", None), dict) else {}
+    if resolved not in cache:
+        class_element = _java_class_element(visitor_context, resolved)
+        cache[resolved] = class_element is not None and class_element_is_annotation_type(class_element)
+    if cache[resolved]:
+        return True
+    if len(parts) == 1:
+        # An imported Python decorator: a class named after its annotation, or a function such as nested_ann that
+        # declares one with @micronaut_annotation("defaults.Nested"). The binding names the function, which the
+        # import resolved as package.function, whatever the name it is bound to here.
+        source_file = getattr(visitor, "imported_source_files", {}).get(simple_name)
+        if source_file is None:
+            return False
+        decorators = local_annotation_decorators(visitor, source_file, resolved)
+        return resolved in decorators.values() or resolved.rsplit(".", 1)[-1] in decorators
+    # A qualified reference names a Python decorator only through the module of the application that defines it
+    # (defs.nested_ann with annotations.defaults imported as defs), never by its last name: with Path imported from
+    # a module of the application, pathlib.Path is still not that decorator.
+    source_file = getattr(visitor, "imported_source_modules", {}).get(".".join(parts[:-1]))
+    if source_file is None:
+        return False
+    return simple_name in local_annotation_decorators(visitor, source_file, resolved)
 
 
 def convert_ast_call_to_decorator(node, visitor=None):
@@ -2784,37 +3866,45 @@ def convert_ast_call_to_decorator(node, visitor=None):
     resolved_reference = decorator_reference
     if "." in decorator_reference and hasattr(visitor, '_resolve_dotted_name'):
         resolved_reference = visitor._resolve_dotted_name(decorator_reference.split("."))
-    if (
-        simple_name in visitor.known_decorators
-        or simple_name in visitor.imported_types
-        or decorator_reference in visitor.imported_types
-        or find_known_decorator_by_annotation_name(visitor, resolved_reference) is not None
-    ):
-        return decorator_to_function(visitor, node)
-    return None
+    if "." in decorator_reference:
+        # a qualified call is an annotation only by its full reference: pathlib.Path(...) is neither the module's own
+        # Path decorator nor a Path imported from elsewhere
+        is_annotation = (decorator_reference in visitor.imported_types
+                         or _resolves_to_annotation_type(visitor, decorator_reference))
+    else:
+        is_annotation = (simple_name in visitor.known_decorators
+                         or simple_name in visitor.imported_types
+                         or find_known_decorator_by_annotation_name(visitor, resolved_reference) is not None)
+    return decorator_to_function(visitor, node) if is_annotation else None
 
 def convert_annotation_member_value(annotation_name, member_name, node, visitor=None):
     try:
         value = convert_ast_value(node, visitor)
         if (visitor is not None
-                and _names_a_real_annotation(visitor, annotation_name)
-                and _is_ast_dump_fallback(node, value)):
+                and _is_ast_dump_fallback(node, value)
+                and _names_a_real_annotation(visitor, annotation_name)):
             # convert_ast_value could not make a constant of this expression and fell back to dumping the
             # AST. Left alone that dump becomes the member's value, so the annotation carries nonsense --
             # a computed `defaultValue` publishes the parameter as required, a computed constraint bound
             # stops constraining. Say so rather than emit it.
-            visitor.unresolved_member_errors.append(
+            visitor.diagnostics.append(PythonDiagnostic.error(
+                "annotation-member-constant",
                 f"The value [{ast.unparse(node)}] of member [{member_name}] of @{annotation_name} is not a "
                 "compile-time constant. Annotation arguments are read from source and never evaluated; "
-                "use a literal."
-            )
+                "use a literal, a module or class attribute bound to a literal, or a Java constant. "
+                "A value only known at run time, such as an environment variable, belongs in configuration "
+                "(a ${...} placeholder where the member supports one).",
+                visitor._span(node) if hasattr(visitor, "_span") else None
+            ))
             return ast.unparse(node)
         return value
     except UnresolvedAnnotationMemberError as e:
-        # reported once the module is visited; the value stays the dotted name meanwhile
-        visitor.unresolved_member_errors.append(
-            f"Cannot resolve the value [{ast.unparse(node)}] of member [{member_name}] of @{annotation_name}: {e}"
-        )
+        # reported with the module's other problems; the value stays the dotted name meanwhile
+        visitor.diagnostics.append(PythonDiagnostic.error(
+            "unresolved-annotation-member",
+            f"Cannot resolve the value [{ast.unparse(node)}] of member [{member_name}] of @{annotation_name}: {e}",
+            visitor._span(node) if hasattr(visitor, "_span") else None
+        ))
         return ast.unparse(node)
 
 
@@ -3199,24 +4289,49 @@ def local_decorator_targets_annotation_type(decorator, visitor=None):
 
     return decorator.annotationName() in local_annotation_definitions(visitor, source_file, decorator.annotationName())
 
+def _parsed_module_ast(visitor, source_file):
+    caches = getattr(visitor, "_caches", None)
+    ast_cache = caches.setdefault("parsed_module_asts", {}) if isinstance(caches, dict) else None
+    key = os.path.realpath(source_file)
+    if ast_cache is not None and key in ast_cache:
+        return ast_cache[key]
+    with open(source_file, "r", encoding="utf-8") as source:
+        tree = ast.parse(source.read(), filename=source_file)
+    if ast_cache is not None:
+        ast_cache[key] = tree
+    return tree
+
+
 def local_annotation_definitions(visitor, source_file, annotation_name):
     """
     The annotation names the decorators of an imported module define, parsed once per module. Every decorator
     imported from a module belongs to that module's package, so any one of their names gives the package the
     nested visitor qualifies the definitions it finds with.
     """
-    cache = getattr(visitor, "local_annotation_definition_cache", {})
-    cached = cache.get(source_file)
+    return frozenset(local_annotation_decorators(visitor, source_file, annotation_name).values())
+
+
+_NO_LOCAL_DECORATORS = types.MappingProxyType({})
+
+
+def local_annotation_decorators(visitor, source_file, annotation_name):
+    """
+    The decorators an imported module defines, by the name of the function or class that defines each, with the
+    annotation name it declares; parsed once per module, as for local_annotation_definitions.
+    """
+    caches = getattr(visitor, "_caches", None)
+    cache = caches.setdefault("local_annotation_definitions", {}) if isinstance(caches, dict) else getattr(visitor, "local_annotation_definition_cache", {})
+    key = os.path.realpath(source_file)
+    cached = cache.get(key)
     if cached is not None:
         return cached
 
     loading = getattr(visitor, "local_annotation_source_loading", set())
-    if source_file in loading:
-        return frozenset()
-    loading.add(source_file)
+    if key in loading:
+        return _NO_LOCAL_DECORATORS
+    loading.add(key)
     try:
-        with open(source_file, "r", encoding="utf-8") as source:
-            tree = ast.parse(source.read(), filename=source_file)
+        tree = _parsed_module_ast(visitor, source_file)
 
         package_name = annotation_name.rsplit(".", 1)[0] if "." in annotation_name else ""
         class NoOpCallback:
@@ -3228,23 +4343,24 @@ def local_annotation_definitions(visitor, source_file, annotation_name):
             package_name,
             os.path.basename(source_file),
             visitor.visitor_context,
-            visitor.source_root
+            visitor.source_root,
+            caches=caches
         )
         nested_visitor.local_annotation_definition_cache = cache
         nested_visitor.local_annotation_source_loading = loading
         nested_visitor.visit(tree)
-        definitions = frozenset(
-            definition.annotationName()
-            for definition in nested_visitor.known_decorators.values()
-        )
-        cache[source_file] = definitions
-        return definitions
+        decorators = types.MappingProxyType({
+            name: definition.annotationName()
+            for name, definition in nested_visitor.known_decorators.items()
+        })
+        cache[key] = decorators
+        return decorators
     except (OSError, SyntaxError, ValueError):
         # The imported module cannot be read or parsed: it defines no decorators the compiler can see.
-        cache[source_file] = frozenset()
-        return frozenset()
+        cache[key] = _NO_LOCAL_DECORATORS
+        return _NO_LOCAL_DECORATORS
     finally:
-        loading.discard(source_file)
+        loading.discard(key)
 
 def annotation_targets_annotation_type(annotation_name, visitor=None):
     """
@@ -3381,3 +4497,124 @@ def extract_parameter_documentation(func_node):
         param_docs[param_name] = ' '.join(param_description).strip()
 
     return param_docs
+
+
+def _function_scope(function, enclosing):
+    """
+    The names visible in the body of a function or lambda, each mapped to the dotted name it imports, or to ``None``
+    for any other value. Names the function binds itself (``own``) start unbound (``_UNBOUND``), its parameters with
+    ``None``, and _report_dynamic_decorators
+    updates them as it reads the body in order. A name an enclosing function binds holds there the value every
+    binding of that function gives it (``closure``), since the body runs when the function is called, after any of
+    them. Names the function declares ``global`` are left out, since they name the module's binding; names it
+    declares ``nonlocal`` keep the enclosing binding. A comprehension's own variables are left out: they are bound in
+    its own scope.
+    """
+    enclosing_closure = getattr(enclosing, "closure", {})
+    inherited = {name: enclosing_closure.get(name, value) for name, value in enclosing.items()}
+    arguments = function.args
+    values = {argument.arg: {None} for argument in (*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs)}
+    values.update((argument.arg, {None}) for argument in (arguments.vararg, arguments.kwarg) if argument is not None)
+    if isinstance(function, ast.Lambda):
+        return _FunctionScope({**inherited, **{name: None for name in values}})
+    declared, declared_global = _bound_names(function.body, values)
+    scope = _FunctionScope((name, value) for name, value in inherited.items() if name not in declared_global)
+    scope.own = frozenset(name for name in values if name not in declared)
+    parameters = {argument.arg for argument in (*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs,
+                                                arguments.vararg, arguments.kwarg) if argument is not None}
+    scope.update((name, None if name in parameters else _UNBOUND) for name in scope.own)
+    scope.closure = {name: next(iter(values[name])) if len(values[name]) == 1 else None for name in scope.own}
+    return scope
+
+
+def _class_scope(definition, enclosing):
+    """
+    The names visible in a class body, read in order as _report_dynamic_decorators reads a function body. A name the
+    body binds (``own``) holds, until it does, what the enclosing scope gives it, or ``_OUTER`` for the module's
+    binding. The functions, lambdas and comprehensions of the body do not see its names: they see ``enclosing``.
+    """
+    values = {}
+    declared, declared_global = _bound_names(definition.body, values)
+    scope = _FunctionScope((name, value) for name, value in enclosing.items() if name not in declared_global)
+    scope.own = frozenset(name for name in values if name not in declared)
+    scope.initial = {name: scope.get(name, _OUTER) for name in scope.own}
+    scope.update(scope.initial)
+    scope.closure = getattr(enclosing, "closure", {})
+    scope.enclosing = enclosing
+    return scope
+
+
+def _bound_names(body, values):
+    """
+    Add to values each name the statements of a function or class body bind, with the dotted names it may import or
+    ``None``, leaving out the bodies of the functions and classes they define; return the names the body declares
+    ``global`` or ``nonlocal``, and those it declares ``global``.
+    """
+
+    def bind(name, value):
+        values.setdefault(name, set()).add(value)
+
+    declared_global = set()
+    declared = set()
+    pending = list(body)
+    while pending:
+        node = pending.pop()
+        if isinstance(node, (ast.Global, ast.Nonlocal)):
+            declared.update(node.names)
+            if isinstance(node, ast.Global):
+                declared_global.update(node.names)
+            continue
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            bind(node.name, None)
+            continue
+        if isinstance(node, ast.Lambda):
+            continue
+        if isinstance(node, (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)):
+            # only an assignment expression inside binds in the function
+            for named in ast.walk(node):
+                if isinstance(named, ast.NamedExpr) and isinstance(named.target, ast.Name):
+                    bind(named.target.id, None)
+            continue
+        if isinstance(node, ast.AnnAssign) and node.value is None:
+            # an annotation alone makes a name local without giving it a value
+            if isinstance(node.target, ast.Name):
+                values.setdefault(node.target.id, set())
+            continue
+        if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
+            bind(node.id, None)
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                name = alias.asname or alias.name.split('.')[0]
+                bind(name, alias.name if alias.asname else name)
+        elif isinstance(node, ast.ImportFrom):
+            for alias in node.names:
+                if alias.name != '*':
+                    bind(alias.asname or alias.name,
+                         f"{node.module}.{alias.name}" if node.level == 0 and node.module else None)
+        elif isinstance(node, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)) and node.name:
+            bind(node.name, None)
+        elif isinstance(node, ast.MatchMapping) and node.rest:
+            bind(node.rest, None)
+        pending.extend(ast.iter_child_nodes(node))
+    return declared, declared_global
+
+
+# the value of a name a function has not bound yet on a path
+_UNBOUND = object()
+# the value of a name a class body has not bound yet, where the enclosing scope is the module: the module's binding
+_OUTER = object()
+
+
+class _FunctionScope(dict):
+    """
+    The names visible in a function body, as _function_scope gives them, or in a class body, as _class_scope gives
+    them; ``own`` are those the function or class binds itself, whose value changes as the body is read in order, and
+    ``closure`` the value each of them holds for the functions defined in the body. ``dead`` marks a path that
+    returned, raised, broke or continued. In a class body, ``initial`` is the value each of its own names holds until
+    the body binds it, and ``enclosing`` the scope its functions, lambdas and comprehensions see.
+    """
+    own = frozenset()
+    closure = {}
+    dead = False
+    initial = {}
+    enclosing = None

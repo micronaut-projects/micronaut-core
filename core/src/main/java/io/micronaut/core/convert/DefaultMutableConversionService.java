@@ -65,6 +65,10 @@ import java.text.DecimalFormat;
 import java.text.NumberFormat;
 import java.text.ParseException;
 import java.text.SimpleDateFormat;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -75,6 +79,7 @@ import java.util.Date;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -88,11 +93,14 @@ import java.util.OptionalInt;
 import java.util.OptionalLong;
 import java.util.Properties;
 import java.util.Queue;
+import java.util.SequencedSet;
 import java.util.Set;
 import java.util.StringJoiner;
 import java.util.TimeZone;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Function;
 
 import static io.micronaut.core.reflect.ReflectionUtils.EMPTY_CLASS_ARRAY;
@@ -105,44 +113,87 @@ import static io.micronaut.core.reflect.ReflectionUtils.EMPTY_CLASS_ARRAY;
  */
 public class DefaultMutableConversionService implements MutableConversionService {
 
+    static final TypeConverter UNCONVERTIBLE = (object, targetType, context) -> Optional.empty();
     private static final int CACHE_MAX = 256;
     private static final int CACHE_EVICTION_BATCH = 64;
-    private static final TypeConverter UNCONVERTIBLE = (object, targetType, context) -> Optional.empty();
+    /**
+     * The maximum length of a string converted to {@link BigInteger} or {@link BigDecimal}. Parsing
+     * costs quadratic time in the number of digits.
+     */
+    private static final int MAX_BIG_NUMBER_LENGTH = 1000;
+    private static final Argument<String> DEFAULT_MAP_KEY_ARGUMENT = Argument.of(String.class, "K");
+    private static final Argument<String> DEFAULT_PROPERTIES_VAL_ARGUMENT = Argument.of(String.class, "V");
+    private static final Argument<Object> DEFAULT_MAP_VAL_ARGUMENT = Argument.of(Object.class, "V");
 
-    private static final Map<Class<?>, List<Class<?>>> COMMON_TYPE_HIERARCHY = CollectionUtils.newHashMap(30);
+    private static final Map<Class<?>, List<Class<?>>> COMMON_TYPE_HIERARCHY = HashMap.newHashMap(48);
 
     static {
-        // Optimize common hierarchy scenarios
-        COMMON_TYPE_HIERARCHY.put(String.class, List.of(String.class, CharSequence.class, Object.class));
-        COMMON_TYPE_HIERARCHY.put(CharSequence.class, List.of(CharSequence.class, Object.class));
-        COMMON_TYPE_HIERARCHY.put(Character.class, List.of(Character.class, Object.class));
-        COMMON_TYPE_HIERARCHY.put(Number.class, List.of(Number.class, Object.class));
-        COMMON_TYPE_HIERARCHY.put(Integer.class, List.of(Integer.class, Number.class, Object.class));
-        COMMON_TYPE_HIERARCHY.put(Double.class, List.of(Double.class, Number.class, Object.class));
-        COMMON_TYPE_HIERARCHY.put(Float.class, List.of(Float.class, Number.class, Object.class));
-        COMMON_TYPE_HIERARCHY.put(Long.class, List.of(Long.class, Number.class, Object.class));
-        COMMON_TYPE_HIERARCHY.put(Short.class, List.of(Short.class, Number.class, Object.class));
-        COMMON_TYPE_HIERARCHY.put(Byte.class, List.of(Byte.class, Number.class, Object.class));
-        COMMON_TYPE_HIERARCHY.put(BigInteger.class, List.of(BigInteger.class, Number.class, Object.class));
-        COMMON_TYPE_HIERARCHY.put(BigDecimal.class, List.of(BigDecimal.class, Number.class, Object.class));
-        COMMON_TYPE_HIERARCHY.put(Iterable.class, List.of(Iterable.class, Object.class));
-        COMMON_TYPE_HIERARCHY.put(Collection.class, List.of(Collection.class, Iterable.class, Object.class));
-        COMMON_TYPE_HIERARCHY.put(List.class, List.of(List.class, Collection.class, Iterable.class, Object.class));
-        COMMON_TYPE_HIERARCHY.put(Set.class, List.of(Set.class, Collection.class, Iterable.class, Object.class));
-        COMMON_TYPE_HIERARCHY.put(ArrayList.class, List.of(ArrayList.class, List.class, Collection.class, Iterable.class, Object.class));
-        COMMON_TYPE_HIERARCHY.put(LinkedList.class, List.of(LinkedList.class, List.class, Collection.class, Iterable.class, Object.class));
-        COMMON_TYPE_HIERARCHY.put(HashSet.class, List.of(HashSet.class, Set.class, Collection.class, Iterable.class, Object.class));
-        COMMON_TYPE_HIERARCHY.put(LinkedHashSet.class, List.of(LinkedHashSet.class, Set.class, Collection.class, Iterable.class, Object.class));
-        COMMON_TYPE_HIERARCHY.put(Map.class, List.of(Map.class, Object.class));
-        COMMON_TYPE_HIERARCHY.put(HashMap.class, List.of(HashMap.class, Map.class, Object.class));
-        COMMON_TYPE_HIERARCHY.put(LinkedHashMap.class, List.of(LinkedHashMap.class, Map.class, Object.class));
+        // Precompute full type hierarchies for common types so lookups match ClassUtils.resolveHierarchy exactly
+        Class<?>[] commonTypes = {
+            Object.class,
+            String.class,
+            CharSequence.class,
+            Boolean.class,
+            Character.class,
+            Number.class,
+            Integer.class,
+            Double.class,
+            Float.class,
+            Long.class,
+            Short.class,
+            Byte.class,
+            BigInteger.class,
+            BigDecimal.class,
+            Optional.class,
+            OptionalInt.class,
+            OptionalLong.class,
+            URI.class,
+            URL.class,
+            UUID.class,
+            Duration.class,
+            Instant.class,
+            LocalDate.class,
+            LocalDateTime.class,
+            Date.class,
+            String[].class,
+            Object[].class,
+            byte[].class,
+            int[].class,
+            Iterable.class,
+            Collection.class,
+            List.class,
+            Set.class,
+            ArrayList.class,
+            LinkedList.class,
+            HashSet.class,
+            LinkedHashSet.class,
+            Map.class,
+            HashMap.class,
+            LinkedHashMap.class
+        };
+        for (Class<?> commonType : commonTypes) {
+            COMMON_TYPE_HIERARCHY.put(commonType, List.copyOf(ClassUtils.resolveHierarchy(commonType)));
+        }
     }
+
+    /**
+     * The converters looked up for pairs, replaced by a new generation after each registration or removal of a
+     * converter: a lookup writes what it found to the generation it started with, so that what it read before a
+     * change does not outlive it.
+     */
+    @SuppressWarnings("java:S3077") // the generation is replaced, not mutated through the field: volatile only publishes it
+    volatile ConverterCache converterCache = new ConverterCache();
 
     /**
      * The internal converters added during the startup.
      * The collection should be modified in the synchronous way only during the startup, after that it should be immutable.
      */
-    private final Map<ConvertiblePair, TypeConverter> internalConverters = CollectionUtils.newHashMap(300);
+    private final Map<ConvertiblePair, TypeConverter> internalConverters = HashMap.newHashMap(300);
+
+    /**
+     * Two-level identity lookup for unformatted internal converters: avoids ConvertiblePair allocation on hot lookups.
+     */
+    private final IdentityHashMap<Class<?>, IdentityHashMap<Class<?>, TypeConverter>> internalUnformatted = new IdentityHashMap<>(32);
 
     /**
      * The custom converters added after the startup or in a way we cannot prevent concurrent access.
@@ -150,9 +201,49 @@ public class DefaultMutableConversionService implements MutableConversionService
     private final Map<ConvertiblePair, TypeConverter> customConverters = new ConcurrentHashMap<>();
 
     /**
-     * The additional converters which are variations of different converters.
+     * Two-level concurrent lookup for unformatted custom converters.
      */
-    private final Map<ConvertiblePair, TypeConverter> converterCache = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<Class<?>, ConcurrentHashMap<Class<?>, TypeConverter>> customUnformatted = new ConcurrentHashMap<>();
+
+    private volatile boolean hasCustomConverters;
+
+    /**
+     * True while batch-registering internal converters during startup/reset so cache invalidation runs once.
+     */
+    private boolean batchRegistering;
+
+    /**
+     * True when an internal registration replaced the converter of a pair: a resolved converter can hold the
+     * converter it replaced without having written to the cache, so the generation must change even in a batch.
+     */
+    private boolean internalConverterReplaced;
+
+    /**
+     * The converter each pair was registered for: the pair's own converter, or the one a variation of
+     * the source type was registered with, so that a removal takes the variations that still belong
+     * to the converter and leaves a pair something else registered since.
+     */
+    private final Map<ConvertiblePair, Registration> internalConverterOwners = CollectionUtils.newHashMap(300);
+    private final Map<ConvertiblePair, Registration> customConverterOwners = new ConcurrentHashMap<>();
+
+    /**
+     * The converters of strings to the primitive arguments, which {@link #resolveConverter(Class, Argument)}
+     * returns for {@link Argument#INT} and the other constants: they look up the converter on the first
+     * conversion, like any resolved converter.
+     */
+    private final DefaultConversionServiceConverters.CachingResolvedConverter<String, Integer> stringToInt =
+        new DefaultConversionServiceConverters.CachingResolvedConverter<>(this, String.class, Argument.INT);
+    private final DefaultConversionServiceConverters.CachingResolvedConverter<String, Long> stringToLong =
+        new DefaultConversionServiceConverters.CachingResolvedConverter<>(this, String.class, Argument.LONG);
+    private final DefaultConversionServiceConverters.CachingResolvedConverter<String, Double> stringToDouble =
+        new DefaultConversionServiceConverters.CachingResolvedConverter<>(this, String.class, Argument.DOUBLE);
+    private final DefaultConversionServiceConverters.CachingResolvedConverter<String, Boolean> stringToBoolean =
+        new DefaultConversionServiceConverters.CachingResolvedConverter<>(this, String.class, Argument.BOOLEAN);
+
+    /**
+     * Whether this is the default conversion service itself, not a subclass that may override a conversion.
+     */
+    private final boolean exactClass = getClass() == DefaultMutableConversionService.class;
 
     /**
      * The mutable conversion service which is adding new converters to the internal collection which is not synchronized.
@@ -167,6 +258,16 @@ public class DefaultMutableConversionService implements MutableConversionService
         @Override
         public <S, T> void addConverter(Class<S> sourceType, Class<T> targetType, TypeConverter<S, T> typeConverter) {
             addInternalConverter(sourceType, targetType, typeConverter);
+        }
+
+        @Override
+        public <S, T> boolean removeConverter(Class<S> sourceType, Class<T> targetType) {
+            return removeConverterAnalyzeSource(internalConverters, sourceType, targetType, null);
+        }
+
+        @Override
+        public <S, T> boolean removeConverter(Class<S> sourceType, Class<T> targetType, TypeConverter<S, T> typeConverter) {
+            return removeConverterAnalyzeSource(internalConverters, sourceType, targetType, typeConverter);
         }
 
         @Override
@@ -228,52 +329,168 @@ public class DefaultMutableConversionService implements MutableConversionService
         if (object == null || targetType == null || context == null) {
             return Optional.empty();
         }
-        if (targetType == Object.class) {
-            return Optional.of((T) object);
-        }
         targetType = targetType.isPrimitive() ? (Class<T>) ReflectionUtils.getWrapperType(targetType) : targetType;
-        if (targetType.isInstance(object) && !(object instanceof Iterable) && !(object instanceof Map)) {
+        if (isUnchanged(object, targetType)) {
             return Optional.of((T) object);
         }
 
-        final AnnotationMetadata annotationMetadata = context.getAnnotationMetadata();
-        String formattingAnnotation;
-        if (annotationMetadata.hasStereotypeNonRepeating(Format.class)) {
-            formattingAnnotation = annotationMetadata.getAnnotationNameByStereotype(Format.class).orElse(null);
-        } else {
-            formattingAnnotation = null;
-        }
-        ConvertiblePair pair = new ConvertiblePair(sourceType, targetType, formattingAnnotation);
-        TypeConverter<Object, T> typeConverter = findConverter(pair);
-        if (typeConverter == null) {
-            typeConverter = findTypeConverter(sourceType, targetType, formattingAnnotation);
-            addToConverterCache(pair, typeConverter);
-        }
+        String formattingAnnotation = context == ConversionContext.DEFAULT ? null : formattingAnnotation(context.getAnnotationMetadata());
+        TypeConverter<Object, T> typeConverter = resolveTypeConverter(sourceType, targetType, formattingAnnotation);
         if (typeConverter == UNCONVERTIBLE) {
             return Optional.empty();
         }
         return typeConverter.convert(object, targetType, context);
     }
 
+    @SuppressWarnings("unchecked")
     @Override
-    public <S, T> boolean canConvert(Class<S> sourceType, Class<T> targetType) {
-        ConvertiblePair pair = new ConvertiblePair(sourceType, targetType, null);
-        TypeConverter<Object, T> typeConverter = findConverter(pair);
-        if (typeConverter == null) {
-            typeConverter = findTypeConverter(sourceType, targetType, null);
-            addToConverterCache(pair, typeConverter);
-            return typeConverter != UNCONVERTIBLE;
+    public <T> Optional<T> convert(@Nullable Object object, Argument<T> targetType) {
+        if (object == null) {
+            return Optional.empty();
         }
-        return typeConverter != UNCONVERTIBLE;
+        if (exactClass) {
+            Class<T> type = targetType.getType();
+            Class<T> wrappedType = type.isPrimitive() ? (Class<T>) ReflectionUtils.getWrapperType(type) : type;
+            if (isUnchanged(object, wrappedType)) {
+                return Optional.of((T) object);
+            }
+            return convert(object, (Class<Object>) object.getClass(), wrappedType, ImmutableArgumentConversionContext.of(targetType));
+        }
+        return MutableConversionService.super.convert(object, targetType);
+    }
+
+    @SuppressWarnings("unchecked")
+    @Override
+    public <S, T> Optional<T> convert(@Nullable S object, Class<? super S> sourceType, Argument<T> targetType) {
+        if (object == null) {
+            return Optional.empty();
+        }
+        if (exactClass) {
+            Class<T> type = targetType.getType();
+            Class<T> wrappedType = type.isPrimitive() ? (Class<T>) ReflectionUtils.getWrapperType(type) : type;
+            if (isUnchanged(object, wrappedType)) {
+                return Optional.of((T) object);
+            }
+            return convert(object, sourceType, wrappedType, ImmutableArgumentConversionContext.of(targetType));
+        }
+        return MutableConversionService.super.convert(object, sourceType, targetType);
+    }
+
+    @SuppressWarnings("unchecked")
+    @Override
+    public <T> T convertRequired(@Nullable Object value, Class<T> type) {
+        if (exactClass && value != null) {
+            Class<T> wrappedType = type.isPrimitive() ? (Class<T>) ReflectionUtils.getWrapperType(type) : type;
+            if (isUnchanged(value, wrappedType)) {
+                return (T) value;
+            }
+        }
+        return MutableConversionService.super.convertRequired(value, type);
+    }
+
+    @SuppressWarnings("unchecked")
+    @Override
+    public <S, T> TypeConverter<S, T> resolveConverter(Class<S> sourceType, Argument<T> argument) {
+        if (!exactClass) {
+            // a subclass may override the conversion: it converts every value
+            return MutableConversionService.super.resolveConverter(sourceType, argument);
+        }
+        if (sourceType == String.class) {
+            // shared: the values of requests convert strings to these arguments, e.g. with NamedValues.getInt
+            if (argument == Argument.INT) {
+                return (TypeConverter<S, T>) stringToInt;
+            } else if (argument == Argument.LONG) {
+                return (TypeConverter<S, T>) stringToLong;
+            } else if (argument == Argument.DOUBLE) {
+                return (TypeConverter<S, T>) stringToDouble;
+            } else if (argument == Argument.BOOLEAN) {
+                return (TypeConverter<S, T>) stringToBoolean;
+            }
+        }
+        return new DefaultConversionServiceConverters.CachingResolvedConverter<>(this, sourceType, argument);
     }
 
     @Nullable
-    private <T, S> TypeConverter<T, S> findConverter(ConvertiblePair pair) {
+    static String formattingAnnotation(AnnotationMetadata annotationMetadata) {
+        if (annotationMetadata == AnnotationMetadata.EMPTY_METADATA) {
+            return null;
+        }
+        if (annotationMetadata.hasStereotypeNonRepeating(Format.class)) {
+            return annotationMetadata.getAnnotationNameByStereotype(Format.class).orElse(null);
+        }
+        return null;
+    }
+
+    @SuppressWarnings("unchecked")
+    private <T> TypeConverter<Object, T> resolveTypeConverter(Class<?> sourceType, Class<T> targetType, @Nullable String formattingAnnotation) {
+        if (formattingAnnotation == null) {
+            IdentityHashMap<Class<?>, TypeConverter> targetMap = internalUnformatted.get(sourceType);
+            if (targetMap != null) {
+                TypeConverter<Object, T> converter = targetMap.get(targetType);
+                if (converter != null) {
+                    return converter;
+                }
+            }
+            return resolveUnformattedFromCache(sourceType, targetType, converterCache);
+        }
+        return resolveTypeConverter(sourceType, targetType, formattingAnnotation, converterCache);
+    }
+
+    @SuppressWarnings("unchecked")
+    private <T> TypeConverter<Object, T> resolveUnformattedFromCache(Class<?> sourceType, Class<T> targetType, ConverterCache cache) {
+        TypeConverter<Object, T> typeConverter = cache.getUnformatted(sourceType, targetType);
+        if (typeConverter == null) {
+            if (hasCustomConverters) {
+                ConcurrentHashMap<Class<?>, TypeConverter> customTargets = customUnformatted.get(sourceType);
+                if (customTargets != null) {
+                    typeConverter = customTargets.get(targetType);
+                }
+            }
+            if (typeConverter == null) {
+                typeConverter = findTypeConverter(sourceType, targetType, null);
+            }
+            cache.putUnformatted(sourceType, targetType, typeConverter);
+        }
+        return typeConverter;
+    }
+
+    @SuppressWarnings("unchecked")
+    final <T> TypeConverter<Object, T> resolveTypeConverter(Class<?> sourceType, Class<T> targetType, @Nullable String formattingAnnotation, ConverterCache cache) {
+        if (formattingAnnotation == null) {
+            IdentityHashMap<Class<?>, TypeConverter> targetMap = internalUnformatted.get(sourceType);
+            if (targetMap != null) {
+                TypeConverter<Object, T> converter = targetMap.get(targetType);
+                if (converter != null) {
+                    return converter;
+                }
+            }
+            return resolveUnformattedFromCache(sourceType, targetType, cache);
+        }
+        ConvertiblePair pair = new ConvertiblePair(sourceType, targetType, formattingAnnotation);
+        TypeConverter<Object, T> typeConverter = findConverter(pair, cache);
+        if (typeConverter == null) {
+            // the exact pair first: the hierarchy of a primitive source type is empty
+            typeConverter = hasCustomConverters ? customConverters.get(pair) : null;
+            if (typeConverter == null) {
+                typeConverter = findTypeConverter(sourceType, targetType, formattingAnnotation);
+            }
+            cache.put(pair, typeConverter);
+        }
+        return typeConverter;
+    }
+
+    @Override
+    public <S, T> boolean canConvert(Class<S> sourceType, Class<T> targetType) {
+        return resolveTypeConverter(sourceType, targetType, null) != UNCONVERTIBLE;
+    }
+
+    @Nullable
+    private <T, S> TypeConverter<T, S> findConverter(ConvertiblePair pair, ConverterCache cache) {
         TypeConverter typeConverter = internalConverters.get(pair);
         if (typeConverter != null) {
             return typeConverter;
         }
-        return converterCache.get(pair);
+        return cache.converters.get(pair);
     }
 
     @Nullable
@@ -282,12 +499,39 @@ public class DefaultMutableConversionService implements MutableConversionService
         if (typeConverter != null) {
             return typeConverter;
         }
-        return customConverters.get(pair);
+        return hasCustomConverters ? customConverters.get(pair) : null;
     }
 
     @Override
     public <S, T> void addConverter(Class<S> sourceType, Class<T> targetType, TypeConverter<S, T> typeConverter) {
-        addConverterAnalyzeSource(customConverters, sourceType, targetType, typeConverter);
+        // a registration and a removal of custom converters do not overlap: a removal takes what it read
+        synchronized (customConverterOwners) {
+            addConverterAnalyzeSource(customConverters, sourceType, targetType, typeConverter, new Registration(typeConverter, sourceType, targetType));
+            hasCustomConverters = true;
+            invalidateConverterCache();
+        }
+    }
+
+    @Override
+    public <S, T> boolean removeConverter(Class<S> sourceType, Class<T> targetType) {
+        synchronized (customConverterOwners) {
+            boolean removed = removeConverterAnalyzeSource(customConverters, sourceType, targetType, null);
+            if (removed) {
+                hasCustomConverters = !customConverters.isEmpty();
+            }
+            return removed;
+        }
+    }
+
+    @Override
+    public <S, T> boolean removeConverter(Class<S> sourceType, Class<T> targetType, TypeConverter<S, T> typeConverter) {
+        synchronized (customConverterOwners) {
+            boolean removed = removeConverterAnalyzeSource(customConverters, sourceType, targetType, typeConverter);
+            if (removed) {
+                hasCustomConverters = !customConverters.isEmpty();
+            }
+            return removed;
+        }
     }
 
     /**
@@ -301,14 +545,19 @@ public class DefaultMutableConversionService implements MutableConversionService
      */
     @Internal
     public <S, T> void addInternalConverter(Class<S> sourceType, Class<T> targetType, TypeConverter<S, T> typeConverter) {
-        addConverterAnalyzeSource(internalConverters, sourceType, targetType, typeConverter);
+        internalConverterReplaced = false;
+        addConverterAnalyzeSource(internalConverters, sourceType, targetType, typeConverter, new Registration(typeConverter, sourceType, targetType));
+        if (!batchRegistering || internalConverterReplaced || !converterCache.isEmpty()) {
+            invalidateConverterCache();
+        }
     }
 
     private <S, T> void addConverterAnalyzeSource(Map<ConvertiblePair, TypeConverter> typeConverters,
                                                   Class<S> sourceType,
                                                   Class<T> targetType,
-                                                  TypeConverter<S, T> typeConverter) {
-        addConverterToMap(typeConverters, sourceType, targetType, typeConverter);
+                                                  TypeConverter<S, T> typeConverter,
+                                                  Registration owner) {
+        addConverterToMap(typeConverters, sourceType, targetType, typeConverter, owner);
         // Add variations of common representations of the source type
         if (sourceType == CharSequence.class) {
             TypeConverter<String, T> converter;
@@ -326,47 +575,112 @@ public class DefaultMutableConversionService implements MutableConversionService
                     }
                 };
             } else {
-                converter = (value, theTarget, context) -> typeConverter.convert((S) value.toString(), theTarget, context);
+                // a String is already a CharSequence: register directly without wrapper lambda
+                converter = (TypeConverter) typeConverter;
             }
-            addConverterToMap(typeConverters, String.class, targetType, converter);
+            addConverterToMap(typeConverters, String.class, targetType, converter, owner);
         } else if (sourceType == String.class) {
-            addConverterToMap(typeConverters, CharSequence.class, targetType, (TypeConverter) typeConverter);
+            addConverterToMap(typeConverters, CharSequence.class, targetType, (TypeConverter) typeConverter, owner);
         } else if (sourceType == Iterable.class) {
             // Recursively add implementations
-            addConverterAnalyzeSource(typeConverters, Collection.class, targetType, (TypeConverter) typeConverter);
+            addConverterAnalyzeSource(typeConverters, Collection.class, targetType, (TypeConverter) typeConverter, owner);
         } else if (sourceType == Collection.class) {
             // Recursively add implementations
-            addConverterAnalyzeSource(typeConverters, List.class, targetType, (TypeConverter) typeConverter);
-            addConverterAnalyzeSource(typeConverters, Set.class, targetType, (TypeConverter) typeConverter);
-            addConverterAnalyzeSource(typeConverters, Queue.class, targetType, (TypeConverter) typeConverter);
-            addConverterAnalyzeSource(typeConverters, Deque.class, targetType, (TypeConverter) typeConverter);
+            addConverterAnalyzeSource(typeConverters, List.class, targetType, (TypeConverter) typeConverter, owner);
+            addConverterAnalyzeSource(typeConverters, Set.class, targetType, (TypeConverter) typeConverter, owner);
+            addConverterAnalyzeSource(typeConverters, Queue.class, targetType, (TypeConverter) typeConverter, owner);
+            addConverterAnalyzeSource(typeConverters, Deque.class, targetType, (TypeConverter) typeConverter, owner);
         } else if (sourceType == Queue.class) {
             // Recursively add implementations
-            addConverterAnalyzeSource(typeConverters, Deque.class, targetType, (TypeConverter) typeConverter);
+            addConverterAnalyzeSource(typeConverters, Deque.class, targetType, (TypeConverter) typeConverter, owner);
         } else if (sourceType == List.class) {
-            addConverterToMap(typeConverters, ArrayList.class, targetType, (TypeConverter) typeConverter);
-            addConverterToMap(typeConverters, LinkedList.class, targetType, (TypeConverter) typeConverter);
+            addConverterToMap(typeConverters, ArrayList.class, targetType, (TypeConverter) typeConverter, owner);
+            addConverterToMap(typeConverters, LinkedList.class, targetType, (TypeConverter) typeConverter, owner);
         } else if (sourceType == Set.class) {
-            addConverterToMap(typeConverters, HashSet.class, targetType, (TypeConverter) typeConverter);
-            addConverterToMap(typeConverters, LinkedHashSet.class, targetType, (TypeConverter) typeConverter);
+            addConverterToMap(typeConverters, HashSet.class, targetType, (TypeConverter) typeConverter, owner);
+            addConverterToMap(typeConverters, LinkedHashSet.class, targetType, (TypeConverter) typeConverter, owner);
         } else if (sourceType == Map.class) {
-            addConverterToMap(typeConverters, HashMap.class, targetType, (TypeConverter) typeConverter);
-            addConverterToMap(typeConverters, LinkedHashMap.class, targetType, (TypeConverter) typeConverter);
-            addConverterToMap(typeConverters, ConcurrentHashMap.class, targetType, (TypeConverter) typeConverter);
+            addConverterToMap(typeConverters, HashMap.class, targetType, (TypeConverter) typeConverter, owner);
+            addConverterToMap(typeConverters, LinkedHashMap.class, targetType, (TypeConverter) typeConverter, owner);
+            addConverterToMap(typeConverters, ConcurrentHashMap.class, targetType, (TypeConverter) typeConverter, owner);
         } else if (sourceType == Deque.class) {
-            addConverterToMap(typeConverters, LinkedList.class, targetType, (TypeConverter) typeConverter);
-            addConverterToMap(typeConverters, ArrayDeque.class, targetType, (TypeConverter) typeConverter);
+            addConverterToMap(typeConverters, LinkedList.class, targetType, (TypeConverter) typeConverter, owner);
+            addConverterToMap(typeConverters, ArrayDeque.class, targetType, (TypeConverter) typeConverter, owner);
         }
+    }
+
+    /**
+     * Removes the converters registered for the source and target types, whatever formatting annotation
+     * they carry, or only the given one when it is not null, and the variations
+     * {@link #addConverterAnalyzeSource} registered with each of them that still belong to it: a variation
+     * something else registered over since is left alone, and so is the same converter registered for
+     * other types.
+     */
+    private boolean removeConverterAnalyzeSource(Map<ConvertiblePair, TypeConverter> typeConverters, Class<?> sourceType, Class<?> targetType, @Nullable TypeConverter<?, ?> converter) {
+        Map<ConvertiblePair, Registration> owners = ownersOf(typeConverters);
+        // the registrations for these types themselves, not a variation another registered over the pair
+        Set<Registration> removed = Collections.newSetFromMap(new IdentityHashMap<>());
+        for (Registration registration : owners.values()) {
+            if (registration.source == sourceType && registration.target == targetType && (converter == null || registration.converter == converter)) {
+                removed.add(registration);
+            }
+        }
+        if (removed.isEmpty()) {
+            return false;
+        }
+        boolean isInternal = typeConverters == internalConverters;
+        owners.entrySet().removeIf(entry -> {
+            if (!removed.contains(entry.getValue())) {
+                return false;
+            }
+            ConvertiblePair pair = entry.getKey();
+            typeConverters.remove(pair);
+            if (pair.formattingAnnotation == null) {
+                if (isInternal) {
+                    IdentityHashMap<Class<?>, TypeConverter> targets = internalUnformatted.get(pair.source);
+                    if (targets != null) {
+                        targets.remove(pair.target);
+                    }
+                } else {
+                    ConcurrentHashMap<Class<?>, TypeConverter> targets = customUnformatted.get(pair.source);
+                    if (targets != null) {
+                        targets.remove(pair.target);
+                    }
+                }
+            }
+            return true;
+        });
+        invalidateConverterCache();
+        return true;
+    }
+
+    private Map<ConvertiblePair, Registration> ownersOf(Map<ConvertiblePair, TypeConverter> typeConverters) {
+        return typeConverters == internalConverters ? internalConverterOwners : customConverterOwners;
     }
 
     private <S, T> void addConverterToMap(Map<ConvertiblePair, TypeConverter> typeConverters,
                                           Class<S> sourceType,
                                           Class<T> targetType,
-                                          TypeConverter<S, T> typeConverter) {
+                                          TypeConverter<S, T> typeConverter,
+                                          Registration owner) {
         ConvertiblePair pair = newPair(sourceType, targetType, typeConverter);
-        typeConverters.put(pair, typeConverter);
-        if (typeConverters != internalConverters) {
-            addToConverterCache(pair, typeConverter);
+        TypeConverter previous = typeConverters.put(pair, typeConverter);
+        if (previous != null && previous != typeConverter && typeConverters == internalConverters) {
+            internalConverterReplaced = true;
+        }
+        ownersOf(typeConverters).put(pair, owner);
+        if (pair.formattingAnnotation == null) {
+            if (typeConverters == internalConverters) {
+                IdentityHashMap<Class<?>, TypeConverter> targets = internalUnformatted.get(sourceType);
+                if (targets == null) {
+                    targets = new IdentityHashMap<>(8);
+                    internalUnformatted.put(sourceType, targets);
+                }
+                targets.put(targetType, typeConverter);
+            } else {
+                customUnformatted.computeIfAbsent(sourceType, k -> new ConcurrentHashMap<>())
+                    .put(targetType, typeConverter);
+            }
         }
     }
 
@@ -389,11 +703,12 @@ public class DefaultMutableConversionService implements MutableConversionService
         addInternalConverter(sourceType, targetType, TypeConverter.of(sourceType, targetType, function));
     }
 
-    private void addToConverterCache(ConvertiblePair pair, TypeConverter<?, ?> typeConverter) {
-        converterCache.put(pair, typeConverter);
-        if (converterCache.size() > CACHE_MAX) {
-            CopyOnWriteMap.evict(converterCache, CACHE_EVICTION_BATCH);
-        }
+    /**
+     * Replaces the converters looked up so far, after the registered converters changed: a lookup that read
+     * them before still writes to the generation it started with.
+     */
+    private void invalidateConverterCache() {
+        converterCache = new ConverterCache();
     }
 
     /**
@@ -401,6 +716,19 @@ public class DefaultMutableConversionService implements MutableConversionService
      */
     @SuppressWarnings({"OptionalIsPresent", "unchecked"})
     private void registerDefaultConverters() {
+        batchRegistering = true;
+        try {
+            registerDefaultConvertersInternal();
+        } finally {
+            batchRegistering = false;
+            if (!converterCache.isEmpty()) {
+                invalidateConverterCache();
+            }
+        }
+    }
+
+    @SuppressWarnings({"OptionalIsPresent", "unchecked"})
+    private void registerDefaultConvertersInternal() {
         LinkedHashMap<Class<?>, Class<?>> primitiveArrays = new LinkedHashMap<>();
         primitiveArrays.put(Boolean[].class, boolean[].class);
         primitiveArrays.put(Byte[].class, byte[].class);
@@ -496,7 +824,7 @@ public class DefaultMutableConversionService implements MutableConversionService
 
         // InputStream -> String
         addInternalConverter(InputStream.class, String.class, (object, targetType, context) -> {
-            try (BufferedReader reader = new BufferedReader(new InputStreamReader(object))) {
+            try (BufferedReader reader = new BufferedReader(new InputStreamReader(object, context.getCharset()))) {
                 return Optional.of(IOUtils.readText(reader));
             } catch (IOException e) {
                 context.reject(e);
@@ -660,22 +988,15 @@ public class DefaultMutableConversionService implements MutableConversionService
         );
 
         // String -> Integer
-        addInternalConverter(CharSequence.class, Integer.class, (CharSequence object, Class<Integer> targetType, ConversionContext context) -> {
-            if (StringUtils.isEmpty(object)) {
-                return Optional.empty();
-            }
-            try {
-                Integer converted = Integer.valueOf(object.toString());
-                return Optional.of(converted);
-            } catch (NumberFormatException e) {
-                context.reject(object, e);
-                return Optional.empty();
-            }
-        });
+        addInternalConverter(CharSequence.class, Integer.class, new DefaultConversionServiceConverters.CharSequenceToIntegerConverter());
 
         // String -> BigInteger
         addInternalConverter(CharSequence.class, BigInteger.class, (CharSequence object, Class<BigInteger> targetType, ConversionContext context) -> {
             if (StringUtils.isEmpty(object)) {
+                return Optional.empty();
+            }
+            if (object.length() > MAX_BIG_NUMBER_LENGTH) {
+                context.reject(object, new NumberFormatException("Number exceeds the maximum length of " + MAX_BIG_NUMBER_LENGTH + " characters"));
                 return Optional.empty();
             }
             try {
@@ -702,32 +1023,10 @@ public class DefaultMutableConversionService implements MutableConversionService
         });
 
         // String -> Double
-        addInternalConverter(CharSequence.class, Double.class, (CharSequence object, Class<Double> targetType, ConversionContext context) -> {
-            if (StringUtils.isEmpty(object)) {
-                return Optional.empty();
-            }
-            try {
-                Double converted = Double.valueOf(object.toString());
-                return Optional.of(converted);
-            } catch (NumberFormatException e) {
-                context.reject(object, e);
-                return Optional.empty();
-            }
-        });
+        addInternalConverter(CharSequence.class, Double.class, new DefaultConversionServiceConverters.CharSequenceToDoubleConverter());
 
         // String -> Long
-        addInternalConverter(CharSequence.class, Long.class, (CharSequence object, Class<Long> targetType, ConversionContext context) -> {
-            if (StringUtils.isEmpty(object)) {
-                return Optional.empty();
-            }
-            try {
-                Long converted = Long.valueOf(object.toString());
-                return Optional.of(converted);
-            } catch (NumberFormatException e) {
-                context.reject(object, e);
-                return Optional.empty();
-            }
-        });
+        addInternalConverter(CharSequence.class, Long.class, new DefaultConversionServiceConverters.CharSequenceToLongConverter());
 
         // String -> Short
         addInternalConverter(CharSequence.class, Short.class, (CharSequence object, Class<Short> targetType, ConversionContext context) -> {
@@ -762,6 +1061,10 @@ public class DefaultMutableConversionService implements MutableConversionService
             if (StringUtils.isEmpty(object)) {
                 return Optional.empty();
             }
+            if (object.length() > MAX_BIG_NUMBER_LENGTH) {
+                context.reject(object, new NumberFormatException("Number exceeds the maximum length of " + MAX_BIG_NUMBER_LENGTH + " characters"));
+                return Optional.empty();
+            }
             try {
                 BigDecimal converted = new BigDecimal(object.toString());
                 return Optional.of(converted);
@@ -772,13 +1075,7 @@ public class DefaultMutableConversionService implements MutableConversionService
         });
 
         // String -> Boolean
-        addInternalConverter(CharSequence.class, Boolean.class, (CharSequence object, Class<Boolean> targetType, ConversionContext context) -> {
-            String booleanString = object.toString().toLowerCase(Locale.ENGLISH);
-            return switch (booleanString) {
-                case "yes", "y", "on", "true" -> Optional.of(Boolean.TRUE);
-                default -> Optional.of(Boolean.FALSE);
-            };
-        });
+        addInternalConverter(CharSequence.class, Boolean.class, new DefaultConversionServiceConverters.CharSequenceToBooleanConverter());
 
         // String -> URL
         addInternalConverter(CharSequence.class, URL.class, (CharSequence object, Class<URL> targetType, ConversionContext context) -> {
@@ -886,32 +1183,107 @@ public class DefaultMutableConversionService implements MutableConversionService
             }
 
             String str = object.toString();
-            String[] strings = str.split(",");
             Class<?> componentType = ReflectionUtils.getWrapperType(targetType.getComponentType());
-            Object newArray = Array.newInstance(componentType, strings.length);
-            for (int i = 0; i < strings.length; i++) {
-                String string = strings[i];
-                Optional<?> converted = convert(string, componentType);
+            int firstComma = str.indexOf(',');
+            if (firstComma < 0) {
+                Object[] newArray = (Object[]) Array.newInstance(componentType, 1);
+                Optional<?> converted = convert(str, componentType);
                 if (converted.isPresent()) {
-                    Array.set(newArray, i, converted.get());
+                    newArray[0] = converted.get();
                 }
+                return Optional.of(newArray);
             }
-            return Optional.of((Object[]) newArray);
+            // Match str.split(",") semantics (drops trailing empty strings, keeps leading/middle empty strings)
+            int endLimit = str.length();
+            while (endLimit > 0 && str.charAt(endLimit - 1) == ',') {
+                endLimit--;
+            }
+            if (endLimit == 0) {
+                return Optional.of((Object[]) Array.newInstance(componentType, 0));
+            }
+            int count = countOf(str, ',', endLimit) + 1;
+            Object[] newArray = (Object[]) Array.newInstance(componentType, count);
+            TypeConverter<Object, Object> elementConverter = exactClass ? resolveTypeConverter(String.class, (Class) componentType, null) : UNCONVERTIBLE;
+            int idx = 0;
+            int start = 0;
+            while (idx < count) {
+                int end = str.indexOf(',', start);
+                String token = (end < 0 || end >= endLimit) ? str.substring(start, endLimit) : str.substring(start, end);
+                Optional<?> converted;
+                if (exactClass) {
+                    if (isUnchanged(token, componentType)) {
+                        newArray[idx++] = token;
+                        if (end < 0 || end >= endLimit) {
+                            break;
+                        }
+                        start = end + 1;
+                        continue;
+                    }
+                    converted = elementConverter == UNCONVERTIBLE ? Optional.empty() : elementConverter.convert(token, (Class) componentType, ConversionContext.DEFAULT);
+                } else {
+                    converted = convert(token, componentType);
+                }
+                if (converted.isPresent()) {
+                    newArray[idx] = converted.get();
+                }
+                idx++;
+                if (end < 0 || end >= endLimit) {
+                    break;
+                }
+                start = end + 1;
+            }
+            return Optional.of(newArray);
         });
 
         // String -> Int Array
         addInternalConverter(CharSequence.class, int[].class, (CharSequence object, Class<int[]> targetType, ConversionContext context) -> {
             String str = object.toString();
-            String[] strings = str.split(",");
-            Object newArray = Array.newInstance(int.class, strings.length);
-            for (int i = 0; i < strings.length; i++) {
-                String string = strings[i];
-                Optional<?> converted = convert(string, int.class);
-                if (converted.isPresent()) {
-                    Array.set(newArray, i, converted.get());
-                }
+            int endLimit = str.length();
+            while (endLimit > 0 && str.charAt(endLimit - 1) == ',') {
+                endLimit--;
             }
-            return Optional.of((int[]) newArray);
+            if (endLimit == 0) {
+                if (str.isEmpty()) {
+                    int[] newArray = new int[1];
+                    Optional<?> converted = convert(str, int.class);
+                    if (converted.isPresent()) {
+                        newArray[0] = (Integer) converted.get();
+                    }
+                    return Optional.of(newArray);
+                }
+                return Optional.of(new int[0]);
+            }
+            int count = countOf(str, ',', endLimit) + 1;
+            int[] newArray = new int[count];
+            TypeConverter<Object, Integer> intConverter = exactClass ? resolveTypeConverter(String.class, Integer.class, null) : null;
+            PrimitiveTargetTypeConverter<CharSequence, Integer> primitiveParser =
+                intConverter instanceof PrimitiveTargetTypeConverter<?, ?> p ? (PrimitiveTargetTypeConverter<CharSequence, Integer>) p.primitiveParser() : null;
+            int idx = 0;
+            int start = 0;
+            while (idx < count) {
+                int end = str.indexOf(',', start);
+                int tokenEnd = (end < 0 || end >= endLimit) ? endLimit : end;
+                if (primitiveParser != null) {
+                    if (tokenEnd > start) {
+                        OptionalInt parsed = primitiveParser.findInt(str.substring(start, tokenEnd), ConversionContext.DEFAULT);
+                        if (parsed.isPresent()) {
+                            newArray[idx] = parsed.getAsInt();
+                        }
+                    }
+                } else {
+                    String token = str.substring(start, tokenEnd);
+                    Optional<?> converted = convert(token, int.class);
+                    if (converted.isPresent()) {
+                        newArray[idx] = (Integer) converted.get();
+                    }
+                }
+                idx++;
+                if (end < 0 || end >= endLimit) {
+                    break;
+                }
+                start = end + 1;
+            }
+            return Optional.of(newArray);
         });
 
         // String -> Char Array
@@ -985,28 +1357,88 @@ public class DefaultMutableConversionService implements MutableConversionService
 
         // String -> List/Iterable
         addInternalConverter(CharSequence.class, Iterable.class, (CharSequence object, Class<Iterable> targetType, ConversionContext context) -> {
-            Optional<Argument<?>> typeVariable = context.getFirstTypeVariable();
-            Argument<?> componentType = typeVariable.orElse(Argument.OBJECT_ARGUMENT);
-            ConversionContext newContext = context.with(componentType);
-
+            Argument<?> componentType = firstTypeVariableOrObject(context);
             Class<?> targetComponentType = ReflectionUtils.getWrapperType(componentType.getType());
-            String[] strings = object.toString().split(",", -1);
-            List<Object> list = new ArrayList<>();
-            for (String string : strings) {
-                Optional<?> converted = convert(string, targetComponentType, newContext);
+            // the tokens of split(",", -1), empty ones included, without the intermediate array
+            String text = object.toString();
+            int firstComma = text.indexOf(',');
+            List<Object> list = new ArrayList<>(firstComma < 0 ? 1 : countOf(text, ',') + 1);
+            if (exactClass && targetComponentType.isAssignableFrom(String.class)) {
+                if (firstComma < 0) {
+                    list.add(text);
+                } else {
+                    int start = 0;
+                    int end = firstComma;
+                    while (true) {
+                        list.add(end < 0 ? text.substring(start) : text.substring(start, end));
+                        if (end < 0) {
+                            break;
+                        }
+                        start = end + 1;
+                        end = text.indexOf(',', start);
+                    }
+                }
+                return CollectionUtils.convertCollection((Class) targetType, list);
+            }
+            ConversionContext newContext = context.with(componentType);
+            if (exactClass) {
+                TypeConverter<Object, Object> elementConverter = resolveTypeConverter(
+                    String.class,
+                    (Class) targetComponentType,
+                    formattingAnnotation(newContext.getAnnotationMetadata())
+                );
+                if (elementConverter != UNCONVERTIBLE) {
+                    if (firstComma < 0) {
+                        Optional<?> converted = elementConverter.convert(text, (Class) targetComponentType, newContext);
+                        if (converted.isPresent()) {
+                            list.add(converted.get());
+                        }
+                    } else {
+                        int start = 0;
+                        int end = firstComma;
+                        while (true) {
+                            String token = end < 0 ? text.substring(start) : text.substring(start, end);
+                            Optional<?> converted = elementConverter.convert(token, (Class) targetComponentType, newContext);
+                            if (converted.isPresent()) {
+                                list.add(converted.get());
+                            }
+                            if (end < 0) {
+                                break;
+                            }
+                            start = end + 1;
+                            end = text.indexOf(',', start);
+                        }
+                    }
+                }
+                return CollectionUtils.convertCollection((Class) targetType, list);
+            }
+            int start = 0;
+            while (true) {
+                int end = text.indexOf(',', start);
+                String token = end < 0 ? text.substring(start) : text.substring(start, end);
+                Optional<?> converted = convert(token, targetComponentType, newContext);
                 if (converted.isPresent()) {
                     list.add(converted.get());
                 }
+                if (end < 0) {
+                    break;
+                }
+                start = end + 1;
             }
             return CollectionUtils.convertCollection((Class) targetType, list);
         });
 
         TypeConverter<Object, Optional> objectToOptionalConverter = (object, targetType, context) -> {
-            Optional<Argument<?>> typeVariable = context.getFirstTypeVariable();
-            Argument<?> componentType = typeVariable.orElse(Argument.OBJECT_ARGUMENT);
+            Argument<?> componentType = firstTypeVariableOrObject(context);
             Class<?> targetComponentType = ReflectionUtils.getWrapperType(componentType.getType());
-
-            ConversionContext newContext = context.with(componentType).with(context.getAnnotationMetadata());
+            if (exactClass && isUnchanged(object, targetComponentType)) {
+                return Optional.of(Optional.of(object));
+            }
+            AnnotationMetadata outerMetadata = context.getAnnotationMetadata();
+            ArgumentConversionContext<?> argContext = context.with(componentType);
+            ConversionContext newContext = (outerMetadata != componentType.getAnnotationMetadata() && !outerMetadata.isEmpty())
+                ? argContext.with(outerMetadata)
+                : argContext;
             Optional converted = convert(object, targetComponentType, newContext);
             if (converted.isPresent()) {
                 return Optional.of(converted);
@@ -1019,12 +1451,12 @@ public class DefaultMutableConversionService implements MutableConversionService
 
         addInternalConverter(Object.class, OptionalInt.class, (object, targetType, context) -> {
             Optional<Integer> converted = convert(object, Integer.class, context);
-            return converted.map(OptionalInt::of).or(() -> Optional.of(OptionalInt.empty()));
+            return converted.isPresent() ? Optional.of(OptionalInt.of(converted.get())) : Optional.of(OptionalInt.empty());
         });
 
         addInternalConverter(Object.class, OptionalLong.class, (object, targetType, context) -> {
             Optional<Long> converted = convert(object, Long.class, context);
-            return converted.map(OptionalLong::of).or(() -> Optional.of(OptionalLong.empty()));
+            return converted.isPresent() ? Optional.of(OptionalLong.of(converted.get())) : Optional.of(OptionalLong.empty());
         });
 
         // Iterable -> String
@@ -1057,22 +1489,51 @@ public class DefaultMutableConversionService implements MutableConversionService
                 }
                 return Optional.empty();
             }
-            Optional<Argument<?>> typeVariable = context.getFirstTypeVariable();
-            Argument<?> componentType = typeVariable.orElse(Argument.OBJECT_ARGUMENT);
+            Argument<?> componentType = firstTypeVariableOrObject(context);
             Class<?> targetComponentType = ReflectionUtils.getWrapperType(componentType.getType());
 
             if (targetType.isInstance(object) && targetComponentType == Object.class) {
                 return Optional.of(object);
             }
-            List<Object> list = new ArrayList<>();
-            ConversionContext newContext = context.with(componentType);
+            int sizeHint = object instanceof Collection<?> collection ? collection.size() : 10;
+            Collection<Object> targetCollection;
+            if (Set.class.equals(targetType)) {
+                targetCollection = HashSet.newHashSet(sizeHint);
+            } else if (LinkedHashSet.class.equals(targetType) || SequencedSet.class.equals(targetType)) {
+                targetCollection = LinkedHashSet.newLinkedHashSet(sizeHint);
+            } else {
+                targetCollection = new ArrayList<>(sizeHint);
+            }
+            ConversionContext newContext = null;
+            String elemFormat = null;
+            Class<?> lastSourceType = null;
+            TypeConverter<Object, Object> lastConverter = null;
             for (Object o : object) {
-                Optional<?> converted = convert(o, targetComponentType, newContext);
+                if (exactClass && o != null && isUnchanged(o, targetComponentType)) {
+                    // the element as convert returns it, without converting it: a subclass may override convert
+                    targetCollection.add(o);
+                    continue;
+                }
+                if (newContext == null) {
+                    newContext = context.with(componentType);
+                    elemFormat = formattingAnnotation(newContext.getAnnotationMetadata());
+                }
+                Optional<?> converted;
+                if (exactClass && o != null) {
+                    Class<?> srcClass = o.getClass();
+                    if (srcClass != lastSourceType) {
+                        lastSourceType = srcClass;
+                        lastConverter = resolveTypeConverter(srcClass, (Class) targetComponentType, elemFormat);
+                    }
+                    converted = (lastConverter == null || lastConverter == UNCONVERTIBLE) ? Optional.empty() : lastConverter.convert(o, (Class) targetComponentType, newContext);
+                } else {
+                    converted = convert(o, targetComponentType, newContext);
+                }
                 if (converted.isPresent()) {
-                    list.add(converted.get());
+                    targetCollection.add(converted.get());
                 }
             }
-            return CollectionUtils.convertCollection((Class) targetType, list);
+            return CollectionUtils.convertCollection((Class) targetType, targetCollection);
         });
 
         // Object[] -> String
@@ -1121,26 +1582,29 @@ public class DefaultMutableConversionService implements MutableConversionService
 
         // Map -> Map (inner type conversion)
         addInternalConverter(Map.class, Map.class, (object, targetType, context) -> {
-            Argument<?> keyArgument = context.getTypeVariable("K").orElse(Argument.of(String.class, "K"));
+            Map<String, Argument<?>> typeVars = context.getTypeVariables();
+            Argument<?> keyArgument = typeVars.isEmpty() ? DEFAULT_MAP_KEY_ARGUMENT : typeVars.getOrDefault("K", DEFAULT_MAP_KEY_ARGUMENT);
             boolean isProperties = targetType.equals(Properties.class);
-            Argument<?> valArgument = context.getTypeVariable("V").orElseGet(() -> {
-                if (isProperties) {
-                    return Argument.of(String.class, "V");
-                }
-                return Argument.of(Object.class, "V");
-            });
+            Argument<?> valArgument = typeVars.isEmpty()
+                ? (isProperties ? DEFAULT_PROPERTIES_VAL_ARGUMENT : DEFAULT_MAP_VAL_ARGUMENT)
+                : typeVars.getOrDefault("V", isProperties ? DEFAULT_PROPERTIES_VAL_ARGUMENT : DEFAULT_MAP_VAL_ARGUMENT);
             Class<?> keyType = isProperties ? Object.class : keyArgument.getType();
             Class<?> valueType = isProperties ? Object.class : valArgument.getType();
-            ConversionContext keyContext = context.with(keyArgument);
-            ConversionContext valContext = context.with(valArgument);
+            ConversionContext keyContext = null;
+            ConversionContext valContext = null;
 
-            Map<Object, Object> newMap = isProperties ? new Properties() : new LinkedHashMap<>();
+            Map<Object, Object> newMap = isProperties ? new Properties() : LinkedHashMap.newLinkedHashMap(object.size());
+            // Only an explicitly nullable value type opts into keeping null entries.
+            boolean keepsNull = !isProperties && valArgument.isNullable();
 
             for (Object o : object.entrySet()) {
                 Map.Entry<?, ?> entry = (Map.Entry) o;
                 Object key = entry.getKey();
                 Object value = entry.getValue();
                 if (!keyType.isInstance(key)) {
+                    if (keyContext == null) {
+                        keyContext = context.with(keyArgument);
+                    }
                     Optional<?> convertedKey = convert(key, keyType, keyContext);
                     if (convertedKey.isPresent()) {
                         key = convertedKey.get();
@@ -1148,7 +1612,14 @@ public class DefaultMutableConversionService implements MutableConversionService
                         continue;
                     }
                 }
-                if (!valueType.isInstance(value) || value instanceof Map || value instanceof Collection) {
+                if (value == null) {
+                    if (!keepsNull) {
+                        continue;
+                    }
+                } else if (!valueType.isInstance(value) || value instanceof Map || value instanceof Collection) {
+                    if (valContext == null) {
+                        valContext = context.with(valArgument);
+                    }
                     Optional<?> converted = convert(value, valueType, valContext);
                     if (converted.isPresent()) {
                         value = converted.get();
@@ -1215,8 +1686,19 @@ public class DefaultMutableConversionService implements MutableConversionService
      */
     @Internal
     public void registerInternalTypeConverters(Collection<TypeConverterRegistrar> registrars) {
-        for (TypeConverterRegistrar registrar : registrars) {
-            registrar.register(internalMutableConversionService);
+        if (registrars.isEmpty()) {
+            return;
+        }
+        batchRegistering = true;
+        try {
+            for (TypeConverterRegistrar registrar : registrars) {
+                registrar.register(internalMutableConversionService);
+            }
+        } finally {
+            batchRegistering = false;
+            if (!converterCache.isEmpty()) {
+                invalidateConverterCache();
+            }
         }
     }
 
@@ -1229,33 +1711,82 @@ public class DefaultMutableConversionService implements MutableConversionService
      * @param <T>                  Generic type
      * @return type converter
      */
+    @SuppressWarnings("unchecked")
     protected <T> TypeConverter<Object, T> findTypeConverter(Class<?> sourceType, Class<T> targetType, @Nullable String formattingAnnotation) {
         List<Class<?>> sourceHierarchy = resolveHierarchy(sourceType);
         List<Class<?>> targetHierarchy = resolveHierarchy(targetType);
+        if (formattingAnnotation == null) {
+            return findUnformattedTypeConverter(sourceHierarchy, targetHierarchy);
+        }
         for (Class<?> sourceSuperType : sourceHierarchy) {
             for (Class<?> targetSuperType : targetHierarchy) {
                 ConvertiblePair pair = new ConvertiblePair(sourceSuperType, targetSuperType, formattingAnnotation);
                 TypeConverter<Object, T> typeConverter = findRegisteredConverter(pair);
                 if (typeConverter != null) {
-                    addToConverterCache(pair, typeConverter);
                     return typeConverter;
                 }
             }
         }
-        boolean hasFormatting = formattingAnnotation != null;
-        if (hasFormatting) {
-            for (Class<?> sourceSuperType : sourceHierarchy) {
-                for (Class<?> targetSuperType : targetHierarchy) {
-                    ConvertiblePair pair = new ConvertiblePair(sourceSuperType, targetSuperType);
-                    TypeConverter<Object, T> typeConverter = findRegisteredConverter(pair);
+        return findUnformattedTypeConverter(sourceHierarchy, targetHierarchy);
+    }
+
+    @SuppressWarnings("unchecked")
+    private <T> TypeConverter<Object, T> findUnformattedTypeConverter(List<Class<?>> sourceHierarchy, List<Class<?>> targetHierarchy) {
+        boolean checkCustom = hasCustomConverters;
+        for (Class<?> sourceSuperType : sourceHierarchy) {
+            IdentityHashMap<Class<?>, TypeConverter> internalTargets = internalUnformatted.get(sourceSuperType);
+            ConcurrentHashMap<Class<?>, TypeConverter> customTargets = checkCustom ? customUnformatted.get(sourceSuperType) : null;
+            if (internalTargets == null && customTargets == null) {
+                continue;
+            }
+            for (Class<?> targetSuperType : targetHierarchy) {
+                if (internalTargets != null) {
+                    TypeConverter<Object, T> typeConverter = internalTargets.get(targetSuperType);
                     if (typeConverter != null) {
-                        addToConverterCache(pair, typeConverter);
+                        return typeConverter;
+                    }
+                }
+                if (customTargets != null) {
+                    TypeConverter<Object, T> typeConverter = customTargets.get(targetSuperType);
+                    if (typeConverter != null) {
                         return typeConverter;
                     }
                 }
             }
         }
         return UNCONVERTIBLE;
+    }
+
+    private static Argument<?> firstTypeVariableOrObject(ConversionContext context) {
+        if (context instanceof ArgumentConversionContext<?> argContext) {
+            Argument<?>[] params = argContext.getArgument().getTypeParameters();
+            if (params.length > 0) {
+                return params[0];
+            }
+        }
+        return context.getFirstTypeVariable().orElse(Argument.OBJECT_ARGUMENT);
+    }
+
+    /**
+     * Whether {@link #convert(Object, Class, Class, ConversionContext)} returns the value as it is: the
+     * target is {@link Object}, or the value is an instance of it that is not a collection or a map, since
+     * those convert their elements.
+     */
+    private static boolean isUnchanged(Object value, Class<?> wrappedTargetType) {
+        return wrappedTargetType == Object.class
+            || wrappedTargetType.isInstance(value) && !(value instanceof Iterable) && !(value instanceof Map);
+    }
+
+    private static int countOf(String text, char character) {
+        return countOf(text, character, text.length());
+    }
+
+    private static int countOf(String text, char character, int limit) {
+        int count = 0;
+        for (int i = text.indexOf(character); i >= 0 && i < limit; i = text.indexOf(character, i + 1)) {
+            count++;
+        }
+        return count;
     }
 
     private List<Class<?>> resolveHierarchy(Class<?> sourceType) {
@@ -1296,14 +1827,106 @@ public class DefaultMutableConversionService implements MutableConversionService
      */
     public final void reset() {
         internalConverters.clear();
+        internalUnformatted.clear();
         customConverters.clear();
-        converterCache.clear();
+        customUnformatted.clear();
+        hasCustomConverters = false;
+        internalConverterOwners.clear();
+        customConverterOwners.clear();
         registerDefaultConverters();
     }
 
     /**
-     * Binds the source and target.
+     * A converter as registered: the converter, and the source and target types it was registered for.
+     *
+     * @param converter The converter
+     * @param source The source type it was registered for
+     * @param target The target type it was registered for
      */
+    private record Registration(TypeConverter<?, ?> converter, Class<?> source, Class<?> target) {
+    }
+
+    /**
+     * A generation of the converters looked up for pairs.
+     */
+    static final class ConverterCache {
+        private static final AtomicLong NEXT_GENERATION = new AtomicLong();
+        /**
+         * Identifies the generation without holding its converters, for a resolution that outlives it.
+         */
+        final long generation = NEXT_GENERATION.incrementAndGet();
+        private final Map<ConvertiblePair, TypeConverter> converters = new ConcurrentHashMap<>();
+        private final ConcurrentHashMap<Class<?>, ConcurrentHashMap<Class<?>, TypeConverter>> unformatted = new ConcurrentHashMap<>();
+        private final AtomicInteger unformattedCount = new AtomicInteger();
+        private volatile boolean empty = true;
+
+        boolean isEmpty() {
+            return empty;
+        }
+
+        int unformattedSourceCount() {
+            return unformatted.size();
+        }
+
+        @SuppressWarnings("unchecked")
+        @Nullable
+        <T> TypeConverter<Object, T> getUnformatted(Class<?> sourceType, Class<T> targetType) {
+            ConcurrentHashMap<Class<?>, TypeConverter> targets = unformatted.get(sourceType);
+            return targets != null ? targets.get(targetType) : null;
+        }
+
+        void putUnformatted(Class<?> sourceType, Class<?> targetType, TypeConverter<?, ?> typeConverter) {
+            empty = false;
+            boolean[] inserted = new boolean[1];
+            unformatted.compute(sourceType, (k, targets) -> {
+                if (targets == null) {
+                    targets = new ConcurrentHashMap<>();
+                }
+                if (targets.put(targetType, typeConverter) == null) {
+                    inserted[0] = true;
+                }
+                return targets;
+            });
+            if (inserted[0] && unformattedCount.incrementAndGet() > CACHE_MAX) {
+                evictUnformatted();
+            }
+        }
+
+        private void evictUnformatted() {
+            int remaining = CACHE_EVICTION_BATCH;
+            for (Class<?> sourceType : unformatted.keySet()) {
+                if (remaining <= 0) {
+                    break;
+                }
+                int budget = remaining;
+                int[] removed = new int[1];
+                unformatted.computeIfPresent(sourceType, (k, targets) -> {
+                    int evicted = 0;
+                    Iterator<?> iterator = targets.entrySet().iterator();
+                    while (evicted < budget && iterator.hasNext()) {
+                        iterator.next();
+                        iterator.remove();
+                        evicted++;
+                    }
+                    removed[0] = evicted;
+                    return targets.isEmpty() ? null : targets;
+                });
+                if (removed[0] > 0) {
+                    unformattedCount.addAndGet(-removed[0]);
+                    remaining -= removed[0];
+                }
+            }
+        }
+
+        void put(ConvertiblePair pair, TypeConverter<?, ?> typeConverter) {
+            empty = false;
+            converters.put(pair, typeConverter);
+            if (converters.size() > CACHE_MAX) {
+                CopyOnWriteMap.evict(converters, CACHE_EVICTION_BATCH);
+            }
+        }
+    }
+
     private static final class ConvertiblePair {
         final Class<?> source;
         final Class<?> target;
@@ -1345,5 +1968,4 @@ public class DefaultMutableConversionService implements MutableConversionService
             return hashCode;
         }
     }
-
 }

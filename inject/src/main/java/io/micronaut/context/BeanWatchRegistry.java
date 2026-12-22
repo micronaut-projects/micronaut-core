@@ -68,8 +68,10 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.stream.Stream;
 
 /**
@@ -112,7 +114,13 @@ final class BeanWatchRegistry {
      * The creations in progress on each thread, innermost last: set by the outermost creation and removed once it
      * ends, so that no thread keeps an entry. An {@link Owner} is made only when a watch is registered during a creation.
      */
+    @SuppressWarnings("ThreadLocalUsage") // per registry by design
     private final ThreadLocal<CreationStack> creating = new ThreadLocal<>();
+    /**
+     * An emptied stack a thread's outermost creation takes instead of allocating one, given back when that creation
+     * ends: the thread itself still keeps nothing.
+     */
+    private final AtomicReference<@Nullable CreationStack> spareStack = new AtomicReference<>();
     /**
      * The open watches of each bean that registered watches while it was created, keyed weakly by the bean's identity:
      * the registry never keeps a bean reachable. A bean that is collected without having been destroyed, as a prototype
@@ -142,6 +150,7 @@ final class BeanWatchRegistry {
      * deliver, which is what rules out a cycle of threads each waiting inside a watcher for the other. Set only
      * while the count is above zero, and removed when it returns to zero.
      */
+    @SuppressWarnings("ThreadLocalUsage") // per registry by design
     private final ThreadLocal<int[]> draining = new ThreadLocal<>();
     private volatile boolean started;
 
@@ -187,13 +196,23 @@ final class BeanWatchRegistry {
      * Feeds an {@link ExecutableMethodProcessor} the methods added after startup, as a watcher that sees
      * only additions. That the processor needs this adapter is what tells a launcher it is not
      * reload-capable.
+     *
+     * <p>A processor that implements {@link ExecutableMethodWatcher} and has registered itself as the watcher of a
+     * method watch, through {@link WatchableBeanContext}, follows a reload by itself: the adapter stands aside for
+     * as long as that watch is open, and the processor does not count as adapted. One that implements the interface
+     * without such a watch is adapted like any other processor.</p>
      */
     <A extends Annotation> void adapt(Class<A> annotationType, ExecutableMethodProcessor<A> processor) {
         if (!markAdapted(processor)) {
             return;
         }
+        // the watch of its own that delivers all the adapter would: the methods of the same annotation, unfiltered
+        Predicate<Registration> selfWatch = processor instanceof ExecutableMethodWatcher<?>
+            ? candidate -> candidate instanceof MethodRegistration<?> methods && methods.annotationType == annotationType
+                && isEveryType(methods.beanType) && methods.qualifier == null
+            : null;
         MethodRegistration<A> registration = new MethodRegistration<>(annotationType, null, null, change -> {
-            if (change.initial() || change.added().isEmpty()) {
+            if (change.initial() || change.added().isEmpty() || watchesItself(processor, selfWatch)) {
                 return;
             }
             if (processor instanceof LifeCycle<?> cycle) {
@@ -214,19 +233,28 @@ final class BeanWatchRegistry {
             }
         }, new ChangeHandlers<>(), true);
         registration.adaptedProcessor = processor;
+        registration.selfWatch = selfWatch;
         register(registration);
     }
 
     /**
      * Feeds a {@link BeanDefinitionProcessor} the definitions added after startup, as a watcher that sees
-     * only additions.
+     * only additions. A processor that implements {@link BeanDefinitionWatcher} and has registered itself as the
+     * watcher of a definition watch follows a reload by itself, and the adapter stands aside while that watch is
+     * open, as it does for an {@link ExecutableMethodProcessor}.
      */
     void adapt(Class<? extends Annotation> annotationType, BeanDefinitionProcessor<?> processor) {
         if (!markAdapted(processor)) {
             return;
         }
-        DefinitionRegistration<Object> registration = new DefinitionRegistration<>(null, Qualifiers.byStereotype(annotationType), change -> {
-            if (change.initial() || change.added().isEmpty()) {
+        Qualifier<Object> stereotype = Qualifiers.byStereotype(annotationType);
+        // the watch of its own that delivers all the adapter would: every definition, or those of the stereotype
+        Predicate<Registration> selfWatch = processor instanceof BeanDefinitionWatcher<?>
+            ? candidate -> candidate instanceof DefinitionRegistration<?> definitions && isEveryType(definitions.beanType)
+                && (definitions.qualifier == null || definitions.qualifier.equals(stereotype))
+            : null;
+        DefinitionRegistration<Object> registration = new DefinitionRegistration<>(null, stereotype, change -> {
+            if (change.initial() || change.added().isEmpty() || watchesItself(processor, selfWatch)) {
                 return;
             }
             if (processor instanceof LifeCycle<?> cycle) {
@@ -243,7 +271,35 @@ final class BeanWatchRegistry {
             }
         }, new ChangeHandlers<>(), true);
         registration.adaptedProcessor = processor;
+        registration.selfWatch = selfWatch;
         register(registration);
+    }
+
+    /**
+     * Whether a processor is the watcher of an open watch of its own that delivers what its adapter would, which the
+     * adapter leaves the processor to: a method watch of the annotation the processor handles, or a definition watch.
+     *
+     * @param processor The processor
+     * @param selfWatch What such a watch is, or null when the processor is no watcher
+     * @return True if such a watch, not an adapter, has the processor itself as its watcher
+     */
+    private boolean watchesItself(Object processor, @Nullable Predicate<Registration> selfWatch) {
+        if (selfWatch == null) {
+            return false;
+        }
+        for (Registration registration : registrations) {
+            if (!registration.adapted && !registration.closed.get() && registration.watcher() == processor && selfWatch.test(registration)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Whether a watch selects beans of every type: no type, or {@code Object}, as {@code definitions()} asks for.
+     */
+    private static boolean isEveryType(@Nullable Argument<?> beanType) {
+        return beanType == null || beanType.getType() == Object.class;
     }
 
     private boolean markAdapted(Object processor) {
@@ -258,8 +314,10 @@ final class BeanWatchRegistry {
     Collection<Object> adaptedProcessors() {
         List<Object> adapted = new ArrayList<>();
         for (Registration registration : registrations) {
-            if (registration.adapted && !registration.closed.get() && registration.adaptedProcessor != null) {
-                adapted.add(registration.adaptedProcessor);
+            Object processor = registration.adaptedProcessor;
+            if (registration.adapted && !registration.closed.get() && processor != null
+                && !watchesItself(processor, registration.selfWatch)) {
+                adapted.add(processor);
             }
         }
         return adapted;
@@ -452,7 +510,8 @@ final class BeanWatchRegistry {
 
     /**
      * Collects the answers of delivered configuration batches, in order, and replaces the beans whose watch
-     * answered {@link ReloadingConfigurationWatcher.Outcome#RECREATE}.
+     * answered {@link ReloadingConfigurationWatcher.Outcome#RECREATE}. One that cannot be replaced without stopping
+     * the running application is reported as {@link ReloadingConfigurationWatcher.Outcome#REQUIRES_RESTART}.
      *
      * @return The outcomes, one per batch delivered
      */
@@ -483,18 +542,27 @@ final class BeanWatchRegistry {
             outcomes.add(outcome);
         }
         Set<Owner> notRecreated = new LinkedHashSet<>();
+        Set<Owner> needRestart = new LinkedHashSet<>();
         for (Owner owner : toRecreate) {
             Object bean = owner.bean();
-            if (bean == null || !context.recreateBean(bean)) {
+            DefaultBeanContext.Recreation recreation = bean == null ? DefaultBeanContext.Recreation.NOT_HELD : context.tryRecreate(bean);
+            if (recreation == DefaultBeanContext.Recreation.REFUSED) {
+                // recreating it would have stopped the running application, as when the server received it: the
+                // change needs a restart, which the context logged. Told by this recreation itself, not by another
+                // refused meanwhile, such as one of a refresh on another thread
+                needRestart.add(owner);
+            } else if (recreation == DefaultBeanContext.Recreation.NOT_HELD) {
                 LOG.warn("A configuration watch answered RECREATE for a bean of [{}] the context does not hold, such as a prototype; nothing recreated", owner.definition.getBeanType().getName());
                 notRecreated.add(owner);
             }
         }
-        if (!notRecreated.isEmpty()) {
+        if (!notRecreated.isEmpty() || !needRestart.isEmpty()) {
             // the outcome reported is what happened, not what the watcher asked for
             for (Map.Entry<Integer, Owner> entry : recreateOutcomes.entrySet()) {
                 if (notRecreated.contains(entry.getValue())) {
                     outcomes.set(entry.getKey(), ReloadingConfigurationWatcher.Outcome.IGNORED);
+                } else if (needRestart.contains(entry.getValue())) {
+                    outcomes.set(entry.getKey(), ReloadingConfigurationWatcher.Outcome.REQUIRES_RESTART);
                 }
             }
         }
@@ -684,7 +752,10 @@ final class BeanWatchRegistry {
     void beginCreation(BeanDefinition<?> definition) {
         CreationStack stack = creating.get();
         if (stack == null) {
-            stack = new CreationStack();
+            stack = spareStack.getAndSet(null);
+            if (stack == null) {
+                stack = new CreationStack();
+            }
             creating.set(stack);
         }
         stack.push(definition);
@@ -716,6 +787,8 @@ final class BeanWatchRegistry {
         if (stack.size == 0) {
             // the outermost creation ended: the thread keeps nothing
             creating.remove();
+            // every slot was cleared as it was popped
+            spareStack.lazySet(stack);
         }
         if (owner == null) {
             // nothing was registered during the creation, as for nearly every bean
@@ -951,6 +1024,12 @@ final class BeanWatchRegistry {
         final boolean adapted;
         @Nullable
         Object adaptedProcessor;
+        /**
+         * For an adapter whose processor is a watcher, which it stands aside for while the processor watches itself:
+         * what the watch of its own that would deliver instead is; null otherwise.
+         */
+        @Nullable
+        Predicate<Registration> selfWatch;
         @Nullable
         Owner owner;
 
@@ -1143,7 +1222,9 @@ final class BeanWatchRegistry {
         @SuppressWarnings("unchecked")
         private Collection<BeanDefinition<T>> current() {
             if (beanType != null) {
-                return context.getBeanDefinitions(beanType, qualifier);
+                // a watch of every type asks for no bean in particular, so that a definition whose class is absent is
+                // none of its concern, where a lookup of the bean's own type is told why it failed
+                return isEveryType(beanType) ? context.definitionsOfEveryType(qualifier) : context.getBeanDefinitions(beanType, qualifier);
             }
             return (Collection<BeanDefinition<T>>) (Collection<?>) context.getBeanDefinitions((Qualifier<Object>) qualifier);
         }

@@ -17,6 +17,7 @@ package io.micronaut.http.client.netty;
 
 import io.micronaut.buffer.netty.NettyByteBufferFactory;
 import io.micronaut.core.annotation.Internal;
+import io.micronaut.core.convert.ConversionContext;
 import io.micronaut.core.convert.ConversionService;
 import io.micronaut.core.convert.value.MutableConvertibleValues;
 import io.micronaut.core.convert.value.MutableConvertibleValuesMap;
@@ -25,6 +26,9 @@ import io.micronaut.http.HttpHeaders;
 import io.micronaut.http.HttpResponse;
 import io.micronaut.http.HttpStatus;
 import io.micronaut.http.MediaType;
+import io.micronaut.http.MutableByteBodyHttpResponse;
+import io.micronaut.http.MutableHttpResponse;
+import io.micronaut.http.body.ByteBodyFactory;
 import io.micronaut.http.body.MessageBodyHandlerRegistry;
 import io.micronaut.http.body.MessageBodyReader;
 import io.micronaut.http.cookie.Cookie;
@@ -45,7 +49,10 @@ import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.nio.charset.Charset;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -267,7 +274,37 @@ public class FullNettyClientHttpResponse<B> implements HttpResponse<B>, NettyHtt
             LOG.trace("Missing or unknown Content-Type received from server.");
         }
         // last chance, try type conversion
-        return conversionService.convert(unpooledContent.slice(), ByteBuf.class, type);
+        Optional<T> converted = conversionService.convert(unpooledContent.slice(), ByteBuf.class, type);
+        if (converted.isPresent()) {
+            return converted;
+        }
+        // Fall back to text only after the existing conversions had their chance: a global
+        // ByteBuf -> Object converter would win over Object -> List and turn a list of buffers
+        // into a list of their text. Use the response charset, not the context default.
+        // Limit the fallback to textual media types: decoding arbitrary binary with a charset
+        // and offering it as a String would let String converters claim octet-stream bodies.
+        if (!isTextual(contentType.orElse(null))) {
+            return Optional.empty();
+        }
+        Charset charset = contentType.flatMap(MediaType::getCharset).orElse(StandardCharsets.UTF_8);
+        return conversionService.convert(
+                unpooledContent.slice().toString(charset), ConversionContext.of(type, null, charset));
+    }
+
+    private static boolean isTextual(@Nullable MediaType mediaType) {
+        if (mediaType == null) {
+            return false;
+        }
+        String type = mediaType.getType();
+        if ("text".equalsIgnoreCase(type)) {
+            return true;
+        }
+        if (!"application".equalsIgnoreCase(type)) {
+            return false;
+        }
+        String subtype = mediaType.getSubtype().toLowerCase(Locale.ROOT);
+        return "json".equals(subtype) || "xml".equals(subtype)
+                || subtype.endsWith("+json") || subtype.endsWith("+xml");
     }
 
     /**
@@ -296,6 +333,19 @@ public class FullNettyClientHttpResponse<B> implements HttpResponse<B>, NettyHtt
     @Override
     public io.netty.handler.codec.http.HttpResponse toHttpResponse() {
         return toFullHttpResponse();
+    }
+
+    /**
+     * {@inheritDoc}
+     * <p>The returned response keeps a copy of the received body bytes, so they can still be read
+     * or converted (e.g. the body of an error response that was not converted to the expected
+     * type), and are relayed unchanged if the response is returned by a server. Setting an object
+     * body replaces the bytes.
+     */
+    @Override
+    public MutableHttpResponse<?> toMutableResponse() {
+        byte[] bytes = ByteBufUtil.getBytes(unpooledContent, unpooledContent.readerIndex(), unpooledContent.readableBytes(), true);
+        return MutableByteBodyHttpResponse.of(this, ByteBodyFactory.createDefault(NettyByteBufferFactory.DEFAULT).adapt(bytes));
     }
 
     @Override

@@ -1,17 +1,26 @@
+
 pluginManagement {
     repositories {
+        maven {
+            name = providers.gradleProperty('mavenCentralMirrorName').get()
+            url = uri(providers.gradleProperty('mavenCentralMirrorUrl').get())
+        }
         gradlePluginPortal()
         mavenCentral()
     }
 }
 
 plugins {
-    id 'io.micronaut.build.shared.settings' version '8.1.3'
+    id 'io.micronaut.build.shared.settings' version '8.2.10'
 }
 enableFeaturePreview("TYPESAFE_PROJECT_ACCESSORS")
 
 dependencyResolutionManagement {
     repositories {
+        maven {
+            name = providers.gradleProperty('mavenCentralMirrorName').get()
+            url = uri(providers.gradleProperty('mavenCentralMirrorUrl').get())
+        }
         mavenCentral()
     }
 }
@@ -25,6 +34,8 @@ include "core"
 include "core-reactive"
 include "dev"
 include "dev-livereload"
+include "dev-test-report"
+include "dev-tck"
 include "core-processor"
 include "context"
 include 'context-python'
@@ -89,6 +100,8 @@ include "test-suite-kotlin-ksp-all-open"
 include "test-suite-kotlinx-reactor"
 include "test-suite-groovy"
 include "test-suite-python"
+include "test-suite-python-corpus"
+include "test-suite-dev-python"
 include "test-suite-logback"
 include "test-suite-logback-external-configuration"
 include "test-suite-logback-graalvm"

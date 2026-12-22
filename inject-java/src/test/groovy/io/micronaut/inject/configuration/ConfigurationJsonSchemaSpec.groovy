@@ -178,6 +178,93 @@ class Outer {
         ((Map) iprops.get('enabled')).get('type') == 'boolean'
     }
 
+    void "test readable bytes properties accept byte sizes"() {
+        when:
+        String schema = readSchemaFile(this, 'test.Sizes', '''
+package test;
+import io.micronaut.context.annotation.*;
+import io.micronaut.core.convert.format.ReadableBytes;
+
+@ConfigurationProperties("sizes")
+class Sizes {
+  private long maxRequestSize;
+  @ReadableBytes
+  private Integer maxContentLength;
+  private int chunkSize;
+  private long plain;
+  public long getMaxRequestSize(){return maxRequestSize;}
+  public void setMaxRequestSize(@ReadableBytes long v){this.maxRequestSize=v;}
+  public Integer getMaxContentLength(){return maxContentLength;}
+  public void setMaxContentLength(Integer v){this.maxContentLength=v;}
+  @ReadableBytes
+  public int getChunkSize(){return chunkSize;}
+  public void setChunkSize(int v){this.chunkSize=v;}
+  public long getPlain(){return plain;}
+  public void setPlain(long v){this.plain=v;}
+}
+''')
+        then:
+        def properties = readSchema('test.Sizes', schema).get('properties')
+        for (String name : ['max-request-size', 'max-content-length', 'chunk-size']) {
+            assert properties[name]['type'] == ['integer', 'string']
+            assert properties[name]['format'] == 'readable-bytes'
+            assert properties[name]['pattern'] == '^[+-]?[0-9]+([kKmMgG][bB])?$'
+        }
+        properties['plain']['type'] == 'integer'
+        properties['plain']['format'] == null
+        ['6MB', '512kb', '1Gb', '1024', '-1'].every { it ==~ properties['max-request-size']['pattern'] }
+        !['6 MB', '6TB', '6.5MB', 'MB'].any { it ==~ properties['max-request-size']['pattern'] }
+    }
+
+    void "test readable bytes constructor parameters accept byte sizes"() {
+        when:
+        String schema = readSchemaFile(this, 'test.ImmutableSizes', '''
+package test;
+import io.micronaut.context.annotation.*;
+import io.micronaut.core.convert.format.ReadableBytes;
+
+@ConfigurationProperties("sizes")
+class ImmutableSizes {
+  private final long maxSize;
+  private final long plain;
+  @ConfigurationInject
+  ImmutableSizes(@ReadableBytes long maxSize, long plain) { this.maxSize = maxSize; this.plain = plain; }
+  public long getMaxSize(){return maxSize;}
+  public long getPlain(){return plain;}
+}
+''')
+        then:
+        def properties = readSchema('test.ImmutableSizes', schema).get('properties')
+        properties['max-size']['type'] == ['integer', 'string']
+        properties['max-size']['format'] == 'readable-bytes'
+        properties['plain']['type'] == 'integer'
+        properties['plain']['format'] == null
+    }
+
+    void "test readable bytes properties ignore the digits pattern"() {
+        when:
+        String schema = readSchemaFile(this, 'test.DigitSizes', '''
+package test;
+import io.micronaut.context.annotation.*;
+import io.micronaut.core.convert.format.ReadableBytes;
+import jakarta.validation.constraints.Digits;
+
+@ConfigurationProperties("sizes")
+class DigitSizes {
+  @Digits(integer = 7, fraction = 0)
+  private long maxSize;
+  public long getMaxSize(){return maxSize;}
+  public void setMaxSize(@ReadableBytes long v){this.maxSize=v;}
+}
+''')
+        then:
+        schema.count('"pattern"') == 1
+        def properties = readSchema('test.DigitSizes', schema).get('properties')
+        properties['max-size']['format'] == 'readable-bytes'
+        properties['max-size']['pattern'] == '^[+-]?[0-9]+([kKmMgG][bB])?$'
+        '1KB' ==~ properties['max-size']['pattern']
+    }
+
     void "test common java types mapping"() {
         when:
         String schema = readSchemaFile(this, 'test.Types', '''
@@ -225,5 +312,148 @@ class Types {
         properties['labels']['additionalProperties']['type'] == 'string'
         properties['color']['type'] == 'string'
         properties['color']['enum'] == ['RED', 'GREEN', 'BLUE']
+    }
+
+    void "test map and list properties of a configuration builder are an object and an array"() {
+        when:
+        // like graalpy.engine.options, set through Engine.Builder#options(Map) by a @ConfigurationBuilder
+        String schema = readSchemaFile(this, 'test.EngineProps', '''
+package test;
+
+import io.micronaut.context.annotation.*;
+import java.util.List;
+import java.util.Map;
+
+@ConfigurationProperties("engine")
+class EngineProps {
+    @ConfigurationBuilder(prefixes = "")
+    Builder builder = new Builder();
+
+    // the field binds the variable of the builder
+    @ConfigurationBuilder(value = "generic", prefixes = "")
+    GenericBuilder<Integer> generic = new GenericBuilder<>();
+
+    // the builder is read through the getter, which binds Integer, not through the field of the same name
+    private GenericBuilder<String> accessed = new GenericBuilder<>();
+
+    @ConfigurationBuilder(value = "accessed", prefixes = "")
+    public GenericBuilder<Integer> getAccessed() { return new GenericBuilder<>(); }
+
+    public static class GenericBuilder<T> {
+        public GenericBuilder<T> limits(Map<String, T> limits) { return this; }
+    }
+
+    public static class BaseBuilder<T> {
+        // inherited: the subclass binds T to Integer
+        public void limitsByName(Map<String, T> limitsByName) { }
+        public void limitRanges(Map<String, T[]> limitRanges) { }
+    }
+
+    public static final class Builder extends BaseBuilder<Integer> {
+        // an overload of an array of the type, declared first, is not the method that sets the property
+        private Builder options(Map<String, String>[] options) { return this; }
+        public Builder options(Map<String, String> options) { return this; }
+        public Builder arguments(List<String> arguments) { return this; }
+        public Builder name(String name) { return this; }
+        public Builder optionSets(Map<String, String>[] optionSets) { return this; }
+        public Builder tags(String[] tags) { return this; }
+        public Builder matrix(String[][] matrix) { return this; }
+        public Builder ports(Map<String, List<Integer>> ports) { return this; }
+        public Builder grid(Map<String, Map<String, Boolean>> grid) { return this; }
+        public Builder values(List<Object> values) { return this; }
+        public Builder settings(Map<String, Object> settings) { return this; }
+        public Builder counts(TaggedList<String> counts) { return this; }
+        public Builder limits(Swapped<Integer, String> limits) { return this; }
+        public Builder anyList(List<?> anyList) { return this; }
+        public Builder workingDirectory(java.nio.file.Path workingDirectory) { return this; }
+        public Builder tree(Tree tree) { return this; }
+        public Builder objectArrays(Map<String, Object[]> objectArrays) { return this; }
+        public Builder numbers(List<Number> numbers) { return this; }
+    }
+
+    // a map of its own type
+    public static class Tree extends java.util.HashMap<String, Tree> { }
+
+    // the first type argument is a tag, not the element type
+    public static class TaggedList<Tag> extends java.util.ArrayList<Integer> { }
+
+    // the map variables are bound in the reverse order: the values are Integer
+    public static class Swapped<V, K> extends java.util.HashMap<K, V> { }
+}
+''')
+
+        then:
+        def properties = readSchema('test.EngineProps', schema).get('properties')
+        properties['options']['type'] == 'object'
+        // the values of the map and the items of the list are known from the type arguments of the method
+        properties['options']['additionalProperties'] == [type: 'string']
+        properties['arguments']['type'] == 'array'
+        properties['arguments']['items'] == [type: 'string']
+        properties['name']['type'] == 'string'
+        // an array is an array whatever its component, a map included
+        properties['option-sets']['type'] == 'array'
+        properties['option-sets']['x-micronaut-javaType'] == 'java.util.Map[]'
+        properties['option-sets']['items']['type'] == 'object'
+        properties['tags']['type'] == 'array'
+        properties['tags']['items']['type'] == 'string'
+        properties['matrix']['type'] == 'array'
+        properties['matrix']['items']['type'] == 'array'
+        properties['matrix']['items']['items']['type'] == 'string'
+        // nested maps and collections are written to any depth
+        properties['ports']['additionalProperties'] == [type: 'array', items: [type: 'integer']]
+        properties['grid']['additionalProperties'] == [type: 'object', additionalProperties: [type: 'boolean']]
+        // Object, or an unknown element type, accepts any value, such as [1, true]
+        properties['values']['type'] == 'array'
+        properties['values']['items'] == [:]
+        properties['settings']['additionalProperties'] == [:]
+        properties['any-list']['items'] == [:]
+        // the element and value types are resolved as Iterable and Map declare them
+        properties['counts']['items'] == [type: 'integer']
+        properties['limits']['additionalProperties'] == [type: 'integer']
+        // a Path iterates over paths but is bound from a string, not a list
+        properties['working-directory']['type'] == 'string'
+        // a type that contains itself is written to a bounded depth
+        properties['tree']['type'] == 'object'
+        properties['tree']['additionalProperties']['type'] == 'object'
+        // an array of Object is still an array, of any items
+        properties['object-arrays']['additionalProperties'] == [type: 'array', items: [:]]
+        // a Number is any JSON number, such as [1, 2.5]
+        properties['numbers']['items'] == [type: 'number']
+        // a variable an inherited method takes is read as the subclass binds it
+        properties['limits-by-name']['additionalProperties'] == [type: 'integer']
+        // and an array of that variable keeps its dimension
+        properties['limit-ranges']['additionalProperties'] == [type: 'array', items: [type: 'integer']]
+        // the variable of a builder is read as the field that holds it binds it
+        properties['generic'].get('properties')['limits']['additionalProperties'] == [type: 'integer']
+        properties['accessed'].get('properties')['limits']['additionalProperties'] == [type: 'integer']
+    }
+
+    void "test schema properties are written in a reproducible order"() {
+        given:
+        String template = '''
+package test;
+
+import io.micronaut.context.annotation.*;
+
+@EachProperty("datasources")
+class Ds {
+    MEMBERS
+}
+'''
+
+        String url = 'private String url; public String getUrl() { return url; } public void setUrl(String url) { this.url = url; }\n'
+        String poolSize = 'private int poolSize; public int getPoolSize() { return poolSize; } public void setPoolSize(int poolSize) { this.poolSize = poolSize; }\n'
+        String driver = 'private String driver; public String getDriver() { return driver; } public void setDriver(String driver) { this.driver = driver; }\n'
+
+        when:
+        String schema1 = readSchemaFile(this, 'test.Ds', template.replace('MEMBERS', url + poolSize + driver))
+        String schema2 = readSchemaFile(this, 'test.Ds', template.replace('MEMBERS', driver + url + poolSize))
+
+        then: "the output is byte-for-byte identical"
+        schema1 == schema2
+
+        and: "properties are sorted by name"
+        Map props = (Map) ((Map) ((Map) readSchema('test.Ds', schema1).get('$defs')).get('Entry')).get('properties')
+        props.keySet() as List == ['driver', 'pool-size', 'url']
     }
 }
