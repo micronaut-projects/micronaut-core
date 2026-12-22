@@ -484,14 +484,12 @@ public class TypeElementVisitorProcessor extends AbstractInjectAnnotationProcess
         try {
             for (AbstractBeanDefinitionBuilder beanDefinitionBuilder : beanDefinitionBuilders) {
                 List<OutputObjectDef> outputObjectDefs = AbstractBeanDefinitionBuilder.build(List.of(beanDefinitionBuilder), beanDefinitionBuilderFactory, beanNameCounts);
-                List<io.micronaut.inject.ast.Element> beanOriginatingElements = outputObjectDefs.stream()
-                    .flatMap(outputObjectDef -> Arrays.stream(outputObjectDef.originatingElements().getOriginatingElements()))
-                    .toList();
-                classWriterOutputVisitor.setWholeCompilation(wholeCompilation || belongToSeveralTypes(beanOriginatingElements));
+                Collection<io.micronaut.inject.ast.Element> typeOriginatingElements = findOriginatingElementOfEachType(outputObjectDefs);
+                classWriterOutputVisitor.setWholeCompilation(wholeCompilation || typeOriginatingElements.size() > 1);
                 for (OutputObjectDef outputObjectDef : outputObjectDefs) {
                     // its own elements stay first
                     OriginatingElements originatingElements = OriginatingElements.of(outputObjectDef.originatingElements().getOriginatingElements());
-                    beanOriginatingElements.forEach(originatingElements::addOriginatingElement);
+                    typeOriginatingElements.forEach(originatingElements::addOriginatingElement);
                     write(new OutputObjectDef(outputObjectDef.objectDef(), outputObjectDef.serviceClass(), originatingElements), javaVisitorContext);
                 }
             }
@@ -508,13 +506,23 @@ public class TypeElementVisitorProcessor extends AbstractInjectAnnotationProcess
         error("Unexpected error: %s", message != null ? message : e.getClass().getSimpleName());
     }
 
-    private boolean belongToSeveralTypes(List<io.micronaut.inject.ast.Element> elements) {
-        return elements.stream()
-            .map(io.micronaut.inject.ast.Element::getNativeType)
-            .filter(JavaNativeElement.class::isInstance)
-            .map(nativeType -> elementUtils.getOutermostTypeElement(((JavaNativeElement) nativeType).element()))
-            .distinct()
-            .count() > 1;
+    /**
+     * Finds the top level types the definitions follow from. One element stands for each of them, since a factory may
+     * have many producer methods, and files are tracked by top level type.
+     *
+     * @param outputObjectDefs The definitions
+     * @return The first originating element of each top level type
+     */
+    private Collection<io.micronaut.inject.ast.Element> findOriginatingElementOfEachType(List<OutputObjectDef> outputObjectDefs) {
+        var elementsByType = new LinkedHashMap<TypeElement, io.micronaut.inject.ast.Element>();
+        for (OutputObjectDef outputObjectDef : outputObjectDefs) {
+            for (io.micronaut.inject.ast.Element element : outputObjectDef.originatingElements().getOriginatingElements()) {
+                if (element.getNativeType() instanceof JavaNativeElement nativeElement) {
+                    elementsByType.putIfAbsent(elementUtils.getOutermostTypeElement(nativeElement.element()), element);
+                }
+            }
+        }
+        return elementsByType.values();
     }
 
     /**
