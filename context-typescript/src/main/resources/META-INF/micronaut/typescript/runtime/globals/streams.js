@@ -201,10 +201,7 @@
             this.reason = reason;
             this.queue.splice(0).forEach((entry) => entry.done.reject(reason));
             this.queued = 0;
-            if (this.closing !== null) {
-                this.closing.reject(reason);
-                this.closing.promise.catch(() => undefined);
-            }
+            this.closing?.reject(reason);
             this.closed.reject(reason);
             if (!this.held) {
                 this.ready = Promise.withResolvers();

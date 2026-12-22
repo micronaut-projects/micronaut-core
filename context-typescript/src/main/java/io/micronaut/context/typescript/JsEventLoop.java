@@ -86,6 +86,10 @@ public final class JsEventLoop implements AutoCloseable {
     // the prefix of the member an @EveryLoop method is kept as, which the run time calls on every loop
     static final String EVERY_LOOP_PREFIX = "__micronautEveryLoop$";
     static final int ISOLATED = -1;
+    // Has the engine tell of a promise that is rejected and that nothing handles, see JsScript.UNHANDLED_REJECTIONS.
+    // The contexts of an engine have the same options, so that they share the code it compiles
+    static final String UNHANDLED_REJECTIONS = "js.unhandled-rejections";
+    static final String HANDLER = "handler";
 
     // The loop a thread runs, for the life of the thread, or the worker it is in. It is no scoped value: a scoped
     // value is bound for the calls beneath a frame, and a thread of the server calls a bean with no frame of the run
@@ -142,6 +146,7 @@ public final class JsEventLoop implements AutoCloseable {
     // Bean instances owned by an isolated context (e.g. a Vitest file run), released when the isolated loop closes
     private final @Nullable IdentityHashMap<JsBean, Value> isolatedBeans;
     private final Value promiseFactory;
+    private final Value followedLater;
     private final Value asyncIterator;
     private final Value asyncIterable;
     private final Value objectOf;
@@ -180,7 +185,8 @@ public final class JsEventLoop implements AutoCloseable {
             .allowHostAccess(hostAccess)
             // every class by default, or those the build listed: what the configuration says, see JsAccess
             .allowHostClassLookup(modules.access()::allowsHostClass)
-            .option("js.esm-eval-returns-exports", "true");
+            .option("js.esm-eval-returns-exports", "true")
+            .option(UNHANDLED_REJECTIONS, HANDLER);
         ClassLoader application = modules.classLoader();
         if (application != null) {
             // a Java type a module names is one of the application, whichever thread the loop was created on
@@ -191,6 +197,7 @@ public final class JsEventLoop implements AutoCloseable {
             // one script for all of them, which every context of the engine shares
             Value values = context.eval(JsScript.VALUES.source());
             this.promiseFactory = values.getMember("promise");
+            this.followedLater = values.getMember("followedLater");
             this.asyncIterator = values.getMember("asyncIterator");
             this.asyncIterable = values.getMember("asyncIterable");
             this.objectOf = values.getMember("objectOf");
@@ -235,7 +242,8 @@ public final class JsEventLoop implements AutoCloseable {
         Context.Builder builder = Context.newBuilder("js")
             .engine(engine)
             .allowHostAccess(hostAccess)
-            .option("js.esm-eval-returns-exports", "true");
+            .option("js.esm-eval-returns-exports", "true")
+            .option(UNHANDLED_REJECTIONS, HANDLER);
         configure.accept(builder);
         Context created = builder.build();
         JsPlatformInstaller.installPlatform(this, created, timers, modules);
@@ -852,6 +860,10 @@ public final class JsEventLoop implements AutoCloseable {
             return Publishers.convertToPublisher(ConversionService.SHARED, result.asHostObject());
         }
         Value iterator = asyncIterator.execute(result);
+        if (iterator.isNull()) {
+            // whoever subscribes, which may be later, is told what a promise fails with
+            followedLater.executeVoid(result);
+        }
         return subscriber -> execute(() -> new JsSubscription<>(this, result, iterator.isNull() ? null : iterator, converter, subscriber).start());
     }
 
@@ -914,8 +926,8 @@ public final class JsEventLoop implements AutoCloseable {
     }
 
     /**
-     * @param handler Receives what a timer or an immediate callback threw. Nothing awaits those, so there is nowhere
-     *     else for the failure to go.
+     * @param handler Receives what a timer, an immediate callback or a listener of an event threw, and what a promise
+     *     that nothing handles was rejected with. Nothing awaits those, so there is nowhere else for the failure to go.
      */
     public void onUncaughtError(Consumer<Throwable> handler) {
         this.uncaughtErrorHandler = handler;

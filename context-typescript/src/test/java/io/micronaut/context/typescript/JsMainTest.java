@@ -17,6 +17,10 @@ package io.micronaut.context.typescript;
 
 import org.junit.jupiter.api.Test;
 
+import java.io.ByteArrayOutputStream;
+import java.io.PrintStream;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
@@ -117,6 +121,34 @@ public class JsMainTest {
                 }
             }
             """, "Howdy"));
+    }
+
+    @Test
+    void aPromiseThatNothingHandlesIsReportedAndOneThatIsHandledIsNot() {
+        PrintStream original = System.err;
+        ByteArrayOutputStream written = new ByteArrayOutputStream();
+        System.setErr(new PrintStream(written, true, StandardCharsets.UTF_8));
+        try {
+            assertEquals(3, run("""
+                const fail = async (message) => { throw new Error(message); };
+                export default async function main() {
+                    fail('lost');
+                    fail('caught').catch(() => undefined);
+                    try {
+                        await fail('awaited');
+                    } catch {
+                        return 3;
+                    }
+                }
+                """));
+            assertThrows(IllegalStateException.class, () -> run("export default async function main() { throw new Error('returned'); }"));
+            assertThrows(IllegalStateException.class, () -> run("await null; throw new Error('of the module');"));
+        } finally {
+            System.setErr(original);
+        }
+        List<String> lines = written.toString(StandardCharsets.UTF_8).lines().filter(line -> line.startsWith("Uncaught")).toList();
+        assertEquals(1, lines.size(), lines.toString());
+        assertTrue(lines.get(0).startsWith("Uncaught in main.ts: ") && lines.get(0).endsWith("Error: lost"), lines.toString());
     }
 
     @Test

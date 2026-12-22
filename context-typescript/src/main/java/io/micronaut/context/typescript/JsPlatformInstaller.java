@@ -30,6 +30,7 @@ import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.RejectedExecutionException;
 
 /**
  * Installs Java interop hooks and Web/Node platform globals into GraalJS contexts owned by a {@link JsEventLoop}.
@@ -101,7 +102,6 @@ final class JsPlatformInstaller {
         boolean isPrimary = target.equals(primary);
         Value global = target.getBindings("js");
         timers.install(global);
-        target.eval("js", "globalThis.queueMicrotask = (callback) => { Promise.resolve().then(callback); };");
         Value modulePatcher = modules.isPatchable() && isPrimary ? target.eval(JsScript.MODULE_PATCHES.source()) : null;
         // Names the Java type of an annotation that TypeScript declares: the build writes the call into its module
         target.eval("js", GLOBAL_THIS + JsModuleFileSystem.JAVA_TYPE_MEMBER + " = (annotation, type) => { if (typeof annotation === 'function') { "
@@ -128,10 +128,20 @@ final class JsPlatformInstaller {
             }
             return caught;
         });
+        // an error that nothing catches, as one a listener of an event throws, or that a promise nothing handles is
+        // rejected with
+        ProxyExecutable report = arguments -> {
+            loop.uncaught(JsEventLoop.rejection(arguments.length == 0 ? null : arguments[0]));
+            return null;
+        };
+        Value handled = target.eval(JsScript.UNHANDLED_REJECTIONS.source()).execute(report, (ProxyExecutable) arguments -> {
+            afterwards(loop, arguments[0]);
+            return null;
+        });
         // A handler of a rejected promise is no catch block, which the build writes the call into: so that it is given the
         // error of a class as a block is, a function handed to then for the rejection goes through the same call. A
         // handler given to catch is one, since catch calls then; an await is not, since a block catches what it throws
-        target.eval(JsScript.REJECTION_HANDLERS.source()).executeVoid(global.getMember(CAUGHT_FUNCTION));
+        target.eval(JsScript.REJECTION_HANDLERS.source()).executeVoid(global.getMember(CAUGHT_FUNCTION), handled);
         // What an await of a publisher of one result awaits: the build writes the call where the declarations say
         // the value is one, as what HttpClient.retrieve returns. A Java publisher is a promise of its first item;
         // anything else, such as the promise of an object a class is injected with, is what it was.
@@ -184,11 +194,6 @@ final class JsPlatformInstaller {
             statics.callOnEveryLoop(arguments[2].asString(), given);
             return null;
         }));
-        // an error that nothing catches, as one a listener of an event throws
-        ProxyExecutable report = arguments -> {
-            loop.uncaught(JsEventLoop.rejection(arguments.length == 0 ? null : arguments[0]));
-            return null;
-        };
         long created = System.nanoTime();
         target.eval(JsScript.WEB_APIS.source()).executeVoid(
             (ProxyExecutable) arguments -> (System.nanoTime() - created) / 1_000_000d,
@@ -224,6 +229,21 @@ final class JsPlatformInstaller {
                 arguments -> isPrimary ? loop.importModule(JsNodeModules.path("util").toString()) : target.eval(JsNodeModules.utilSource()), created);
         }
         return modulePatcher;
+    }
+
+    // Calls a function in a task of its own, behind the one the loop runs
+    private static void afterwards(JsEventLoop loop, Value function) {
+        try {
+            loop.execute(() -> {
+                // a loop that has closed meanwhile has no context left to call it in
+                if (loop.inEventLoop()) {
+                    function.executeVoid();
+                }
+            });
+        } catch (RejectedExecutionException e) {
+            // the loop runs nothing behind this task
+            function.executeVoid();
+        }
     }
 
     // The client that sends what this loop fetches, where the application has one

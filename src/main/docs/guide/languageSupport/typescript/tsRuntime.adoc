@@ -67,6 +67,7 @@ Each event loop exposes the following standard Web APIs:
      *** `PBKDF2` and `HKDF`: `importKey`, `deriveBits`, `deriveKey` (`PBKDF2` runs off the event loop so it does not block requests; all other SubtleCrypto operations run on the event loop)
      *** RSA, elliptic curve algorithms, `AES-CTR`, `AES-KW`, `wrapKey`, and `unwrapKey` are not implemented and throw a `NotSupportedError` naming the missing feature.
 * **Globals**: `self` (global object), `navigator.userAgent` (`"Micronaut (GraalJS)"`), `reportError` (forwards errors to the event loop's uncaught error handler), `console`, and `process`.
+* **Uncaught errors**: the event loop's uncaught error handler logs an error that a timer, a microtask, or an event listener throws, and the reason of a promise that is rejected without anything handling it, such as an `async` call that is not awaited. The application keeps running. As on Node.js, a rejection that is only handled in a later task is still reported. A promise returned to Micronaut, for example by a controller method or a `@PostConstruct` method, is handled by Micronaut.
 
 Assume any Web API not listed above is unavailable.
 
@@ -85,7 +86,7 @@ The https://min-common-api.proposal.wintertc.org/[Minimum Common Web Platform AP
 * `ReadableByteStreamController`, `ReadableStreamBYOBReader`, and `ReadableStreamBYOBRequest`
 * `URLPattern`
 * `WebAssembly`
-* `ErrorEvent`, `PromiseRejectionEvent`, and global `error`, `unhandledrejection`, or `rejectionhandled` events (uncaught errors and `reportError` calls go to the event loop's uncaught error handler)
+* `ErrorEvent`, `PromiseRejectionEvent`, and global `error`, `unhandledrejection`, or `rejectionhandled` events (uncaught errors, unhandled rejections, and `reportError` calls go to the event loop's uncaught error handler)
 * The `Performance` class (`performance` is a plain object exposing `now()` and `timeOrigin`)
 
 === Console logging

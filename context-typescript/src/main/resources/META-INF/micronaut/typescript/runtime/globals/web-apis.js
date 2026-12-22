@@ -1,7 +1,8 @@
 // The web APIs an event loop defines because GraalJS, an engine without a browser around it, does not: events, the
 // signal that tells of an abort, the clock of performance, and the encoder and decoder of text as UTF-8, which is how
 // TypeScript makes bytes of a string, and the random values of crypto, which packages that make identifiers ask for,
-// and the headers of the Fetch standard, which a client of HTTP written for any run time builds its requests with.
+// the headers of the Fetch standard, which a client of HTTP written for any run time builds its requests with, and
+// queueMicrotask.
 // Packages written for any JavaScript run time expect them as they load; an assertion library announces its plugins
 // with events, and a test runner tells a test of its timeout through a signal.
 //
@@ -629,6 +630,22 @@
                 const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
                 return hex.slice(0, 8) + "-" + hex.slice(8, 12) + "-" + hex.slice(12, 16) + "-" + hex.slice(16, 20) + "-" + hex.slice(20);
             }
+        };
+    }
+
+    // As on Node.js, what the callback throws is an uncaught error, and the rejection of no promise
+    if (typeof globalThis.queueMicrotask === "undefined") {
+        globalThis.queueMicrotask = (callback) => {
+            if (typeof callback !== "function") {
+                throw new TypeError("The \"callback\" argument of queueMicrotask must be of type function. Received " + (callback === null ? "null" : typeof callback));
+            }
+            Promise.resolve().then(() => {
+                try {
+                    callback();
+                } catch (e) {
+                    report(e);
+                }
+            });
         };
     }
 

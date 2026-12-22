@@ -77,17 +77,23 @@ const check = (prototype, name, checked) => {
     const waits = original instanceof AsyncFunction;
     const replaced = function (...args) {
         let pending;
-        for (const [index, standard] of checked) {
-            const parameter = names[index] ?? `argument ${index + 1}`;
-            const result = standard.validate(args[index]);
-            if (result !== null && typeof result === "object" && typeof result.then === "function") {
-                if (!waits) {
-                    throw new TypeError(`The schema that checks the parameter ${parameter} of ${owner}.${name} answers with a promise: declare the method async`);
+        try {
+            for (const [index, standard] of checked) {
+                const parameter = names[index] ?? `argument ${index + 1}`;
+                const result = standard.validate(args[index]);
+                if (result !== null && typeof result === "object" && typeof result.then === "function") {
+                    if (!waits) {
+                        throw new TypeError(`The schema that checks the parameter ${parameter} of ${owner}.${name} answers with a promise: declare the method async`);
+                    }
+                    (pending ??= []).push(Promise.resolve(result).then((settled) => settle(owner, name, parameter, settled, args, index)));
+                } else {
+                    settle(owner, name, parameter, result, args, index);
                 }
-                (pending ??= []).push(Promise.resolve(result).then((settled) => settle(owner, name, parameter, settled, args, index)));
-            } else {
-                settle(owner, name, parameter, result, args, index);
             }
+        } catch (e) {
+            // the call has failed, and nobody waits for the checks that are under way
+            pending?.forEach((check) => check.catch(() => undefined));
+            throw e;
         }
         return pending ? Promise.all(pending).then(() => original.apply(this, args)) : original.apply(this, args);
     };

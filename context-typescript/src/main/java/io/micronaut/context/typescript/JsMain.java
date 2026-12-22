@@ -91,7 +91,8 @@ final class JsMain {
             .allowIO(IOAccess.newBuilder().fileSystem(modules).build())
             .allowHostAccess(JsEventLoop.hostAccess(List.of()))
             .allowHostClassLookup(name -> true)
-            .option("js.esm-eval-returns-exports", "true");
+            .option("js.esm-eval-returns-exports", "true")
+            .option(JsEventLoop.UNHANDLED_REJECTIONS, JsEventLoop.HANDLER);
         if (loader != null) {
             builder.hostClassLoader(loader);
         }
@@ -116,13 +117,18 @@ final class JsMain {
         @Nullable Object[] settled = new Object[2];
         try {
             context.eval(JsScript.MAIN_COMPILED.source());
+            ProxyExecutable report = arguments -> {
+                System.err.println("Uncaught in main.ts: " + JsExceptions.rejection(arguments.length == 0 ? null : arguments[0]));
+                return null;
+            };
             context.eval(JsScript.PROCESS.source()).executeVoid(
                 (ProxyExecutable) arguments -> JsProcess.environment(null),
-                JsProcess.platform(), JsProcess.arch(), ProcessHandle.current().pid(), System.getProperty("user.dir", "/"),
-                (ProxyExecutable) arguments -> {
-                    System.err.println("Uncaught in main.ts: " + JsExceptions.rejection(arguments.length == 0 ? null : arguments[0]));
-                    return null;
-                });
+                JsProcess.platform(), JsProcess.arch(), ProcessHandle.current().pid(), System.getProperty("user.dir", "/"), report);
+            // there is no task to wait for the end of: a promise that nothing handles once the call has ended is reported at once
+            context.eval(JsScript.UNHANDLED_REJECTIONS.source()).executeVoid(report, (ProxyExecutable) arguments -> {
+                arguments[0].executeVoid();
+                return null;
+            });
             context.eval(JsScript.MAIN_AWAITABLE.source()).executeVoid(
                 ProxyArray.fromArray(new Object(), (Runnable) () -> { }),
                 (ProxyExecutable) arguments -> arguments[0].isHostObject() && arguments[0].asHostObject() instanceof CompletionStage<?>,

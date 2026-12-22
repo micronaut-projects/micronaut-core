@@ -51,7 +51,7 @@ enum JsScript {
 
     /**
      * Events, the signal of an abort, {@code performance}, the encoder and decoder of text, the random values of
-     * {@code crypto}, {@code structuredClone} and the headers of the Fetch standard.
+     * {@code crypto}, {@code structuredClone}, {@code queueMicrotask} and the headers of the Fetch standard.
      */
     WEB_APIS("globals/web-apis.js"),
     /**
@@ -87,6 +87,10 @@ enum JsScript {
      * What makes a stage of Java awaitable and a publisher the subject of {@code for await}.
      */
     JAVA_INTEROP("loop/java-interop.js"),
+    /**
+     * What tells of a promise that is rejected and that nothing handles.
+     */
+    UNHANDLED_REJECTIONS("loop/unhandled-rejections.js"),
     /**
      * What hands the handler of a rejected promise what a catch block is handed.
      */
