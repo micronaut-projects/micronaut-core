@@ -1,17 +1,21 @@
 package example.micronaut;
 
 import io.micronaut.context.annotation.Property;
+import io.micronaut.core.io.ResourceLoader;
+import io.micronaut.core.io.scan.ClassPathResourceLoader;
 import io.micronaut.runtime.server.EmbeddedServer;
 import io.micronaut.test.extensions.junit5.annotation.MicronautTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * A native image has no file system or jar behind its resources, so the resource loader has to tell files and
@@ -24,6 +28,9 @@ class StaticResourcesTest {
 
     @Inject
     EmbeddedServer server;
+
+    @Inject
+    ClassPathResourceLoader resourceLoader;
 
     @Test
     void testDirectoryWithADotIsNotListed() throws IOException {
@@ -41,6 +48,16 @@ class StaticResourcesTest {
         assertEquals("License text", read("/static/LICENSE"));
     }
 
+    @Test
+    void testResourceStreams() throws IOException {
+        ResourceLoader loader = resourceLoader.forBase("classpath:static-resources");
+
+        try (InputStream in = loader.getResourceAsStream("LICENSE").orElseThrow()) {
+            assertEquals("License text", new String(in.readAllBytes(), StandardCharsets.UTF_8).trim());
+        }
+        assertTrue(loader.getResourceAsStream("v1.0").isEmpty());
+    }
+
     private HttpURLConnection open(String path) throws IOException {
         return (HttpURLConnection) URI.create(server.getURL() + path).toURL().openConnection();
     }
@@ -48,7 +65,7 @@ class StaticResourcesTest {
     private String read(String path) throws IOException {
         HttpURLConnection connection = open(path);
         assertEquals(200, connection.getResponseCode());
-        try (var in = connection.getInputStream()) {
+        try (InputStream in = connection.getInputStream()) {
             return new String(in.readAllBytes(), StandardCharsets.UTF_8).trim();
         }
     }
