@@ -617,4 +617,86 @@ annotated<Book>({
 const MAIN = Named("main");
 annotated<Book>({ title: MAIN });"""
     }
+
+    void "an annotation on a class that Java has no type for is refused at the class: #message"() {
+        when:
+        List<String> errors = buildErrors("app", """import { Get } from "java:io.micronaut.http.annotation";
+import { Inject, Singleton } from "java:jakarta.inject";
+
+$source
+""")
+
+        then:
+        errors.size() == 1
+        errors[0].contains("app/source.ts:$line: $message")
+
+        where:
+        line | message | source
+        4    | "a class without a name has the annotation @Singleton, and Java has no type for it. Give the class a name" | """@Singleton
+export default class {
+}"""
+        4    | "a class without a name has the annotation @Get, and Java has no type for it. Give the class a name" | """export default class {
+    @Get("/")
+    index(): string { return ""; }
+}"""
+        5    | "the class Engine of a namespace has the annotation @Singleton, and Java has no type for it. Declare the class at the top of the module, and export it" |
+            """export namespace parts {
+    @Singleton
+    export class Engine {
+    }
+}"""
+        5    | "the class Engine that is declared inside a function or a block has the annotation @Singleton, and Java has no type for it. Declare the class at the top" |
+            """export function engine(): object {
+    @Singleton
+    class Engine {
+    }
+    return new Engine();
+}"""
+        7    | "the class Engine that is declared inside a function or a block has the annotation @Inject, and Java has no type for it. Declare the class at the top" |
+            """@Singleton
+export class Engines {
+    engine(): object {
+        class Engine {
+            constructor(@Inject readonly name: string) {
+            }
+        }
+        return new Engine("");
+    }
+}"""
+    }
+
+    void "a decorator of the application applies to any class"() {
+        given:
+        def context = buildContext('''
+import { Singleton } from "java:jakarta.inject";
+
+const seen: string[] = [];
+
+function noted(type: Function): void {
+    seen.push(type.name);
+}
+
+namespace parts {
+    @noted
+    export class Engine {
+    }
+}
+
+@Singleton
+export class Seen {
+    all(): string {
+        @noted
+        class Inner {
+        }
+        return `${new parts.Engine() instanceof Inner} ${seen}`;
+    }
+}
+''')
+
+        expect:
+        getBean(context, "app.Seen").all() == "false Engine,Inner"
+
+        cleanup:
+        context.close()
+    }
 }

@@ -8,6 +8,8 @@ snippet::docs.decorators.shop[tags="controller", indent=0, language="typescript"
 
 Annotation members accept the same value kinds as Java: strings, numbers, booleans, class references, enum constants, nested decorators, arrays of those values, and compile-time Java constants (for example, `@Get({ produces: MediaType.TEXT_PLAIN })` resolves to `"text/plain"`). The object literal names each member itself, where `{ uri }` stands for `{ uri: uri }`: a spread (`{ ...defaults }`) or a computed member name is a build error.
 
+Java has a type for each class with a name at the top of a module. A Java annotation on any other class, or on a member of one, is a build error: a default export without a name, a class in a `namespace`, or a class declared inside a function.
+
 Nested annotations and enums declared inside a Java annotation are accessed through the enclosing annotation, just like Java—for example, `@Mapper.Mapping({ to: "price", from: "#{product.price * 2}" })` and `Mapper.ConflictStrategy.ERROR`.
 
 Although Java decorators perform no work at runtime (the build reads them at compile time), imported annotations remain valid class values where a Java API expects a `Class`. For example:

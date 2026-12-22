@@ -54,6 +54,7 @@ final class TypeScriptModelExtractor {
     private static final String EXPRESSION = "expression";
     private static final String IDENTIFIER = "Identifier";
     private static final String METHOD_DECLARATION = "MethodDeclaration";
+    private static final String CLASS_DECLARATION = "ClassDeclaration";
 
     // the annotations of a method Micronaut calls on an object it creates, or is done with
     private static final Set<String> CALLED_AT_CREATION = Set.of("jakarta.inject.Inject", "jakarta.annotation.PostConstruct", "jakarta.annotation.PreDestroy");
@@ -268,7 +269,7 @@ final class TypeScriptModelExtractor {
                 // string literals is an enum
                 boolean shapeAlias = file.is(statement, "TypeAliasDeclaration") && file.is(file.child(statement, "type"), "TypeLiteral")
                     && !types.isDictionary(file, file.child(statement, "type"));
-                if (file.is(statement, "ClassDeclaration") || file.is(statement, "InterfaceDeclaration") || file.is(statement, "EnumDeclaration") || shapeAlias
+                if (file.is(statement, CLASS_DECLARATION) || file.is(statement, "InterfaceDeclaration") || file.is(statement, "EnumDeclaration") || shapeAlias
                     || types.stringUnion(file, statement) != null) {
                     declarations.add(statement);
                 }
@@ -276,7 +277,40 @@ final class TypeScriptModelExtractor {
             return declarations;
         }
 
+        // An annotation on a class that is not read, or on a member of one, would say nothing to the build: a class
+        // without a name, which only a default export can be, and one that is not a statement of the module
+        private void refuseUnreadClasses() {
+            for (int node = file.root(); node < file.nodeCount(); node++) {
+                if (!file.is(node, "Decorator")) {
+                    continue;
+                }
+                int declaring = file.parent(node);
+                while (declaring != 0 && !file.is(declaring, CLASS_DECLARATION)) {
+                    declaring = file.parent(declaring);
+                }
+                String name = declaring == 0 ? null : file.text(file.child(declaring, "name"));
+                boolean ofModule = declaring == 0 || file.parent(file.parent(declaring)) == file.root();
+                if (declaring == 0 || ofModule && name != null) {
+                    continue;
+                }
+                int expression = file.child(node, EXPRESSION);
+                int applied = file.is(expression, "CallExpression") ? file.child(expression, EXPRESSION) : expression;
+                if (TscDecoratorReader.annotationName(symbols.resolved(file, applied), declaredAnnotations) == null) {
+                    continue;
+                }
+                throw failure(file, declaring, (name == null ? "a class without a name" : "the class " + name + (isInNamespace(declaring) ? " of a namespace"
+                    : " that is declared inside a function or a block")) + " has the annotation @" + written(file, applied) + ", and Java has no type for it. "
+                    + (ofModule ? "Give the class a name" : "Declare the class at the top of the module, and export it"));
+            }
+        }
+
+        private boolean isInNamespace(int declaration) {
+            int block = file.parent(file.parent(declaration));
+            return file.is(block, "ModuleBlock");
+        }
+
         Module read() {
+            refuseUnreadClasses();
             List<Integer> declarations = declarations();
             for (int declaration : declarations) {
                 String name = file.text(file.child(declaration, "name"));
