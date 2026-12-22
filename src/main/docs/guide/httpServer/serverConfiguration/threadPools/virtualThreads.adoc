@@ -25,10 +25,12 @@ micronaut:
         loom-carrier: true
 ----
 
-WARNING: In this mode, the virtual threads of the `virtual` executor (and so of the `blocking` executor, which uses it)
-and the IO of an event loop share one carrier thread and are scheduled cooperatively: a virtual thread only gives up
+WARNING: In this mode, virtual threads that the `virtual` executor (and so the `blocking` executor, which uses it) starts
+from an event loop normally run on the carrier thread of an event loop. Virtual threads started from other threads, and
+the first ones started during warmup, use the JDK scheduler and are not affected. The virtual threads on an event loop's
+carrier share it with the IO of that event loop and are scheduled cooperatively: a virtual thread only gives up
 the carrier when it unmounts (parks without being pinned) or yields. The scheduler's time slices are only checked
-between continuations, and work spilling only moves new virtual threads to other event loops. A request that does
+between continuations, and work spilling only moves new virtual threads to other event loops. A request on the carrier that does
 CPU-bound work for a long time, or that blocks while pinned to its carrier (e.g. inside a native method or a foreign function
 call), therefore stalls everything else on that event loop until it gives up the carrier: the IO of
 all its connections, its event loop tasks and timeouts, and the other virtual threads queued on it. Run such work on a
