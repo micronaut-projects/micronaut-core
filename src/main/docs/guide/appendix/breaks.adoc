@@ -1,6 +1,15 @@
 
 This section documents breaking changes between Micronaut versions
 
+=== The `ssl` block of an HTTP service inherits from the default client (5.3.4)
+
+An `ssl` block of a service, `micronaut.http.services.<id>.ssl`, used to replace the whole configuration of `micronaut.http.client.ssl`: a service that only set `handshake-timeout` lost the trust store of the other clients and used the default trust store of the JVM. The service now takes the trust material, key material and handshake settings it does not set from `micronaut.http.client.ssl`, see <<serviceDiscoveryManual, Manual Service Discovery Configuration>>. For a service that has an `ssl` block, this means:
+
+- It no longer trusts the default certificate authorities of the JVM if a trust store is configured for the default client and the service sets none.
+- It presents the client certificate of the default client if it sets none, as a service without an `ssl` block already does.
+
+Set `micronaut.http.services.<id>.ssl.inherit` to `false` to restore the previous behaviour for a service.
+
 === Requests from other origins are rejected on endpoints and on loopback servers (5.3)
 
 The CORS filter now answers a request that carries an `Origin` header with `403 Forbidden` when the origin is neither the host and port of the request nor allowed by name by a CORS configuration, if the request is:

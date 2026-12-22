@@ -24,10 +24,13 @@ import org.jspecify.annotations.Nullable;
 import io.micronaut.core.util.CollectionUtils;
 import io.micronaut.http.context.ClientContextPathProvider;
 import io.micronaut.http.ssl.AbstractClientSslConfiguration;
+import io.micronaut.http.ssl.PqcPolicy;
 import io.micronaut.http.ssl.SslConfiguration;
 import io.micronaut.http.client.loadbalance.OutlierDetectionConfiguration;
 import io.micronaut.runtime.ApplicationConfiguration;
 import jakarta.inject.Inject;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.net.URI;
 import java.time.Duration;
@@ -199,6 +202,7 @@ public class ServiceHttpClientConfiguration extends HttpClientConfiguration impl
         this.outlierDetection = outlierDetection != null ? outlierDetection : new ServiceOutlierDetectionConfiguration();
         this.serviceId = serviceId;
         if (sslConfiguration != null) {
+            sslConfiguration.inheritUnset(serviceId, defaultHttpClientConfiguration.getSslConfiguration());
             setSslConfiguration(sslConfiguration);
         }
         this.connectionPoolConfiguration = connectionPoolConfiguration == null ?
@@ -517,14 +521,152 @@ public class ServiceHttpClientConfiguration extends HttpClientConfiguration impl
     }
 
     /**
-     * The default connection pool configuration.
+     * The SSL configuration of this service. Key material, trust material and handshake settings that it does not
+     * set are taken from the SSL configuration of the default client, unless {@link #isInherit()} is {@code false}.
      */
     @ConfigurationProperties("ssl")
     public static class ServiceSslClientConfiguration extends AbstractClientSslConfiguration {
 
+        /**
+         * The default value of {@link #isInherit()}.
+         *
+         * @since 5.3.4
+         */
+        public static final boolean DEFAULT_INHERIT = true;
+
+        private static final Logger LOG = LoggerFactory.getLogger(ServiceSslClientConfiguration.class);
+
+        private boolean inherit = DEFAULT_INHERIT;
+        private boolean pqcPolicySet;
+
         public ServiceSslClientConfiguration() {
             // Enable by default, like ClientSslConfiguration; otherwise a per-service ssl block leaves SSL disabled.
             setEnabled(true);
+        }
+
+        /**
+         * @return Whether settings this service does not set are taken from {@code micronaut.http.client.ssl}.
+         * Default value ({@value #DEFAULT_INHERIT}).
+         * @since 5.3.4
+         */
+        public boolean isInherit() {
+            return inherit;
+        }
+
+        /**
+         * Whether the key material, trust material and handshake settings this service does not set are taken from
+         * {@code micronaut.http.client.ssl}. Set it to {@code false} to configure the service on its own, for
+         * example to use the default trust store of the JVM although the other clients use a private one.
+         * Default value ({@value #DEFAULT_INHERIT}).
+         *
+         * @param inherit Whether to inherit unset settings
+         * @since 5.3.4
+         */
+        public void setInherit(boolean inherit) {
+            this.inherit = inherit;
+        }
+
+        @Override
+        public void setPqcPolicy(@Nullable PqcPolicy pqcPolicy) {
+            // an explicit "none" must not be replaced by the policy of the default client
+            pqcPolicySet = pqcPolicy != null;
+            super.setPqcPolicy(pqcPolicy);
+        }
+
+        /**
+         * Take what this configuration does not set from the SSL configuration of the default client. Trust
+         * material, key material and handshake settings are each inherited as a unit, because parts of two
+         * configurations may not fit together.
+         *
+         * @param serviceId The service id, for log messages
+         * @param global    The SSL configuration of the default client
+         */
+        void inheritUnset(String serviceId, SslConfiguration global) {
+            if (!inherit) {
+                return;
+            }
+            KeyStoreConfiguration ownKeyStore = getKeyStore();
+            boolean ownTrustPath = getTrustStore().getPath().isPresent() || isInsecureTrustAllCertificates();
+            boolean ownTrust = ownTrustPath || getTrustName() != null;
+            boolean ownKeyPath = ownKeyStore.getPath().isPresent()
+                || ownKeyStore.getKeyPath() != null
+                || ownKeyStore.getCertificatePath() != null;
+            boolean ownKey = ownKeyPath || getKeyName() != null;
+
+            if (!ownTrust) {
+                inheritTrust(serviceId, global, ownKeyPath && getKeyName() == null);
+            }
+            if (!ownKey) {
+                inheritKey(serviceId, global, ownTrustPath);
+            }
+            if (!ownTrust && !ownKey) {
+                // a ready context replaces all key and trust material
+                setSslContext(global.getSslContext());
+            }
+            if (global instanceof AbstractClientSslConfiguration globalClient) {
+                setHostnameVerifier(globalClient.getHostnameVerifier());
+            }
+            if (!pqcPolicySet && getProtocols().isEmpty() && getCiphers().isEmpty() && getKeyExchangeGroups().isEmpty()) {
+                global.getProtocols().ifPresent(this::setProtocols);
+                global.getCiphers().ifPresent(this::setCiphers);
+                global.getKeyExchangeGroups().ifPresent(this::setKeyExchangeGroups);
+                super.setPqcPolicy(global.getPqcPolicy());
+            }
+        }
+
+        private void inheritTrust(String serviceId, SslConfiguration global, boolean pathBasedKey) {
+            TrustStoreConfiguration globalTrustStore = global.getTrustStore();
+            if (globalTrustStore != null) {
+                setTrustStore(mergeTrustStore(getTrustStore(), globalTrustStore));
+            }
+            if (global.getTrustName() != null) {
+                // certificate providers and path-based stores are alternatives, don't mix them
+                if (pathBasedKey) {
+                    LOG.warn("Service '{}' has its own path-based key store, so it does not inherit micronaut.http.client.ssl.trust-name. Configure the trust material of the service explicitly.", serviceId);
+                } else {
+                    setTrustName(global.getTrustName());
+                }
+            }
+        }
+
+        private void inheritKey(String serviceId, SslConfiguration global, boolean pathBasedTrust) {
+            setKeyStore(mergeKeyStore(getKeyStore(), global.getKeyStore()));
+            setKey(mergeKey(getKey(), global.getKey()));
+            if (global.getKeyName() != null) {
+                // see inheritTrust
+                if (pathBasedTrust) {
+                    LOG.warn("Service '{}' has its own path-based trust settings, so it does not inherit micronaut.http.client.ssl.key-name. Configure the key material of the service explicitly.", serviceId);
+                } else {
+                    setKeyName(global.getKeyName());
+                }
+            }
+        }
+
+        private static TrustStoreConfiguration mergeTrustStore(TrustStoreConfiguration own, TrustStoreConfiguration global) {
+            TrustStoreConfiguration merged = new TrustStoreConfiguration();
+            global.getPath().ifPresent(merged::setPath);
+            own.getPassword().or(global::getPassword).ifPresent(merged::setPassword);
+            own.getType().or(global::getType).ifPresent(merged::setType);
+            own.getProvider().or(global::getProvider).ifPresent(merged::setProvider);
+            return merged;
+        }
+
+        private static KeyStoreConfiguration mergeKeyStore(KeyStoreConfiguration own, KeyStoreConfiguration global) {
+            KeyStoreConfiguration merged = new KeyStoreConfiguration();
+            global.getPath().ifPresent(merged::setPath);
+            merged.setKeyPath(global.getKeyPath());
+            merged.setCertificatePath(global.getCertificatePath());
+            own.getPassword().or(global::getPassword).ifPresent(merged::setPassword);
+            own.getType().or(global::getType).ifPresent(merged::setType);
+            own.getProvider().or(global::getProvider).ifPresent(merged::setProvider);
+            return merged;
+        }
+
+        private static KeyConfiguration mergeKey(KeyConfiguration own, KeyConfiguration global) {
+            KeyConfiguration merged = new KeyConfiguration();
+            own.getAlias().or(global::getAlias).ifPresent(merged::setAlias);
+            own.getPassword().or(global::getPassword).ifPresent(merged::setPassword);
+            return merged;
         }
 
         /**
