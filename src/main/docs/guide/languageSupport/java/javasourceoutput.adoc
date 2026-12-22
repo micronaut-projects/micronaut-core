@@ -18,9 +18,7 @@ dependencies {
 }
 
 [configurations.annotationProcessor, configurations.testAnnotationProcessor].each { configuration ->
-    configuration {
-        exclude group: 'io.micronaut.sourcegen', module: 'micronaut-sourcegen-bytecode-writer' // <3>
-    }
+    configuration.exclude(group: 'io.micronaut.sourcegen', module: 'micronaut-sourcegen-bytecode-writer') // <3>
 }
 
 tasks.withType(JavaCompile) {

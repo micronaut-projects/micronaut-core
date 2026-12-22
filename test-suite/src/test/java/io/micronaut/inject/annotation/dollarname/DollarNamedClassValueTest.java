@@ -43,6 +43,18 @@ class DollarNamedClassValueTest {
     }
 
     @Test
+    void classValueOfAPrimitiveArrayCarriesEveryDimension() {
+        try (ApplicationContext context = ApplicationContext.run()) {
+            BeanDefinition<MultiArrayPricedBean> definition = context.getBeanDefinition(MultiArrayPricedBean.class);
+            AnnotationValue<PricedIn> annotation = definition.getAnnotation(PricedIn.class);
+            AnnotationClassValue<?> classValue = annotation.annotationClassValue("value").orElseThrow();
+
+            // the primitive descriptor and both dimensions of the binary name `[[I`
+            assertEquals(int[][].class, classValue.getType().orElseThrow());
+        }
+    }
+
+    @Test
     void classValueNamesTheTopLevelClass() {
         try (ApplicationContext context = ApplicationContext.run()) {
             BeanDefinition<DollarPricedBean> definition = context.getBeanDefinition(DollarPricedBean.class);
