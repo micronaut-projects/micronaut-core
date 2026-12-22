@@ -2166,7 +2166,7 @@ public sealed class DefaultBeanContext implements ConfigurableBeanContext, Retai
                 if (args.length > i) {
                     Object val = args[i];
                     if (val != null) {
-                        if (argumentType.isInstance(val)) {
+                        if (matchesDeclaredType(val, requiredArgument)) {
                             argumentValues.put(requiredArgument.getName(), val);
                         } else {
                             argumentValues.put(requiredArgument.getName(), conversionService.convert(val, requiredArgument).orElseThrow(() ->
@@ -2188,6 +2188,48 @@ public sealed class DefaultBeanContext implements ConfigurableBeanContext, Retai
             }
         }
         return argumentValues;
+    }
+
+    /**
+     * Whether a value can be passed for an argument as it is. The elements of a collection or map must
+     * match the declared type arguments too, otherwise the value needs a conversion.
+     *
+     * @param value    The value
+     * @param argument The declared argument
+     * @return Whether the value needs no conversion
+     */
+    private static boolean matchesDeclaredType(@Nullable Object value, Argument<?> argument) {
+        if (value == null) {
+            // the conversion drops null elements unless they are declared nullable
+            return argument.isNullable();
+        }
+        Class<?> type = argument.getType();
+        if (!ReflectionUtils.getWrapperType(type).isInstance(value)) {
+            return false;
+        }
+        if (!CollectionUtils.isIterableOrMap(type)) {
+            return true;
+        }
+        if (value instanceof Map<?, ?> map) {
+            Map<String, Argument<?>> typeVariables = argument.getTypeVariables();
+            return allMatchDeclaredType(map.keySet(), typeVariables.get("K"))
+                && allMatchDeclaredType(map.values(), typeVariables.get("V"));
+        }
+        // other iterables may only support a single iteration, so they are not inspected
+        return value instanceof Collection<?> collection
+            && allMatchDeclaredType(collection, argument.getFirstTypeVariable().orElse(null));
+    }
+
+    private static boolean allMatchDeclaredType(Collection<?> values, @Nullable Argument<?> argument) {
+        if (argument == null || argument.getType() == Object.class) {
+            return true;
+        }
+        for (Object value : values) {
+            if (!matchesDeclaredType(value, argument)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     @Nullable

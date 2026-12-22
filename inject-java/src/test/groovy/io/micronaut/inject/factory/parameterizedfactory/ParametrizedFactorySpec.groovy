@@ -19,8 +19,6 @@ import io.micronaut.context.ApplicationContext
 import io.micronaut.context.exceptions.BeanInstantiationException
 import spock.lang.Specification
 
-import java.util.LinkedHashSet
-
 /**
  * @author Graeme Rocher
  * @since 1.0
@@ -85,22 +83,55 @@ class ParametrizedFactorySpec extends Specification  {
         cleanup:
         context.close()
     }
-    void "test createBean accepts compatible sequenced set parameter"() {
+
+    void "test createBean passes a matching #input.getClass().simpleName to #type.simpleName as it is"() {
         given:
         ApplicationContext context = ApplicationContext.run()
-        def input = new LinkedHashSet<Integer>()
-        input.add(1)
-        input.add(2)
 
         when:
-        SequencedSetParamBean bean = context.createBean(SequencedSetParamBean, input)
+        def bean = context.createBean(type, [input] as Object[])
 
         then:
-        bean != null
-        bean.set.is(input)
+        bean.value().is(input)
 
         cleanup:
         context.close()
+
+        where:
+        type                                      | input
+        CollectionParamBeans.SetParam             | new LinkedHashSet<>([20, 1])
+        CollectionParamBeans.SequencedSetParam    | new LinkedHashSet<>([20, 1])
+        CollectionParamBeans.SequencedSetParam    | new LinkedHashSet<>()
+        CollectionParamBeans.SortedSetParam       | new TreeSet<>([20, 1])
+        CollectionParamBeans.DequeParam           | new ArrayDeque<>([20, 1])
+        CollectionParamBeans.ListParam            | new LinkedList<>([20, 1])
+        CollectionParamBeans.NestedListParam      | [new LinkedHashSet<>([20, 1])]
+        CollectionParamBeans.MapParam             | new HashMap<>([a: 1])
+        CollectionParamBeans.SortedMapParam       | new TreeMap<>([a: 1])
     }
 
+    void "test createBean converts #input for #type.simpleName"() {
+        given:
+        ApplicationContext context = ApplicationContext.run()
+
+        when:
+        def bean = context.createBean(type, [input] as Object[])
+
+        then:
+        bean.value() == expected
+
+        cleanup:
+        context.close()
+
+        where:
+        type                                      | input                                || expected
+        CollectionParamBeans.SetParam             | new LinkedHashSet<>(["20", "1"])     || [20, 1] as Set
+        CollectionParamBeans.SequencedSetParam    | new LinkedHashSet<>(["20", "1"])     || [20, 1] as LinkedHashSet
+        CollectionParamBeans.ListParam            | ["20", "1"]                          || [20, 1]
+        CollectionParamBeans.ListParam            | [20, "1"]                            || [20, 1]
+        CollectionParamBeans.ListParam            | [20, null, 1]                        || [20, 1]
+        CollectionParamBeans.NestedListParam      | [new LinkedHashSet<>(["20", "1"])]   || [[20, 1] as Set]
+        CollectionParamBeans.MapParam             | [a: "1"]                             || [a: 1]
+        CollectionParamBeans.MapParam             | [1: 1]                               || ["1": 1]
+    }
 }
