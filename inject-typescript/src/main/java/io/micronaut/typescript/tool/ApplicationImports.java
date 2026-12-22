@@ -131,23 +131,24 @@ final class ApplicationImports {
         if (names != null && names.contains(specifier)) {
             return null;
         }
-        boolean ofNode = names == null && NodeBuiltIns.isAbsent(specifier);
-        // with no directory of packages nothing is known of them. The class path is read last, for a name that is
-        // about to be told of
-        if (names == null && !ofNode && installed == null || isKept(specifier)) {
-            return null;
-        }
         String cannot = "Cannot find module '" + specifier + "' at run time: ";
+        // the class path is read last, for a name that is about to be told of
         if (names != null) {
-            return new Missing(cannot + "the package " + pkg + " has no such module that the build can give the run time", true);
+            return isKept(specifier) ? null
+                : new Missing(cannot + "the package " + pkg + " has no such module that the build can give the run time", true);
         }
-        if (ofNode) {
-            return new Missing(cannot + "it is a module of Node.js, of which the run time has " + String.join(", ", NodeTypings.MODULES.stream().sorted().toList())
-                + ". Use " + NodeBuiltIns.insteadOf(NodeBuiltIns.module(specifier)) + " instead", true);
+        if (NodeBuiltIns.isAbsent(specifier)) {
+            return isKept(specifier) ? null
+                : new Missing(cannot + "it is a module of Node.js, of which the run time has " + String.join(", ", NodeTypings.MODULES.stream().sorted().toList())
+                    + ". Use " + NodeBuiltIns.insteadOf(NodeBuiltIns.module(specifier)) + " instead", true);
+        }
+        // with no directory of packages nothing is known of them
+        if (installed == null || isKept(specifier)) {
+            return null;
         }
         // where declarations alone are installed there is nothing to load, and a module that the sources declare may be
         // one the application brings another way
-        boolean declared = installed != null && Files.isDirectory(installed.resolve("@types").resolve(pkg.startsWith("@") ? pkg.substring(1).replace("/", "__") : pkg));
+        boolean declared = Files.isDirectory(installed.resolve("@types").resolve(pkg.startsWith("@") ? pkg.substring(1).replace("/", "__") : pkg));
         return new Missing(cannot + "the package " + pkg + " is not installed in " + installed, declared);
     }
 

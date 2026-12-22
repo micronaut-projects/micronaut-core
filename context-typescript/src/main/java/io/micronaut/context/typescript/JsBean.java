@@ -991,6 +991,7 @@ public final class JsBean {
      * @param method The name of the method
      * @param arguments The arguments. A JavaScript object is refused by every loop but its own.
      */
+    @SuppressWarnings("resource") // the loops are the run time's, which closes them
     public void callOnEveryObject(String method, Object[] arguments) {
         if (boundGroup.get() == null) {
             // no loop was ever given the bean, so there is no object
