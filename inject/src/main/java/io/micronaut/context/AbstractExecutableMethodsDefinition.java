@@ -259,6 +259,31 @@ public abstract class AbstractExecutableMethodsDefinition<T> implements Executab
     }
 
     /**
+     * Finds the index of the executable method matching name and argument types, or {@code -1} if none matches.
+     *
+     * @param name          The method name
+     * @param argumentTypes The method arguments
+     * @return The method index, or {@code -1}
+     * @since 5.3.0
+     */
+    @UsedByGeneratedCode
+    protected int findMethodIndex(String name, Class<?>... argumentTypes) {
+        int[] postConstructIndexes = getPostConstructMethodIndexes();
+        int[] preDestroyIndexes = getPreDestroyMethodIndexes();
+        for (int i = 0; i < methodsReferences.length; i++) {
+            MethodReference methodReference = methodsReferences[i];
+            if (!contains(postConstructIndexes, i)
+                    && !contains(preDestroyIndexes, i)
+                    && methodReference.methodName.equals(name)
+                    && methodReference.arguments.length == argumentTypes.length
+                    && argumentsTypesMatch(argumentTypes, methodReference.arguments)) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    /**
      * Finds executable method or returns a null otherwise.
      *
      * @param name          The method name
@@ -269,19 +294,8 @@ public abstract class AbstractExecutableMethodsDefinition<T> implements Executab
     @UsedByGeneratedCode
     @Nullable
     protected <R> ExecutableMethod<T, R> getMethod(String name, Class<?>... argumentTypes) {
-        int[] postConstructIndexes = getPostConstructMethodIndexes();
-        int[] preDestroyIndexes = getPreDestroyMethodIndexes();
-        for (int i = 0; i < methodsReferences.length; i++) {
-            MethodReference methodReference = methodsReferences[i];
-            if (!contains(postConstructIndexes, i)
-                    && !contains(preDestroyIndexes, i)
-                    && methodReference.methodName.equals(name)
-                    && methodReference.arguments.length == argumentTypes.length
-                    && argumentsTypesMatch(argumentTypes, methodReference.arguments)) {
-                return getExecutableMethodByIndex(i);
-            }
-        }
-        return null;
+        int index = findMethodIndex(name, argumentTypes);
+        return index >= 0 ? getExecutableMethodByIndex(index) : null;
     }
 
     /**
@@ -492,10 +506,15 @@ public abstract class AbstractExecutableMethodsDefinition<T> implements Executab
         }
 
         @Override
+        protected int findMethodIndex(String name, Class<?>... argumentTypes) {
+            return generated.findMethodIndex(name, argumentTypes);
+        }
+
+        @Override
         protected <R> @Nullable ExecutableMethod<T, R> getMethod(String name, Class<?>... argumentTypes) {
-            // The generated definition looks the method up by name, then the copy returns its own method at that index
-            ExecutableMethod<T, R> method = generated.getMethod(name, argumentTypes);
-            return method instanceof DispatchedExecutableMethod<T, R> dispatched ? getExecutableMethodByIndex(dispatched.index) : null;
+            // The generated definition looks up the index without instantiating a DispatchedExecutableMethod on itself
+            int index = generated.findMethodIndex(name, argumentTypes);
+            return index >= 0 ? getExecutableMethodByIndex(index) : null;
         }
     }
 
@@ -545,7 +564,7 @@ public abstract class AbstractExecutableMethodsDefinition<T> implements Executab
          * they were computed from, laid out as {@link KeptValues} describes. {@code null} until a value is kept.
          */
         @SuppressWarnings("java:S3077") // never modified once published: volatile publishes it
-        private volatile Object @Nullable [] cachedValues;
+        private volatile KeptValues.@Nullable Snapshot cachedValues;
         /**
          * How values derived from the metadata can be kept, updated when the metadata is replaced. The method is
          * configured before it is published to callers, so the configuration fields are not read concurrently with
@@ -664,7 +683,7 @@ public abstract class AbstractExecutableMethodsDefinition<T> implements Executab
          * placeholders, or {@link KeptValues#NOT_CACHEABLE} when values can't be kept: evaluated expressions depend on
          * the invocation
          */
-        private long revision(int kind) {
+        private long revision(byte kind) {
             return KeptValues.revision(kind == KeptValues.UNEVALUATED_VALUE ? unevaluatedCacheMode : cacheMode, properties);
         }
 
@@ -692,11 +711,11 @@ public abstract class AbstractExecutableMethodsDefinition<T> implements Executab
          * @param value    The value, masked
          * @return The kept value, masked
          */
-        private synchronized Object keep(AnnotationMetadata metadata, long revision, Class<?> key, int kind, Object value) {
+        private synchronized Object keep(AnnotationMetadata metadata, long revision, Class<?> key, byte kind, Object value) {
             if (metadata != annotationMetadata || revision(kind) != revision) {
                 return value;
             }
-            Object[] values = cachedValues;
+            KeptValues.Snapshot values = cachedValues;
             Object kept = KeptValues.find(values, metadata, revision, key, kind);
             if (kept != null) {
                 return kept;
@@ -715,9 +734,9 @@ public abstract class AbstractExecutableMethodsDefinition<T> implements Executab
             this.declaredAnnotationMetadata = annotationMetadata;
             this.environmentAnnotationMetadata = annotationMetadata;
             this.annotationMetadata = annotationMetadata;
-            MethodArguments methodArguments = methodArguments(methodReference);
-            this.arguments = methodArguments.arguments;
-            this.argumentsAnnotationsWithExpressions = methodArguments.argumentsAnnotationsWithExpressions;
+            Argument<?>[] wrappedArguments = wrapArgumentsWithExpressions(methodReference.arguments);
+            this.arguments = wrappedArguments;
+            this.argumentsAnnotationsWithExpressions = wrappedArguments != methodReference.arguments;
             updateCacheMode();
         }
 
@@ -921,31 +940,26 @@ public abstract class AbstractExecutableMethodsDefinition<T> implements Executab
             return getReturnType().getType().getSimpleName() + " " + getMethodName() + "(" + text + ")";
         }
 
-        private record MethodArguments(Argument<?>[] arguments, boolean argumentsAnnotationsWithExpressions) {
-        }
-
-        private MethodArguments methodArguments(MethodReference methodReference) {
-            final Argument<?>[] arguments= new Argument[methodReference.arguments.length];
-            boolean foundExpressions = false;
-            Argument<?>[] methodArguments = methodReference.arguments;
+        private static Argument<?>[] wrapArgumentsWithExpressions(Argument<?>[] methodArguments) {
+            Argument<?>[] copy = null;
             for (int i = 0; i < methodArguments.length; i++) {
                 Argument<?> argument = methodArguments[i];
                 AnnotationMetadata argumentAnnotationMetadata = argument.getAnnotationMetadata();
                 AnnotationMetadata wrappedArgumentAnnotationMetadata = EvaluatedAnnotationMetadata.wrapIfNecessary(argumentAnnotationMetadata);
-                if (argumentAnnotationMetadata == wrappedArgumentAnnotationMetadata) {
-                    arguments[i] = argument;
-                } else {
-                    foundExpressions = true;
+                if (argumentAnnotationMetadata != wrappedArgumentAnnotationMetadata) {
+                    if (copy == null) {
+                        copy = Arrays.copyOf(methodArguments, methodArguments.length);
+                    }
                     if (argument instanceof GenericPlaceholder<?>) {
                         // the placeholder keeps what it is: the bounds of its variable, and whether it stands for a
                         // type resolved in place of the variable
-                        arguments[i] = argument.withAnnotationMetadata(wrappedArgumentAnnotationMetadata);
+                        copy[i] = argument.withAnnotationMetadata(wrappedArgumentAnnotationMetadata);
                     } else {
-                        arguments[i] = Argument.of(argument.getType(), argument.getName(), wrappedArgumentAnnotationMetadata, argument.getTypeParameters());
+                        copy[i] = Argument.of(argument.getType(), argument.getName(), wrappedArgumentAnnotationMetadata, argument.getTypeParameters());
                     }
                 }
             }
-            return new MethodArguments(arguments, foundExpressions);
+            return copy != null ? copy : methodArguments;
         }
     }
 

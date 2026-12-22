@@ -58,12 +58,12 @@ abstract class AbstractAnnotationMetadata implements AnnotationMetadata {
             synchronized (this) { // double check
                 map = annotationMap;
                 if (map == null) {
-                    annotationMap = new ConcurrentHashMap<>();
-                    return annotationMap;
+                    map = new ConcurrentHashMap<>();
+                    annotationMap = map;
                 }
             }
         }
-        return Objects.requireNonNull(annotationMap);
+        return map;
     }
 
     private Map<String, Annotation> getDeclaredAnnotationMap() {
@@ -72,19 +72,19 @@ abstract class AbstractAnnotationMetadata implements AnnotationMetadata {
             synchronized (this) { // double check
                 map = declaredAnnotationMap;
                 if (map == null) {
-                    declaredAnnotationMap = new ConcurrentHashMap<>();
-                    return declaredAnnotationMap;
+                    map = new ConcurrentHashMap<>();
+                    declaredAnnotationMap = map;
                 }
             }
         }
-        return Objects.requireNonNull(declaredAnnotationMap);
+        return map;
     }
 
     @SuppressWarnings("unchecked")
     @Override
     public @Nullable <T extends Annotation> T synthesize(Class<T> annotationClass) {
         ArgumentUtils.requireNonNull("annotationClass", annotationClass);
-        if (hasAnnotation(annotationClass) || hasStereotype(annotationClass)) {
+        if (hasStereotype(annotationClass)) {
             return synthesizeCached(getAnnotationMap(), annotationClass, () -> findAnnotation(annotationClass).orElse(null));
         }
         return null;
@@ -96,7 +96,7 @@ abstract class AbstractAnnotationMetadata implements AnnotationMetadata {
     public <T extends Annotation> T synthesize(Class<T> annotationClass, String sourceAnnotation) {
         ArgumentUtils.requireNonNull("annotationClass", annotationClass);
         ArgumentUtils.requireNonNull("sourceAnnotation", sourceAnnotation);
-        if (hasAnnotation(sourceAnnotation) || hasStereotype(sourceAnnotation)) {
+        if (hasStereotype(sourceAnnotation)) {
             return synthesizeCached(getAnnotationMap(), annotationClass, () -> (AnnotationValue<T>) findAnnotation(sourceAnnotation).orElse(null));
         }
         return null;
@@ -108,7 +108,7 @@ abstract class AbstractAnnotationMetadata implements AnnotationMetadata {
     public <T extends Annotation> T synthesizeDeclared(Class<T> annotationClass, String sourceAnnotation) {
         ArgumentUtils.requireNonNull("annotationClass", annotationClass);
         ArgumentUtils.requireNonNull("sourceAnnotation", sourceAnnotation);
-        if (hasDeclaredAnnotation(sourceAnnotation) || hasDeclaredStereotype(sourceAnnotation)) {
+        if (hasDeclaredStereotype(sourceAnnotation)) {
             return synthesizeCached(getDeclaredAnnotationMap(), annotationClass, () -> (AnnotationValue<T>) findDeclaredAnnotation(sourceAnnotation).orElse(null));
         }
         return null;
@@ -119,7 +119,7 @@ abstract class AbstractAnnotationMetadata implements AnnotationMetadata {
     public @Nullable <T extends Annotation> T synthesizeDeclared(Class<T> annotationClass) {
         ArgumentUtils.requireNonNull("annotationClass", annotationClass);
         String annotationName = annotationClass.getName();
-        if (hasDeclaredAnnotation(annotationName) || hasDeclaredStereotype(annotationName)) {
+        if (hasDeclaredStereotype(annotationName)) {
             return synthesizeCached(getDeclaredAnnotationMap(), annotationClass, () -> findDeclaredAnnotation(annotationClass).orElse(null));
         }
         return null;

@@ -17,10 +17,12 @@ package io.micronaut.context;
 
 import io.micronaut.context.DefaultBeanContext.ListenersSupplier;
 import io.micronaut.context.annotation.ConfigurationProperties;
+import io.micronaut.context.annotation.Context;
 import io.micronaut.context.annotation.DependsOn;
 import io.micronaut.context.annotation.EachBean;
 import io.micronaut.context.annotation.Parameter;
 import io.micronaut.context.annotation.Property;
+import io.micronaut.context.annotation.Prototype;
 import io.micronaut.context.annotation.Value;
 import io.micronaut.context.env.ConfigurationPath;
 import io.micronaut.context.env.Environment;
@@ -112,6 +114,7 @@ public abstract class AbstractInitializableBeanDefinition<T> extends AbstractBea
     implements InstantiatableBeanDefinition<T>, InjectableBeanDefinition<T>, EnvironmentConfigurable, BeanContextConfigurable {
     @SuppressWarnings("OptionalUsedAsFieldOrParameterType")
     private static final Optional<Class<? extends Annotation>> SINGLETON_SCOPE = Optional.of(Singleton.class);
+    private static final Object NO_CLI_PREFIX = new Object();
 
     private final Class<T> type;
     private final AnnotationMetadata annotationMetadata;
@@ -156,7 +159,12 @@ public abstract class AbstractInitializableBeanDefinition<T> extends AbstractBea
      * laid out as {@link KeptValues} describes. {@code null} until a value is kept.
      */
     @SuppressWarnings("java:S3077") // never modified once published: volatile publishes it
-    private volatile Object @Nullable [] cachedValues;
+    private volatile KeptValues.@Nullable Snapshot cachedValues;
+    private byte scopedProxyFlag;
+    private byte hasDependsOnFlag;
+    @Nullable
+    @SuppressWarnings("java:S3077") // holds a String or a sentinel, both immutable: volatile only publishes it
+    private volatile Object cliPrefix;
     /**
      * How the values of {@link #getCachedValue(Class, Function)} are kept, set when the definition is configured for a
      * context: a definition that no context configured, such as the reference a context loads definitions from,
@@ -251,6 +259,26 @@ public abstract class AbstractInitializableBeanDefinition<T> extends AbstractBea
         return (V) KeptValues.unmask(kept);
     }
 
+    final boolean isScopedProxyDefinition(String scopedProxyAnnotation) {
+        byte flag = scopedProxyFlag;
+        if (flag == 0) {
+            boolean result = getAnnotationMetadata().hasStereotype(scopedProxyAnnotation);
+            scopedProxyFlag = result ? (byte) 2 : (byte) 1;
+            return result;
+        }
+        return flag == 2;
+    }
+
+    final boolean hasDependsOnAnnotation() {
+        byte flag = hasDependsOnFlag;
+        if (flag == 0) {
+            boolean result = getAnnotationMetadata().hasAnnotation(DependsOn.class);
+            hasDependsOnFlag = result ? (byte) 2 : (byte) 1;
+            return result;
+        }
+        return flag == 2;
+    }
+
     /**
      * Keeps the value under the key, unless another call kept one first, or the configuration or the revision it was
      * computed for changed meanwhile. Synchronized with {@link #configureCachedValues(Environment)}.
@@ -262,12 +290,12 @@ public abstract class AbstractInitializableBeanDefinition<T> extends AbstractBea
      * @param value    The value, masked
      * @return The kept value, masked
      */
-    private synchronized Object keep(@Nullable PropertySourcePropertyResolver token, long revision, Class<?> key, int kind, Object value) {
+    private synchronized Object keep(@Nullable PropertySourcePropertyResolver token, long revision, Class<?> key, byte kind, Object value) {
         byte mode = kind == KeptValues.UNEVALUATED_VALUE ? unevaluatedCacheMode : cacheMode;
         if (token != properties || KeptValues.revision(mode, token) != revision) {
             return value;
         }
-        Object[] values = cachedValues;
+        KeptValues.Snapshot values = cachedValues;
         Object kept = KeptValues.find(values, token, revision, key, kind);
         if (kept != null) {
             return kept;
@@ -552,6 +580,7 @@ public abstract class AbstractInitializableBeanDefinition<T> extends AbstractBea
             constructorInjectionPoint = point;
         } else if (constructor instanceof MethodReference methodConstructor) {
             if ("<init>".equals(methodConstructor.methodName)) {
+                //noinspection unchecked
                 DefaultConstructorInjectionPoint<T> point = new DefaultConstructorInjectionPoint<>(
                     this,
                     methodConstructor.declaringType,
@@ -684,6 +713,7 @@ public abstract class AbstractInitializableBeanDefinition<T> extends AbstractBea
         }
         List<FieldInjectionPoint<T, ?>> fieldInjectionPoints = new ArrayList<>(fieldInjection.length);
         for (FieldReference fieldReference : fieldInjection) {
+            //noinspection unchecked
             FieldInjectionPoint<T, ?> fieldInjectionPoint = new DefaultFieldInjectionPoint<>(
                     this,
                     fieldReference.declaringType,
@@ -1021,20 +1051,28 @@ public abstract class AbstractInitializableBeanDefinition<T> extends AbstractBea
         final List<Map.Entry<Class<?>, ListenersSupplier<BeanInitializedEventListener>>> beanInitializedEventListeners
                 = ((DefaultBeanContext) context).beanInitializedEventListeners;
         if (CollectionUtils.isNotEmpty(beanInitializedEventListeners)) {
-            BeanInitializingEvent event = new BeanInitializingEvent(context, this, bean);
-            List<ListenersSupplier.ListenerAndOrder<BeanInitializedEventListener>> listeners = new ArrayList<>();
+            Class<T> beanType = getBeanType();
+            List<ListenersSupplier.ListenerAndOrder<BeanInitializedEventListener>> listeners = null;
             for (Map.Entry<Class<?>, ListenersSupplier<BeanInitializedEventListener>> entry : beanInitializedEventListeners) {
-                if (entry.getKey().isAssignableFrom(getBeanType())) {
+                if (entry.getKey().isAssignableFrom(beanType)) {
                     for (ListenersSupplier.ListenerAndOrder<BeanInitializedEventListener> listener : entry.getValue().get(resolutionContext)) {
+                        if (listeners == null) {
+                            listeners = new ArrayList<>(2);
+                        }
                         listeners.add(listener);
                     }
                 }
             }
-            OrderUtil.sort(listeners);
-            for (ListenersSupplier.ListenerAndOrder<BeanInitializedEventListener> listener : listeners) {
-                bean = listener.bean().onInitialized(event);
-                if (bean == null) {
-                    throw new BeanInstantiationException(resolutionContext, "Listener [" + listener + "] returned null from onInitialized event");
+            if (listeners != null) {
+                if (listeners.size() > 1) {
+                    OrderUtil.sort(listeners);
+                }
+                BeanInitializingEvent event = new BeanInitializingEvent(context, this, bean);
+                for (ListenersSupplier.ListenerAndOrder<BeanInitializedEventListener> listener : listeners) {
+                    bean = listener.bean().onInitialized(event);
+                    if (bean == null) {
+                        throw new BeanInstantiationException(resolutionContext, "Listener [" + listener + "] returned null from onInitialized event");
+                    }
                 }
             }
         }
@@ -2757,13 +2795,25 @@ public abstract class AbstractInitializableBeanDefinition<T> extends AbstractBea
     }
 
     @Nullable
-    private String resolveCliOption(String name) {
-        String attr = "cliPrefix";
-        AnnotationMetadata annotationMetadata = getAnnotationMetadata();
-        if (annotationMetadata.isPresent(ConfigurationProperties.class, attr)) {
-            return annotationMetadata.stringValue(ConfigurationProperties.class, attr).map(val -> val + name).orElse(null);
+    String resolveCliOption(String name) {
+        Object cached = cliPrefix;
+        if (cached == NO_CLI_PREFIX) {
+            return null;
         }
-        return null;
+        if (cached instanceof String prefix) {
+            return prefix + name;
+        }
+        AnnotationMetadata metadata = getAnnotationMetadata();
+        if (!metadata.isPresent(ConfigurationProperties.class, "cliPrefix")) {
+            cliPrefix = NO_CLI_PREFIX;
+            return null;
+        }
+        String resolved = metadata.stringValue(ConfigurationProperties.class, "cliPrefix").orElse(null);
+        // a placeholder or an evaluated expression can resolve to another prefix on the next lookup
+        if (!metadata.hasPropertyExpressions() && !metadata.hasEvaluatedExpressions()) {
+            cliPrefix = resolved != null ? resolved : NO_CLI_PREFIX;
+        }
+        return resolved != null ? resolved + name : null;
     }
 
     @SuppressWarnings({"unchecked", "rawtypes"})
@@ -3072,6 +3122,59 @@ public abstract class AbstractInitializableBeanDefinition<T> extends AbstractBea
         boolean hasEvaluatedExpressions,
         @Nullable Argument<?> declaredBeanType
     ) {
+        /**
+         * Shared info for a plain {@code @Singleton} bean.
+         *
+         * @since 5.3.0
+         */
+        @UsedByGeneratedCode
+        public static final PrecalculatedInfo SINGLETON = new PrecalculatedInfo(
+            Optional.of(AnnotationUtil.SINGLETON), false, false, true, false, false, false, false, false, null);
+
+        /**
+         * Shared info for a plain {@code @Prototype} bean.
+         *
+         * @since 5.3.0
+         */
+        @UsedByGeneratedCode
+        public static final PrecalculatedInfo PROTOTYPE = new PrecalculatedInfo(
+            Optional.of(Prototype.class.getName()), false, false, false, false, false, false, false, false, null);
+
+        /**
+         * Shared info for an unscoped bean.
+         *
+         * @since 5.3.0
+         */
+        @UsedByGeneratedCode
+        public static final PrecalculatedInfo UNSCOPED = new PrecalculatedInfo(
+            Optional.empty(), false, false, false, false, false, false, false, false, null);
+
+        /**
+         * Shared info for a plain {@code @Context} bean.
+         *
+         * @since 5.3.0
+         */
+        @UsedByGeneratedCode
+        public static final PrecalculatedInfo CONTEXT = new PrecalculatedInfo(
+            Optional.of(Context.class.getName()), false, false, true, false, false, false, false, false, null);
+
+        /**
+         * Shared info for a {@code @Primary @Singleton} bean.
+         *
+         * @since 5.3.0
+         */
+        @UsedByGeneratedCode
+        public static final PrecalculatedInfo PRIMARY_SINGLETON = new PrecalculatedInfo(
+            Optional.of(AnnotationUtil.SINGLETON), false, false, true, true, false, false, false, false, null);
+
+        /**
+         * Shared info for a {@code @Singleton} bean requiring executable method processing at startup.
+         *
+         * @since 5.3.0
+         */
+        @UsedByGeneratedCode
+        public static final PrecalculatedInfo SINGLETON_PROCESS_METHODS = new PrecalculatedInfo(
+            Optional.of(AnnotationUtil.SINGLETON), false, false, true, false, false, false, true, false, null);
         public PrecalculatedInfo(Optional<String> scope, boolean isAbstract, boolean isIterable, boolean isSingleton, boolean isPrimary, boolean isConfigurationProperties, boolean isContainerType, boolean requiresMethodProcessing) {
             this(scope, isAbstract, isIterable, isSingleton, isPrimary, isConfigurationProperties, isContainerType, requiresMethodProcessing, false);
         }
@@ -3146,7 +3249,7 @@ public abstract class AbstractInitializableBeanDefinition<T> extends AbstractBea
                     }
                 }
             }
-            this.arguments = arguments == null ? new Argument[0] : arguments;
+            this.arguments = arguments == null ? Argument.ZERO_ARGUMENTS : arguments;
 
             this.annotationMetadata =
                 annotationMetadata == null

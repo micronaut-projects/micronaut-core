@@ -66,6 +66,7 @@ final class CompositeBeanResolutionTracer implements BeanResolutionTracer {
      */
     static void discover(@Nullable ClassLoader classLoader, BeanResolutionTracerProvider.Activation activation, List<BeanResolutionTracer> tracers) {
         List<BeanResolutionTracerProvider> providers = SoftServiceLoader.load(BeanResolutionTracerProvider.class, classLoader)
+            .disableFork()
             .collectAll(provider -> provider.isEnabled(activation));
         if (providers.isEmpty()) {
             return;

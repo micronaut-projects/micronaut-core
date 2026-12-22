@@ -840,6 +840,10 @@ public sealed class PythonClassElement extends AbstractPythonClassElement permit
             || !getNativeType().properties().isEmpty()) {
             return false;
         }
+        if (hasJavaClassBase()) {
+            // an interface cannot extend the Java class: the base would be dropped from the generated source
+            return false;
+        }
         boolean hasInterfaceBase = hasInterfaceBase();
         boolean isIntroduction = hasIntroductionStereotype();
         if (!isIntroduction
@@ -901,6 +905,21 @@ public sealed class PythonClassElement extends AbstractPythonClassElement permit
             } else {
                 ClassElement javaInterface = toJavaType(basis).orElse(null);
                 if (javaInterface != null && javaInterface.isInterface()) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Whether a base of the class is a Java class other than {@link Object}: {@code class WizardLayout(Div, RouterLayout)}.
+     */
+    private boolean hasJavaClassBase() {
+        for (TypeRef basis : getNativeType().bases()) {
+            if (findPythonClass(basis) == null) {
+                ClassElement javaType = toJavaType(basis).orElse(null);
+                if (javaType != null && !javaType.isInterface() && !javaType.getName().equals(Object.class.getName())) {
                     return true;
                 }
             }
