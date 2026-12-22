@@ -769,6 +769,43 @@ export class Names {
         "export class _Engine {}"            | "_Engine"
     }
 
+    void "a type parameter whose name Java cannot have is refused where it is declared: #name"() {
+        when:
+        List<String> errors = buildErrors("app", """import { Singleton } from "java:jakarta.inject";
+
+export class Box<AB, $name> {
+    constructor(readonly first: AB, readonly second: $name) {
+    }
+}
+
+@Singleton
+export class Boxes {
+    of<AB, $name>(first: AB, second: $name): Box<AB, $name> {
+        return new Box(first, second);
+    }
+}
+""")
+
+        then:
+        errors.size() == 2
+        errors[0].contains("app/source.ts:3: The type parameter [$name] of [app.Box] needs a name that has only letters, digits and underscores, and is no word of Java, "
+            + "as the type parameter of Java that stands for it has the same. Rename it")
+        errors[1].contains("app/source.ts:10: The type parameter [$name] of [app.Boxes.of] needs a name")
+
+        where: "one Java reads as that of the other, one has a character Java does not have, and one is a word of Java"
+        name << ["A\u200CB", "A\u00B7B", "native"]
+    }
+
+    void "a member of an enum that no constant of Java can stand for is refused"() {
+        expect:
+        buildErrors("app", """
+export enum Sign {
+    "+" = "plus",
+    "-" = "minus"
+}
+""").any { it.contains("The member [+] of the enum [app.Sign] has a name that no constant of Java can have. Give it one of letters, digits and underscores") }
+    }
+
     void "a type with a character in its name that Java ignores is refused where it is declared"() {
         when:
         List<String> errors = buildErrors("app", """import { Singleton } from "java:jakarta.inject";
@@ -784,8 +821,8 @@ export class En\u200Cgine {
 
         then:
         errors.size() == 1
-        errors[0].contains("app/source.ts:8: The type [En\u200Cgine] has a character in its name that does not show and that Java ignores, so the Java type that stands "
-            + "for it would have another name. Rename it")
+        errors[0].contains("app/source.ts:8: The type [En\u200Cgine] needs a name that has only letters, digits and underscores, as the Java type that stands for it "
+            + "has the same. Rename it")
     }
 
     void "an interface that nothing names may have any name"() {

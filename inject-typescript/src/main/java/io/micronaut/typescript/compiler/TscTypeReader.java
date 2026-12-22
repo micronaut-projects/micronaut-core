@@ -525,7 +525,7 @@ final class TscTypeReader {
         StringBuilder name = new StringBuilder();
         boolean word = true;
         for (int character : text == null ? new int[0] : text.codePoints().toArray()) {
-            if (character != '$' && Character.isJavaIdentifierPart(character)) {
+            if (character != '$' && JavaNames.isPart(character)) {
                 name.appendCodePoint(word ? Character.toUpperCase(character) : character);
                 word = false;
             } else {

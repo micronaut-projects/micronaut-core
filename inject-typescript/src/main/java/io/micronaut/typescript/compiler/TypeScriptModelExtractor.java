@@ -674,11 +674,10 @@ final class TypeScriptModelExtractor {
             return names;
         }
 
-        // Whether Java may have a method of the name of a member: not of one written as a text or computed, nor of one with a
-        // character Java ignores, as the zero width non-joiner, which is another name to it
+        // Whether Java may have a method of the name of a member, which is not so for one written as a text or computed
         private boolean isNameOfJava(int name) {
             String text = file.is(name, IDENTIFIER) ? file.text(name) : null;
-            return text != null && text.codePoints().noneMatch(Character::isIdentifierIgnorable);
+            return text != null && JavaNames.isIdentifier(text);
         }
 
         private boolean has(int declaration, String modifierKind) {

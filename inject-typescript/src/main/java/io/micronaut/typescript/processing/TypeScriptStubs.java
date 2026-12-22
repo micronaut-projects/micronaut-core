@@ -16,6 +16,7 @@
 package io.micronaut.typescript.processing;
 
 import io.micronaut.core.annotation.Internal;
+import io.micronaut.typescript.compiler.JavaNames;
 import io.micronaut.typescript.compiler.TypeScriptModel;
 import io.micronaut.typescript.compiler.TypeScriptModel.Annotation;
 import io.micronaut.typescript.compiler.TypeScriptModel.Field;
@@ -394,8 +395,7 @@ final class TypeScriptStubs {
 
     // Whether a character is written into the name of a Java field or parameter as it is
     private static boolean isWritten(int character, boolean first) {
-        return character != '$' && !Character.isIdentifierIgnorable(character)
-            && (first ? Character.isJavaIdentifierStart(character) : Character.isJavaIdentifierPart(character));
+        return character != '$' && (first ? Character.isJavaIdentifierStart(character) : JavaNames.isPart(character));
     }
 
     // Whether what follows an underscore in a name would read, with it, as the code of a character
@@ -420,7 +420,7 @@ final class TypeScriptStubs {
         StringBuilder accessor = new StringBuilder(field.name().length());
         boolean word = false;
         for (int character : field.name().codePoints().toArray()) {
-            if (Character.isJavaIdentifierPart(character) && !Character.isIdentifierIgnorable(character)) {
+            if (JavaNames.isPart(character)) {
                 accessor.appendCodePoint(word ? Character.toUpperCase(character) : character);
                 word = false;
             } else {

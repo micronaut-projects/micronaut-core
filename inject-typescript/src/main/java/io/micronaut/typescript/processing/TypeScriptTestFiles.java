@@ -25,6 +25,7 @@ import io.micronaut.sourcegen.model.FieldDef;
 import io.micronaut.sourcegen.model.MethodDef;
 import io.micronaut.sourcegen.model.ObjectDef;
 import io.micronaut.sourcegen.model.TypeDef;
+import io.micronaut.typescript.compiler.JavaNames;
 import io.micronaut.typescript.compiler.TypeScriptModel.Module;
 import io.micronaut.typescript.compiler.TypeScriptModel.Type;
 
@@ -220,7 +221,7 @@ final class TypeScriptTestFiles {
         StringBuilder name = new StringBuilder();
         for (int i = 0; i < base.length(); i++) {
             char c = base.charAt(i);
-            name.append(i == 0 ? (Character.isJavaIdentifierStart(c) ? c : '_') : (Character.isJavaIdentifierPart(c) ? c : '_'));
+            name.append(i == 0 ? (Character.isJavaIdentifierStart(c) ? c : '_') : (JavaNames.isPart(c) ? c : '_'));
         }
         String identifier = name.toString();
         return SourceVersion.isKeyword(identifier) ? identifier + "_" : identifier;

@@ -25,8 +25,10 @@ import io.micronaut.sourcegen.model.FieldDef;
 import io.micronaut.sourcegen.model.MethodDef;
 import io.micronaut.sourcegen.model.ParameterDef;
 import io.micronaut.sourcegen.model.TypeDef;
+import io.micronaut.typescript.compiler.JavaNames;
 import io.micronaut.typescript.compiler.TypeScriptModel.Type;
 
+import javax.lang.model.SourceVersion;
 import javax.lang.model.element.Modifier;
 import java.util.Locale;
 
@@ -76,6 +78,11 @@ final class TypeScriptEnumStubs {
                 // the members kept the names they are written with, since two of them are one name in upper case
                 environment.visitorContext().fail("The enum [" + type.qualifiedName() + "] has members that Java cannot tell apart: a constant of Java is written in upper "
                     + "case, and so is [" + constant + "] the same constant as another member. Rename one of the two", environment.classElement(type));
+                continue;
+            }
+            if (!JavaNames.isIdentifier(constant) || SourceVersion.isKeyword(constant)) {
+                environment.visitorContext().fail("The member [" + constant + "] of the enum [" + type.qualifiedName() + "] has a name that no constant of Java can have. "
+                    + "Give it one of letters, digits and underscores", environment.classElement(type));
                 continue;
             }
             if (!type.memberDefaults().containsKey(constant)) {
