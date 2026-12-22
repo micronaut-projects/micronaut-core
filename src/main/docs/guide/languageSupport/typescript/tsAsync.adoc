@@ -110,16 +110,3 @@ snippet::example.ticker[tags="events,close", indent=0, source="main", language="
 <3> Events can carry data class payloads along with event names and IDs.
 
 TIP: Browsers limit HTTP/1.1 connections to 6 per origin, and each open SSE stream occupies one connection. Enable HTTP/2 so multiple SSE streams multiplex over a single connection.
-
-== `@Bulkhead` and `@TimeLimit`
-
-`@Bulkhead` and `@TimeLimit` from `java:io.micronaut.retry.annotation` work as AOP advice on `async` routes and bean methods, just like `@Retryable`:
-
-snippet::io.micronaut.docs.aop.retry.ReportController[tags="routes", indent=0, language="typescript"]
-
-<1> Limits concurrency to one in-flight call **application-wide** (shared across all event loops, not per loop).
-<2> Responds immediately once the time limit expires. Because JavaScript functions cannot be forcibly interrupted from outside, the underlying function continues to completion and its result is discarded.
-<3> Custom handler for rejected bulkhead requests (defaults to HTTP `500` without an `@Error` handler).
-<4> Custom handler for timed-out requests.
-
-A call holds its `@Bulkhead` permit until its returned `Promise` settles; waiting for a permit via `maxWait` is non-blocking and never ties up the event loop. `@TimeLimit` requires an `async` (or `Promise`-returning) method—calling a synchronous method annotated with `@TimeLimit` fails with an `IllegalStateException` because synchronous event-loop execution cannot be timed out.
