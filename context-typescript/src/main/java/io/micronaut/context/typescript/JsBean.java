@@ -1002,12 +1002,21 @@ public final class JsBean {
             }
             return;
         }
-        if (single && owner != null) {
-            // the one object is told as it is called: an interceptor that proceeds to the method on another loop waits for it
-            call(method, JsBeanLifecycle.NOTHING, arguments);
+        JsEventLoopGroup group = group();
+        boolean one = single && owner != null;
+        if (group.current() != null) {
+            if (one) {
+                // the one object is told as it is called: an interceptor that proceeds to the method on another loop waits for it
+                call(method, JsBeanLifecycle.NOTHING, arguments);
+            } else {
+                onEveryLoop(method, arguments, true);
+            }
             return;
         }
-        onEveryLoop(method, arguments, true);
+        awaitDestruction(method, one ? List.of(owner) : group.contexts(), loop -> {
+            invoke(loop, method, arguments, !one);
+            return JsBeanLifecycle.DONE;
+        });
     }
 
     /**
@@ -1035,15 +1044,23 @@ public final class JsBean {
             JsBeanLifecycle.reportLater(this, method, told);
             return told;
         }
-        CompletableFuture<@Nullable Void> finished = onEveryLoopAsync(method, arguments, true);
-        if (group().current() == null) {
-            try {
-                finished.join();
-            } catch (CompletionException e) {
-                throw JsBeanArguments.rethrow(e);
-            }
+        JsEventLoopGroup group = group();
+        if (group.current() != null) {
+            return onEveryLoopAsync(method, arguments, true);
         }
-        return finished;
+        awaitDestruction(method, group.contexts(), loop -> settled(loop, invoke(loop, method, arguments, true)));
+        return CompletableFuture.completedFuture(null);
+    }
+
+    // Whoever destroys the bean may hold a lock that a loop waits for, as the scope of a refreshable bean does
+    private void awaitDestruction(String method, List<JsEventLoop> loops, Function<JsEventLoop, CompletableFuture<?>> call) {
+        JsLoopsAwaited awaited = new JsLoopsAwaited(group());
+        loops.forEach(loop -> awaited.hand(loop, () -> call.apply(loop)));
+        try {
+            awaited.await(this, method);
+        } catch (CompletionException e) {
+            throw JsBeanArguments.rethrow(e);
+        }
     }
 
     /**

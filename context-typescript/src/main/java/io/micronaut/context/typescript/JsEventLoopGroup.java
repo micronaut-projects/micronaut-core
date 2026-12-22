@@ -252,20 +252,20 @@ public final class JsEventLoopGroup implements AutoCloseable {
             return;
         }
         JsEventLoop current = current();
-        List<CompletableFuture<@Nullable Object>> others = new ArrayList<>();
+        JsLoopsAwaited awaited = new JsLoopsAwaited(this);
         for (JsEventLoop loop : contexts()) {
             if (loop != current) {
-                others.add(loop.<@Nullable Object>submit(() -> {
+                awaited.hand(loop, () -> {
                     loop.refresh(data);
-                    return null;
-                }));
+                    return JsBeanLifecycle.DONE;
+                });
             }
         }
         if (current != null) {
             current.refresh(data);
             return;
         }
-        CompletableFuture.allOf(others.toArray(CompletableFuture[]::new)).join();
+        awaited.await();
     }
 
     /**

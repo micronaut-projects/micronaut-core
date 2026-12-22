@@ -20,6 +20,7 @@ import io.micronaut.context.exceptions.BeanInstantiationException
 import io.micronaut.typescript.annotation.processing.test.fixture.Recorder
 import spock.util.concurrent.PollingConditions
 
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeUnit
 
 /**
@@ -71,12 +72,67 @@ export class Broken {
     }
 }
 
+let attempts = 0;
+
+@Singleton
+export class Flaky {
+    @PostConstruct
+    start(): void {
+        if (++attempts === 1) {
+            throw new RangeError("cannot start yet");
+        }
+    }
+
+    attempts(): number {
+        return attempts;
+    }
+}
+
 @Singleton
 export class BrokenLater {
     @PostConstruct
     async start(): Promise<void> {
         await Promise.resolve();
         throw new RangeError("cannot start later");
+    }
+}
+'''
+
+    private static final String ONE_OBJECT_EACH = '''\
+import { DependsOn } from "java:io.micronaut.context.annotation";
+import { OneObject } from "java:io.micronaut.context.typescript";
+import { PreDestroy } from "java:jakarta.annotation";
+import { Singleton } from "java:jakarta.inject";
+import type { Recorder } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
+
+@Singleton
+@OneObject
+export class Publisher {
+    constructor(private readonly recorder: Recorder) {
+        recorder.record("publisher created");
+    }
+
+    @PreDestroy
+    close(): void {
+        this.recorder.record("publisher closed");
+    }
+}
+
+@Singleton
+@OneObject
+@DependsOn(Publisher)
+export class Consumer {
+    constructor(private readonly recorder: Recorder) {
+        recorder.record("consumer created");
+    }
+
+    name(): string {
+        return "consumer";
+    }
+
+    @PreDestroy
+    stop(): void {
+        this.recorder.record("consumer stopped");
     }
 }
 '''
@@ -140,6 +196,42 @@ export class BrokenLater {
         context.close()
     }
 
+    void "a method that fails after injection fails the call of an event loop that created the bean, and the next one tries again"() {
+        given:
+        ApplicationContext context = buildContext(SOURCE)
+        def loop = eventLoops(context).loops().get(0)
+
+        when: "the bean is called by the task that asked for it"
+        loop.submit { getBean(context, "app.Flaky").attempts() }.get(5, TimeUnit.SECONDS)
+
+        then:
+        def failed = thrown(ExecutionException)
+        failed.cause.message.contains("cannot start yet")
+
+        expect: "the object was not created again in between"
+        loop.submit { getBean(context, "app.Flaky").attempts() }.get(5, TimeUnit.SECONDS) == 2
+
+        cleanup:
+        context.close()
+    }
+
+    void "an event loop creates the objects of the beans it asked for in the order of the beans"() {
+        given:
+        ApplicationContext context = buildContext(ONE_OBJECT_EACH)
+        Recorder recorder = new Recorder()
+        context.registerSingleton(Recorder, recorder)
+        def home = eventLoops(context).first()
+
+        when:
+        home.submit { getBean(context, "app.Consumer").name() }.get(5, TimeUnit.SECONDS)
+
+        then: "also where the second is called at once"
+        recorder.recorded().collect { it.replaceAll(/ on .*/, "") } == ["publisher created", "consumer created"]
+
+        cleanup:
+        context.close()
+    }
+
     void "an object no application context created is refused, whatever the method returns"() {
         given:
         ApplicationContext context = buildContext(SOURCE)
@@ -158,40 +250,7 @@ export class BrokenLater {
 
     void "a bean of one object is constructed as Micronaut creates it, in the order DependsOn asks for, and destroyed in the reverse order"() {
         given:
-        ApplicationContext context = buildContext('''\
-import { DependsOn } from "java:io.micronaut.context.annotation";
-import { OneObject } from "java:io.micronaut.context.typescript";
-import { PreDestroy } from "java:jakarta.annotation";
-import { Singleton } from "java:jakarta.inject";
-import type { Recorder } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
-
-@Singleton
-@OneObject
-export class Publisher {
-    constructor(private readonly recorder: Recorder) {
-        recorder.record("publisher created");
-    }
-
-    @PreDestroy
-    close(): void {
-        this.recorder.record("publisher closed");
-    }
-}
-
-@Singleton
-@OneObject
-@DependsOn(Publisher)
-export class Consumer {
-    constructor(private readonly recorder: Recorder) {
-        recorder.record("consumer created");
-    }
-
-    @PreDestroy
-    stop(): void {
-        this.recorder.record("consumer stopped");
-    }
-}
-''')
+        ApplicationContext context = buildContext(ONE_OBJECT_EACH)
         Recorder recorder = new Recorder()
         context.registerSingleton(Recorder, recorder)
 

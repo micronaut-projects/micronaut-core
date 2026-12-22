@@ -38,6 +38,7 @@ import org.slf4j.LoggerFactory;
 import java.lang.reflect.InvocationTargetException;
 import java.math.BigInteger;
 import java.nio.ByteBuffer;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.IdentityHashMap;
@@ -112,6 +113,11 @@ public final class JsEventLoop implements AutoCloseable {
 
     private final ScheduledExecutorService executor;
     private final JsLoopMailbox mailbox;
+    // the thread of the loop, or the one that is in the worker, for whoever asks from outside what it does
+    private volatile @Nullable Thread thread;
+    // the beans whose object this loop is to create, in the order they were created, until it has come to them. Used
+    // on the loop's thread alone
+    private final ArrayDeque<JsBean> toCreate = new ArrayDeque<>();
     // What the loop has begun and not finished: the calls of Java that wait for what JavaScript returned to settle,
     // and what JavaScript awaits of Java. Written on the loop's thread alone, and read by whoever reports it.
     private final AtomicInteger unfinished = new AtomicInteger();
@@ -197,6 +203,7 @@ public final class JsEventLoop implements AutoCloseable {
             this.setFactory = values.getMember("set");
             JsPlatformInstaller.interoperate(this);
             CURRENT.set(this);
+            this.thread = Thread.currentThread();
             this.modulePatcher = JsPlatformInstaller.installPlatform(this, context, timers, modules);
         } catch (RuntimeException | Error e) {
             // a loop that could not be created holds no context, and is not the loop of the thread
@@ -360,9 +367,56 @@ public final class JsEventLoop implements AutoCloseable {
     // Says which worker the calling thread is in, or that it has left the one it was in
     static void entered(@Nullable JsEventLoop worker) {
         if (worker == null) {
+            JsEventLoop left = CURRENT.get();
+            if (left != null) {
+                left.thread = null;
+            }
             CURRENT.remove();
         } else {
             CURRENT.set(worker);
+            worker.thread = Thread.currentThread();
+        }
+    }
+
+    /**
+     * @return Whether the thread of this loop waits for something, a lock or a value: it runs nothing meanwhile,
+     *     unless it waits for a task. A worker that no thread is in waits for one.
+     */
+    boolean isStopped() {
+        Thread runs = thread;
+        return runs == null || switch (runs.getState()) {
+            case BLOCKED, WAITING, TIMED_WAITING -> true;
+            default -> false;
+        };
+    }
+
+    /**
+     * Has the loop create its object of a bean once it has done what it is doing. To be called on the loop's thread.
+     *
+     * @param bean The bean
+     */
+    void createLater(JsBean bean) {
+        toCreate.add(bean);
+        execute(() -> {
+            JsBean next = toCreate.poll();
+            if (next != null) {
+                JsBeanLifecycle.createNow(next, this);
+            }
+        });
+    }
+
+    /**
+     * Creates the objects of the beans that were created before one that is called now, so that the objects are
+     * created in the order of the beans. To be called on the loop's thread.
+     *
+     * @param called The bean that is called, whose object the caller creates
+     */
+    void createThoseBefore(JsBean called) {
+        if (toCreate.contains(called)) {
+            JsBean next;
+            while ((next = toCreate.poll()) != null && next != called) {
+                JsBeanLifecycle.createNow(next, this);
+            }
         }
     }
 

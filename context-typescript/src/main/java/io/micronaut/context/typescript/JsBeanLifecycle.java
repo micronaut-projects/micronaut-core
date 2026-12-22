@@ -47,9 +47,12 @@ import java.util.function.Function;
 final class JsBeanLifecycle {
 
     static final PolyglotValueConverter<Object> NOTHING = value -> null;
+    static final CompletableFuture<?> DONE = CompletableFuture.completedFuture(null);
 
     @SuppressWarnings("LoggerInitializedWithForeignClass") // logs as JsBean, whose work this class does
     private static final Logger LOG = LoggerFactory.getLogger(JsBean.class);
+    private static final String FIELDS = "the fields injected again";
+    private static final String CREATION = "the methods called as the bean is created";
     // what the module micronaut defines once a class has a parameter that a schema checks: it replaces the methods
     private static final String CHECKS_FUNCTION = "__micronautChecks";
 
@@ -60,45 +63,48 @@ final class JsBeanLifecycle {
     // for whoever waits for it; without a list nobody does, and a promise that is rejected is logged.
     static Value create(JsBean bean, JsEventLoop loop, @Nullable List<CompletableFuture<?>> returned) {
         Value instance = bean.held(loop);
-        if (instance == null && bean.classOnly) {
+        if (instance != null) {
+            return instance;
+        }
+        loop.createThoseBefore(bean);
+        if (bean.classOnly) {
             instance = loop.exported(bean.module, bean.exportName);
             bean.hold(loop, instance);
+            return instance;
         }
         JsDataObject copied = bean.data;
-        if (instance == null && copied != null) {
+        if (copied != null) {
             instance = loop.dataObject(copied);
             bean.hold(loop, instance);
+            return instance;
         }
-        if (instance == null && bean.holder instanceof InterceptedBeanProxy<?> proxy) {
+        if (bean.holder instanceof InterceptedBeanProxy<?> proxy) {
             return createFollowingProxy(bean, loop, proxy);
         }
         Producer made = bean.producer.get();
-        if (instance == null && made != null) {
+        if (made != null) {
             // what a method of a factory made: this loop has the method make its own
             Value product = made.factory().invoke(loop, made.method(), made.arguments());
             if (product.isNull() || !JsEventLoop.isObject(product)) {
                 throw new IllegalStateException("The method [" + made.method() + "] of the factory [" + made.factory().exportName + "] of [" + made.factory().module
                     + "] returned an object of the TypeScript class [" + bean.exportName + "] on the event loop the bean was created on, and none on another");
             }
-            instance = product;
-            bean.hold(loop, instance);
+            bean.hold(loop, product);
             Object standsFor = bean.holder;
             if (standsFor != null) {
-                loop.remember(instance, standsFor);
+                loop.remember(product, standsFor);
             }
+            return product;
         }
-        if (instance == null && bean.objectOnly) {
+        if (bean.objectOnly) {
             throw new IllegalStateException("An object of the TypeScript class [" + bean.exportName + "] of [" + bean.module
                 + "] belongs to the event loop that created it, and is called on another: a JavaScript object does not leave its loop");
         }
-        if (instance == null && bean.single && loop != bean.home.get()) {
+        if (bean.single && loop != bean.home.get()) {
             throw new IllegalStateException("The TypeScript class [" + bean.exportName + "] of [" + bean.module
                 + "] extends a Java class: the bean has one object, on another event loop, which its Java object reaches");
         }
-        if (instance == null) {
-            instance = instantiate(bean, loop, returned);
-        }
-        return instance;
+        return instantiate(bean, loop, returned);
     }
 
     @SuppressWarnings("resource") // the loops are the run time's, which closes them
@@ -133,28 +139,55 @@ final class JsBeanLifecycle {
         }
         JsEventLoopGroup group = bean.group();
         JsEventLoop current = group.current();
-        List<CompletableFuture<Void>> others = new ArrayList<>();
+        if (current != null && current.isIsolated() && bean.runsOn(current)) {
+            // the loop of a test, which nothing but the test is on: what fails, fails where the test asks for the bean
+            bean.instance(current);
+        }
+        // Micronaut holds the lock of the singleton it creates, at which any loop may stop that needs the bean too.
+        // What the class does as its object is created may need that loop: so no loop creates its object now
+        List<JsEventLoop> creating = new ArrayList<>();
         // a worker makes the calls when it creates its object, which is when it is first called
         for (JsEventLoop loop : group.loops()) {
-            if (loop != current && (!bean.single || loop == bean.home.get())) {
-                others.add(loop.submit(() -> {
-                    List<CompletableFuture<?>> returned = new ArrayList<>();
-                    create(bean, loop, returned);
-                    return CompletableFuture.allOf(returned.toArray(CompletableFuture[]::new));
-                }).thenCompose(Function.identity()));
+            if (!bean.single || loop == bean.home.get()) {
+                creating.add(loop);
             }
         }
-        if (current != null) {
-            others.forEach(other -> reportLater(bean, "the methods called as the bean is created", other));
-            if (bean.runsOn(current)) {
-                bean.instance(current);
+        if (current == null) {
+            JsLoopsAwaited awaited = new JsLoopsAwaited(group);
+            creating.forEach(loop -> awaited.hand(loop, () -> createObject(bean, loop)));
+            try {
+                awaited.await(bean, CREATION);
+            } catch (CompletionException e) {
+                throw JsBeanArguments.rethrow(e);
             }
             return;
         }
+        for (JsEventLoop loop : creating) {
+            if (loop == current) {
+                loop.createLater(bean);
+            } else {
+                reportLater(bean, CREATION, loop.submit(() -> createObject(bean, loop)).thenCompose(Function.identity()));
+            }
+        }
+        if (current.worker() != null && bean.runsOn(current)) {
+            current.createLater(bean);
+        }
+    }
+
+    // On a loop's thread: ends when what the methods called at creation return has settled
+    private static CompletableFuture<Void> createObject(JsBean bean, JsEventLoop loop) {
+        List<CompletableFuture<?>> returned = new ArrayList<>();
+        create(bean, loop, returned);
+        return CompletableFuture.allOf(returned.toArray(CompletableFuture[]::new));
+    }
+
+    // On a loop's thread: nobody waits for the object, or for what fails as it is created. The next call that needs
+    // the object tries again
+    static void createNow(JsBean bean, JsEventLoop loop) {
         try {
-            CompletableFuture.allOf(others.toArray(CompletableFuture[]::new)).join();
-        } catch (CompletionException e) {
-            throw JsBeanArguments.rethrow(e);
+            create(bean, loop, null);
+        } catch (RuntimeException e) {
+            reportLater(bean, CREATION, CompletableFuture.failedFuture(e));
         }
     }
 
@@ -166,22 +199,22 @@ final class JsBeanLifecycle {
         }
         @Nullable Object[] fields = injected.micronautJsFields();
         JsEventLoop current = group.current();
-        List<CompletableFuture<@Nullable Object>> others = new ArrayList<>();
+        JsLoopsAwaited awaited = new JsLoopsAwaited(group);
         for (JsEventLoop loop : group.contexts()) {
             if (loop != current) {
-                others.add(loop.<@Nullable Object>submit(() -> {
+                awaited.hand(loop, () -> {
                     assign(bean, loop, fields);
-                    return null;
-                }));
+                    return DONE;
+                });
             }
         }
         if (current != null) {
-            others.forEach(other -> reportLater(bean, "the fields injected again", other));
+            awaited.report(bean, FIELDS);
             assign(bean, current, fields);
             return;
         }
         try {
-            CompletableFuture.allOf(others.toArray(CompletableFuture[]::new)).join();
+            awaited.await(bean, FIELDS);
         } catch (CompletionException e) {
             throw JsBeanArguments.rethrow(e);
         }
