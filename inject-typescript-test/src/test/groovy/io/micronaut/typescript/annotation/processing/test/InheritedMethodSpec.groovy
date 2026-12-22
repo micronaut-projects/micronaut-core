@@ -17,6 +17,10 @@ package io.micronaut.typescript.annotation.processing.test
 
 import io.micronaut.context.ApplicationContext
 import io.micronaut.core.type.Argument
+import io.micronaut.http.HttpRequest
+import io.micronaut.http.client.BlockingHttpClient
+import io.micronaut.http.client.HttpClient
+import io.micronaut.runtime.server.EmbeddedServer
 import io.micronaut.typescript.annotation.processing.test.fixture.StubInterceptor
 
 /**
@@ -162,6 +166,137 @@ export class Caller {
         getBean(context, "app.Caller").call() == "[typescript]"
 
         cleanup:
+        context.close()
+    }
+
+    void "a generic method of a generic superclass, whose type variable is bounded by one of the class, is called as the superclass declares it"() {
+        given:
+        ApplicationContext context = buildContext('''
+import { Around, InterceptorBean } from "java:io.micronaut.aop";
+import type { MethodInterceptor, MethodInvocationContext } from "java:io.micronaut.aop";
+import { Executable } from "java:io.micronaut.context.annotation";
+import { Introspected } from "java:io.micronaut.core.annotation";
+import { Body, Controller, Post } from "java:io.micronaut.http.annotation";
+import { Serdeable } from "java:io.micronaut.serde.annotation";
+import { Singleton } from "java:jakarta.inject";
+import { annotation } from "micronaut";
+import type { int } from "micronaut";
+
+export const Logged = annotation(Around);
+
+@Singleton
+@InterceptorBean(Logged)
+export class LoggedInterceptor implements MethodInterceptor.Required<any, any> {
+    intercept(context: MethodInvocationContext<any, any>): any {
+        const user = context.proceed();
+        user.setName(`[${user.getName()}]`);
+        return user;
+    }
+}
+
+@Serdeable
+export class Entity {
+    constructor(public id: int) {
+    }
+}
+
+@Serdeable
+export class User extends Entity {
+    constructor(id: int, public name: string) {
+        super(id);
+    }
+}
+
+export abstract class Crud<E extends Entity> {
+    @Executable
+    save<S extends E>(entity: S): S {
+        entity.id = entity.id + 1;
+        return entity;
+    }
+
+    @Executable
+    all<S extends E, L extends S[]>(entities: L): L {
+        return entities;
+    }
+}
+
+@Singleton
+export class Users extends Crud<User> {
+}
+
+@Singleton
+@Logged
+export class LoggedUsers extends Crud<User> {
+}
+
+export abstract class CrudController<E extends Entity> {
+    @Post("/")
+    create<S extends E>(@Body entity: S): S {
+        entity.id = entity.id + 1;
+        return entity;
+    }
+}
+
+@Controller("/users")
+export class UserController extends CrudController<User> {
+}
+
+@Introspected
+export class Holder<E extends Entity> {
+    constructor(public held: E) {
+    }
+
+    @Executable
+    hold<S extends E>(entity: S): S {
+        return entity;
+    }
+}
+
+@Introspected
+export class UserHolder extends Holder<User> {
+    constructor(held: User) {
+        super(held);
+    }
+}
+''', ["micronaut.server.port": -1, "micronaut.netty.event-loops.default.num-threads": 1], true)
+        CompiledIntrospections.register(context)
+        Class<?> entity = context.classLoader.loadClass("app.Entity")
+        Class<?> user = context.classLoader.loadClass("app.User")
+        def ann = user.newInstance(1, "Ann")
+
+        expect: "the Java method is the one the superclass declares"
+        context.classLoader.loadClass("app.Crud").getMethod("save", entity).returnType == entity
+
+        and: "an executable method, which has the types of the subclass"
+        def save = getBeanDefinition(context, "app.Users").executableMethods.find { it.methodName == "save" }
+        save.arguments[0].type == user
+        save.returnType.type == user
+        with(save.invoke(getBean(context, "app.Users"), ann)) {
+            id == 2
+            name == "Ann"
+        }
+        getBeanDefinition(context, "app.Users").executableMethods.find { it.methodName == "all" }.invoke(getBean(context, "app.Users"), [ann])*.name == ["Ann"]
+
+        and: "a method with advice around it"
+        with(getBean(context, "app.LoggedUsers").save(ann)) {
+            id == 2
+            name == "[Ann]"
+        }
+
+        and: "a method of data"
+        def introspection = getIntrospection(context, "app.UserHolder")
+        def holder = introspection.instantiate(ann)
+        introspection.beanMethods.find { it.name == "hold" }.invoke(holder, ann).name == "Ann"
+
+        when: "a route"
+        EmbeddedServer server = context.getBean(EmbeddedServer).start()
+        BlockingHttpClient client = context.createBean(HttpClient, server.URL).toBlocking()
+
+        then:
+        client.retrieve(HttpRequest.POST("/users", [id: 4, name: "Zoe"]), Map) == [id: 5, name: "Zoe"]
+
+        cleanup:
+        client?.close()
         context.close()
     }
 

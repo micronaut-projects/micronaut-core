@@ -116,8 +116,10 @@ class TypeScriptMethodElement extends AbstractTypeScriptElement implements Metho
             return variables();
         }
         Map<String, ClassElement> scope = declaringType.declaredVariables();
-        for (TypeScriptGenericPlaceholderElement variable : getDeclaredTypeVariables()) {
-            scope.put(variable.getVariableName(), variable);
+        for (TypeParameter parameter : member.method().typeParameters()) {
+            // The bound names the variables of the declaring type, S extends E, which is what the method takes in its Java
+            // type: the variables of the element have the bound that the owning type makes of it
+            scope.put(parameter.name(), new TypeScriptGenericPlaceholderElement(environment, parameter, this, this::declaredVariables, 0));
         }
         return scope;
     }
