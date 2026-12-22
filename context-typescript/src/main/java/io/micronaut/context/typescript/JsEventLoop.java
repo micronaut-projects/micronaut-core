@@ -418,6 +418,17 @@ public final class JsEventLoop implements AutoCloseable {
     }
 
     /**
+     * Creates the objects of the beans that were created and whose object the loop has not come to yet, in the order of
+     * the beans. To be called on the loop's thread.
+     */
+    void createThoseWaiting() {
+        JsBean next;
+        while ((next = toCreate.poll()) != null) {
+            JsBeanLifecycle.createNow(next, this);
+        }
+    }
+
+    /**
      * Creates the objects of the beans that were created before one that is called now, so that the objects are
      * created in the order of the beans. To be called on the loop's thread.
      *

@@ -751,7 +751,7 @@ public final class JsBean {
      * Calls a method that Micronaut calls while it creates the bean: one it injects, or one marked to run after
      * injection. A bean has an object on every loop, and none while Micronaut creates it: the loops are given to it
      * afterwards. Until then the call is kept, and every loop makes it on its object as it creates the object, after
-     * the fields. {@link #created()} then creates the objects, so that a method that fails there fails the bean.
+     * the fields. {@link #created(boolean)} then creates the objects, so that a method that fails there fails the bean.
      *
      * <p>A bean that has its loops already, as the object of a test has, is called at once. A thread that is no
      * event loop waits for the method, and for the promise it returns if it returns one.</p>
@@ -768,12 +768,14 @@ public final class JsBean {
      * its object now, and with it makes those calls. A bean of one object creates it now in any case. A method that throws, or returns a promise that is rejected,
      * fails the bean as it fails a Java bean. To be called once the bean has its loops, by whoever gave it them.
      *
-     * <p>A thread that is no event loop waits for every loop. An event loop creates its own object and waits for
-     * nothing else, since a loop never waits for another or for a promise only it can settle: what fails later, or on
-     * another loop, is logged.</p>
+     * <p>A thread that is no event loop waits for every loop. An event loop waits for no other, nor for a promise only it
+     * can settle: what fails later, or on another loop, is logged. It creates its own object now where no lock is held,
+     * and otherwise once it has done what it is doing, or as the bean is called.</p>
+     *
+     * @param locked Whether Micronaut holds a lock as it creates the bean, at which another loop may wait
      */
-    public void created() {
-        JsBeanLifecycle.created(this);
+    public void created(boolean locked) {
+        JsBeanLifecycle.created(this, locked);
     }
 
     /**
@@ -1169,7 +1171,7 @@ public final class JsBean {
             synchronized (this) {
                 if (boundGroup.get() == null) {
                     bind(event.getSource().getBean(JsRuntime.class).group());
-                    created();
+                    created(true);
                 }
             }
         }

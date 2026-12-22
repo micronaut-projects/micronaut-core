@@ -17,6 +17,7 @@ package io.micronaut.context.typescript;
 
 import io.micronaut.aop.Intercepted;
 import io.micronaut.context.BeanProvider;
+import io.micronaut.context.annotation.Prototype;
 import io.micronaut.context.event.BeanCreatedEvent;
 import io.micronaut.context.event.BeanCreatedEventListener;
 import io.micronaut.context.event.BeanInitializedEventListener;
@@ -24,6 +25,7 @@ import io.micronaut.context.event.BeanInitializingEvent;
 import io.micronaut.context.exceptions.BeanInstantiationException;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.order.Ordered;
+import io.micronaut.inject.BeanDefinition;
 import jakarta.inject.Singleton;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -74,7 +76,7 @@ final class JsBeanBinder implements BeanCreatedEventListener<JsBeanHolder>, Bean
         // what Micronaut called as it created the bean runs now, and fails the bean if it fails: with the exception
         // a Java bean fails with whose method that runs after injection throws
         try {
-            bean.created();
+            bean.created(isLocked(event.getBeanDefinition()));
         } catch (Exception e) {
             throw new BeanInstantiationException("Error instantiating bean of type [" + event.getBeanDefinition().getBeanType().getName() + "]: " + e.getMessage(), e);
         }
@@ -87,5 +89,11 @@ final class JsBeanBinder implements BeanCreatedEventListener<JsBeanHolder>, Bean
             });
         }
         return holder;
+    }
+
+    // Whether Micronaut holds a lock as it creates a bean: for one there is one of, in the application or in a scope
+    private static boolean isLocked(BeanDefinition<?> definition) {
+        // a singleton that is registered as the application runs names no scope
+        return definition.isSingleton() || definition.getScopeName().filter(scope -> !scope.equals(Prototype.class.getName())).isPresent();
     }
 }

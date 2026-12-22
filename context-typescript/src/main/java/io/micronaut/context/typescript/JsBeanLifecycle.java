@@ -130,7 +130,7 @@ final class JsBeanLifecycle {
     }
 
     @SuppressWarnings("resource") // the loops are the run time's, which closes them
-    static void created(JsBean bean) {
+    static void created(JsBean bean, boolean locked) {
         // a bean of one object creates it now, as a Java bean is constructed: what its constructor does happens as
         // Micronaut creates the bean, in the order it creates them. A bean of an object per loop leaves each loop to
         // create its object as it is first called
@@ -139,12 +139,16 @@ final class JsBeanLifecycle {
         }
         JsEventLoopGroup group = bean.group();
         JsEventLoop current = group.current();
-        if (current != null && current.isIsolated() && bean.runsOn(current)) {
-            // the loop of a test, which nothing but the test is on: what fails, fails where the test asks for the bean
+        // Micronaut holds the lock of the singleton it creates, at which any loop may stop that needs the bean too.
+        // What the class does as its object is created may need that loop: so no loop creates its object now. For a bean
+        // that is created anew each time there is no such lock, and nothing but a test is on the loop of a test: what
+        // fails, fails where the bean is asked for, and Micronaut destroys what it created for it
+        boolean now = false;
+        if (current != null && bean.runsOn(current) && (!locked || current.isIsolated())) {
+            now = true;
+            current.createThoseWaiting();
             bean.instance(current);
         }
-        // Micronaut holds the lock of the singleton it creates, at which any loop may stop that needs the bean too.
-        // What the class does as its object is created may need that loop: so no loop creates its object now
         List<JsEventLoop> creating = new ArrayList<>();
         // a worker makes the calls when it creates its object, which is when it is first called
         for (JsEventLoop loop : group.loops()) {
@@ -164,12 +168,14 @@ final class JsBeanLifecycle {
         }
         for (JsEventLoop loop : creating) {
             if (loop == current) {
-                loop.createLater(bean);
+                if (!now) {
+                    loop.createLater(bean);
+                }
             } else {
                 reportLater(bean, CREATION, loop.submit(() -> createObject(bean, loop)).thenCompose(Function.identity()));
             }
         }
-        if (current.worker() != null && bean.runsOn(current)) {
+        if (!now && current.worker() != null && bean.runsOn(current)) {
             current.createLater(bean);
         }
     }
