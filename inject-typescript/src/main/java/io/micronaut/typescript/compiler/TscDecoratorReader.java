@@ -143,12 +143,8 @@ final class TscDecoratorReader {
                     ofType.addAll(annotationsOf(scope, argument));
                     continue;
                 }
-                for (int property : file.list(argument, "properties")) {
-                    String propertyName = file.is(property, "PropertyAssignment") ? file.text(file.child(property, "name")) : null;
-                    if (propertyName != null) {
-                        ofProperties.computeIfAbsent(propertyName, ignored -> new ArrayList<>()).addAll(annotationsOf(scope, file.child(property, INITIALIZER)));
-                    }
-                }
+                literalMembers(file, argument).forEach((property, value) ->
+                    ofProperties.computeIfAbsent(property, ignored -> new ArrayList<>()).addAll(annotationsOf(scope, value)));
             }
             ShapeAnnotations known = scope.shapeAnnotations().get(name);
             if (known != null) {
@@ -177,11 +173,30 @@ final class TscDecoratorReader {
         List<Annotation> annotations = new ArrayList<>();
         for (int written : file.is(expression, "ArrayLiteralExpression") ? file.list(expression, ELEMENTS) : List.of(expression)) {
             Annotation annotation = annotation(scope, written);
-            if (annotation != null) {
-                annotations.add(annotation);
+            if (annotation == null) {
+                // nothing runs for an interface or an alias, so what is no annotation would do nothing at all
+                throw TypeScriptModelExtractor.failure(file, written, "annotated() takes annotations, each written where it applies: " + TypeScriptModelExtractor.written(file, written));
             }
+            annotations.add(annotation);
         }
         return annotations;
+    }
+
+    // What an object literal says of each member, by the names of the members. A literal that takes its members from
+    // elsewhere, or computes the name of one, does not say to the build what it has
+    private static Map<String, Integer> literalMembers(TscSourceFile file, int literal) {
+        Map<String, Integer> members = new LinkedHashMap<>();
+        for (int property : file.list(literal, "properties")) {
+            // { uri } is { uri: uri }
+            boolean shorthand = file.is(property, TscSymbolResolver.SHORTHAND_PROPERTY_ASSIGNMENT);
+            String name = shorthand || file.is(property, "PropertyAssignment") ? file.text(file.child(property, "name")) : null;
+            if (name == null) {
+                throw TypeScriptModelExtractor.failure(file, property, "the members of an annotation are written with their names and their values, as in { value: \"a\" }: "
+                    + TypeScriptModelExtractor.written(file, property));
+            }
+            members.put(name, file.child(property, shorthand ? "name" : INITIALIZER));
+        }
+        return members;
     }
 
     static List<Annotation> shapeAnnotations(TscTypeReader.FileScope scope, String name, List<Annotation> written) {
@@ -245,12 +260,7 @@ final class TscDecoratorReader {
         if (called) {
             List<Integer> arguments = file.list(expression, ARGUMENTS);
             if (arguments.size() == 1 && file.is(arguments.get(0), "ObjectLiteralExpression")) {
-                for (int property : file.list(arguments.get(0), "properties")) {
-                    String member = file.is(property, "PropertyAssignment") ? file.text(file.child(property, "name")) : null;
-                    if (member != null) {
-                        members.put(member, value(scope, file.child(property, INITIALIZER)));
-                    }
-                }
+                literalMembers(file, arguments.get(0)).forEach((member, value) -> members.put(member, value(scope, value)));
             } else if (!arguments.isEmpty()) {
                 members.put("value", value(scope, arguments.get(0)));
             }

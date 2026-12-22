@@ -6,7 +6,7 @@ snippet::docs.decorators.shop[tags="controller", indent=0, language="typescript"
 <3> Parameter decorator on a constructor parameter property (`private`, `protected`, `public`, or `readonly` also declares a class property).
 <4> Parameter decorator on a method parameter.
 
-Annotation members accept the same value kinds as Java: strings, numbers, booleans, class references, enum constants, nested decorators, arrays of those values, and compile-time Java constants (for example, `@Get({ produces: MediaType.TEXT_PLAIN })` resolves to `"text/plain"`).
+Annotation members accept the same value kinds as Java: strings, numbers, booleans, class references, enum constants, nested decorators, arrays of those values, and compile-time Java constants (for example, `@Get({ produces: MediaType.TEXT_PLAIN })` resolves to `"text/plain"`). The object literal names each member itself, where `{ uri }` stands for `{ uri: uri }`: a spread (`{ ...defaults }`) or a computed member name is a build error.
 
 Nested annotations and enums declared inside a Java annotation are accessed through the enclosing annotation, just like Java—for example, `@Mapper.Mapping({ to: "price", from: "#{product.price * 2}" })` and `Mapper.ConflictStrategy.ERROR`.
 

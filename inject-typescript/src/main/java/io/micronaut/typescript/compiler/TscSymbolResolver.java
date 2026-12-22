@@ -53,6 +53,7 @@ final class TscSymbolResolver {
     static final String ANNOTATION_FUNCTION = "annotation";
     static final String ANNOTATED_FUNCTION = "annotated";
     static final String JAVA_INTERFACE_FUNCTION = "javaInterface";
+    static final String SHORTHAND_PROPERTY_ASSIGNMENT = "ShorthandPropertyAssignment";
 
     // how the checker's name of a type of a Java package, and of one of the helper module, starts
     private static final String JAVA_MODULE = "\"java:";
@@ -76,6 +77,8 @@ final class TscSymbolResolver {
     private final List<String> handles = new ArrayList<>();
     private final Map<String, Integer> lookups = new HashMap<>();
     private final Set<String> valueHandles = new HashSet<>();
+    // the members written as { uri }, by the handle of the name, which names the member and what it is given
+    private final Map<String, String> shorthands = new LinkedHashMap<>();
     private final List<@Nullable Resolved> resolved = new ArrayList<>();
     private final Map<String, Object> literals = new HashMap<>();
 
@@ -147,7 +150,11 @@ final class TscSymbolResolver {
                 if (inDecorator) {
                     int parent = file.parent(node);
                     boolean propertyName = file.is(parent, "PropertyAssignment") && file.child(parent, "name") == node;
-                    if (!propertyName) {
+                    if (file.is(parent, SHORTHAND_PROPERTY_ASSIGNMENT)) {
+                        // at the name the checker has the member of the object, and the variable at the assignment
+                        shorthands.put(file.handle(node), file.handle(parent));
+                        lookup(file, node, false);
+                    } else if (!propertyName) {
                         // A name that is reached through another is resolved too: a constant of a class,
                         // Paths.BOOKS, has its value as a variable has, and a type that a type declares,
                         // Mapper.Mapping, is the annotation or the enum that is meant
@@ -222,12 +229,16 @@ final class TscSymbolResolver {
         if (!values.isEmpty()) {
             JsonNode types = client.request("getTypeAtLocations", params("locations", values));
             for (int i = 0; i < values.size(); i++) {
-                JsonNode type = TscResponse.element(types, i);
-                JsonNode value = type == null ? null : TscResponse.optional(type, "value");
-                if (value != null && (value.isString() || value.isNumber() || value.isBoolean())) {
-                    literals.put(values.get(i), TscResponse.value(value));
-                }
+                literal(values.get(i), TscResponse.element(types, i));
             }
+        }
+    }
+
+    // Keeps the value of a type that is one value
+    private void literal(String handle, @Nullable JsonNode type) {
+        JsonNode value = type == null || type.isNull() ? null : TscResponse.optional(type, "value");
+        if (value != null && (value.isString() || value.isNumber() || value.isBoolean())) {
+            literals.put(handle, TscResponse.value(value));
         }
     }
 
@@ -240,8 +251,21 @@ final class TscSymbolResolver {
         List<Integer> aliases = new ArrayList<>();
         List<TscApiClient.Request> aliasRequests = new ArrayList<>();
         for (int i = 0; i < handles.size(); i++) {
-            JsonNode symbol = TscResponse.element(symbols, i);
-            found.add(symbol);
+            found.add(TscResponse.element(symbols, i));
+        }
+        List<Integer> given = new ArrayList<>();
+        List<TscApiClient.Request> givenRequests = new ArrayList<>();
+        shorthands.forEach((name, assignment) -> {
+            given.add(lookups.get(name));
+            givenRequests.add(new TscApiClient.Request("getShorthandAssignmentValueSymbol", params("location", assignment)));
+        });
+        List<JsonNode> variables = client.batch(givenRequests);
+        for (int i = 0; i < given.size(); i++) {
+            JsonNode variable = variables.get(i);
+            found.set(given.get(i), variable.isNull() ? null : variable);
+        }
+        for (int i = 0; i < handles.size(); i++) {
+            JsonNode symbol = found.get(i);
             if (symbol != null && (flags(symbol) & SYMBOL_ALIAS) != 0) {
                 // an imported name stands for the declaration it was imported from
                 aliases.add(i);
@@ -254,6 +278,19 @@ final class TscSymbolResolver {
             if (!symbol.isNull()) {
                 found.set(aliases.get(i), symbol);
             }
+        }
+        List<String> givenNames = new ArrayList<>();
+        List<TscApiClient.Request> typeRequests = new ArrayList<>();
+        for (int index : given) {
+            JsonNode variable = found.get(index);
+            if (variable != null) {
+                givenNames.add(handles.get(index));
+                typeRequests.add(new TscApiClient.Request("getTypeOfSymbol", params(SYMBOL, reference(variable))));
+            }
+        }
+        List<JsonNode> types = client.batch(typeRequests);
+        for (int i = 0; i < givenNames.size(); i++) {
+            literal(givenNames.get(i), types.get(i));
         }
         List<Integer> named = new ArrayList<>();
         List<TscApiClient.Request> nameRequests = new ArrayList<>();

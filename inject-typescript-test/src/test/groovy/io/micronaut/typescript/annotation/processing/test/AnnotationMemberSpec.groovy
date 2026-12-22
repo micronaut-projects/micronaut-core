@@ -913,4 +913,60 @@ export class PropertiesMapper {
         then:
         errors.any { it.contains("ALIAS") }
     }
+
+    void "a member is given the constant of its own name"() {
+        given:
+        ApplicationContext context = buildContext([
+            "app/constants.ts": '''
+export const uri = "/there";
+export const produces = "text/plain";
+export class Shelf {
+}
+''',
+            "app/books.ts": '''
+import { Order } from "java:io.micronaut.core.annotation";
+import { Controller, Get } from "java:io.micronaut.http.annotation";
+import { NotBlank as title } from "java:jakarta.validation.constraints";
+import { annotated, annotation } from "micronaut";
+import type { JavaClass, int } from "micronaut";
+import { Shelf as shelf, produces, uri } from "./constants";
+
+export const Marked = annotation<{ rank: int; open: boolean; shelf: JavaClass }>();
+
+const value = -5;
+const rank = 3;
+const open = true;
+
+export interface Book {
+    title: string;
+}
+annotated<Book>({ title });
+
+@Controller("/books")
+@Order({ value })
+export class Books {
+    @Get({ uri, produces })
+    @Marked({ rank, open, shelf })
+    find(): Book {
+        return { title: "It" };
+    }
+}
+'''])
+        def definition = getBeanDefinition(context, "app.Books")
+        def find = definition.getRequiredMethod("find")
+
+        expect: "the annotation has what it has where the name is written twice"
+        find.stringValue(Get, "uri").get() == "/there"
+        find.stringValue(Get, "produces").get() == "text/plain"
+        definition.intValue(Order).asInt == -5
+        find.intValue("app.Marked", "rank").asInt == 3
+        find.booleanValue("app.Marked", "open").get()
+        find.stringValue("app.Marked", "shelf").get() == "app.Shelf"
+
+        and: "the property of an interface, whose annotation the module imports by the name of the property"
+        getIntrospection(context, "app.Book").getRequiredProperty("title", String).getAnnotationValuesByName("jakarta.validation.constraints.NotBlank").size() == 1
+
+        cleanup:
+        context.close()
+    }
 }

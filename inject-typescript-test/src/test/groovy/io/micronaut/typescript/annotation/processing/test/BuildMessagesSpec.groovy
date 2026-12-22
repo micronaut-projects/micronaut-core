@@ -587,5 +587,34 @@ export const Plain = annotation(PlainMembers);"""
     Record<string, string>>();"""
         6    | "the interface Plain extends interfaces, which are named"      | """export const Plain = javaInterface(
     String(1) as any);"""
+        8    | "the members of an annotation are written with their names and their values" | """const base = { uri: "/books" };
+export class Books {
+    @Get({
+        ...base })
+    find(): string { return ""; }
+}"""
+        8    | "the members of an annotation are written with their names and their values" | """const URI = "uri" as const;
+export class Books {
+    @Get({
+        [URI]: "/books" })
+    find(): string { return ""; }
+}"""
+        8    | "the value of an annotation member has to be a constant"       | """let uri = String(1);
+export class Books {
+    @Get({
+        uri })
+    find(): string { return ""; }
+}"""
+        10   | "the members of an annotation are written with their names and their values" | """export interface Book {
+    title: string;
+}
+const base = { title: Singleton };
+annotated<Book>({
+    ...base });"""
+        9    | "annotated() takes annotations, each written where it applies: MAIN" | """export interface Book {
+    title: string;
+}
+const MAIN = Named("main");
+annotated<Book>({ title: MAIN });"""
     }
 }
