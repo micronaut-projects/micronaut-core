@@ -355,7 +355,46 @@ final class TypeScriptStubs {
      * @return The name of the Java field that keeps its value
      */
     static String javaFieldName(Field field) {
-        return SourceVersion.isKeyword(field.name()) ? field.name() + "_" : field.name();
+        return javaName(field.name());
+    }
+
+    /**
+     * A property may have any name in TypeScript, as in {@code "event-type": string}, and a variable one that is a word of
+     * Java. The dollar sign, which Java has too, is left out with the characters Java does not have: the generator of the
+     * sources reads it in the name of a variable as the start of a placeholder.
+     *
+     * @param name The name of a property or a parameter
+     * @return The name of the Java field or parameter that stands for it, with the code of each character it cannot have
+     */
+    static String javaName(String name) {
+        StringBuilder java = new StringBuilder(name.length());
+        name.codePoints().forEach(character -> {
+            if (character != '$' && (java.isEmpty() ? Character.isJavaIdentifierStart(character) : Character.isJavaIdentifierPart(character))) {
+                java.appendCodePoint(character);
+            } else {
+                java.append('_').append(Integer.toHexString(character)).append('_');
+            }
+        });
+        return java.isEmpty() ? "__" : SourceVersion.isKeyword(java) ? java + "_" : java.toString();
+    }
+
+    /**
+     * @param field A property
+     * @return What the names of its accessors are made of: its name, or for {@code "event-type"}, which is no name of
+     *     Java, the words of it, {@code eventType}. A name without a letter or a digit is as {@link #javaName} has it
+     */
+    static String accessorName(Field field) {
+        StringBuilder accessor = new StringBuilder(field.name().length());
+        boolean word = false;
+        for (int character : field.name().codePoints().toArray()) {
+            if (Character.isJavaIdentifierPart(character)) {
+                accessor.appendCodePoint(word ? Character.toUpperCase(character) : character);
+                word = false;
+            } else {
+                word = !accessor.isEmpty();
+            }
+        }
+        return accessor.isEmpty() ? javaName(field.name()) : accessor.toString();
     }
 
     VariableElement field(Type type, Field field) {

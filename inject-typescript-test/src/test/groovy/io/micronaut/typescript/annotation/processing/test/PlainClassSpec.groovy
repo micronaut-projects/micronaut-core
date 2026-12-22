@@ -302,4 +302,72 @@ export class Callbacks {
         cleanup:
         context.close()
     }
+
+    void "a property, a parameter, a type variable and a method have a name with a dollar sign"() {
+        given:
+        ApplicationContext context = buildContext('''
+import { Executable, Value } from "java:io.micronaut.context.annotation";
+import { Inject, Singleton } from "java:jakarta.inject";
+
+@Singleton
+export class Engine {
+    readonly $name = "V8";
+}
+
+export abstract class Repository<$T> {
+    @Executable
+    $save($item: $T): $T {
+        return $item;
+    }
+}
+
+@Singleton
+export class Vehicle extends Repository<string> {
+    @Inject private readonly $engine!: Engine;
+    @Value("${doors:4}") protected $doors!: string;
+    private $installed?: Engine;
+
+    constructor(private readonly $given: Engine) {
+        super();
+    }
+
+    @Inject
+    $install($engine: Engine): void {
+        this.$installed = $engine;
+    }
+
+    @Executable
+    $describe($first: string, second$: string, _first: string): string {
+        return [$first, second$, _first, this.$doors, this.$engine.$name, this.$given.$name, this.$installed?.$name].join(" ");
+    }
+
+    get $label(): string {
+        return this.$doors;
+    }
+
+    set $label($label: string) {
+        this.$doors = $label;
+    }
+
+    @Executable
+    $relabel($label: string): string {
+        this.$label = $label;
+        return this.$label;
+    }
+}
+''')
+        def vehicle = getBean(context, "app.Vehicle")
+
+        expect:
+        vehicle.'$describe'("a", "b", "c") == "a b c 4 V8 V8 V8"
+        vehicle.'$save'("d") == "d"
+        vehicle.'get$label'() == "4"
+        vehicle.'$relabel'("5") == "5"
+
+        and: "the names are those of TypeScript to what reads the definition"
+        getBeanDefinition(context, "app.Vehicle").getRequiredMethod('$describe', String, String, String).argumentNames as List == ['$first', 'second$', '_first']
+
+        cleanup:
+        context.close()
+    }
 }

@@ -679,4 +679,85 @@ export class Library implements Greeter {
         cleanup:
         context.close()
     }
+
+    void "a property has the name TypeScript gives it, whether Java can have the name or not"() {
+        given:
+        ApplicationContext context = buildContext('''
+import { Body, Controller, Post } from "java:io.micronaut.http.annotation";
+import { Introspected } from "java:io.micronaut.core.annotation";
+import { Serdeable } from "java:io.micronaut.serde.annotation";
+import type { int } from "micronaut";
+
+export interface Schema {
+    $id: string;
+    _id: string;
+    $ref?: string;
+    "event-type": string;
+    class: string;
+    default: boolean;
+    "1st": int;
+    $meta: { "content-type": string; $size: int };
+}
+
+@Serdeable
+export class Event {
+    "event-type": string = "none";
+    $level: int = 1;
+    class: string = "";
+
+    constructor(public $id: string) {
+    }
+
+    $describe($prefix: string): string {
+        return `${$prefix}${this.$id} ${this["event-type"]} ${this.$level} ${this.class}`;
+    }
+}
+
+@Controller("/names")
+export class Names {
+    @Post("/schema")
+    schema(@Body schema: Schema): Schema {
+        return { ...schema, $id: `${schema.$id}!`, "event-type": schema["event-type"].toUpperCase(), "1st": schema["1st"] + 1,
+            $meta: { "content-type": schema.$meta["content-type"], $size: schema.$meta.$size * 2 } };
+    }
+
+    @Post("/event")
+    event(@Body event: Event): Event {
+        const copy = new Event(event.$id);
+        copy.class = event.class;
+        copy["event-type"] = event["event-type"];
+        copy.$level = event.$level + 1;
+        return copy;
+    }
+}
+''', ["micronaut.server.port": -1, "micronaut.netty.event-loops.default.num-threads": 1], true)
+        CompiledIntrospections.register(context)
+        BlockingHttpClient client = context.createBean(HttpClient, context.getBean(EmbeddedServer).start().URL).toBlocking()
+
+        expect: "JSON has the names of TypeScript"
+        client.retrieve(HttpRequest.POST("/names/schema", ['$id': "a", "_id": "b", '$ref': "c", "event-type": "d", "class": "e", "default": true, "1st": 1,
+                                                           '$meta': ["content-type": "text", '$size': 2]]), Map) ==
+            ['$id': "a!", "_id": "b", '$ref': "c", "event-type": "D", "class": "e", "default": true, "1st": 2, '$meta': ["content-type": "text", '$size': 4]]
+        client.retrieve(HttpRequest.POST("/names/event", ['$id': "a", "class": "b", "event-type": "c", '$level': 3]), Map) ==
+            ['$id': "a", "class": "b", "event-type": "c", '$level': 4]
+
+        when: "Java reads and writes them by accessors it can have"
+        def event = context.classLoader.loadClass("app.Event").newInstance("a")
+        event.setEventType("c")
+        event.setClass("b")
+
+        then:
+        event.getEventType() == "c"
+        event.getClass_() == "b"
+        event.'get$id'() == "a"
+        event.'$describe'("> ") == "> a c 1 b"
+
+        and: "and its introspection by the names of TypeScript"
+        getIntrospection(context, "app.Schema").propertyNames as List == ['$id', "_id", '$ref', "event-type", "class", "default", "1st", '$meta']
+        getIntrospection(context, "app.Event").getRequiredProperty("event-type", String).get(event) == "c"
+
+        cleanup:
+        client.close()
+        context.close()
+    }
 }

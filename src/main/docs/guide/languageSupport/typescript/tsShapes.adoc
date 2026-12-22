@@ -46,3 +46,4 @@ Place `annotated` as a top-level statement in the module that declares the shape
 
 * **Interfaces with methods are contracts, not data**: An interface declaring one or more methods is treated as a service contract, and classes implementing it can be injected by that interface type.
 * **Generic shapes**: A shape that extends a generic shape inherits its properties with substituted types—for example, `BookPage extends Page<Book>` has a `List<Book>` property in Java.
+* **Property names**: A property may have any name, and JSON and the `BeanIntrospection` use it as written. The Java accessors are named after it: `"event-type"` has `getEventType()`, `$ref` has `get$ref()`, and `class` has `getClass_()`. Two properties of one type that would share an accessor, such as `name` and `Name`, are a build error. Classes that are data follow the same rules.

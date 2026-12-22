@@ -699,4 +699,44 @@ export class Seen {
         cleanup:
         context.close()
     }
+
+    void "properties that are one property to Java are refused at the second: #first and #second"() {
+        when:
+        List<String> errors = buildErrors("app", """import { Introspected } from "java:io.micronaut.core.annotation";
+import { Singleton } from "java:jakarta.inject";
+
+export interface Base {
+    $first: string;
+}
+
+export interface Event extends Base {
+    id: string;
+    $second: string;
+}
+
+@Introspected
+export class Notice {
+    $first: string = "";
+    id: string = "";
+    $second: string = "";
+}
+
+@Singleton
+export class Events {
+    find(): Event | null {
+        return null;
+    }
+}
+""")
+
+        then:
+        errors.size() == 2
+        errors.any { it.contains("app/source.ts:10: The property [$name] of [app.Event] is the property [$other] to Java, which reads both with $getter(). Give one of them another name") }
+        errors.any { it.contains("app/source.ts:17: The property [$name] of [app.Notice] is the property [$other] to Java, which reads both with $getter(). Give one of them another name") }
+
+        where:
+        first          | second      | other        | name        | getter
+        "name"         | "Name"      | "name"       | "Name"      | "getName"
+        '"event-type"' | "eventType" | "event-type" | "eventType" | "getEventType"
+    }
 }

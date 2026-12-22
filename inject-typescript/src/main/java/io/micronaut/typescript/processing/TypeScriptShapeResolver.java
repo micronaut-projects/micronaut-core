@@ -28,7 +28,6 @@ import io.micronaut.typescript.compiler.TypeScriptModel.TypeParameter;
 import io.micronaut.typescript.compiler.TypeScriptModel.TypeReference;
 import org.jspecify.annotations.Nullable;
 
-import javax.lang.model.SourceVersion;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
@@ -163,10 +162,6 @@ final class TypeScriptShapeResolver {
             }
         }
         for (Field property : type.fields()) {
-            if (!SourceVersion.isIdentifier(property.name())) {
-                // a property Java could not name
-                return null;
-            }
             properties.put(property.name(), property);
         }
         visiting.remove(type.qualifiedName());

@@ -34,7 +34,6 @@ import io.micronaut.typescript.compiler.TypeScriptModel.Parameter;
 import io.micronaut.typescript.processing.TypeScriptClassElement.JavaMethod;
 import org.jspecify.annotations.Nullable;
 
-import javax.lang.model.SourceVersion;
 import javax.lang.model.element.Modifier;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -262,8 +261,7 @@ final class TypeScriptStubCalls {
         typeVariables(implemented).forEach(definition::addTypeVariable);
         addThrown(definition, method);
         for (ParameterElement parameter : method.getParameters()) {
-            String name = parameter.getName();
-            definition.addParameter(SourceVersion.isKeyword(name) ? name + "_" : name, JavaSignatures.sourceSignatureType(implemented.bound(parameter.getGenericType())));
+            definition.addParameter(TypeScriptStubs.javaName(parameter.getName()), JavaSignatures.sourceSignatureType(implemented.bound(parameter.getGenericType())));
         }
         return definition;
     }
@@ -281,8 +279,7 @@ final class TypeScriptStubCalls {
 
     static void addParameters(MethodDef.MethodDefBuilder definition, MethodElement method, boolean annotated, TypeScriptAnnotationStubs annotations) {
         for (ParameterElement parameter : method.getParameters()) {
-            String name = parameter.getName();
-            ParameterDef.ParameterDefBuilder written = ParameterDef.builder(SourceVersion.isKeyword(name) ? name + "_" : name, JavaSignatures.sourceSignatureType(parameter.getGenericType()));
+            ParameterDef.ParameterDefBuilder written = ParameterDef.builder(TypeScriptStubs.javaName(parameter.getName()), JavaSignatures.sourceSignatureType(parameter.getGenericType()));
             if (annotated && parameter.getNativeType() instanceof Parameter declared) {
                 declared.annotations().forEach(annotation -> written.addAnnotation(annotations.annotation(annotation)));
             }

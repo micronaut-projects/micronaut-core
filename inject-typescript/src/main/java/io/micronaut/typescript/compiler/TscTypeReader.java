@@ -274,6 +274,7 @@ final class TscTypeReader {
             int memberName = file.child(member, "name");
             String name = file.is(member, PROPERTY_SIGNATURE) && (file.is(memberName, "Identifier") || file.is(memberName, STRING_LITERAL)) ? file.text(memberName) : null;
             if (name != null) {
+                TypeScriptModelExtractor.mark(file, scope.lines(), owner + "." + name, memberName);
                 TscDecoratorReader.document(file, scope.documentation(), owner + "." + name, member);
                 TscDecoratorReader.ShapeAnnotations added = scope.shapeAnnotations().get(owner);
                 properties.add(new Field(name, declaredType(scope, member), false, hasModifier(file, member, "ReadonlyKeyword"), true, false, false,
@@ -518,8 +519,20 @@ final class TscTypeReader {
         return null;
     }
 
+    // A name as a part of the name of a type: each word of it with a capital, without what Java has no place for in the
+    // name of a type and without a dollar sign, which separates a type from the one that declares it there
     private static String capitalized(@Nullable String text) {
-        return text == null || text.isEmpty() ? "" : Character.toUpperCase(text.charAt(0)) + text.substring(1);
+        StringBuilder name = new StringBuilder();
+        boolean word = true;
+        for (int character : text == null ? new int[0] : text.codePoints().toArray()) {
+            if (character != '$' && Character.isJavaIdentifierPart(character)) {
+                name.appendCodePoint(word ? Character.toUpperCase(character) : character);
+                word = false;
+            } else {
+                word = true;
+            }
+        }
+        return name.toString();
     }
 
     private static boolean isNull(TscSourceFile file, int typeNode) {

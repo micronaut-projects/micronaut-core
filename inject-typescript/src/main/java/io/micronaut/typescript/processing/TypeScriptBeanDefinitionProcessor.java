@@ -255,6 +255,11 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
                 leaveFacts(some);
                 return false;
             }
+            if (!TypeScriptModelValidator.checkPropertyNames(current)) {
+                // the Java types would not compile, which the Java compiler could only say of what nobody wrote
+                processed = true;
+                return false;
+            }
             TypeScriptModelValidator.checkJavaBases(current);
             TypeScriptModelValidator.checkOtherConstructors(current);
             writeStubs(current);

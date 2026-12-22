@@ -79,7 +79,9 @@ final class TypeScriptPropertyElement extends AbstractTypeScriptElement implemen
     static Method getter(Field field) {
         TypeReference type = field.type();
         boolean flag = type.name().equals("boolean") && !type.nullable();
-        return new Method(NameUtils.getterNameFor(field.name(), flag), false, false, List.of(), List.of(), type, List.of());
+        String name = NameUtils.getterNameFor(TypeScriptStubs.accessorName(field), flag);
+        // the class of an object is what getClass() returns, whatever it has a property for
+        return new Method(name.equals("getClass") ? "getClass_" : name, false, false, List.of(), List.of(), type, List.of());
     }
 
     /**
@@ -87,7 +89,7 @@ final class TypeScriptPropertyElement extends AbstractTypeScriptElement implemen
      * @return The method of the Java type that writes it
      */
     static Method setter(Field field) {
-        return new Method(NameUtils.setterNameFor(field.name()), false, false, List.of(), List.of(new Parameter(field.name(), field.type(), List.of())), TypeReference.VOID, List.of());
+        return new Method(NameUtils.setterNameFor(TypeScriptStubs.accessorName(field)), false, false, List.of(), List.of(new Parameter(field.name(), field.type(), List.of())), TypeReference.VOID, List.of());
     }
 
     @Override

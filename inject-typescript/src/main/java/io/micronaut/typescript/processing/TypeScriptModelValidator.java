@@ -36,9 +36,11 @@ import javax.lang.model.SourceVersion;
 import javax.lang.model.element.TypeElement;
 import java.lang.annotation.Repeatable;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -94,6 +96,47 @@ final class TypeScriptModelValidator {
                 }
             }
         }
+    }
+
+    // The Java type of data has a field and a getter for each property, named after it: name and Name are both read with
+    // getName(). Asked of the fields as they are declared, before there is a Java type.
+    static boolean checkPropertyNames(TypeScriptProcessingEnvironment current) {
+        boolean valid = true;
+        for (TypeScriptClassElement element : current.classElements()) {
+            if (!element.isData()) {
+                continue;
+            }
+            Type type = element.getNativeType();
+            // a class has the properties of the data classes it extends, which are checked with those among themselves
+            List<Type> chain = new ArrayList<>();
+            for (Type declaring = type; declaring != null && current.isData(declaring) && chain.size() < 64;) {
+                chain.add(0, declaring);
+                TypeReference superclass = declaring.superclass();
+                declaring = superclass == null ? null : current.types().get(superclass.name());
+            }
+            Map<String, String> getters = new HashMap<>();
+            Map<String, String> fields = new HashMap<>();
+            for (Type declaring : chain) {
+                for (Field field : declaring.fields()) {
+                    if (field.isStatic() || field.name().startsWith("#")) {
+                        continue;
+                    }
+                    String getter = TypeScriptPropertyElement.getter(field).name();
+                    String javaField = TypeScriptStubs.javaFieldName(field);
+                    String read = TypeScriptStubs.isProperty(field) ? getters.putIfAbsent(getter, field.name()) : null;
+                    String kept = fields.putIfAbsent(javaField, field.name());
+                    String other = read != null && !read.equals(field.name()) ? read : kept;
+                    if (declaring.equals(type) && other != null && !other.equals(field.name())) {
+                        valid = false;
+                        String position = current.position(type.qualifiedName(), field.name());
+                        current.visitorContext().fail((position == null ? "" : position + ": ") + "The property [" + field.name() + OF_NAME + type.qualifiedName()
+                            + "] is the property [" + other + "] to Java, which " + (other.equals(read) ? "reads both with " + getter + "()" : "has the field " + javaField + " for both")
+                            + ". Give one of them another name", null);
+                    }
+                }
+            }
+        }
+        return valid;
     }
 
     // A class that extends a Java class: whether the Java type the build writes for it can extend that class
