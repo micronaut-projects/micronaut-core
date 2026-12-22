@@ -101,6 +101,13 @@ class JsRuntimeReviewTest extends AbstractJsApiTest {
     }
 
     @Test
+    void whatIsAskedForItsTurnsWithAContextIsAskedAsTheEngineAsksIt() throws Exception {
+        String seen = bean("runtime-turns.js", "Turns").callAsync("asked", STRING).get(30, TimeUnit.SECONDS);
+        // the number of steps where both were asked the same, and otherwise the steps of each
+        assertTrue(seen.matches("\\{(\"\\w+\":\\d+,?)+}"), seen);
+    }
+
+    @Test
     void aMapIsCopiedWithEveryKeyAsAPropertyOfTheObjectAndOfNoOther() throws Exception {
         JsEventLoop loop = group.contexts().iterator().next();
         Map<String, Object> body = Map.of("__proto__", Map.of("level", 1));
