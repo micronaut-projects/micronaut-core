@@ -207,6 +207,7 @@ public class ConnectionManager {
      * {@link ForwardProxyRequestHandler}.
      */
     private static final String HANDLER_HTTP_PROXY_FORWARD = "http-proxy-forward";
+    private static final String WEBSOCKET_OPEN_ERROR = "Error opening WebSocket client session: ";
     /**
      * The state of a QUIC connection to an {@code Alt-Svc} alternative.
      */
@@ -1273,7 +1274,7 @@ public class ConnectionManager {
         HttpClientException unsupported = checkForwarding(requestKey, ForwardingUse.WEBSOCKET);
         if (unsupported != null) {
             // a local failure, like one of the pipeline setup: not a connect failure of the instance
-            return ExecutionFlow.error(new WebSocketSessionException("Error opening WebSocket client session: " + unsupported.getMessage(), unsupported));
+            return ExecutionFlow.error(new WebSocketSessionException(WEBSOCKET_OPEN_ERROR + unsupported.getMessage(), unsupported));
         }
         DelayedExecutionFlow<@Nullable Void> initial = DelayedExecutionFlow.create();
 
@@ -1294,7 +1295,7 @@ public class ConnectionManager {
                     }
                 } catch (Throwable e) {
                     // report the failure instead of letting the channel close with a generic error
-                    initial.tryCompleteExceptionally(new WebSocketSessionException("Error opening WebSocket client session: " + describe(e), e));
+                    initial.tryCompleteExceptionally(new WebSocketSessionException(WEBSOCKET_OPEN_ERROR + describe(e), e));
                     ch.close();
                     return;
                 }
@@ -1326,7 +1327,7 @@ public class ConnectionManager {
                         return;
                     }
                 } catch (Throwable e) {
-                    initial.tryCompleteExceptionally(new WebSocketSessionException("Error opening WebSocket client session: " + describe(e), e));
+                    initial.tryCompleteExceptionally(new WebSocketSessionException(WEBSOCKET_OPEN_ERROR + describe(e), e));
                 }
                 // failed
                 ch.close();
