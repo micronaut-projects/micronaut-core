@@ -42,6 +42,7 @@ import io.micronaut.http.netty.NettySslContextBuilder;
 import io.micronaut.http.netty.SslContextAutoLoader;
 import io.micronaut.http.netty.SslContextHolder;
 import io.micronaut.http.netty.channel.ChannelPipelineCustomizer;
+import io.micronaut.http.netty.channel.DomainSocketAddresses;
 import io.micronaut.http.netty.http2.Http2ConnectionWindow;
 import io.micronaut.http.ssl.AbstractClientSslConfiguration;
 import io.micronaut.http.ssl.CertificateProvider;
@@ -286,10 +287,13 @@ public class ConnectionManager {
     private final ThreadFactory threadFactory;
     private final ChannelFactory<? extends Channel> socketChannelFactory;
     private final ChannelFactory<? extends Channel> udpChannelFactory;
+    private final ChannelFactory<? extends Channel> domainSocketChannelFactory;
     @Nullable
     private Bootstrap bootstrap;
     @Nullable
     private Bootstrap udpBootstrap;
+    @Nullable
+    private Bootstrap domainSocketBootstrap;
     private final HttpClientConfiguration configuration;
     private final SslContextAutoLoader sslContextWrapper;
     private final SslContextAutoLoader sslContextWrapperWs;
@@ -341,8 +345,10 @@ public class ConnectionManager {
         this.threadFactory = from.threadFactory;
         this.socketChannelFactory = from.socketChannelFactory;
         this.udpChannelFactory = from.udpChannelFactory;
+        this.domainSocketChannelFactory = from.domainSocketChannelFactory;
         this.bootstrap = from.bootstrap;
         this.udpBootstrap = from.udpBootstrap;
+        this.domainSocketBootstrap = from.domainSocketBootstrap;
         this.configuration = from.configuration;
         this.clientCustomizer = from.clientCustomizer;
         this.informationalServiceId = from.informationalServiceId;
@@ -376,6 +382,7 @@ public class ConnectionManager {
         this.threadFactory = builder.threadFactory == null ? new DefaultThreadFactory(MultithreadEventLoopGroup.class) : builder.threadFactory;
         this.socketChannelFactory = builder.socketChannelFactory;
         this.udpChannelFactory = builder.udpChannelFactory;
+        this.domainSocketChannelFactory = builder.domainSocketChannelFactory;
         this.configuration = configuration;
         this.clientCustomizer = builder.clientCustomizer;
         this.informationalServiceId = builder.informationalServiceId;
@@ -439,7 +446,7 @@ public class ConnectionManager {
             || configuration.getProxySslConfiguration().isPresent()
             || configuration.getConnectionPoolConfiguration().getVersion() != HttpClientConfiguration.ConnectionPoolConfiguration.PoolVersion.V4_9
             || !customizersEmpty() || resolverGroupMode == null
-            || !retained.isRetainable(Arrays.asList(configuration, nettyClientSslBuilder, sslFactory, socketChannelFactory))) {
+            || !retained.isRetainable(Arrays.asList(configuration, nettyClientSslBuilder, sslFactory, socketChannelFactory, domainSocketChannelFactory))) {
             return null;
         }
         String settings = ConnectionSettingsDigest.of(configuration, retained.identityMac());
@@ -635,22 +642,31 @@ public class ConnectionManager {
             .option(ChannelOption.TCP_NODELAY, true)
             .option(ChannelOption.SO_KEEPALIVE, true);
         this.bootstrap = newBootstrap;
+        // netty does not allow a bootstrap's channel factory to be replaced, so a UNIX domain
+        // socket connection is built from its own bootstrap. It has no name to resolve.
+        Bootstrap newDomainSocketBootstrap = new Bootstrap()
+            .channelFactory(domainSocketChannelFactory)
+            .resolver(NoopAddressResolverGroup.INSTANCE);
+        this.domainSocketBootstrap = newDomainSocketBootstrap;
         if (httpVersion.isHttp3() || altSvcCache != null) {
             this.udpBootstrap = new Bootstrap()
                 .channelFactory(udpChannelFactory);
         }
 
         Optional<Duration> connectTimeout = configuration.getConnectTimeout();
-        connectTimeout.ifPresent(duration -> newBootstrap.option(
-            ChannelOption.CONNECT_TIMEOUT_MILLIS,
-            (int) duration.toMillis()
-        ));
+        connectTimeout.ifPresent(duration -> {
+            int connectTimeoutMillis = (int) duration.toMillis();
+            newBootstrap.option(ChannelOption.CONNECT_TIMEOUT_MILLIS, connectTimeoutMillis);
+            newDomainSocketBootstrap.option(ChannelOption.CONNECT_TIMEOUT_MILLIS, connectTimeoutMillis);
+        });
 
         for (Map.Entry<String, Object> entry : configuration.getChannelOptions().entrySet()) {
             Object v = entry.getValue();
             if (v != null) {
                 String channelOption = entry.getKey();
-                newBootstrap.option(ChannelOption.valueOf(NameUtils.underscoreSeparate(channelOption).toUpperCase(Locale.ENGLISH)), v);
+                ChannelOption<Object> option = ChannelOption.valueOf(NameUtils.underscoreSeparate(channelOption).toUpperCase(Locale.ENGLISH));
+                newBootstrap.option(option, v);
+                newDomainSocketBootstrap.option(option, v);
             }
         }
 
@@ -934,15 +950,21 @@ public class ConnectionManager {
      * @return Future that terminates when the TCP connection is established.
      */
     ChannelFuture doConnect(NettyHttpClient.RequestKey requestKey, CustomizerAwareInitializer channelInitializer, EventLoopGroup eventLoop) {
-        String host = requestKey.getHost();
-        int port = requestKey.getPort();
-        Bootstrap localBootstrap = Objects.requireNonNull(bootstrap).clone();
-        Proxy proxy = configuration.resolveProxy(requestKey.isSecure(), host, port);
-        if (proxy.type() != Proxy.Type.DIRECT) {
-            localBootstrap.resolver(NoopAddressResolverGroup.INSTANCE);
+        String socketPath = requestKey.getSocketPath();
+        Bootstrap localBootstrap = Objects.requireNonNull(
+            socketPath == null ? bootstrap : domainSocketBootstrap).clone();
+        if (socketPath != null) {
+            localBootstrap.remoteAddress(DomainSocketAddresses.of(socketPath, eventLoop));
+        } else {
+            String host = requestKey.getHost();
+            int port = requestKey.getPort();
+            Proxy proxy = configuration.resolveProxy(requestKey.isSecure(), host, port);
+            if (proxy.type() != Proxy.Type.DIRECT) {
+                localBootstrap.resolver(NoopAddressResolverGroup.INSTANCE);
+            }
+            localBootstrap.remoteAddress(host, port);
         }
         localBootstrap.handler(channelInitializer)
-            .remoteAddress(host, port)
             .group(eventLoop);
         channelInitializer.bootstrappedCustomizer = clientCustomizer.specializeForBootstrap(localBootstrap);
         return localBootstrap.connect();
@@ -1307,6 +1329,14 @@ public class ConnectionManager {
         });
 
         return initial;
+    }
+
+    private void configureProxy(ChannelPipeline pipeline, boolean secure, NettyHttpClient.RequestKey requestKey) {
+        if (requestKey.getSocketPath() != null) {
+            // a proxy cannot sit in front of a UNIX domain socket
+            return;
+        }
+        configureProxy(pipeline, secure, requestKey.getHost(), requestKey.getPort());
     }
 
     private void configureProxy(ChannelPipeline pipeline, boolean secure, String host, int port) {
@@ -1850,7 +1880,7 @@ public class ConnectionManager {
 
             insertPcapLoggingHandlerLazy(ch, "outer");
 
-            configureProxy(ch.pipeline(), false, pool.requestKey.getHost(), pool.requestKey.getPort());
+            configureProxy(ch.pipeline(), false, pool.requestKey);
 
             Http2FrameCodec frameCodec = makeFrameCodec();
 
@@ -1878,7 +1908,10 @@ public class ConnectionManager {
                         new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/", Unpooled.EMPTY_BUFFER);
 
                     // Set HOST header as the remote peer may require it.
-                    upgradeRequest.headers().set(HttpHeaderNames.HOST, pool.requestKey.getHost() + ':' + pool.requestKey.getPort());
+                    // A UNIX domain socket has no host, and its path does not belong on the wire.
+                    String host = pool.requestKey.getSocketPath() == null ?
+                        pool.requestKey.getHost() + ':' + pool.requestKey.getPort() : "localhost";
+                    upgradeRequest.headers().set(HttpHeaderNames.HOST, host);
                     ctx.writeAndFlush(upgradeRequest);
                     ctx.pipeline().remove(ChannelPipelineCustomizer.HANDLER_HTTP2_UPGRADE_REQUEST);
                     // read the upgrade response
@@ -1908,7 +1941,7 @@ public class ConnectionManager {
 
             insertPcapLoggingHandlerLazy(ch, "outer");
 
-            configureProxy(ch.pipeline(), false, pool.requestKey.getHost(), pool.requestKey.getPort());
+            configureProxy(ch.pipeline(), false, pool.requestKey);
             addFrameCodec(ch.pipeline(), makeFrameCodec());
             ch.pipeline().addLast(ChannelPipelineCustomizer.HANDLER_INITIAL_ERROR, pool.initialErrorHandler);
             initHttp2(pool, ch, connectionCustomizer, true);
@@ -2426,7 +2459,7 @@ public class ConnectionManager {
                         @Override
                         protected void initChannel(Channel ch) throws Exception {
                             insertPcapLoggingHandlerLazy(ch, "outer");
-                            configureProxy(ch.pipeline(), false, requestKey.getHost(), requestKey.getPort());
+                            configureProxy(ch.pipeline(), false, requestKey);
                             initHttp1(ch);
                             ch.pipeline().addLast(ChannelPipelineCustomizer.HANDLER_ACTIVITY_LISTENER, new ActivityHandler() {
                                 @Override
