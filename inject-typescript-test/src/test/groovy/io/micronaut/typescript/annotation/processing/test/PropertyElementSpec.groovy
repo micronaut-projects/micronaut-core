@@ -411,7 +411,6 @@ export class Named {
         introspection.getRequiredProperty("cACertChain", String).get(bean) == "chain"
     }
 
-    @PendingFeature(reason = "Sourcegen reads the dollar sign of the name of a variable as one of its own placeholders: IllegalArgumentException")
     void "a property whose name starts with a dollar sign"() {
         expect:
         buildBeanIntrospection("app", "Reference", '''

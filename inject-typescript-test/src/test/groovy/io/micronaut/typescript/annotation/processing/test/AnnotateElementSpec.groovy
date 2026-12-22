@@ -95,7 +95,7 @@ import { Inject } from "java:jakarta.inject";
         where:
         seen               | member
         "a method"         | '@Executable myMethod(): string { return ""; }'
-        "a private method" | '@Executable @ReflectiveAccess private myMethod(): string { return ""; }'
+        "a private method" | '@ReflectiveAccess private myMethod(): string { return ""; }'
         "a private field"  | '@Property({ name: "xyz" }) private myField!: string;'
         "nothing"          | ''
     }
