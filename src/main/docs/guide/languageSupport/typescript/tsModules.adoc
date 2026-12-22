@@ -225,10 +225,10 @@ Because incremental mode manages the output directory exclusively (deleting stal
   ** The tool itself is fingerprinted via its classpath JARs and annotation processor/visitor JARs and class directories.
 * Any class on `--classpath` changed its public API (members, annotations, or supertypes) or upstream TypeScript `.d.ts` declarations on the classpath changed. Note that editing only a **Java method body** in the project changes no declarations and triggers **zero** TypeScript recompilation.
 * A changed source declares globals or augments another module.
-* An annotation processor emitted a file that cannot be attributed to a single source file.
+* The declarations of any source changed, and an annotation processor that is not one of Micronaut's emitted a file, since such a processor does not say which source files it wrote the file for.
 
 === Other incremental guarantees
 
 * **Stable editor files:** `tsconfig.editor.json`, upstream declarations, and `node_modules` links are rewritten only when their contents actually change, avoiding unnecessary IDE reloads.
-* **Cleanup of generated types:** Java classes generated for upstream library interfaces are deleted once no source references them. Similarly, auxiliary files written by visitors (such as programmatically registered bean definitions) are tracked and cleaned up; when a visitor writes unattributed files, visitors re-run across all classes after any declaration edit.
+* **Cleanup of generated types:** Java classes generated for upstream library interfaces are deleted once no source references them. Similarly, files written by visitors are tracked and cleaned up. A Java class that a visitor generates for one class, such as a serializer of Micronaut Serialization, belongs to the source file of that class. When a visitor writes files for several classes, or registers bean definitions, visitors re-run across all classes after any declaration edit.
 * **Compiler daemon resilience:** The build runs the native TypeScript compiler as a child process. If the process crashes, the next compilation starts a fresh process and retries. Requests timing out after 10 minutes terminate the compiler process and fail the build; adjust the limit in seconds via `-Dmicronaut.typescript.compiler.timeout=<seconds>` (set to `0` for no timeout).

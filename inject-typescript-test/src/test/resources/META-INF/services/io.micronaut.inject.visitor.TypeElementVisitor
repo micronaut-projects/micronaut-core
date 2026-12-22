@@ -1,1 +1,2 @@
 io.micronaut.typescript.annotation.processing.test.fixture.ShelvedVisitor
+io.micronaut.typescript.annotation.processing.test.fixture.CardedVisitor

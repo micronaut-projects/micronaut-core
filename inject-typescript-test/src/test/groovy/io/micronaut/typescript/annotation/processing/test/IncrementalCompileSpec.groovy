@@ -16,6 +16,7 @@
 package io.micronaut.typescript.annotation.processing.test
 
 import io.micronaut.context.ApplicationContext
+import io.micronaut.typescript.annotation.processing.test.fixture.CardOf
 import io.micronaut.typescript.tool.TypeScriptCompile
 import spock.lang.Requires
 import spock.lang.Shared
@@ -673,6 +674,151 @@ export class Rack {
         compile() == ["shop/racks.ts"]
         files(output).keySet().findAll { it.contains("Shelf") } == beside
         sameAsACompilationOfEverySource()
+    }
+
+    void "the Java source a visitor writes for a class belongs to the source of the class"() {
+        given: "two classes for each of which a visitor writes a bean, named otherwise than the class, and one beside them"
+        write("cards/books.ts", carded("Book", "@Carded"))
+        write("cards/authors.ts", carded("Author", "@Carded"))
+        write("cards/plain.ts", carded("Plain", ""))
+        compile()
+
+        expect:
+        cards() == ["CardOfAuthor": "Author name", "CardOfBook": "Book name"]
+
+        when: "one of the classes has another property"
+        write("cards/books.ts", carded("Book", "@Carded").replace("name: string", "name: string, readonly pages: number"))
+
+        then: "its source alone is compiled, and what the visitor writes for it is written again"
+        compile() == ["cards/books.ts"]
+        last.outputChanges != null
+        cards() == ["CardOfAuthor": "Author name", "CardOfBook": "Book name pages"]
+        sameAsACompilationOfEverySource()
+
+        when: "the class is no longer marked"
+        write("cards/books.ts", carded("Book", ""))
+
+        then: "the bean is gone, with its definition and the entry that names it"
+        compile() == ["cards/books.ts"]
+        last.outputChanges.removed().containsAll(["cards/CardOfBook.class", 'cards/$CardOfBook$Definition.class',
+            'META-INF/micronaut/io.micronaut.inject.BeanDefinitionReference/cards.$CardOfBook$Definition'])
+        cards() == ["CardOfAuthor": "Author name"]
+        sameAsACompilationOfEverySource()
+
+        when: "and the source of the other is deleted"
+        Files.delete(source.resolve("cards/authors.ts"))
+
+        then:
+        compile() == []
+        last.outputChanges != null
+        cards() == [:]
+        sameAsACompilationOfEverySource()
+    }
+
+    void "the Java source a visitor writes for several classes is written again from all of them: #said"() {
+        given: "a class the visitor writes for the classes of two sources"
+        write("cards/books.ts", carded("Book", mark))
+        write("cards/authors.ts", carded("Author", mark))
+        write("cards/plain.ts", carded("Plain", ""))
+        compile()
+
+        expect:
+        cards()["Shelf"] == "Author Book"
+
+        when: "one of the classes has another property"
+        write("cards/books.ts", carded("Book", mark).replace("name: string", "name: string, readonly pages: number"))
+
+        then:
+        compile() == ["cards/books.ts"]
+        last.outputChanges != null
+        cards() == ["CardOfAuthor": "Author name", "CardOfBook": "Book name pages", "Shelf": "Author Book"]
+        sameAsACompilationOfEverySource()
+
+        when: "one of the sources is deleted"
+        Files.delete(source.resolve("cards/authors.ts"))
+        compile()
+
+        then: "it is written from the other"
+        cards() == ["CardOfBook": "Book name pages", "Shelf": "Book"]
+        sameAsACompilationOfEverySource()
+
+        when: "and the class of the other is no longer marked"
+        write("cards/books.ts", carded("Book", ""))
+        compile()
+
+        then:
+        cards() == [:]
+        sameAsACompilationOfEverySource()
+
+        when: "it is marked again, and then a class of another source is"
+        write("cards/books.ts", carded("Book", mark))
+        compile()
+        write("cards/authors.ts", carded("Author", mark))
+        compile()
+
+        then: "the class written for one of them until then is written for both"
+        cards() == ["CardOfAuthor": "Author name", "CardOfBook": "Book name", "Shelf": "Author Book"]
+        sameAsACompilationOfEverySource()
+
+        where: "the visitor says which classes it writes a class for, and it does not"
+        said << [true, false]
+        mark = said ? '@Carded({ box: "Shelf" })' : '@Carded({ box: "Shelf", said: false })'
+    }
+
+    void "every source is compiled when one of them declares something else and nothing says what a file was written for"() {
+        given: "a processor that is none of Micronaut's, which writes a file for each class"
+        List<String> options = ["-Afixture.listed.package=cards"]
+        write("cards/books.ts", carded("Book", ""))
+        write("cards/authors.ts", carded("Author", ""))
+        compile(options)
+
+        expect:
+        Files.exists(output.resolve("cards/listed-Author.txt"))
+        Files.exists(output.resolve("cards/listed-Book.txt"))
+
+        when: "what a source declares is what it was"
+        write("cards/books.ts", carded("Book", "") + "// a comment\n")
+
+        then: "its source alone is compiled"
+        compile(options) == ["cards/books.ts"]
+        sameAsACompilationOfEverySource(options)
+
+        when: "a source is deleted"
+        Files.delete(source.resolve("cards/authors.ts"))
+        compile(options)
+
+        then: "the file of its class is gone"
+        last.outputChanges == null
+        !Files.exists(output.resolve("cards/listed-Author.txt"))
+        Files.exists(output.resolve("cards/listed-Book.txt"))
+        sameAsACompilationOfEverySource(options)
+    }
+
+    private static String carded(String name, String mark) {
+        """\
+import { Introspected } from "java:io.micronaut.core.annotation";
+import { Carded } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
+
+@Introspected
+$mark
+export class $name {
+    constructor(readonly name: string) {
+    }
+}
+"""
+    }
+
+    // What the beans say that a visitor wrote for the classes of the output, by the name of the class of each
+    private Map<String, String> cards() {
+        URLClassLoader loader = new URLClassLoader([output.toUri().toURL()] as URL[], getClass().classLoader)
+        ApplicationContext context = null
+        try {
+            context = ApplicationContext.builder().classLoader(loader).properties(["micronaut.typescript.event-loops": 1]).start()
+            return context.getBeansOfType(CardOf).collectEntries { [it.class.simpleName, it.text()] }.sort()
+        } finally {
+            context?.close()
+            loader.close()
+        }
     }
 
     void "the Java type written for an interface of a library goes when no source names the interface any more"() {

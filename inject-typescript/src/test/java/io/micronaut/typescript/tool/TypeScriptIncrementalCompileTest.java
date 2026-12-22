@@ -152,6 +152,7 @@ class TypeScriptIncrementalCompileTest {
         record.sources().put("shop/empty.ts", new TypeScriptIncrementalRecord.Source("other", "other", new TreeSet<>(), TypeScriptIncrement.Facts.NONE));
         record.aggregates().put("imports", new TreeSet<>(Set.of("META-INF/micronaut/typescript/java.imports")));
         record.visited().add("META-INF/micronaut/http/browser-client.ts");
+        record.unowned().add("shop/Catalogue.class");
         record.libraryOutputs().add("library/Basket.class");
         record.libraryStubs().put("library.Basket", "library.Basket");
         record.libraryStubs().put("library.BasketTargetTypeMapping", "library.Basket");
@@ -169,6 +170,7 @@ class TypeScriptIncrementalCompileTest {
         assertEquals(new TypeScriptIncrement.Facts(Set.of("shop.Book"), Set.of("java.util.List"), Set.of("jakarta.inject Singleton"), Set.of("find", "name")), books.facts);
         assertEquals(Map.of("imports", Set.of("META-INF/micronaut/typescript/java.imports")), read.aggregates());
         assertEquals(Set.of("META-INF/micronaut/http/browser-client.ts"), read.visited());
+        assertEquals(Set.of("shop/Catalogue.class"), read.unowned());
         assertEquals(Set.of("library/Basket.class"), read.libraryOutputs());
         assertEquals(Map.of("library.Basket", "library.Basket", "library.BasketTargetTypeMapping", "library.Basket"), read.libraryStubs());
         assertNotNull(TypeScriptIncrementalRecord.stamp(work));

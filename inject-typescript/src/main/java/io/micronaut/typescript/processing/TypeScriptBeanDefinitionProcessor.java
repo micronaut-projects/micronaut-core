@@ -109,6 +109,7 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
     private final Map<String, String> owners = new LinkedHashMap<>();
     private final Map<String, String> aggregates = new LinkedHashMap<>();
     private final Set<String> visitedOutputs = new LinkedHashSet<>();
+    private final Set<String> visitedTypes = new HashSet<>();
     private boolean visitedAll;
     // the Java types written for each source, by its path, and what each TypeScript type is given a view of
     private final Map<String, Set<String>> stubsOf = new HashMap<>();
@@ -198,7 +199,7 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
      *     {@link #increment} the sources have no paths to name them by, and it says nothing of them.
      */
     public TypeScriptIncrement.Outcome getOutcome() {
-        return new TypeScriptIncrement.Outcome(Map.copyOf(facts), Map.copyOf(owners), Map.copyOf(aggregates), Set.copyOf(visitedOutputs), visitedAll, Map.copyOf(libraryStubs));
+        return new TypeScriptIncrement.Outcome(Map.copyOf(facts), Map.copyOf(owners), Map.copyOf(aggregates), Set.copyOf(visitedOutputs), Set.copyOf(visitedTypes), visitedAll, Map.copyOf(libraryStubs));
     }
 
     @Override
@@ -438,6 +439,19 @@ public final class TypeScriptBeanDefinitionProcessor extends AbstractInjectAnnot
                 libraryStubs.putIfAbsent(javaType, written);
             }
         });
+        if (current != null) {
+            Map<String, String> paths = sourcePaths();
+            current.visitorContext().generatedFor().forEach((javaType, classes) -> {
+                Set<String> from = new HashSet<>();
+                classes.forEach(name -> from.add(paths.getOrDefault(name, owners.getOrDefault(name, ""))));
+                String path = from.size() == 1 ? from.iterator().next() : "";
+                if (path.isEmpty()) {
+                    visitedTypes.add(javaType);
+                } else {
+                    owners.put(javaType, path);
+                }
+            });
+        }
         Set<Module> compiled = Collections.newSetFromMap(new IdentityHashMap<>());
         compiled.addAll(modules);
         some.sources().forEach((path, module) -> {

@@ -47,12 +47,13 @@ final class TypeScriptIncrementalRecord {
     private static final String FILE = "incremental.record";
     private static final String MODEL = "incremental.model.json";
     // the form of the file: a record of another form says nothing
-    private static final String HEADER = "micronaut-typescript-incremental 2";
+    private static final String HEADER = "micronaut-typescript-incremental 3";
 
     private final String configuration;
     private final Map<String, Source> sources = new LinkedHashMap<>();
     private final Map<String, Set<String>> aggregates = new LinkedHashMap<>();
     private final Set<String> visited = new TreeSet<>();
+    private final Set<String> unowned = new TreeSet<>();
     private final Set<String> libraryOutputs = new TreeSet<>();
     private final Map<String, String> libraryStubs = new java.util.TreeMap<>();
 
@@ -86,6 +87,13 @@ final class TypeScriptIncrementalRecord {
      */
     Set<String> visited() {
         return visited;
+    }
+
+    /**
+     * @return The files a processor wrote without saying what for, which any of the sources may have been
+     */
+    Set<String> unowned() {
+        return unowned;
     }
 
     /**
@@ -133,6 +141,7 @@ final class TypeScriptIncrementalRecord {
                         record.aggregates.computeIfAbsent(value.substring(0, end), ignored -> new TreeSet<>()).add(value.substring(end + 1));
                     }
                     case "visited" -> record.visited.add(value);
+                    case "unowned" -> record.unowned.add(value);
                     case "library-output" -> record.libraryOutputs.add(value);
                     case "library-stub" -> {
                         int end = value.indexOf(' ');
@@ -219,6 +228,7 @@ final class TypeScriptIncrementalRecord {
         lines.add(CONFIGURATION_PREFIX + configuration);
         aggregates.forEach((kind, files) -> files.forEach(file -> lines.add("aggregate " + kind + " " + file)));
         visited.forEach(file -> lines.add("visited " + file));
+        unowned.forEach(file -> lines.add("unowned " + file));
         libraryOutputs.forEach(file -> lines.add("library-output " + file));
         libraryStubs.forEach((javaType, type) -> lines.add("library-stub " + javaType + " " + type));
         sources.forEach((path, source) -> {

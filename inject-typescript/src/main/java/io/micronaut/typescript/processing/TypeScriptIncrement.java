@@ -69,19 +69,22 @@ public record TypeScriptIncrement(Map<String, Module> sources, Map<String, Facts
      *
      * @param facts What it leaves of each source it compiled, by the path of the source
      * @param owners The path of the source each Java type was written for, by the name of the type: the types of
-     *     {@link Facts#stubs()}, and the classes a source imports with {@code @ClassImport}
+     *     {@link Facts#stubs()}, the classes a source imports with {@code @ClassImport}, and the types whose Java
+     *     source a visitor wrote for the classes of that source alone
      * @param aggregates What was written from every source, each by what it is: {@code imports}, {@code tests} and
      *     {@code native} with the path of the file below the class output, and {@code functions} with the name of
      *     the class. One that is not named was not written.
      * @param visited The files the visitors wrote, and those of the beans they registered, by their path below the
      *     class output
+     * @param visitedTypes The names of the Java types whose source a visitor wrote for the classes of several sources,
+     *     or without saying for which classes
      * @param visitedAll Whether the visitors saw the classes of every source, so that what they wrote from all the
      *     classes they saw is whole
      * @param library The Java types the output has for types of the sources compiled before, as
      *     {@link TypeScriptIncrement#library()} has them: those written now, and of those written earlier the ones
      *     whose type a signature of these sources still names
      */
-    public record Outcome(Map<String, Facts> facts, Map<String, String> owners, Map<String, String> aggregates, Set<String> visited, boolean visitedAll,
-                          Map<String, String> library) {
+    public record Outcome(Map<String, Facts> facts, Map<String, String> owners, Map<String, String> aggregates, Set<String> visited, Set<String> visitedTypes,
+                          boolean visitedAll, Map<String, String> library) {
     }
 }

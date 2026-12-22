@@ -62,9 +62,12 @@ import java.util.stream.Stream;
  * that import it, although its own declarations read the same.</p>
  *
  * <p>What the Java compiler and the processors write goes to a directory of its own first. Each file there belongs to
- * a source, by the name of a Java type that was written for the source, or is written from every source. A file that
- * is neither, and is not what the output has, is one this compilation cannot tell whole from partial: it then
- * compiles every source instead.</p>
+ * a source, by the name of a Java type that was written for the source, or is written from every source. A Java type
+ * whose source a visitor writes belongs to the source of the class the visitor says it is written for, whatever its
+ * name, and one it writes for the classes of several sources is written again from all of them. A file that is none of
+ * these, and is not what the output has, is one this compilation cannot tell whole from partial: it then compiles
+ * every source instead. Where the output has a file of which nothing says what it was written for, every source is
+ * compiled whenever one of them declares something else.</p>
  */
 @Internal
 final class TypeScriptIncrementalCompile {
@@ -79,6 +82,7 @@ final class TypeScriptIncrementalCompile {
     private static final String AGGREGATE = "#";
     private static final String KEPT = "#kept";
     private static final String LIBRARY = "#library";
+    private static final String VISITED = "#visited";
     private static final List<String> AGGREGATES = List.of("imports", "tests", "native", FUNCTIONS);
     // a specifier a source imports from: after from, import, import( and require(, and a referenced path
     private static final Pattern SPECIFIER = Pattern.compile("(?:\\bfrom\\s*|\\bimport\\s*\\(?\\s*|\\brequire\\s*\\(\\s*|\\bpath\\s*=\\s*)([\"'])([^\"'\\n]+)\\1");
@@ -214,14 +218,15 @@ final class TypeScriptIncrementalCompile {
         if (functions != null) {
             owners.add(functions, AGGREGATE + FUNCTIONS);
         }
+        outcome.visitedTypes().forEach(name -> owners.add(name, VISITED));
         own.forEach((path, module) -> record.sources().put(path, new TypeScriptIncrementalRecord.Source(hashes.getOrDefault(path, ""), signature(path, compiled.declarations(), module),
             new TreeSet<>(), outcome.facts().getOrDefault(path, TypeScriptIncrement.Facts.NONE))));
         for (String file : relativeFiles(output)) {
             String owner = owner(file, owners, outcome.aggregates());
-            if (owner == null) {
-                if (outcome.visitedAll() && outcome.visited().contains(file)) {
-                    record.visited().add(file);
-                }
+            if (isVisited(file, owner, outcome)) {
+                record.visited().add(file);
+            } else if (owner == null || owner.equals(VISITED)) {
+                record.unowned().add(file);
             } else if (owner.equals(LIBRARY)) {
                 record.libraryOutputs().add(file);
             } else if (owner.startsWith(AGGREGATE)) {
@@ -379,6 +384,10 @@ final class TypeScriptIncrementalCompile {
             batch.addAll(more);
         }
         boolean modulesOnly = structural.isEmpty() && deleted.isEmpty();
+        if (!modulesOnly && !record.unowned().isEmpty()) {
+            // what changed may be what one of those files was written from
+            return null;
+        }
         Map<String, TypeScriptModel.Module> own = own(batch, fresh, keptModels);
         if (!own.keySet().containsAll(sources.keySet())) {
             return null;
@@ -427,16 +436,28 @@ final class TypeScriptIncrementalCompile {
         if (functions != null) {
             owners.add(functions, AGGREGATE + FUNCTIONS);
         }
+        outcome.visitedTypes().forEach(name -> owners.add(name, VISITED));
+        // the files of the sources that are not compiled now
+        Map<String, String> others = new HashMap<>();
+        record.sources().forEach((path, source) -> {
+            if (!batch.contains(path) && !deleted.contains(path)) {
+                source.outputs.forEach(file -> others.put(file, path));
+            }
+        });
         Map<String, Set<String>> written = new LinkedHashMap<>();
         Set<String> visited = new TreeSet<>();
         Set<String> moved = new TreeSet<>();
         for (String file : relativeFiles(stage)) {
             String owner = owner(file, owners, outcome.aggregates());
-            if (owner != null) {
-                written.computeIfAbsent(owner, ignored -> new TreeSet<>()).add(file);
-                moved.add(file);
-            } else if (outcome.visitedAll() && outcome.visited().contains(file)) {
+            if (owner != null && !owner.equals(others.getOrDefault(file, owner))) {
+                // written for two sources, of which this compilation knows one
+                return null;
+            }
+            if (isVisited(file, owner, outcome)) {
                 visited.add(file);
+                moved.add(file);
+            } else if (owner != null && !owner.equals(VISITED)) {
+                written.computeIfAbsent(owner, ignored -> new TreeSet<>()).add(file);
                 moved.add(file);
             } else if (!Files.isRegularFile(output.resolve(file)) || Files.mismatch(stage.resolve(file), output.resolve(file)) != -1L) {
                 // written from some of the sources, by something that may write it from all of them
@@ -608,6 +629,11 @@ final class TypeScriptIncrementalCompile {
         if (session != null && stamp != null) {
             session.record(work, new Kept(record, Map.copyOf(models), Map.copyOf(declared), Map.copyOf(keys), stamp));
         }
+    }
+
+    // Whether a file is what the visitors wrote from the classes of every source, and is whole
+    private static boolean isVisited(String file, @Nullable String owner, TypeScriptIncrement.Outcome outcome) {
+        return outcome.visitedAll() && (owner == null ? outcome.visited().contains(file) : owner.equals(VISITED));
     }
 
     // The source a file of the output was written for, or what it is where it is written from every source; null

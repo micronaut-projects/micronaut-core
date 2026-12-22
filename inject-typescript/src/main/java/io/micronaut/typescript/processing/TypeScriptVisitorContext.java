@@ -40,6 +40,8 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -63,6 +65,8 @@ public final class TypeScriptVisitorContext implements VisitorContext {
     private final MutableConvertibleValues<Object> attributes = new MutableConvertibleValuesMap<>();
     // where the files that are written through this context are noted, by their path below the class output
     private @Nullable Set<String> written;
+    // the classes each Java type was written for whose source a visitor wrote
+    private final Map<String, Set<String>> generatedFor = new HashMap<>();
     // The directory the classes and resources are written to, where the build names it: they are then written there
     // and not handed to the Java compiler, which for every file it is handed looks the name up on the whole class
     // path, and through every file handed to it before
@@ -225,6 +229,25 @@ public final class TypeScriptVisitorContext implements VisitorContext {
     }
 
     /**
+     * @return The names of the classes each Java type was written for whose source a visitor wrote, by the name of
+     *     the Java type, as the visitor said them. An element that is no class counts as the class that declares it,
+     *     and one that is of no class as an empty name.
+     */
+    Map<String, Set<String>> generatedFor() {
+        return generatedFor;
+    }
+
+    private static String classOf(Element element) {
+        if (element instanceof io.micronaut.inject.ast.ParameterElement parameter) {
+            return parameter.getMethodElement().getDeclaringType().getName();
+        }
+        if (element instanceof io.micronaut.inject.ast.MemberElement member) {
+            return member.getDeclaringType().getName();
+        }
+        return element instanceof ClassElement type ? type.getName() : "";
+    }
+
+    /**
      * @param directory The class output of the build, which the classes and the resources are written to from
      *     now on; null to hand them to the Java compiler
      */
@@ -333,6 +356,11 @@ public final class TypeScriptVisitorContext implements VisitorContext {
 
     @Override
     public Optional<GeneratedFile> visitGeneratedSourceFile(String packageName, String fileNameWithoutExtension, Element... originatingElements) {
+        // the Java compiler writes the classes of the source, and the processors what they write for those
+        Set<String> classes = generatedFor.computeIfAbsent(packageName.isEmpty() ? fileNameWithoutExtension : packageName + "." + fileNameWithoutExtension, ignored -> new HashSet<>());
+        for (Element element : originatingElements) {
+            classes.add(classOf(element));
+        }
         return java.visitGeneratedSourceFile(packageName, fileNameWithoutExtension, originatingElements);
     }
 
