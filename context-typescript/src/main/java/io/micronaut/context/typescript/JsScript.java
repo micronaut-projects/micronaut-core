@@ -108,6 +108,10 @@ enum JsScript {
      */
     JAVA_TIE("loop/java-tie.js"),
     /**
+     * What has a loop that waits for its turns ask for them with the context of its function, see {@link JsPropagation}.
+     */
+    KEPT_CONTEXT("loop/kept-context.js"),
+    /**
      * What tells which properties of a copy that every event loop has were assigned.
      */
     SHARED_DATA("loop/shared-data.js"),

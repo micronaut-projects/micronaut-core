@@ -49,6 +49,7 @@ final class JsPlatformInstaller {
     private static final String CONTEXT_FUNCTION = "__micronautContext";
     private static final String RESUME_FUNCTION = "__micronautResume";
     private static final String VALUE_FUNCTION = "__micronautValue";
+    private static final String TURNS_FUNCTION = "__micronautTurns";
     private static final String STORE_KEY_FUNCTION = "__micronautStoreKey";
     private static final String STORE_RUN_FUNCTION = "__micronautStoreRun";
     private static final String STORE_GET_FUNCTION = "__micronautStoreGet";
@@ -143,11 +144,13 @@ final class JsPlatformInstaller {
             return awaited;
         });
         // What the build writes into a function that waits, so that it goes on after each await with the context of
-        // its own call, see JsPropagation: the context as the function begins, what brings it back, and a function
-        // that answers its first argument, which is there for the order its arguments are evaluated in
+        // its own call, see JsPropagation: the context as the function begins, what brings it back, a function that
+        // answers its first argument, which is there for the order its arguments are evaluated in, and one that has
+        // what a function reads turn by turn asked for its turns with that context
         global.putMember(CONTEXT_FUNCTION, (ProxyExecutable) arguments -> JsPropagation.current());
         global.putMember(RESUME_FUNCTION, (ProxyExecutable) arguments -> JsPropagation.resume(arguments[0]));
         target.eval("js", GLOBAL_THIS + VALUE_FUNCTION + " = (value) => value;");
+        global.putMember(TURNS_FUNCTION, target.eval(JsScript.KEPT_CONTEXT.source()).execute(global.getMember(RESUME_FUNCTION)));
         // What the module node:async_hooks keeps a store with, see JsAsyncStorage
         global.putMember(STORE_KEY_FUNCTION, (ProxyExecutable) arguments -> JsAsyncStorage.key());
         global.putMember(STORE_RUN_FUNCTION, (ProxyExecutable) arguments -> JsAsyncStorage.run(arguments[0], arguments[1], arguments[2]));

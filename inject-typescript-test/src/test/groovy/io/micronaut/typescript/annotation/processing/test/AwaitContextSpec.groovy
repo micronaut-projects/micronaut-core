@@ -157,6 +157,92 @@ export class Probe {
         return `${await a},${await b},${Carrying.label()}`;
     }
 
+    // a generator that is first asked for a turn after its reader has waited, and one that hands its turns to another
+    async read(): Promise<string> {
+        const { gate, open } = gated<void>();
+        const one = async function* (): AsyncGenerator<string> {
+            yield "1" + Carrying.label();
+        };
+        const both = async function* (): AsyncGenerator<string> {
+            await gate;
+            yield* one();
+            // an iterable that is not asynchronous, whose values are waited for
+            yield* (function* () { yield Promise.resolve("2" + Carrying.label()); })() as unknown as Iterable<string>;
+        };
+        const walk = async (): Promise<string> => {
+            await gate;
+            const seen: string[] = [];
+            for await (const step of one()) seen.push(step + Carrying.label());
+            for await (const step of both()) seen.push(step + Carrying.label());
+            for await (const step of new Set([Promise.resolve("3")])) seen.push(step + Carrying.label());
+            for await (const step of [Promise.resolve("4")]) seen.push(step + Carrying.label());
+            return seen.join(" ");
+        };
+        const a = Carrying.within("a", walk);
+        const b = Carrying.within("b", walk);
+        Carrying.within("c", () => open());
+        return `${await a},${await b},${Carrying.label()}`;
+    }
+
+    // a turn that goes on with a loop around the one it is of, or leaves that one, once the generator has ended with a
+    // wait for a promise that another call settles
+    async left(): Promise<string> {
+        const { gate, open } = gated<void>();
+        const steps = async function* (): AsyncGenerator<number> {
+            try {
+                yield 1;
+                yield 2;
+            } finally {
+                await gate;
+            }
+        };
+        const next = (seen: string[], turn: number): number => {
+            seen.push("n" + Carrying.label());
+            return turn + 1;
+        };
+        const walk = async (): Promise<string> => {
+            const seen: string[] = [];
+            turns: for (let turn = 0; turn < 2; turn = next(seen, turn)) {
+                seen.push(turn + Carrying.label());
+                for await (const step of steps()) for await (const again of [step]) if (again === 2) continue turns;
+            }
+            around: {
+                for await (const step of steps()) {
+                    break around;
+                }
+            }
+            seen.push("left" + Carrying.label());
+            const found = async (): Promise<string> => {
+                for await (const step of steps()) {
+                    return "found" + Carrying.label();
+                }
+                return "none";
+            };
+            return seen.concat(await found(), "end" + Carrying.label()).join(" ");
+        };
+        const a = Carrying.within("a", walk);
+        const b = Carrying.within("b", walk);
+        Carrying.within("c", () => { setTimeout(() => open(), 20); });
+        return `${await a},${await b},${Carrying.label()}`;
+    }
+
+    // a generator that waits for what it returns lets go of its context while it does
+    async returned(): Promise<string> {
+        const first = gated<void>();
+        const last = gated<string>();
+        const ending = async function* (): AsyncGenerator<string, string> {
+            await first.gate;
+            return last.gate;
+        };
+        const seen: string[] = [];
+        const end = Carrying.within("a", () => ending().next());
+        const after = first.gate.then(() => Promise.resolve()).then(() => { seen.push(Carrying.label()); });
+        Carrying.within("c", () => first.open());
+        await after;
+        last.open("end");
+        return `${(await end).value},${seen.join(" ")},${Carrying.label()}`;
+    }
+
     // the forms an await is written in: as the body of an arrow, inside another, and on lines that end with no semicolon
     async written(): Promise<string> {
         const { gate, open } = gated<string>();
@@ -211,6 +297,15 @@ export class Probe {
         and: "a loop over what is awaited, and the generator it reads"
         within("outer") { probe.iterated() } == "1aa 2aa enda,1bb 2bb endb,outer"
 
+        and: "a generator first asked for a turn after a wait, one that hands its turns to another, and iterables that are not asynchronous"
+        within("outer") { probe.read() } == "1aa 1aa 2aa 3a 4a,1bb 1bb 2bb 3b 4b,outer"
+
+        and: "a turn that goes on with a loop around its own or leaves it, and one that returns"
+        within("outer") { probe.left() } == "0a na 1a na lefta founda enda,0b nb 1b nb leftb foundb endb,outer"
+
+        and: "a generator that waits for what it returns, while which another call runs"
+        within("outer") { probe.returned() } == "end,outer,outer"
+
         and: "an await that is the body of an arrow, one inside another, and lines with no semicolon"
         within("outer") { probe.written() } == "a-aaa,b-bbb,outer"
 
@@ -258,6 +353,7 @@ export class Probe {
         within("outer") { probe.shared() } == "a,b,outer"
         within("outer") { probe.refused() } == "a,b,ab,outer"
         within("outer") { probe.around() } == "advisedadvised,outer,outer"
+        within("outer") { probe.read() } == "1aa 1aa 2aa 3a 4a,1bb 1bb 2bb 3b 4b,outer"
         within("outer") { probe.crowded() } == "kept,outer"
         probe.scoped().toCompletableFuture().get(10, TimeUnit.SECONDS) == "inner,none"
         Carrying.label() == "none"

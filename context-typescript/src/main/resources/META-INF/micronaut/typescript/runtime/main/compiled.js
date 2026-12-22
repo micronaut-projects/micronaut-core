@@ -3,3 +3,4 @@
 globalThis.__micronautContext = () => null;
 globalThis.__micronautResume = () => null;
 globalThis.__micronautValue = (value) => value;
+globalThis.__micronautTurns = (iterable) => iterable;

@@ -111,8 +111,9 @@ public final class TypeScriptCompiler implements AutoCloseable {
     // What the build writes into the JavaScript it emits, beside what the compiler emits: a number that goes up when
     // that changes, so that what was emitted before is emitted again. 2: the functions that wait keep their context.
     // 3: a module imports the console of its own logger. 5: the declarations keep the
-    // types of the functions that wait, and the catch clauses are found in the syntax tree of the source
-    private static final int EMITTED_FORM = 5;
+    // types of the functions that wait, and the catch clauses are found in the syntax tree of the source. 6: what a
+    // function reads turn by turn is asked for its turns with the context of the function
+    private static final int EMITTED_FORM = 6;
     // The errors of a name that has no value where it is used: one that only refers to a type (TS2693), and a
     // variable, a class or an enum used before its declaration (TS2448, TS2449, TS2450)
     private static final Set<Integer> NO_VALUE_YET = Set.of(2693, 2448, 2449, 2450);
@@ -125,6 +126,7 @@ public final class TypeScriptCompiler implements AutoCloseable {
     private static final String EMITTED_HELPERS = "declare function " + ContextAwaits.VALUE + "<T>(value: T, ...ignored: unknown[]): T;\n"
         + "declare function " + ContextAwaits.CONTEXT + "(): unknown;\n"
         + "declare function " + ContextAwaits.RESUME + "(context: unknown): (() => undefined) | undefined;\n"
+        + "declare function " + ContextAwaits.TURNS + "<T>(iterable: T, ...ignored: unknown[]): T;\n"
         + "declare function " + SinglePublisherAwaits.FUNCTION + "<T>(value: T): T;\n"
         + "declare function " + CatchClauses.FUNCTION + "<T>(caught: T): T;\n"
         + "declare module \"" + ModuleConsoles.SCHEME + "*\" {\n"

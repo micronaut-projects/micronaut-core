@@ -42,8 +42,12 @@ import java.util.Set;
  * context already, which is the case unless calls are interleaved, nothing is bound and nothing let go.
  * {@code __micronautValue} answers its first argument, and is there for the order the two are evaluated in. The same
  * is written around a {@code yield} of an asynchronous generator, around the body of a {@code for await}, after
- * such a loop, and where a {@code catch} or a {@code finally} begins, which a function reaches from an await that
- * failed. A function that awaits nothing is left as it is.</p>
+ * such a loop whichever way the function leaves it, around what an asynchronous generator returns, and where a {@code catch} or a {@code finally} begins, which a
+ * function reaches from an await that failed. A function that awaits nothing is left as it is.</p>
+ *
+ * <p>What a {@code for await} reads is asked for its turns by the engine while the function waits, with nothing brought
+ * back. The generator it reads keeps the context its first turn is asked for with, so {@code __micronautTurns(x, ..., C)}
+ * is written around what is read, which has each turn asked for with {@code C}. A {@code yield*} is written the same.</p>
  *
  * <p>The change is made to the copy of the sources the JavaScript is emitted from. Everything is put in on the line
  * of its place, so every line stays the line it was.</p>
@@ -57,6 +61,8 @@ final class ContextAwaits {
     static final String RESUME = "__micronautResume";
     /** The function of the run time that answers its first argument. */
     static final String VALUE = "__micronautValue";
+    /** The function of the run time that has what is read turn by turn asked for its turns with a context. */
+    static final String TURNS = "__micronautTurns";
 
     private static final String EXPRESSION_FIELD = "expression";
 
@@ -67,11 +73,14 @@ final class ContextAwaits {
     private static final String LET_GO = BOUND + "&&(" + BOUND + "=" + BOUND + "())";
     private static final String BRING_BACK = BOUND + "=" + RESUME + "(" + KEPT + ")";
     private static final String BACK_UNLESS_HELD = BOUND + "||(" + BRING_BACK + ");";
+    private static final String THEN_LET_GO = "," + LET_GO + ")";
+    private static final String TURNS_WITH_CONTEXT = "," + LET_GO + "," + KEPT + ")";
     private static final Set<String> FUNCTIONS = Set.of("FunctionDeclaration", "FunctionExpression", "ArrowFunction", "MethodDeclaration", "Constructor",
         "GetAccessor", "SetAccessor", "ClassStaticBlockDeclaration");
     // outermost first, of what is put around the same text
     private static final int FUNCTION = -1;
-    private static final int OUTER = 0;
+    private static final int BODY = 0;
+    private static final int STATEMENT = 1;
     private static final int OPERAND = 1;
     private static final int EXPRESSION = 3;
 
@@ -107,7 +116,7 @@ final class ContextAwaits {
                 function = operand == 0 ? 0 : function(file, node);
                 if (function != 0) {
                     wraps.add(new Wrap(start(file, node), file.end(node), VALUE + "(", "," + BRING_BACK + ")", EXPRESSION));
-                    wraps.add(new Wrap(start(file, operand), file.end(operand), VALUE + "(", "," + LET_GO + ")", OPERAND));
+                    wraps.add(new Wrap(start(file, operand), file.end(operand), VALUE + "(", THEN_LET_GO, OPERAND));
                 }
             } else if (file.is(node, "YieldExpression")) {
                 function = function(file, node);
@@ -120,7 +129,9 @@ final class ContextAwaits {
                     wraps.add(new Wrap(start(file, node), file.end(node), VALUE + "(", " (" + LET_GO + ",void 0)," + BRING_BACK + ")", EXPRESSION));
                 } else {
                     wraps.add(new Wrap(start(file, node), file.end(node), VALUE + "(", "," + BRING_BACK + ")", EXPRESSION));
-                    wraps.add(new Wrap(start(file, operand), file.end(operand), VALUE + "(", "," + LET_GO + ")", OPERAND));
+                    wraps.add(file.child(node, "asteriskToken") == 0
+                        ? new Wrap(start(file, operand), file.end(operand), VALUE + "(", THEN_LET_GO, OPERAND)
+                        : new Wrap(start(file, operand), file.end(operand), TURNS + "(", TURNS_WITH_CONTEXT, OPERAND));
                 }
             } else if (file.is(node, "ForOfStatement") && file.child(node, "awaitModifier") != 0) {
                 function = function(file, node);
@@ -129,22 +140,23 @@ final class ContextAwaits {
                 if (function == 0 || iterated == 0 || body == 0) {
                     continue;
                 }
-                // the loop awaits before each turn and as it ends: what it reads is asked with nothing held, each
-                // turn begins by bringing the context back and ends by letting go of it, and so does the loop
-                wraps.add(new Wrap(start(file, iterated), file.end(iterated), VALUE + "(", "," + LET_GO + ")", OPERAND));
+                // the loop awaits before each turn and as it ends: nothing is held while it does, and each turn
+                // begins by bringing the context back and ends by letting go of it
+                wraps.add(new Wrap(start(file, iterated), file.end(iterated), TURNS + "(", TURNS_WITH_CONTEXT, OPERAND));
                 String turn = BACK_UNLESS_HELD + "try{";
                 String turned = "}finally{" + LET_GO + "}";
                 if (file.is(body, "Block")) {
-                    wraps.add(new Wrap(start(file, body) + 1, file.end(body) - 1, turn, turned, OUTER));
+                    wraps.add(new Wrap(start(file, body) + 1, file.end(body) - 1, turn, turned, BODY));
                 } else {
-                    wraps.add(new Wrap(start(file, body), file.end(body), "{" + turn, turned + "}", OUTER));
+                    wraps.add(new Wrap(start(file, body), file.end(body), "{" + turn, turned + "}", BODY));
                 }
-                // a label belongs to the loop it is written before, and stays before it
+                // What follows has the context again, wherever that is: a turn may go on with a loop around this one,
+                // or leave it. A label belongs to the loop it is written before, and stays before it.
                 int statement = node;
                 while (file.is(file.parent(statement), "LabeledStatement")) {
                     statement = file.parent(statement);
                 }
-                wraps.add(new Wrap(start(file, statement), file.end(statement), "{", BACK_UNLESS_HELD + "}", OUTER));
+                wraps.add(new Wrap(start(file, statement), file.end(statement), "try{", "}finally{" + BACK_UNLESS_HELD + "}", STATEMENT));
             } else {
                 continue;
             }
@@ -165,7 +177,14 @@ final class ContextAwaits {
             }
         }
         for (int node = 1; node < file.nodeCount(); node++) {
-            if (file.is(node, "TryStatement") && waiting.contains(function(file, node))) {
+            if (file.is(node, "ReturnStatement") && file.child(node, EXPRESSION_FIELD) != 0) {
+                int function = function(file, node);
+                if (waiting.contains(function) && asynchronous(file, function) && file.child(function, "asteriskToken") != 0) {
+                    // an asynchronous generator waits for what it returns, before it ends
+                    int returned = file.child(node, EXPRESSION_FIELD);
+                    wraps.add(new Wrap(start(file, returned), file.end(returned), VALUE + "(", THEN_LET_GO, OPERAND));
+                }
+            } else if (file.is(node, "TryStatement") && waiting.contains(function(file, node))) {
                 // a catch and a finally are reached from an await that failed, with nothing brought back
                 int clause = file.child(node, "catchClause");
                 int caught = clause == 0 ? 0 : file.child(clause, "block");
@@ -173,7 +192,7 @@ final class ContextAwaits {
                 for (int block : new int[] {caught, last}) {
                     if (block != 0) {
                         int inside = start(file, block) + 1;
-                        wraps.add(new Wrap(inside, inside, BACK_UNLESS_HELD, "", OUTER));
+                        wraps.add(new Wrap(inside, inside, BACK_UNLESS_HELD, "", BODY));
                     }
                 }
             }

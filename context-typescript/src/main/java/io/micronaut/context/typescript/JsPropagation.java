@@ -41,7 +41,8 @@ import java.util.concurrent.Callable;
  * {@code await}, see {@link #resume(Value)}: so a function that awaited a promise another call settled goes on with
  * its own context, and a context that advice set around one method is that method's after it has waited. What it
  * brought back it lets go of when it waits again and when it ends, as a coroutine does, so nothing is left bound to
- * the thread for the job that runs next.</p>
+ * the thread for the job that runs next. What it reads turn by turn, with a {@code for await}, is asked for each turn
+ * with its context, though the function has let go of it by then: a generator keeps the context of its first turn.</p>
  *
  * <p>A call without a context has nothing noted and nothing restored.</p>
  */
