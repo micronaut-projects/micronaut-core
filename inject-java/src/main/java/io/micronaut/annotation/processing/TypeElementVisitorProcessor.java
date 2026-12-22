@@ -43,6 +43,7 @@ import io.micronaut.inject.visitor.TypeElementVisitor;
 import io.micronaut.inject.visitor.VisitorContext;
 import io.micronaut.inject.visitor.util.ProcessorOptionsSystemProperties;
 import io.micronaut.inject.writer.AbstractBeanDefinitionBuilder;
+import io.micronaut.inject.writer.OriginatingElements;
 import org.jspecify.annotations.Nullable;
 
 import javax.annotation.processing.ProcessingEnvironment;
@@ -467,8 +468,9 @@ public class TypeElementVisitorProcessor extends AbstractInjectAnnotationProcess
      *
      * <p>Gradle tracks a file by a single top level type, so a bean that follows from several of them is written as
      * following from the whole compilation as well: written with the first one only, it would not be written again
-     * when another one changes. Everything written for the bean counts, since the beans a factory registered for
-     * another class produces follow from the factory, and from the class it is registered for.</p>
+     * when another one changes. Everything written for the bean follows from the same elements, since the beans a
+     * factory registered for another class produces follow from the factory, and from the class it is registered
+     * for.</p>
      *
      * @param beanDefinitionBuilders       The beans
      * @param beanDefinitionBuilderFactory The factory, the same for every bean of the round, since it numbers the
@@ -482,9 +484,15 @@ public class TypeElementVisitorProcessor extends AbstractInjectAnnotationProcess
         try {
             for (AbstractBeanDefinitionBuilder beanDefinitionBuilder : beanDefinitionBuilders) {
                 List<OutputObjectDef> outputObjectDefs = AbstractBeanDefinitionBuilder.build(List.of(beanDefinitionBuilder), beanDefinitionBuilderFactory, beanNameCounts);
-                classWriterOutputVisitor.setWholeCompilation(wholeCompilation || originateFromSeveralTypes(outputObjectDefs));
+                List<io.micronaut.inject.ast.Element> beanOriginatingElements = outputObjectDefs.stream()
+                    .flatMap(outputObjectDef -> Arrays.stream(outputObjectDef.originatingElements().getOriginatingElements()))
+                    .toList();
+                classWriterOutputVisitor.setWholeCompilation(wholeCompilation || belongToSeveralTypes(beanOriginatingElements));
                 for (OutputObjectDef outputObjectDef : outputObjectDefs) {
-                    write(outputObjectDef, javaVisitorContext);
+                    // its own elements stay first
+                    OriginatingElements originatingElements = OriginatingElements.of(outputObjectDef.originatingElements().getOriginatingElements());
+                    beanOriginatingElements.forEach(originatingElements::addOriginatingElement);
+                    write(new OutputObjectDef(outputObjectDef.objectDef(), outputObjectDef.serviceClass(), originatingElements), javaVisitorContext);
                 }
             }
         } catch (Exception e) {
@@ -500,9 +508,8 @@ public class TypeElementVisitorProcessor extends AbstractInjectAnnotationProcess
         error("Unexpected error: %s", message != null ? message : e.getClass().getSimpleName());
     }
 
-    private boolean originateFromSeveralTypes(List<OutputObjectDef> outputObjectDefs) {
-        return outputObjectDefs.stream()
-            .flatMap(outputObjectDef -> Arrays.stream(outputObjectDef.originatingElements().getOriginatingElements()))
+    private boolean belongToSeveralTypes(List<io.micronaut.inject.ast.Element> elements) {
+        return elements.stream()
             .map(io.micronaut.inject.ast.Element::getNativeType)
             .filter(JavaNativeElement.class::isInstance)
             .map(nativeType -> elementUtils.getOutermostTypeElement(((JavaNativeElement) nativeType).element()))

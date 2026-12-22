@@ -2,6 +2,7 @@ package io.micronaut.inject.visitor.rounds
 
 import io.micronaut.annotation.processing.TypeElementVisitorProcessor
 import io.micronaut.inject.ast.ClassElement
+import io.micronaut.inject.ast.Element
 import io.micronaut.inject.ast.ElementQuery
 import io.micronaut.inject.ast.MethodElement
 import io.micronaut.inject.beanimport.naming.FilerRecordingProcessor
@@ -112,14 +113,19 @@ class FinishOriginatingElementSpec extends Specification {
 
     void "the beans a factory registered for another class produces follow from both classes"() {
         when:
-        Map<String, List<String>> files = compile(new FactoryVisitor([], ['A']), true)
+        Map<String, List<String>> files = compile(new FactoryVisitor([], ['A']), gradle)
 
         then:"the definition of the product would otherwise outlive the class the factory is registered for"
         definitions(files) == [
-                '$A$Factory0$Definition'     : [],
-                '$Factory$Create0$Definition': []
+                '$A$Factory0$Definition'     : factoryOrigins,
+                '$Factory$Create0$Definition': productOrigins
         ]
         serviceEntries(files) == definitions(files)
+
+        where:
+        gradle | factoryOrigins                             | productOrigins
+        true   | []                                         | []
+        false  | ['registerbean.A', 'registerbean.Factory'] | ['registerbean.Factory', 'registerbean.A']
     }
 
     void "a bean registered for methods of the same name of several classes follows from every class"() {
@@ -134,6 +140,20 @@ class FinishOriginatingElementSpec extends Specification {
         gradle | origins
         true   | []
         false  | ['registerbean.A', 'registerbean.B']
+    }
+
+    void "a bean registered for parameters of the same name of several classes follows from every class"() {
+        when:"the parameter of the other class comes before the one of the class the bean is named after"
+        Map<String, List<String>> files = compile(new ParameterOriginsVisitor(['A', 'B', 'A']), gradle)
+
+        then:
+        definitions(files) == ['$A$RegisteredRecord0$Definition': origins]
+        serviceEntries(files) == definitions(files)
+
+        where:
+        gradle | origins
+        true   | []
+        false  | ['registerbean.A', 'registerbean.B', 'registerbean.A']
     }
 
     private static Map<String, List<String>> definitions(Map<String, List<String>> files) {
@@ -157,7 +177,7 @@ class FinishOriginatingElementSpec extends Specification {
 package registerbean;
 
 public class $name {
-    static void create() {
+    static void create(String id) {
     }
 
     static class Nested {
@@ -275,6 +295,30 @@ public class Factory {
                 context.registerBean(beanType, classes(context, origins).collect {
                     it.getEnclosedElement(ElementQuery.ALL_METHODS.onlyDeclared().named('create')).orElseThrow()
                 } as MethodElement[])
+            }
+        }
+    }
+
+    /**
+     * Registers a bean from {@code finish} for the first class, followed by the parameter {@code id} of the method
+     * {@code create} of each of the other ones.
+     */
+    static class ParameterOriginsVisitor extends FinalRoundVisitor {
+
+        ParameterOriginsVisitor(List<String> finishOrigins) {
+            super([], finishOrigins)
+        }
+
+        @Override
+        protected void register(VisitorContext context, List<String> origins) {
+            if (origins) {
+                ClassElement beanType = context.getRequiredClassElement(RegisteredRecord.name, context.elementAnnotationMetadataFactory)
+                ClassElement[] classes = classes(context, origins)
+                List<Element> elements = [classes.head()]
+                elements.addAll(classes.tail().collect {
+                    it.getEnclosedElement(ElementQuery.ALL_METHODS.onlyDeclared().named('create')).orElseThrow().parameters[0]
+                })
+                context.registerBean(beanType, elements as Element[])
             }
         }
     }
