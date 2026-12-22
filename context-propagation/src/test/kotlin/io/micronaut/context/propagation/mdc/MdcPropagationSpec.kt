@@ -26,6 +26,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.single
 import kotlinx.coroutines.reactive.asFlow
 import kotlinx.coroutines.withContext
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Disabled
 import org.junit.jupiter.api.Test
 import org.reactivestreams.Publisher
@@ -35,7 +38,6 @@ import reactor.core.publisher.Flux
 import reactor.core.publisher.Mono
 import java.net.URI
 import java.util.*
-import org.junit.jupiter.api.Assertions.assertEquals
 
 class MdcPropagationSpec {
 
@@ -47,6 +49,26 @@ class MdcPropagationSpec {
         state[TRACKING_ID] = "updated"
 
         assertEquals("initial", context.state()[TRACKING_ID])
+    }
+
+    @Test
+    fun nullValuesArePropagated() {
+        MDC.clear()
+        try {
+            MDC.put(TRACKING_ID, null)
+            val context = MdcPropagationContext()
+            MDC.clear()
+
+            val oldState = context.updateThreadContext()
+            val propagated = MDC.getCopyOfContextMap()
+            assertTrue(propagated.containsKey(TRACKING_ID))
+            assertNull(propagated[TRACKING_ID])
+
+            context.restoreThreadContext(oldState)
+            assertTrue(MDC.getCopyOfContextMap().isNullOrEmpty())
+        } finally {
+            MDC.clear()
+        }
     }
 
     @Test

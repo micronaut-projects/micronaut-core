@@ -20,12 +20,15 @@ import io.micronaut.core.propagation.ThreadPropagatedContextElement;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.MDC;
 
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
  * MDC propagation.
  *
- * @param state The MDC state as map
+ * @param state The MDC state as map. The map is copied, and {@link #state()} returns an
+ *              unmodifiable map
  * @author Denis Stepanov
  * @since 4.0.0
  */
@@ -42,7 +45,7 @@ public record MdcPropagationContext(Map<String, String> state) implements Thread
 
     @Override
     public @Nullable Map<String, String> updateThreadContext() {
-        Map<String, String> oldState = snapshot(MDC.getCopyOfContextMap());
+        Map<String, String> oldState = MDC.getCopyOfContextMap();
         setCurrent(state);
         return oldState;
     }
@@ -61,6 +64,7 @@ public record MdcPropagationContext(Map<String, String> state) implements Thread
     }
 
     private static @Nullable Map<String, String> snapshot(@Nullable Map<String, String> contextMap) {
-        return contextMap == null ? null : Map.copyOf(contextMap);
+        // not Map.copyOf: MDC implementations may permit null values
+        return contextMap == null ? null : Collections.unmodifiableMap(new LinkedHashMap<>(contextMap));
     }
 }
