@@ -845,6 +845,9 @@ abstract class AbstractJdkHttpClient {
         // 301 or 302 that sends the body again
         boolean preserveBody = statusCode == 307 || statusCode == 308 ||
             (!changeToGet && request.bodyPublisher().map(body -> body.contentLength() != 0).orElse(false));
+        if (!changeToGet && preserveBody && isSingleUseBody(request.bodyPublisher().orElse(null))) {
+            throw new HttpClientException("Cannot follow redirect: request body cannot be replayed");
+        }
         Set<String> filteredHeaders = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
         filteredHeaders.addAll(configuration.getRedirectAlwaysFilteredHeaders());
         if (!isSameOrigin(request.uri(), location)) {
@@ -861,6 +864,13 @@ abstract class AbstractJdkHttpClient {
             builder.GET();
         }
         return builder.build();
+    }
+
+    private static boolean isSingleUseBody(HttpRequest.@Nullable BodyPublisher publisher) {
+        if (publisher instanceof UploadListeningBodyPublisher listening) {
+            return isSingleUseBody(listening.delegate());
+        }
+        return publisher instanceof HttpRequestFactory.SingleUseBodyPublisher;
     }
 
     private static boolean isSameOrigin(URI a, URI b) {
