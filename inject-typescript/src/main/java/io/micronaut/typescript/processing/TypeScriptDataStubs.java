@@ -60,6 +60,7 @@ import java.util.Set;
 final class TypeScriptDataStubs {
 
     private static final String CONFIGURATION_BUILDER = "io.micronaut.context.annotation.ConfigurationBuilder";
+    private static final ClassTypeDef JS_ASSIGNED = ClassTypeDef.of(TypeScriptStubGenerator.RUNTIME_PACKAGE + "JsAssignedProperties");
     private static final ClassTypeDef JS_SHARED_DATA = ClassTypeDef.of(TypeScriptStubGenerator.RUNTIME_PACKAGE + "JsSharedData");
     private static final ClassTypeDef JS_DATA_OBJECT = ClassTypeDef.of(TypeScriptStubGenerator.RUNTIME_PACKAGE + "JsDataObject");
     private static final ClassTypeDef JS_ERROR = ClassTypeDef.of(TypeScriptStubGenerator.RUNTIME_PACKAGE + "JsError");
@@ -255,7 +256,8 @@ final class TypeScriptDataStubs {
         if (type.isClass() && properties.stream().anyMatch(property -> !property.field().readonly())) {
             // What a method of the class assigned is read back when it has run: the method ran on a JavaScript object
             // that was created from this one, which Java does not hold
-            builder.addMethod(MethodDef.builder(READ_POLYGLOT_VALUE).addModifiers(Modifier.PUBLIC).addParameter("object", TypeScriptStubGenerator.VALUE).returns(TypeDef.VOID)
+            builder.addMethod(MethodDef.builder(READ_POLYGLOT_VALUE).addModifiers(Modifier.PUBLIC)
+                .addParameter("object", TypeScriptStubGenerator.VALUE).addParameter("assigned", JS_ASSIGNED).returns(TypeDef.VOID)
                 .build((aThis, parameters) -> {
                     List<StatementDef> statements = new ArrayList<>();
                     for (DataProperty property : properties) {
@@ -263,8 +265,9 @@ final class TypeScriptDataStubs {
                             ExpressionDef value = TypeScriptStubConversions.read(parameters.get(0), property.field().name(), property.type(), converters);
                             TypeDef fieldType = JavaSignatures.sourceSignatureType(property.type());
                             // the type variables of the class are in scope here, where the cast to a bound is not enough
-                            statements.add(aThis.field(property.javaName(), fieldType)
-                                .assign(property.type() instanceof GenericPlaceholderElement ? value.cast(fieldType) : value));
+                            statements.add(parameters.get(1).invoke("contains", TypeDef.Primitive.BOOLEAN, ExpressionDef.constant(property.field().name())).isTrue()
+                                .doIf(aThis.field(property.javaName(), fieldType)
+                                    .assign(property.type() instanceof GenericPlaceholderElement ? value.cast(fieldType) : value)));
                         }
                     }
                     return StatementDef.multi(statements);

@@ -108,6 +108,10 @@ enum JsScript {
      */
     JAVA_TIE("loop/java-tie.js"),
     /**
+     * What tells which properties of a copy that every event loop has were assigned.
+     */
+    SHARED_DATA("loop/shared-data.js"),
+    /**
      * What makes the object that follows a bean behind a proxy.
      */
     FOLLOWING("loop/following.js"),

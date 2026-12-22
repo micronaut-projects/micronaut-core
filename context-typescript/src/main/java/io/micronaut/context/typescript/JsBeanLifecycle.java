@@ -207,10 +207,17 @@ final class JsBeanLifecycle {
 
     // Reads what a method of a data class assigned into the Java object. A class the configuration is bound to has
     // one object, of which every loop has a copy: the other loops are told, as when Micronaut binds the object again.
+    // Only what was assigned is read from such a copy: Micronaut may be binding the object again just now, and what
+    // the copy holds besides is then older than what the Java object does.
     @SuppressWarnings("resource") // the loops are the run time's, which closes them
-    static void readBack(JsBean bean, JsDataObject copied, Value instance) {
-        copied.readPolyglotValue(instance);
-        if (copied instanceof JsSharedData shared) {
+    static void readBack(JsBean bean, JsEventLoop loop, JsDataObject copied, Value instance) {
+        if (!(copied instanceof JsSharedData shared)) {
+            copied.readPolyglotValue(instance, property -> true);
+            return;
+        }
+        Set<String> assigned = loop.assigned(shared);
+        if (!assigned.isEmpty()) {
+            copied.readPolyglotValue(instance, assigned::contains);
             bean.group().dataInjected(shared);
         }
     }

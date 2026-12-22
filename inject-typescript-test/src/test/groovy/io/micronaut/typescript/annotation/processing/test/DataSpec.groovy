@@ -273,7 +273,7 @@ export class Ticket {
         source.contains("protected Double opened = 0.0d;")
         !source.contains("getOpened")
         source.contains('JsRuntime.data(this, "/app/source.js", "Book").call("describe", java.lang.String.class, new Object[]{})')
-        source.contains("public void readPolyglotValue(Value object)")
+        source.contains("public void readPolyglotValue(Value object, JsAssignedProperties assigned)")
         sources["app.Medium"].contains("public abstract double length();")
 
         and: "a JavaScript object is read by the type of each property, constructor arguments first"

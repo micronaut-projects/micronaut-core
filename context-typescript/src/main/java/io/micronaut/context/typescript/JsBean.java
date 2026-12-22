@@ -962,7 +962,7 @@ public final class JsBean {
                 } else {
                     // an async generator runs as its items are asked for: what it has assigned is read with each
                     Value instance = instance(loop);
-                    publisher.subscribe(new JsBeanLifecycle.ReadingBack<>(subscriber, () -> JsBeanLifecycle.readBack(this, copied, instance)));
+                    publisher.subscribe(new JsBeanLifecycle.ReadingBack<>(subscriber, () -> JsBeanLifecycle.readBack(this, loop, copied, instance)));
                 }
             });
         };
@@ -1214,10 +1214,10 @@ public final class JsBean {
         if (copied != null) {
             // What the method assigned, as far as it has run. A method that returns a promise goes on after it
             // returned: what it has assigned by the time the promise settles is read before anyone is told.
-            JsBeanLifecycle.readBack(this, copied, instance);
+            JsBeanLifecycle.readBack(this, loop, copied, instance);
             if (!result.isHostObject() && result.canInvokeMember("then")) {
                 ProxyExecutable settled = ignored -> {
-                    JsBeanLifecycle.readBack(this, copied, instance);
+                    JsBeanLifecycle.readBack(this, loop, copied, instance);
                     return null;
                 };
                 result.invokeMember("then", settled, settled);

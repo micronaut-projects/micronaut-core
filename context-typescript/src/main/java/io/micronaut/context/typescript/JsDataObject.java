@@ -51,8 +51,10 @@ public interface JsDataObject {
      * the thread of the loop the JavaScript object belongs to.
      *
      * @param object A JavaScript object of the class
+     * @param assigned The properties to read. Any other keeps what this object holds, which may be newer than what
+     *     the JavaScript object does.
      */
-    default void readPolyglotValue(Value object) {
+    default void readPolyglotValue(Value object, JsAssignedProperties assigned) {
         // a type that has no methods has nothing that changes it
     }
 }

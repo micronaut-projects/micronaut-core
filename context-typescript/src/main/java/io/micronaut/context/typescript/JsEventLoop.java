@@ -1110,6 +1110,17 @@ public final class JsEventLoop implements AutoCloseable {
         interop.refresh(data);
     }
 
+    /**
+     * Tells what JavaScript assigned to the copy the loop has of a shared object since the copy was last brought up to
+     * date. To be called on the loop's thread.
+     *
+     * @param data The Java object
+     * @return The names of the properties. None where the loop has no copy any more, since the Java object was destroyed.
+     */
+    Set<String> assigned(JsSharedData data) {
+        return interop.assigned(data);
+    }
+
     // Drops the copy the loop has of a shared object that Micronaut has destroyed. To be called on the loop's thread.
     void forget(JsSharedData data) {
         interop.forget(data);

@@ -22,6 +22,7 @@ import org.graalvm.polyglot.proxy.ProxyExecutable;
 import org.jspecify.annotations.Nullable;
 
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
@@ -42,7 +43,7 @@ final class JsLoopInterop {
     // the classes the generated types create objects of, by the module and the name they are exported with
     private final Map<String, Value> exported = new HashMap<>();
     // the one copy the loop has of each shared object, of a class the configuration is bound to, by the Java object
-    private final Map<Object, Value> sharedData = new IdentityHashMap<>();
+    private final Map<Object, SharedCopy> sharedData = new IdentityHashMap<>();
     // the functions that make the Java copy of an object of a data class in JavaScript, by the type's JsDataCopy
     private final IdentityHashMap<JsDataCopy, Value> dataCopies = new IdentityHashMap<>();
     // the copies made of data that Java handed over as it is, by the Java object, for as long as that is held
@@ -58,6 +59,8 @@ final class JsLoopInterop {
     private @Nullable Value javaObjects;
     // ties an object of a class that extends a Java class to its Java object, evaluated when first needed
     private @Nullable Value javaTie;
+    // keeps what the copy of a shared object holds, evaluated when first needed
+    private @Nullable Value keeping;
     // makes the object that follows a bean behind a proxy, evaluated when first needed
     private @Nullable Value following;
     // reaches the methods an object has from its class, evaluated when first needed
@@ -143,27 +146,53 @@ final class JsLoopInterop {
             return data.asPolyglotValue(loop);
         }
         loop.requireEventLoop();
-        Value copy = sharedData.get(data);
-        if (copy == null) {
-            copy = data.asPolyglotValue(loop);
-            sharedData.put(data, copy);
+        SharedCopy shared = sharedData.get(data);
+        if (shared == null) {
+            Value copy = data.asPolyglotValue(loop);
+            shared = new SharedCopy(copy, kept(copy));
+            sharedData.put(data, shared);
             Set<Object> copied = sharedByGroup.get();
             if (copied != null) {
                 copied.add(data);
             }
         }
-        return copy;
+        return shared.copy();
     }
 
     void refresh(JsSharedData data) {
         loop.requireEventLoop();
-        Value copy = sharedData.get(data);
-        if (copy != null) {
+        SharedCopy shared = sharedData.get(data);
+        if (shared != null) {
+            Value copy = shared.copy();
             Value now = data.asPolyglotValue(loop);
             for (String member : now.getMemberKeys()) {
                 copy.putMember(member, now.getMember(member));
             }
+            sharedData.put(data, new SharedCopy(copy, kept(copy)));
         }
+    }
+
+    Set<String> assigned(JsSharedData data) {
+        loop.requireEventLoop();
+        SharedCopy shared = sharedData.get(data);
+        Value names = shared == null ? null : shared.assigned().execute();
+        if (names == null || names.isNull()) {
+            return Set.of();
+        }
+        Set<String> assigned = new HashSet<>();
+        for (long i = 0; i < names.getArraySize(); i++) {
+            assigned.add(names.getArrayElement(i).asString());
+        }
+        return assigned;
+    }
+
+    private Value kept(Value copy) {
+        Value keeps = keeping;
+        if (keeps == null) {
+            keeps = loop.context().eval(JsScript.SHARED_DATA.source());
+            keeping = keeps;
+        }
+        return keeps.execute(copy, (ProxyExecutable) value -> value[0].isHostObject());
     }
 
     void forget(JsSharedData data) {
@@ -265,5 +294,14 @@ final class JsLoopInterop {
             javaObjects = known;
         }
         return known;
+    }
+
+    /**
+     * The copy a loop has of a shared object.
+     *
+     * @param copy The copy, which stays the same object
+     * @param assigned Gives the names of the properties that were assigned since the copy was last brought up to date
+     */
+    private record SharedCopy(Value copy, Value assigned) {
     }
 }
