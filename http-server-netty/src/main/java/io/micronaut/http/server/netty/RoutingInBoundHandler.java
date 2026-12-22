@@ -44,6 +44,7 @@ import io.micronaut.http.server.netty.handler.RequestHandler;
 import io.micronaut.web.router.resource.StaticResourceResolver;
 import io.netty.channel.ChannelHandler.Sharable;
 import io.netty.channel.ChannelHandlerContext;
+import io.netty.handler.codec.DecoderException;
 import io.netty.handler.codec.PrematureChannelClosureException;
 import io.netty.handler.codec.compression.DecompressionException;
 import io.netty.handler.codec.http.DefaultHttpRequest;
@@ -225,7 +226,7 @@ public final class RoutingInBoundHandler implements RequestHandler {
             return;
         }
 
-        if (cause instanceof SSLException || cause.getCause() instanceof SSLException || cause instanceof DecompressionException) {
+        if (cause instanceof SSLException || cause.getCause() instanceof SSLException || cause instanceof DecompressionException || isPipelineDepthExceeded(cause)) {
             if (LOG.isDebugEnabled()) {
                 LOG.debug("Micronaut Server Error - No request state present. Cause: {}", cause.getMessage(), cause);
             }
@@ -234,6 +235,22 @@ public final class RoutingInBoundHandler implements RequestHandler {
                 LOG.error("Micronaut Server Error - No request state present. Cause: {}", cause.getMessage(), cause);
             }
         }
+    }
+
+    /**
+     * Whether the HTTP/1.1 codec rejected a request because the client pipelined too many requests
+     * without waiting for their responses. Netty has no dedicated exception type for this, only the
+     * message identifies it.
+     *
+     * @param cause The error
+     * @return Whether the client exceeded the pipeline depth
+     */
+    private static boolean isPipelineDepthExceeded(Throwable cause) {
+        // the codec wraps the exception, the WebSocket extension handler with the same limit does not
+        Throwable limit = cause instanceof DecoderException ? cause.getCause() : cause;
+        return limit instanceof IllegalStateException
+            && limit.getMessage() != null
+            && limit.getMessage().startsWith("maxPipelineDepth exceeded");
     }
 
     @Override
