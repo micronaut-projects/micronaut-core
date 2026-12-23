@@ -136,8 +136,15 @@ public class StaticResourceConfiguration implements Toggleable {
     }
 
     private static boolean isClassPathRoot(String path) {
-        return path.startsWith(ClassPathResourceLoader.PREFIX)
-            && path.chars().skip(ClassPathResourceLoader.PREFIX.length()).allMatch(c -> c == '/' || c == '.');
+        if (!path.startsWith(ClassPathResourceLoader.PREFIX)) {
+            return false;
+        }
+        for (String segment : path.substring(ClassPathResourceLoader.PREFIX.length()).split("/")) {
+            if (!segment.isEmpty() && !segment.equals(".")) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**

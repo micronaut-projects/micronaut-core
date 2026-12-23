@@ -45,7 +45,7 @@ class StaticResourceConfigurationTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"classpath:public", "classpath:/public", "classpath:.well-known", "file:/"})
+    @ValueSource(strings = {"classpath:public", "classpath:/public", "classpath:.well-known", "classpath:...", "file:/"})
     void otherLocationsAreServedWithoutAWarning(String path) {
         assertEquals(List.of(), load(path));
     }
