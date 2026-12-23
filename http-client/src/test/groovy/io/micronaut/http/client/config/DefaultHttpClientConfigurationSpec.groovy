@@ -158,7 +158,7 @@ class DefaultHttpClientConfigurationSpec extends Specification {
         def cfg = new DefaultHttpClientConfiguration()
 
         expect:
-        cfg.connectionPoolIdleTimeout.empty
+        cfg.connectionPoolIdleTimeout == Optional.of(Duration.ofSeconds(60))
     }
 
     void "service client configuration inherits pcap logging path pattern"() {

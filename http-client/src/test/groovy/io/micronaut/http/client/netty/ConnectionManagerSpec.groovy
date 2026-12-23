@@ -1268,6 +1268,177 @@ class ConnectionManagerSpec extends Specification {
         ctx.close()
     }
 
+    def 'http1 pool timeout defaults to 60s'() {
+        given:
+        def ctx = ApplicationContext.run(['spec.name': ConnectionManagerSpec.simpleName])
+        def client = ctx.getBean(DefaultHttpClient)
+
+        def conn = new EmbeddedTestConnectionHttp1()
+        conn.setupHttp1()
+        patch(client, conn)
+
+        when:
+        conn.testExchangeResponse(conn.testExchangeRequest(client))
+        conn.clientChannel.advanceTimeBy(59, TimeUnit.SECONDS)
+        conn.advance()
+        then:
+        assertPoolConnections(client, 1)
+
+        when:
+        conn.clientChannel.advanceTimeBy(1, TimeUnit.SECONDS)
+        conn.advance()
+        then:
+        !conn.clientChannel.isOpen()
+        assertPoolConnections(client, 0)
+
+        cleanup:
+        client.close()
+        ctx.close()
+    }
+
+    def 'pool timeout counts from the end of the last request'() {
+        given:
+        def ctx = ApplicationContext.run([
+                'micronaut.http.client.connection-pool-idle-timeout': '5s',
+                'spec.name': ConnectionManagerSpec.simpleName,
+        ])
+        def client = ctx.getBean(DefaultHttpClient)
+
+        def conn = new EmbeddedTestConnectionHttp1()
+        conn.setupHttp1()
+        patch(client, conn)
+
+        when:
+        conn.testExchangeResponse(conn.testExchangeRequest(client))
+        conn.clientChannel.advanceTimeBy(4, TimeUnit.SECONDS)
+        conn.advance()
+        def r2 = conn.testExchangeRequest(client)
+        // t=5: the first check sees the running request, the next one is due at t=10
+        conn.clientChannel.advanceTimeBy(1, TimeUnit.SECONDS)
+        conn.advance()
+        // t=7: the request ends
+        conn.clientChannel.advanceTimeBy(2, TimeUnit.SECONDS)
+        conn.advance()
+        conn.testExchangeResponse(r2)
+        // t=11: the check at t=10 did not close the connection
+        conn.clientChannel.advanceTimeBy(3, TimeUnit.SECONDS)
+        conn.advance()
+        conn.clientChannel.advanceTimeBy(1, TimeUnit.SECONDS)
+        conn.advance()
+        then:
+        conn.clientChannel.isOpen()
+        assertPoolConnections(client, 1)
+
+        when:
+        conn.clientChannel.advanceTimeBy(1, TimeUnit.SECONDS)
+        conn.advance()
+        then:
+        !conn.clientChannel.isOpen()
+        assertPoolConnections(client, 0)
+
+        cleanup:
+        client.close()
+        ctx.close()
+    }
+
+    def 'tiny pool timeout is checked at most once per millisecond'() {
+        given:
+        def ctx = ApplicationContext.run([
+                'micronaut.http.client.connection-pool-idle-timeout': '1ns',
+                'spec.name': ConnectionManagerSpec.simpleName,
+        ])
+        def client = ctx.getBean(DefaultHttpClient)
+
+        def conn = new EmbeddedTestConnectionHttp1()
+        conn.setupHttp1()
+        patch(client, conn)
+
+        when:
+        def r1 = conn.testExchangeRequest(client)
+        conn.testExchangeResponse(r1)
+        conn.clientChannel.advanceTimeBy(999, TimeUnit.MICROSECONDS)
+        conn.advance()
+        then:
+        conn.clientChannel.isOpen()
+
+        when:
+        conn.clientChannel.advanceTimeBy(1, TimeUnit.MICROSECONDS)
+        conn.advance()
+        then:
+        !conn.clientChannel.isOpen()
+
+        cleanup:
+        client.close()
+        ctx.close()
+    }
+
+    def 'zero pool timeout disables the idle timeout'() {
+        given:
+        def ctx = ApplicationContext.run([
+                'micronaut.http.client.connection-pool-idle-timeout': '0s',
+                'spec.name': ConnectionManagerSpec.simpleName,
+        ])
+        def client = ctx.getBean(DefaultHttpClient)
+
+        def conn = new EmbeddedTestConnectionHttp1()
+        conn.setupHttp1()
+        patch(client, conn)
+
+        when:
+        conn.testExchangeResponse(conn.testExchangeRequest(client))
+        conn.clientChannel.advanceTimeBy(1, TimeUnit.DAYS)
+        conn.advance()
+        then:
+        conn.clientChannel.isOpen()
+        assertPoolConnections(client, 1)
+
+        cleanup:
+        client.close()
+        ctx.close()
+    }
+
+    def 'http2 pool timeout does not depend on pings, pings=#pings'(boolean pings) {
+        given:
+        def ctx = ApplicationContext.run([
+                'micronaut.http.client.ssl.insecure-trust-all-certificates': true,
+                'micronaut.http.client.connection-pool-idle-timeout': '5s',
+                'spec.name': ConnectionManagerSpec.simpleName,
+        ])
+        def client = ctx.getBean(DefaultHttpClient)
+
+        def conn = new EmbeddedTestConnectionHttp2()
+        conn.setupHttp2Tls()
+        patch(client, conn)
+
+        when:
+        def r1 = conn.testExchangeRequest(client)
+        conn.exchangeSettings()
+        conn.testExchangeResponse(r1)
+        for (int i = 0; i < 4; i++) {
+            conn.clientChannel.advanceTimeBy(1, TimeUnit.SECONDS)
+            if (pings) {
+                conn.serverChannel.writeAndFlush(new DefaultHttp2PingFrame(i))
+            }
+            conn.advance()
+        }
+        then:
+        assertPoolConnections(client, 1)
+
+        when:
+        conn.clientChannel.advanceTimeBy(1, TimeUnit.SECONDS)
+        conn.advance()
+        then:
+        !conn.clientChannel.isOpen()
+        assertPoolConnections(client, 0)
+
+        cleanup:
+        client.close()
+        ctx.close()
+
+        where:
+        pings << [true, false]
+    }
+
     @Unroll
     def 'websocket ssl=#secure'(boolean secure) {
         def ctx = ApplicationContext.run([

@@ -229,7 +229,6 @@ public class ConnectionManager {
         ChannelPipelineCustomizer.HANDLER_HTTP_CLIENT_CODEC,
         ChannelPipelineCustomizer.HANDLER_HTTP_DECODER,
         ChannelPipelineCustomizer.HANDLER_READ_TIMEOUT,
-        ChannelPipelineCustomizer.HANDLER_IDLE_STATE,
         HANDLER_CONNECTION_CLEANER,
         HANDLER_UNSOLICITED_BYTES,
         HANDLER_UNSOLICITED_MESSAGES,
@@ -2653,6 +2652,17 @@ public class ConnectionManager {
             @Nullable
             ScheduledFuture<?> ttlFuture;
             volatile boolean windDownConnection = false;
+            /**
+             * {@link io.netty.util.concurrent.Ticker} time at which the last request on this
+             * connection finished, or the connection was established if there was no request yet.
+             * Used for the pool idle timeout.
+             */
+            private volatile long idleSince;
+            /**
+             * The next scheduled pool idle timeout check.
+             */
+            @Nullable
+            private ScheduledFuture<?> idleFuture;
 
             @Nullable
             private ReadTimeoutHandler readTimeoutHandler;
@@ -2733,17 +2743,18 @@ public class ConnectionManager {
                         this.readTimeoutHandler = readTimeoutHandler;
                         channel.pipeline().addBefore(before, ChannelPipelineCustomizer.HANDLER_READ_TIMEOUT, readTimeoutHandler);
                     });
-                // pool idle timeout happens *outside* a request
+                // pool idle timeout happens *outside* a request. It counts from the end of the last
+                // request and not from the last read: reads between requests, e.g. HTTP/2 pings, do
+                // not make the connection any less idle
                 configuration.getConnectionPoolIdleTimeout()
-                    .ifPresent(dur -> channel.pipeline().addBefore(before, ChannelPipelineCustomizer.HANDLER_IDLE_STATE, new ReadTimeoutHandler(dur.toNanos(), TimeUnit.NANOSECONDS) {
-                        @Override
-                        protected void readTimedOut(ChannelHandlerContext ctx) {
-                            if (!hasLiveRequests()) {
-                                windDownConnection = true;
-                                ctx.close();
-                            }
-                        }
-                    }));
+                    .filter(Duration::isPositive)
+                    .ifPresent(dur -> {
+                        // same minimum as netty's idle handlers, so that a tiny timeout does not
+                        // keep the event loop busy with checks while a request is running
+                        long timeoutNanos = Math.max(dur.toNanos(), TimeUnit.MILLISECONDS.toNanos(1));
+                        markIdle();
+                        scheduleIdleCheck(timeoutNanos, timeoutNanos);
+                    });
                 configuration.getConnectTtl().ifPresent(ttl ->
                     ttlFuture = eventLoop.schedule(this::windDownConnection, ttl.toNanos(), TimeUnit.NANOSECONDS));
                 channel.pipeline().addBefore(before, HANDLER_CONNECTION_CLEANER, new ChannelInboundHandlerAdapter() {
@@ -2766,6 +2777,40 @@ public class ConnectionManager {
                         }
                     }
                 });
+            }
+
+            /**
+             * Record that a running request on this connection finished. Must be called before the
+             * request is no longer counted by {@link #hasLiveRequests()}.
+             */
+            final void markIdle() {
+                idleSince = eventLoop.ticker().nanoTime();
+            }
+
+            private void scheduleIdleCheck(long timeoutNanos, long delayNanos) {
+                idleFuture = eventLoop.schedule(() -> checkIdle(timeoutNanos), delayNanos, TimeUnit.NANOSECONDS);
+            }
+
+            /**
+             * <b>Called on event loop only.</b> Close this connection if it has been idle for the
+             * pool idle timeout, otherwise check again when it could expire next. There is one such
+             * task per connection, so that requests do not need to schedule or cancel anything.
+             *
+             * @param timeoutNanos The pool idle timeout
+             */
+            private void checkIdle(long timeoutNanos) {
+                if (!channel.isOpen()) {
+                    return;
+                }
+                long delayNanos = timeoutNanos;
+                if (!hasLiveRequests()) {
+                    delayNanos -= eventLoop.ticker().nanoTime() - idleSince;
+                    if (delayNanos <= 0) {
+                        windDownConnection();
+                        return;
+                    }
+                }
+                scheduleIdleCheck(timeoutNanos, delayNanos);
             }
 
             /**
@@ -2825,6 +2870,9 @@ public class ConnectionManager {
             void onInactive() {
                 if (ttlFuture != null) {
                     ttlFuture.cancel(false);
+                }
+                if (idleFuture != null) {
+                    idleFuture.cancel(false);
                 }
                 windDownConnection = true;
             }
@@ -2940,6 +2988,7 @@ public class ConnectionManager {
                             }
                         }
                         if (!windDownConnection) {
+                            markIdle();
                             hasLiveRequest = false;
                             poolEntry.markAvailable();
                         } else {
@@ -3274,6 +3323,7 @@ public class ConnectionManager {
                             public void release() {
                                 super.release();
                                 streamChannel.close();
+                                markIdle();
                                 int newCount = liveRequests.decrementAndGet();
                                 if (windDownConnection && newCount <= 0) {
                                     Http2ConnectionHolder.this.channel.close();
@@ -3297,6 +3347,7 @@ public class ConnectionManager {
                         emitPoolHandle(sink, ph);
                     } else {
                         log.debug("Failed to open http2 stream", future.cause());
+                        markIdle();
                         liveRequests.decrementAndGet();
                         // the connection refused a stream, e.g. because the QUIC stream limit of
                         // the peer is used up. Make sure the request isn't dispatched to this

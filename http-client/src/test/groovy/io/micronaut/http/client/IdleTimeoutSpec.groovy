@@ -65,7 +65,7 @@ class IdleTimeoutSpec extends Specification {
         clientContext.close()
     }
 
-    def "shouldn't close connection if connection-pool-idle-timeout is not passed"() {
+    def "shouldn't close connection before the default connection-pool-idle-timeout"() {
         setup:
         ApplicationContext clientContext = ApplicationContext.run(
                 'my.port': embeddedServer.getPort(),
