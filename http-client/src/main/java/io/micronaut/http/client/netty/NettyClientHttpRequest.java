@@ -40,6 +40,7 @@ import io.netty.buffer.Unpooled;
 import io.netty.handler.codec.http.DefaultFullHttpRequest;
 import io.netty.handler.codec.http.DefaultHttpRequest;
 import io.netty.handler.codec.http.EmptyHttpHeaders;
+import io.netty.handler.codec.http.HttpConstants;
 import io.netty.handler.codec.http.FullHttpRequest;
 import io.netty.handler.codec.http.HttpContent;
 import io.netty.handler.codec.http.HttpHeaderNames;
@@ -215,7 +216,9 @@ public class NettyClientHttpRequest<B> implements MutableHttpRequest<B>, NettyHt
      */
     protected QueryStringDecoder createDecoder(URI uri) {
         Charset charset = getCharacterEncoding();
-        return charset != null ? new QueryStringDecoder(uri, charset) : new QueryStringDecoder(uri);
+        // No parameter limit: the mutation callback rebuilds the URI from this view, so a
+        // truncated view would drop or replace parameters of the outgoing request.
+        return new QueryStringDecoder(uri, charset != null ? charset : HttpConstants.DEFAULT_CHARSET, Integer.MAX_VALUE);
     }
 
     private static io.netty.handler.codec.http.HttpMethod getMethod(String httpMethodName) {

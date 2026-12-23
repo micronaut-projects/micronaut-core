@@ -272,7 +272,10 @@ public final class QueryStringDecoder {
      * @return URI parameters map
      */
     static Map<String, List<String>> decodeParams(String uri, Charset charset) {
-        return decodeParams(uri, findPathEndIndex(uri), charset, DEFAULT_MAX_PARAMS);
+        // These helpers back DefaultUriBuilder, which rebuilds the URI from the decoded map.
+        // Stopping at a parameter limit would silently drop the remaining parameters from the
+        // rebuilt URI, so no limit is applied here.
+        return decodeParams(uri, findPathEndIndex(uri), charset, Integer.MAX_VALUE);
     }
 
     private static String uriToString(URI uri) {
