@@ -95,7 +95,7 @@ public final class EachBeanQualifier<T> implements Qualifier<T> {
     private boolean isDerived(BeanType<T> candidate) {
         Qualifier<T> declaredQualifier = candidate instanceof QualifiedBeanType<T> qualified ? qualified.getDeclaredQualifier() : null;
         return declaredQualifier != null
-            && !declaredQualifier.contains(AnyQualifier.INSTANCE) // contains every qualifier, but is not derived
+            && !declaredQualifier.contains(Qualifiers.any()) // contains every qualifier, but is not derived
             && declaredQualifier.contains(this);
     }
 
