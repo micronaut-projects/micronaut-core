@@ -10,6 +10,8 @@ import io.micronaut.http.netty.body.NettyByteBodyFactory
 import io.netty.buffer.ByteBuf
 import io.netty.buffer.Unpooled
 import io.netty.channel.embedded.EmbeddedChannel
+import org.reactivestreams.Subscription
+import reactor.adapter.JdkFlowAdapter
 import reactor.core.publisher.BaseSubscriber
 import spock.lang.Specification
 import spock.util.concurrent.PollingConditions
@@ -17,7 +19,6 @@ import spock.util.concurrent.PollingConditions
 import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.CountDownLatch
-import java.util.concurrent.Flow
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -36,22 +37,10 @@ class JdkRawAvailableBodyReleaseSpec extends Specification {
         java.net.http.HttpRequest.BodyPublisher publisher = publisher()
 
         when:
-        publisher.subscribe(new Flow.Subscriber<ByteBuffer>() {
+        JdkFlowAdapter.flowPublisherToFlux(publisher).subscribe(new BaseSubscriber<ByteBuffer>() {
             @Override
-            void onSubscribe(Flow.Subscription subscription) {
+            protected void hookOnSubscribe(Subscription subscription) {
                 subscription.cancel()
-            }
-
-            @Override
-            void onNext(ByteBuffer item) {
-            }
-
-            @Override
-            void onError(Throwable throwable) {
-            }
-
-            @Override
-            void onComplete() {
             }
         })
         // the end of the exchange
@@ -109,6 +98,7 @@ class JdkRawAvailableBodyReleaseSpec extends Specification {
         BaseSubscriber<Object> subscriber = new BaseSubscriber<Object>() {
             @Override
             protected void hookOnError(Throwable throwable) {
+                // the exchange is cancelled, its result does not matter
             }
         }
 
