@@ -67,6 +67,27 @@ final class JavaObjectMethods {
 
     /**
      * @param type A Java type
+     * @param blocking Methods that block, of this type or of another that an object has as well
+     * @return Its methods that have the name of one of those and do not block. A call of such a name is answered with
+     *     a promise or at once by the method it goes to, so the run time has to know all of them.
+     */
+    static List<MethodElement> besideBlocking(ClassElement type, List<MethodElement> blocking) {
+        if (blocking.isEmpty() || isNoJavaObject(type)) {
+            return List.of();
+        }
+        Set<String> names = new HashSet<>();
+        blocking.forEach(method -> names.add(method.getName()));
+        List<MethodElement> methods = new ArrayList<>();
+        for (MethodElement method : type.getEnclosedElements(ElementQuery.ALL_METHODS.onlyInstance())) {
+            if (method.isPublic() && names.contains(method.getName()) && !blocking.contains(method)) {
+                methods.add(method);
+            }
+        }
+        return methods;
+    }
+
+    /**
+     * @param type A Java type
      * @return Its methods that return a publisher and are marked as giving one result. The type of the publisher
      *     does not say so, as that of a {@code Mono} does, so TypeScript is told: it awaits what they return.
      */

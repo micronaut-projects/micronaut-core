@@ -20,6 +20,7 @@ import io.micronaut.context.RuntimeBeanDefinition
 import io.micronaut.core.propagation.PropagatedContext
 import io.micronaut.core.type.Argument
 import io.micronaut.typescript.annotation.processing.test.fixture.Carried
+import io.micronaut.typescript.annotation.processing.test.fixture.Desk
 import io.micronaut.typescript.annotation.processing.test.fixture.ElsewhereInterceptor
 import io.micronaut.typescript.annotation.processing.test.fixture.Envelope
 import io.micronaut.typescript.annotation.processing.test.fixture.Store
@@ -499,6 +500,40 @@ export class Desk {
         and: "a function is still what the engine hands over, and a value is a value"
         types[3].contains("Polyglot")
         types[4] == "java.lang.String text"
+
+        cleanup:
+        context?.close()
+    }
+
+    void "a name of an injected Java object that has a method that blocks and others that do not"() {
+        given:
+        ApplicationContext context = buildContext('''\
+import { Singleton } from "java:jakarta.inject";
+import { Desk } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
+
+@Singleton
+export class Search {
+    constructor(private readonly desk: Desk) {
+    }
+
+    async key(): Promise<string> {
+        return await this.desk.find("k");
+    }
+
+    functions(): string {
+        const one: string = this.desk.find(key => key);
+        const two: string = this.desk.find((key: string, other: string) => key + other);
+        return `${one}, ${two}`;
+    }
+}
+''', [:])
+        context.registerBeanDefinition(RuntimeBeanDefinition.builder(Argument.of(Desk), { new Desk() } as Supplier)
+            .singleton(true).build())
+        def search = getBean(context, "app.Search")
+
+        expect: "the one that blocks runs off the loop, and a function goes to the one that takes as many parameters"
+        search.key().toCompletableFuture().get(5, TimeUnit.SECONDS) == "k elsewhere"
+        search.functions() == "one a, two ab"
 
         cleanup:
         context?.close()

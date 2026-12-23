@@ -697,6 +697,138 @@ export class Desk {
         context?.close()
     }
 
+    void "an interface extends Java interfaces with overloads of one name by way of an alias of their intersection"() {
+        given: "two interfaces that both have a count, one of which blocks, and advice that implements them"
+        java('''
+package queries;
+
+import io.micronaut.core.annotation.Blocking;
+
+@Blocking
+public interface Crud<E, K> {
+    long count();
+
+    E save(E entity);
+}
+''', '''
+package queries;
+
+public interface Specifications<E> {
+    long count(String specification);
+
+    String describe(E example);
+
+    String save(One<E> function);
+
+    String save(Two<E> function);
+
+    interface One<E> {
+        String apply(E entity);
+    }
+
+    interface Two<E> {
+        String apply(E entity, String more);
+    }
+}
+''', '''
+package queries;
+
+import io.micronaut.aop.MethodInterceptor;
+import io.micronaut.aop.MethodInvocationContext;
+
+public class Queries implements MethodInterceptor<Object, Object> {
+    @Override
+    public Object intercept(MethodInvocationContext<Object, Object> context) {
+        Object[] arguments = context.getParameterValues();
+        return switch (context.getMethodName()) {
+            case "count" -> arguments.length == 0 ? 10L : (long) ((String) arguments[0]).length();
+            case "save" -> arguments[0] instanceof Specifications.One<?> ? "one" : arguments[0] instanceof Specifications.Two<?> ? "two" : arguments[0];
+            default -> arguments[0].getClass().getSimpleName();
+        };
+    }
+}
+''', '''
+package queries;
+
+import io.micronaut.aop.Introduction;
+import io.micronaut.context.annotation.Type;
+import jakarta.inject.Singleton;
+
+import java.lang.annotation.Retention;
+import java.lang.annotation.RetentionPolicy;
+
+@Introduction
+@Type(Queries.class)
+@Singleton
+@Retention(RetentionPolicy.RUNTIME)
+public @interface Repository {
+}
+''')
+        String source = '''\
+import { Introspected } from "java:io.micronaut.core.annotation";
+import { Singleton } from "java:jakarta.inject";
+import { Crud, Repository, Specifications } from "java:queries";
+import type { long } from "micronaut";
+
+@Introspected
+export class Person {
+    constructor(public name: string) {
+    }
+}
+
+type Queried<E> = Specifications<E> & Crud<E, long>;
+
+export interface People extends Queried<Person> {
+}
+
+@Repository
+export abstract class People {
+}
+
+@Singleton
+export class Desk {
+    constructor(private readonly people: People) {
+    }
+
+    async counts(): Promise<string> {
+        const all: number = await this.people.count();
+        const some: number = this.people.count("four");
+        return `${all} ${some}`;
+    }
+
+    async saved(): Promise<string> {
+        const person = await this.people.save(new Person("Ada"));
+        return `${person.name} ${this.people.describe(person)}`;
+    }
+
+    // to the overload whose interface takes as many parameters, and to none that blocks
+    functions(): string {
+        const two: string = this.people.save((entity: Person, more: string) => entity.name + more);
+        const one: string = this.people.save(entity => entity.name);
+        return `${one} ${two}`;
+    }
+}
+'''
+
+        when:
+        ApplicationContext context = buildContext(source)
+        Class<?> queries = context.classLoader.loadClass("queries.Queries")
+        context.registerSingleton(queries, queries.getDeclaredConstructor().newInstance())
+        def desk = getBean(context, "app.Desk")
+
+        then: "each call goes to the overload of its interface, and only the one that blocks is awaited"
+        desk.counts().toCompletableFuture().get(5, TimeUnit.SECONDS) == "10 4"
+        desk.saved().toCompletableFuture().get(5, TimeUnit.SECONDS) == "Ada Person"
+        desk.functions() == "one two"
+
+        and: "to Java the class implements both, with their type arguments"
+        def people = context.classLoader.loadClass("app.People")
+        people.genericInterfaces*.typeName.containsAll(["queries.Crud<app.Person, java.lang.Long>", "queries.Specifications<app.Person>"])
+
+        cleanup:
+        context?.close()
+    }
+
     void "an error thrown on the loop of a bean with one object is caught on another loop as an error of its class"() {
         given:
         ApplicationContext context = buildContext('''\

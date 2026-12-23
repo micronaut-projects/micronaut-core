@@ -45,6 +45,17 @@ snippet::docs.interfaces[tags="merged", indent=0, source="main", language="types
 * **Raw generic interfaces**: Implementing a generic Java interface without explicit type arguments defaults omitted type variables to `any`—for example, `implements HttpRequestAuthenticationProvider.Required` is equivalent to `implements HttpRequestAuthenticationProvider.Required<any>`.
 * **Blocking interface methods**: A Java interface method marked `@Blocking` is declared to return a `Promise` so event-loop callers can `await` it. Implement it as an `async` method. When Java calls the method, the calling thread blocks until the promise settles (rethrowing rejections). Calling it from an event loop is rejected; Java calls blocking methods on a thread permitted to block.
 * **Framework-implemented interface methods**: To declare a class whose Java interface methods are implemented by Micronaut (such as a Micronaut Data repository), declare an `abstract` class merged with an interface of the same name extending the Java interface. See <<tsProvided, Methods the Framework Implements>> for methods declared directly on the class.
+* **Java interfaces with overloads of the same name**: TypeScript does not let an interface extend two interfaces that declare different overloads of one name, as `CrudRepository` and `JpaSpecificationExecutor` of Micronaut Data do (error TS2320). Declare an alias of their intersection and extend that:
++
+[source,typescript]
+----
+type PersonQueries = JpaSpecificationExecutor<Person> & CrudRepository<Person, long>;
+
+export interface PersonRepository extends PersonQueries {
+}
+----
++
+The class implements both interfaces. Write the interface whose methods take a function first, so that TypeScript infers the parameter types of a function you pass.
 
 == Extending a Java class
 

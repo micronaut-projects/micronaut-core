@@ -132,7 +132,9 @@ public record JsBlockingMethods(Object target, Map<String, Method> methods, Map<
 
     /**
      * Collects the blocking methods of a Java object. Overloads of a name are tried in the order they were added: the
-     * first that takes as many arguments as were given, and whose types the arguments convert to, is called.
+     * first that takes as many arguments as were given, and whose types the arguments convert to, is called. One that
+     * takes a function by an interface with another number of parameters is called where no other takes the arguments.
+     * The blocking methods of a name are tried before those that do not block.
      */
     public static final class Builder {
         private final Object target;
@@ -158,7 +160,7 @@ public record JsBlockingMethods(Object target, Map<String, Method> methods, Map<
         }
 
         /**
-         * Adds a method that does not block and is given data or returns it.
+         * Adds a method that does not block and is given data or returns it, or has the name of one that blocks.
          *
          * @param name The name of the method
          * @param number The number {@link JsBlockingCalls#blockingCall} knows the method by
@@ -242,12 +244,14 @@ public record JsBlockingMethods(Object target, Map<String, Method> methods, Map<
                     candidates.add(candidate);
                 }
             }
+            Callable<?> misfit = null;
             for (Overload candidate : candidates) {
                 if (candidate.parameterTypes.size() != arguments.length) {
                     continue;
                 }
                 try {
                     @Nullable Object[] converted = new Object[arguments.length];
+                    boolean fits = true;
                     for (int i = 0; i < converted.length; i++) {
                         // what stays on the loop may be anything GraalJS converts, a view of a JavaScript object included
                         Class<?> type = candidate.parameterTypes.get(i);
@@ -257,6 +261,7 @@ public record JsBlockingMethods(Object target, Map<String, Method> methods, Map<
                             converted[i] = viewed;
                         } else {
                             converted[i] = leavesLoop ? argument(arguments[i], type) : arguments[i].as(type);
+                            fits &= !arguments[i].canExecute() || !JsFunctions.isMisfit(converted[i]);
                         }
                     }
                     int number = candidate.number;
@@ -264,7 +269,7 @@ public record JsBlockingMethods(Object target, Map<String, Method> methods, Map<
                     boolean single = candidate.single;
                     // a list that may hold null
                     List<@Nullable Object> given = Collections.unmodifiableList(Arrays.asList(converted));
-                    return () -> {
+                    Callable<?> call = () -> {
                         Object result = calls.blockingCall(number, target, given);
                         if (single && result instanceof Publisher<?> publisher) {
                             return new JsSinglePublisher<>(publisher);
@@ -272,9 +277,16 @@ public record JsBlockingMethods(Object target, Map<String, Method> methods, Map<
                         // the description of a view is all Java: the loop makes the view of it as it hands it over
                         return result == null || view < 0 ? result : calls.blockingView(view, result);
                     };
+                    if (fits) {
+                        return call;
+                    }
+                    misfit = misfit == null ? call : misfit;
                 } catch (ClassCastException | IllegalArgumentException | NullPointerException e) {
                     refused = refused == null ? e : refused;
                 }
+            }
+            if (misfit != null) {
+                return misfit;
             }
             throw new IllegalArgumentException("No method [" + name + "] of [" + target.getClass().getName() + "] takes the "
                 + arguments.length + " argument(s) given" + (refused == null ? "" : ": " + refused.getMessage()), refused);

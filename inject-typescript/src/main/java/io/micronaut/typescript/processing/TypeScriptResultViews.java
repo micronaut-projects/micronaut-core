@@ -72,6 +72,11 @@ final class TypeScriptResultViews {
                 calls.add(new BlockingCall(blockingCalls.size() + calls.size(), field, JavaSignatures.sourceSignatureType(dependency), method, true, -1, true));
             }
         }
+        for (MethodElement method : JavaObjectMethods.besideBlocking(dependency, blockingMethods)) {
+            if (calls.stream().noneMatch(call -> call.method().equals(method))) {
+                calls.add(new BlockingCall(blockingCalls.size() + calls.size(), field, JavaSignatures.sourceSignatureType(dependency), method, true, -1, false));
+            }
+        }
         blockingCalls.addAll(calls);
         viewResults(calls, blockingCalls, views);
         // A bean that a method returns by a type variable of its own, as getBean(Vehicle): the engine calls it, and
@@ -91,19 +96,34 @@ final class TypeScriptResultViews {
     static List<BlockingCall> providedCalls(TypeDef type, ClassElement element, Set<String> provided, List<BlockingCall> blockingCalls, List<ResultView> views) {
         List<BlockingCall> calls = new ArrayList<>();
         Set<String> seen = new HashSet<>();
-        for (ClassElement declared : javaSupertypes(element)) {
+        List<ClassElement> supertypes = javaSupertypes(element);
+        List<MethodElement> blockingMethods = new ArrayList<>();
+        for (ClassElement declared : supertypes) {
             for (MethodElement method : JavaObjectMethods.blocking(declared)) {
-                // an array is told from what it holds
-                String signature = method.getName() + Arrays.stream(method.getParameters())
-                    .map(parameter -> parameter.getType().getName() + "[]".repeat(parameter.getType().getArrayDimensions())).toList();
-                if (!method.isStatic() && provided.contains(method.getName()) && seen.add(signature)) {
+                if (!method.isStatic() && provided.contains(method.getName()) && seen.add(erasedSignature(method))) {
+                    blockingMethods.add(method);
                     calls.add(new BlockingCall(blockingCalls.size() + calls.size(), "", type, method, false, -1, false));
+                }
+            }
+        }
+        // the others of the same names, which another of the interfaces may declare
+        for (ClassElement declared : supertypes) {
+            List<MethodElement> single = JavaObjectMethods.single(declared);
+            for (MethodElement method : JavaObjectMethods.besideBlocking(declared, blockingMethods)) {
+                if (seen.add(erasedSignature(method))) {
+                    calls.add(new BlockingCall(blockingCalls.size() + calls.size(), "", type, method, true, -1, single.contains(method)));
                 }
             }
         }
         blockingCalls.addAll(calls);
         viewResults(calls, blockingCalls, views);
         return calls;
+    }
+
+    // The name of a method and the types of its parameters, where an array is told from what it holds
+    private static String erasedSignature(MethodElement method) {
+        return method.getName() + Arrays.stream(method.getParameters())
+            .map(parameter -> parameter.getType().getName() + "[]".repeat(parameter.getType().getArrayDimensions())).toList();
     }
 
     // The Java interfaces a class of TypeScript implements, those of the classes of TypeScript it extends, and those

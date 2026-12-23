@@ -477,13 +477,12 @@ final class TypeScriptModelExtractor {
                 for (int heritage : file.list(clause, "types")) {
                     // the class a class extends is an expression, every other supertype is a type reference
                     int supertype = file.is(heritage, "TypeReference") ? file.child(heritage, "typeName") : file.child(heritage, EXPRESSION);
-                    TypeReference reference = types.named(scope, supertype, file.list(heritage, "typeArguments"));
-                    if (reference == null) {
+                    if (isInterface || implementsClause) {
+                        interfaces.addAll(types.supertypes(scope, supertype, file.list(heritage, "typeArguments")));
                         continue;
                     }
-                    if (isInterface || implementsClause) {
-                        interfaces.add(reference);
-                    } else {
+                    TypeReference reference = types.named(scope, supertype, file.list(heritage, "typeArguments"));
+                    if (reference != null) {
                         // a class that extends Error is an exception to Java, which has a base class for them
                         superclass = reference.name().equals(TscTypeReader.THROWABLE) ? TypeReference.of(TscTypeReader.JS_ERROR) : reference;
                     }

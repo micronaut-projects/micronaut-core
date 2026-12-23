@@ -123,14 +123,14 @@ final class JsFunctions {
     // overloads. A function that declares fewer parameters than either is still an error between the two.
     private static <T> void register(HostAccess.Builder builder, Class<T> type, int parameters, Returns returns) {
         if (type == Function.class) {
-            builder.targetTypeMapping(Value.class, type, JsFunctions::isFunction, function -> bound(function, type, returns),
+            builder.targetTypeMapping(Value.class, type, JsFunctions::isFunction, function -> bound(function, type, returns, true),
                 HostAccess.TargetMappingPrecedence.HIGHEST);
             return;
         }
         builder.targetTypeMapping(Value.class, type, value -> isFunction(value) && declared(value) == parameters,
-            function -> bound(function, type, returns), HostAccess.TargetMappingPrecedence.HIGH);
+            function -> bound(function, type, returns, true), HostAccess.TargetMappingPrecedence.HIGH);
         builder.targetTypeMapping(Value.class, type, value -> isFunction(value) && declared(value) != parameters,
-            function -> bound(function, type, returns), HostAccess.TargetMappingPrecedence.LOW);
+            function -> bound(function, type, returns, false), HostAccess.TargetMappingPrecedence.LOW);
     }
 
     /**
@@ -144,6 +144,21 @@ final class JsFunctions {
         return value.isProxyObject() && value.asProxyObject() instanceof Carried;
     }
 
+    /**
+     * Whether an object that Java was handed for a function is of an interface whose method takes another number of
+     * parameters than the function declares: an overload that takes a fitting one goes before it.
+     *
+     * @param converted What a value was converted to
+     * @return Whether it is such an object
+     */
+    static boolean isMisfit(@Nullable Object converted) {
+        if (converted == null) {
+            return false;
+        }
+        Value guest = Value.asValue(converted);
+        return guest.isProxyObject() && guest.asProxyObject() instanceof Carried carried && !carried.fits();
+    }
+
     private static boolean isFunction(@Nullable Value value) {
         return value != null && value.canExecute() && !value.isHostObject() && !value.isProxyObject();
     }
@@ -154,7 +169,7 @@ final class JsFunctions {
         return length != null && length.fitsInInt() ? length.asInt() : -1;
     }
 
-    private static <T> T bound(Value function, Class<T> type, Returns returns) {
+    private static <T> T bound(Value function, Class<T> type, Returns returns, boolean fits) {
         JsEventLoop loop = JsEventLoop.current();
         if (loop == null) {
             // a context that no event loop runs: whoever uses it keeps to one thread
@@ -163,7 +178,7 @@ final class JsFunctions {
         }
         // The object Java holds is made in a context of its own, which any thread may enter: one made in the context
         // of the loop would enter that context on the calling thread before the call could be carried anywhere
-        return loop.bridge().asValue(new Carried(loop, function, returns)).as(type);
+        return loop.bridge().asValue(new Carried(loop, function, returns, fits)).as(type);
     }
 
     // What an async iterable of JavaScript is to a Java method that takes a publisher: its items are asked for on
@@ -230,8 +245,9 @@ final class JsFunctions {
      * @param loop The loop the function was created on
      * @param function The function
      * @param returns What the interface returns
+     * @param fits Whether the method of the interface takes as many parameters as the function declares
      */
-    private record Carried(JsEventLoop loop, Value function, Returns returns) implements ProxyExecutable {
+    private record Carried(JsEventLoop loop, Value function, Returns returns, boolean fits) implements ProxyExecutable {
 
         @Override
         @SuppressWarnings("resource") // the loop of the calling thread is the run time's, which closes it

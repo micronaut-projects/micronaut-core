@@ -57,6 +57,7 @@ final class TscTypeReader {
     private static final String TYPE_PARAMETERS = "typeParameters";
     private static final String LITERAL = "literal";
     private static final String TYPE_ALIAS_DECLARATION = "TypeAliasDeclaration";
+    private static final String INTERSECTION_TYPE = "IntersectionType";
     private static final String TYPE_LITERAL = "TypeLiteral";
     private static final String LITERAL_TYPE = "LiteralType";
     private static final String STRING_LITERAL = "StringLiteral";
@@ -201,17 +202,59 @@ final class TscTypeReader {
             return TypeReference.OBJECT;
         }
         try {
-            FileScope declaring = alias.scope();
-            TypeReference written = type(declaring, declaring.file().child(alias.declaration(), "type"));
-            Map<String, TypeReference> bound = new HashMap<>();
-            List<Integer> parameters = declaring.file().list(alias.declaration(), TYPE_PARAMETERS);
-            for (int i = 0; i < parameters.size(); i++) {
-                String parameter = declaring.file().text(declaring.file().child(parameters.get(i), "name"));
-                if (parameter != null) {
-                    bound.put(JavaNames.typeVariable(parameter), i < arguments.size() ? arguments.get(i) : TypeReference.OBJECT);
+            return substituted(type(alias.scope(), alias.type()), bound(alias, arguments));
+        } finally {
+            expanding.remove(declaration);
+        }
+    }
+
+    // What the type parameters of an alias stand for
+    private static Map<String, TypeReference> bound(Alias alias, List<TypeReference> arguments) {
+        TscSourceFile file = alias.scope().file();
+        Map<String, TypeReference> bound = new HashMap<>();
+        List<Integer> parameters = file.list(alias.declaration(), TYPE_PARAMETERS);
+        for (int i = 0; i < parameters.size(); i++) {
+            String parameter = file.text(file.child(parameters.get(i), "name"));
+            if (parameter != null) {
+                bound.put(JavaNames.typeVariable(parameter), i < arguments.size() ? arguments.get(i) : TypeReference.OBJECT);
+            }
+        }
+        return bound;
+    }
+
+    /**
+     * The types that are extended or implemented by a name. They are more than one where the name is that of an alias
+     * of an intersection, which joins the overloads of Java interfaces that TypeScript does not let an interface
+     * extend one beside the other.
+     *
+     * @param scope The scope of the source
+     * @param identifier The name
+     * @param typeArguments The type arguments it is given
+     * @return The types, without those that are none to Java
+     */
+    List<TypeReference> supertypes(FileScope scope, int identifier, List<Integer> typeArguments) {
+        TscSymbolResolver.Resolved name = symbols.resolved(scope.file(), identifier);
+        Declaration declaration = name == null || name.origin() != TscSymbolResolver.Origin.APPLICATION ? null
+            : new Declaration(String.valueOf(name.file()), name.name());
+        Alias alias = declaration == null ? null : aliases.get(declaration);
+        if (alias == null || !alias.scope().file().is(alias.type(), INTERSECTION_TYPE)) {
+            TypeReference reference = named(scope, identifier, typeArguments);
+            return reference == null ? List.of() : List.of(reference);
+        }
+        if (!expanding.add(declaration)) {
+            return List.of();
+        }
+        try {
+            Map<String, TypeReference> bound = bound(alias, typeArguments.stream().map(argument -> type(scope, argument)).toList());
+            TscSourceFile file = alias.scope().file();
+            List<TypeReference> supertypes = new ArrayList<>();
+            for (int part : file.list(alias.type(), "types")) {
+                if (file.is(part, "TypeReference")) {
+                    supertypes(alias.scope(), file.child(part, "typeName"), file.list(part, "typeArguments"))
+                        .forEach(supertype -> supertypes.add(substituted(supertype, bound)));
                 }
             }
-            return bound.isEmpty() ? written : substituted(written, bound);
+            return supertypes;
         } finally {
             expanding.remove(declaration);
         }
@@ -557,6 +600,11 @@ final class TscTypeReader {
 
     // The declaration of an alias, and the scope of the file it is written in
     private record Alias(FileScope scope, int declaration) {
+
+        // What it is written as
+        int type() {
+            return scope.file().child(declaration, "type");
+        }
     }
 
     /**

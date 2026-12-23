@@ -50,7 +50,9 @@ final class JsBlockingView implements ProxyObject {
         if (member == null) {
             JsBlockingMethods.Method method = methods.methods().get(key);
             JsBlockingMethods.Method direct = methods.directMethods().get(key);
-            if (method != null) {
+            if (method != null && direct != null) {
+                member = (ProxyExecutable) arguments -> overloaded(method, direct, arguments);
+            } else if (method != null) {
                 member = (ProxyExecutable) arguments -> loop.blocking(method.prepare(arguments));
             } else if (direct != null) {
                 // called here and now: the data it returns becomes what TypeScript declares it to be
@@ -65,6 +67,25 @@ final class JsBlockingView implements ProxyObject {
             resolved.put(key, member);
         }
         return member;
+    }
+
+    // A name that has methods that block and others that do not, as a repository has that extends one interface of
+    // each kind. The build knows all methods of such a name. The engine is not asked for another: it might call one
+    // that blocks here on the loop.
+    private @Nullable Object overloaded(JsBlockingMethods.Method blocking, JsBlockingMethods.Method direct, Value[] arguments) {
+        java.util.concurrent.Callable<?> prepared;
+        try {
+            prepared = blocking.prepare(arguments);
+        } catch (IllegalArgumentException refused) {
+            try {
+                prepared = direct.prepare(arguments);
+            } catch (IllegalArgumentException e) {
+                refused.addSuppressed(e);
+                throw refused;
+            }
+            return JsConversions.dataToJs(loop, call(prepared));
+        }
+        return loop.blocking(prepared);
     }
 
     // A method the build wrote the call of. The build knows the methods of a name that are given data or return
