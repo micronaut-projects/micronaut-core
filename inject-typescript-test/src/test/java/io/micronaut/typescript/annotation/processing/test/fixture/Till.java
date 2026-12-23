@@ -20,8 +20,10 @@ import io.micronaut.core.propagation.PropagatedContext;
 import io.micronaut.core.propagation.PropagatedContextElement;
 
 import java.util.List;
+import java.util.concurrent.CompletionStage;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 /**
  * A Java object that calls what it is given between a begin and an end, as one that runs transactions does.
@@ -41,6 +43,17 @@ public class Till {
             log.add("rollback");
             throw e;
         }
+    }
+
+    @Blocking
+    public String started(Supplier<CompletionStage<String>> work) {
+        CompletionStage<String> started = work.get();
+        log.add("started");
+        return started.toCompletableFuture().join();
+    }
+
+    public Object made(Maker maker) {
+        return maker.make();
     }
 
     @Blocking
@@ -89,6 +102,13 @@ public class Till {
     @FunctionalInterface
     public interface Work<R> {
         R run(Till till) throws Exception;
+    }
+
+    /**
+     * What makes something with a name.
+     */
+    public interface Maker {
+        Sorted make();
     }
 
     /**

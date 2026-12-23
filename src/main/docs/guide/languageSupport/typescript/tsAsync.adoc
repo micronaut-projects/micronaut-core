@@ -38,7 +38,7 @@ NOTE: An event loop never blocks waiting for a promise. The only thread that blo
 
 A blocking Java method can take a function, as a transaction manager does: `await this.transactions.executeWrite(async () => { ... })`. The Java method runs on a virtual thread and calls the function there, but the function itself runs on the event loop that created it, with the `PropagatedContext` of the Java method that calls it. The transaction, for example, is active inside the function, also after an `await`.
 
-If the function returns a promise, the Java method waits for it. A transaction therefore commits after everything the function awaits has finished, and rolls back if the promise is rejected.
+If the function returns a promise, the Java method waits for it. A transaction therefore commits after everything the function awaits has finished, and rolls back if the promise is rejected. If the parameter is declared to return a `CompletionStage`, as a `Supplier<CompletionStage<T>>` is, the Java method receives the stage instead and decides itself when to wait.
 
 Inside the function, the event loop rules still apply: `await` the blocking methods of injected beans. A direct call that blocks, such as plain JDBC on a `Connection`, stalls the event loop. Put such code in a method annotated with `@ExecuteOn`.
 

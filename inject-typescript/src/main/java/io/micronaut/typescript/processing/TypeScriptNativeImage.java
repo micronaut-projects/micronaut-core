@@ -62,7 +62,10 @@ import java.util.regex.Pattern;
  * such a method takes or returns: {@code request.getHeaders().get("Accept")} names {@code getHeaders} and {@code get},
  * so what the first returns has the second. A member is registered on the type that declares it, which is where the
  * engine finds it for an object of any class that has it from there.</li>
- * <li>The functional interfaces a function may be handed to, whose method the engine looks for.</li>
+ * <li>The functional interfaces a function may be handed to. The build writes what makes an object of one from a
+ * function, and the engine implements it with a proxy class where it is given an object with the method. An
+ * interface that describes a type, as {@code java.lang.reflect.GenericArrayType} does, is none of them, since a
+ * proxy class of one breaks the build of an image.</li>
  * </ul>
  *
  * <p>What the run time itself needs is in the metadata of its own module. A member whose name the JavaScript computes
@@ -372,13 +375,27 @@ final class TypeScriptNativeImage {
             separator = ",\n";
         }
         for (String function : functions) {
-            // only one that a type JavaScript reaches has a method of
-            if (seen.contains(function) && !registered.containsKey(function)) {
+            // only one that a type JavaScript reaches has a method of: a proxy class of every functional interface of
+            // the class path is a class each in the image, of which a small application uses a few
+            if (describesType(function) || !seen.contains(function) && !registered.containsKey(function)) {
+                continue;
+            }
+            // the engine implements the interface with a proxy class for an object that has its method, which it reads
+            if (!registered.containsKey(function)) {
                 json.append(separator).append(TYPE_ENTRY_START).append(function).append("\" }");
                 separator = ",\n";
             }
+            json.append(separator).append("    { \"type\": { \"proxy\": [\"").append(function).append("\"] } }");
+            separator = ",\n";
         }
         return json.append("\n  ]\n}\n").toString();
+    }
+
+    // No function is handed over as a type of reflection, and a proxy class of one breaks the build of an image, see
+    // TypeScriptFunctionTypes
+    private boolean describesType(String function) {
+        TypeElement type = elements.getTypeElement(function.replace('$', '.'));
+        return type != null && TypeScriptFunctionTypes.describesType(elements, types, type);
     }
 
     private String binaryName(String qualifiedName) {

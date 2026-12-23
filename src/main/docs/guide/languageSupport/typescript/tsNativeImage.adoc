@@ -22,7 +22,7 @@ Specifically, the generated `reachability-metadata.json` registers:
 * All Java classes generated for your TypeScript classes (constructors, methods, and fields).
 * Every imported Java type and every Java type referenced in a TypeScript class's method, field, or constructor signatures—registering public methods and fields accessed by property name (dot access or string literal), recursively through parameter and return types. For example, `request.getHeaders().get("Accept")` registers `getHeaders` on `HttpMessage` and `get` on the returned headers type.
 * Public constructors of Java classes referenced as values (which JavaScript may instantiate with `new`).
-* Functional interfaces that may receive a JavaScript function and that your code can reach. The build generates the Java objects that call the functions, so they need no dynamic proxies.
+* Functional interfaces that may receive a JavaScript function and that your code can reach. A function needs no dynamic proxy, because the build generates the Java object that calls it. The entry is a dynamic proxy for the other case, a JavaScript object that has the method of the interface. Reflective type-descriptor interfaces such as `java.lang.reflect.GenericArrayType` are left out, because `native-image` prohibits proxies there.
 
 Methods are registered on their declaring type, which automatically covers concrete implementations such as Netty's request class implementing `HttpMessage`. Additionally, `micronaut-context-typescript` registers its own runtime internals along with `java.util` collections, `Optional`, `Throwable`, and the functional interfaces in `java.util.function`.
 

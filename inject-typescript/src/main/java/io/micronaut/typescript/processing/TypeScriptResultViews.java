@@ -17,6 +17,7 @@ package io.micronaut.typescript.processing;
 
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.inject.ast.ClassElement;
+import io.micronaut.inject.ast.ElementQuery;
 import io.micronaut.inject.ast.GenericPlaceholderElement;
 import io.micronaut.inject.ast.MethodElement;
 import io.micronaut.inject.ast.ParameterElement;
@@ -30,6 +31,7 @@ import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.CompletionStage;
 import java.util.stream.Collectors;
 
 /**
@@ -218,6 +220,12 @@ final class TypeScriptResultViews {
                 description.add(TypeScriptStubConversions.classLiteral(parameter.getGenericType()));
             }
             view = view.invoke(call.direct() ? "direct" : "method", JS_BLOCKING_BUILDER, description);
+            ParameterElement[] given = call.method().getParameters();
+            for (int i = 0; i < given.length && !call.direct(); i++) {
+                if (returnsLater(given[i].getGenericType())) {
+                    view = view.invoke("later", JS_BLOCKING_BUILDER, ExpressionDef.constant(call.number()), ExpressionDef.constant(i));
+                }
+            }
             if (call.view() >= 0) {
                 view = view.invoke("viewed", JS_BLOCKING_BUILDER, ExpressionDef.constant(call.number()), ExpressionDef.constant(call.view()));
             }
@@ -226,6 +234,15 @@ final class TypeScriptResultViews {
             }
         }
         return view.invoke("build", JS_BLOCKING_METHODS);
+    }
+
+    // Whether a type is a functional interface whose method returns a stage, by its type arguments too: a supplier of one
+    private static boolean returnsLater(ClassElement type) {
+        if (!type.isInterface()) {
+            return false;
+        }
+        List<MethodElement> methods = type.getEnclosedElements(ElementQuery.ALL_METHODS.onlyInstance().onlyAbstract());
+        return methods.size() == 1 && methods.get(0).getGenericReturnType().isAssignable(CompletionStage.class);
     }
 
     /**

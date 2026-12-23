@@ -201,8 +201,30 @@ public record JsBlockingMethods(Object target, Map<String, Method> methods, Map<
         public Builder viewed(int number, int view) {
             for (Map<String, List<Overload>> named : List.of(overloads, direct)) {
                 for (List<Overload> candidates : named.values()) {
-                    candidates.replaceAll(candidate -> candidate.number == number ? new Overload(number, candidate.parameterTypes, view, candidate.single) : candidate);
+                    candidates.replaceAll(candidate -> candidate.number == number ? new Overload(number, candidate.parameterTypes, view, candidate.single, candidate.later) : candidate);
                 }
+            }
+            return this;
+        }
+
+        /**
+         * Says that a parameter of a method is a function whose result arrives later, as a supplier of a stage is: the
+         * method is given the stage, and does not wait for what the function returns.
+         *
+         * @param number The number of the method
+         * @param parameter The place of the parameter
+         * @return This builder
+         */
+        public Builder later(int number, int parameter) {
+            for (List<Overload> candidates : overloads.values()) {
+                candidates.replaceAll(candidate -> {
+                    if (candidate.number != number) {
+                        return candidate;
+                    }
+                    Set<Integer> later = new LinkedHashSet<>(candidate.later);
+                    later.add(parameter);
+                    return new Overload(number, candidate.parameterTypes, candidate.view, candidate.single, later);
+                });
             }
             return this;
         }
@@ -217,7 +239,7 @@ public record JsBlockingMethods(Object target, Map<String, Method> methods, Map<
         public Builder single(int number) {
             for (Map<String, List<Overload>> named : List.of(overloads, direct)) {
                 for (List<Overload> candidates : named.values()) {
-                    candidates.replaceAll(candidate -> candidate.number == number ? new Overload(number, candidate.parameterTypes, candidate.view, true) : candidate);
+                    candidates.replaceAll(candidate -> candidate.number == number ? new Overload(number, candidate.parameterTypes, candidate.view, true, candidate.later) : candidate);
                 }
             }
             return this;
@@ -265,7 +287,7 @@ public record JsBlockingMethods(Object target, Map<String, Method> methods, Map<
                             // a view of a Java object goes back to Java as the object
                             converted[i] = viewed;
                         } else {
-                            JsFunctions.Converted<?> argument = JsFunctions.converted(arguments[i], type, leavesLoop);
+                            JsFunctions.Converted<?> argument = JsFunctions.converted(arguments[i], type, leavesLoop && !candidate.later.contains(i));
                             converted[i] = leavesLoop ? argument(arguments[i], argument.value(), type) : argument.value();
                             fits &= argument.fits() && isFitting(arguments[i], viewed, type);
                         }
@@ -329,10 +351,10 @@ public record JsBlockingMethods(Object target, Map<String, Method> methods, Map<
             return any && candidate.parameterTypes.size() == arguments.length;
         }
 
-        private record Overload(int number, List<Class<?>> parameterTypes, int view, boolean single) {
+        private record Overload(int number, List<Class<?>> parameterTypes, int view, boolean single, Set<Integer> later) {
 
             Overload(int number, List<Class<?>> parameterTypes) {
-                this(number, parameterTypes, -1, false);
+                this(number, parameterTypes, -1, false, Set.of());
             }
         }
     }

@@ -165,7 +165,7 @@ final class TypeScriptFunctionTypes {
      * all that such a call does. The build of an image refuses that ("Blocklisted methods are reachable for runtime
      * compilation").
      */
-    private static boolean describesType(Elements elements, Types types, TypeElement type) {
+    static boolean describesType(Elements elements, Types types, TypeElement type) {
         TypeElement described = elements.getTypeElement(java.lang.reflect.Type.class.getName());
         return described != null && types.isSubtype(types.erasure(type.asType()), types.erasure(described.asType()));
     }

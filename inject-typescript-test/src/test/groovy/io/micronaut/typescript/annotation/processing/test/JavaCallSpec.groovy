@@ -1203,7 +1203,18 @@ export class Asker {
         given:
         ApplicationContext context = buildContext('''\
 import { Singleton } from "java:jakarta.inject";
+import { Introspected } from "java:io.micronaut.core.annotation";
 import type { Till } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
+
+@Introspected
+export class Named implements Till.Sorted {
+    constructor(public name: string) {
+    }
+
+    property(): string {
+        return this.name;
+    }
+}
 
 @Singleton
 export class Clerk {
@@ -1243,6 +1254,18 @@ export class Clerk {
 
     async ordered(): Promise<string> {
         return await this.till.order(this.till.sorted());
+    }
+
+    async started(): Promise<string> {
+        return await this.till.started(async () => {
+            await new Promise(resolve => setTimeout(resolve, 20));
+            this.till.add("settled");
+            return "done";
+        });
+    }
+
+    made(): any {
+        return this.till.made(() => new Named("title"));
     }
 
     async each(): Promise<void> {
@@ -1290,6 +1313,16 @@ export class Clerk {
 
         then: "the one that takes its type is called, although the engine makes any interface of it"
         ordered == "sorted name"
+
+        when: "the function is declared to return a stage"
+        def started = clerk.started().toCompletableFuture().get(5, TimeUnit.SECONDS)
+
+        then: "the method has the stage before it settles"
+        started == "done"
+        logged(till) == ["started", "settled"]
+
+        and: "an object of a class is its Java object where the interface declares one of the interfaces of the class"
+        clerk.made().class.simpleName == "Named"
 
         when: "the method takes nothing back"
         clerk.each().toCompletableFuture().get(5, TimeUnit.SECONDS)
