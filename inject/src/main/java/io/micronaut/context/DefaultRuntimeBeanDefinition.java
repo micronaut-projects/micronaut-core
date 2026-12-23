@@ -186,7 +186,7 @@ sealed class DefaultRuntimeBeanDefinition<T> extends AbstractBeanContextConditio
 
     @Override
     public boolean isPrimary() {
-        return qualifier == PrimaryQualifier.INSTANCE || RuntimeBeanDefinition.super.isPrimary();
+        return (qualifier != null && qualifier.contains(PrimaryQualifier.instance())) || RuntimeBeanDefinition.super.isPrimary();
     }
 
     @Override

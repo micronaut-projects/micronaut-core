@@ -3076,9 +3076,25 @@ public abstract class AbstractInitializableBeanDefinition<T> extends AbstractBea
                 currentQualifier.getClass() != TypeAnnotationQualifier.class) {
                 return currentQualifier;
             }
-            return resolutionContext.getConfigurationPath().beanQualifier();
+            Qualifier<B> interceptedQualifier = resolveInterceptedEachBeanQualifier(resolutionContext);
+            return interceptedQualifier != null ? interceptedQualifier : resolutionContext.getConfigurationPath().beanQualifier();
         } else if (precalculatedInfo.isIterable && resultType.isAnnotationPresent(Parameter.class)) {
             return (Qualifier<B>) resolutionContext.getCurrentQualifier();
+        }
+        return null;
+    }
+
+    /**
+     * The qualifier of the {@link EachBean} bean that the interceptor being created is for. An origin that comes from
+     * configuration is identified by the configuration path instead.
+     */
+    @SuppressWarnings("unchecked")
+    private static <B> @Nullable Qualifier<B> resolveInterceptedEachBeanQualifier(BeanResolutionContext resolutionContext) {
+        if (resolutionContext instanceof AbstractBeanResolutionContext context
+            && context.findInterceptionTarget() instanceof BeanDefinitionDelegate<?> target
+            && target.getConfigurationPath().isEmpty()
+            && target.hasDeclaredStereotype(EachBean.class)) {
+            return (Qualifier<B>) target.getDeclaredQualifier();
         }
         return null;
     }

@@ -52,6 +52,7 @@ import io.micronaut.core.value.PropertyResolver;
 import io.micronaut.inject.BeanConfiguration;
 import io.micronaut.inject.BeanDefinition;
 import io.micronaut.inject.QualifiedBeanType;
+import io.micronaut.inject.qualifiers.EachBeanPrimaryQualifier;
 import io.micronaut.inject.qualifiers.EachBeanQualifier;
 import io.micronaut.inject.qualifiers.PrimaryQualifier;
 
@@ -679,9 +680,9 @@ final class DefaultApplicationContext extends DefaultBeanContext implements Conf
                     Qualifier<?> qualifier = dependentCandidate.getDeclaredQualifier();
                     if (qualifier == null) {
                         if (dependentCandidate.isPrimary()) {
-                            // Backwards compatibility, `getDeclaredQualifier` strips @Primary
-                            // This should be removed if @Primary is no longer qualifier
-                            qualifier = PrimaryQualifier.INSTANCE;
+                            // `getDeclaredQualifier` strips @Primary, which alone does not tell the origin from another
+                            // primary bean, so the qualifier also carries the origin
+                            qualifier = new EachBeanPrimaryQualifier<>(dependentCandidate);
                         } else {
                             // @EachBean needs to have something of qualifier to find its origin
                             qualifier = new EachBeanQualifier<>(dependentCandidate);

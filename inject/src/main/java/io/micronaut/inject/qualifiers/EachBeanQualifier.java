@@ -15,12 +15,20 @@
  */
 package io.micronaut.inject.qualifiers;
 
+import io.micronaut.context.Qualifier;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.inject.BeanDefinition;
 import io.micronaut.inject.BeanType;
+import io.micronaut.inject.QualifiedBeanType;
+
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.List;
+import java.util.stream.Stream;
 
 /**
- * Qualifies the origin bean definition that was used to create an each bean.
+ * Qualifies the origin bean definition that was used to create an each bean, or for another type the beans derived from
+ * that origin.
  *
  * @param <T> The type
  * @author Denis Stepanov
@@ -41,7 +49,52 @@ public final class EachBeanQualifier<T> extends FilteringQualifier<T> {
 
     @Override
     public boolean doesQualify(Class<T> beanType, BeanType<T> candidate) {
-        return candidate.equals(beanDefinition);
+        return candidate.equals(beanDefinition) || isDerived(candidate);
+    }
+
+    @Override
+    public boolean doesQualify(Class<T> beanType, QualifiedBeanType<T> candidate) {
+        return doesQualify(beanType, (BeanType<T>) candidate);
+    }
+
+    @Override
+    public <BT extends BeanType<T>> Stream<BT> reduce(Class<T> beanType, Stream<BT> candidates) {
+        return select(candidates.toList()).stream();
+    }
+
+    @Override
+    public <BT extends BeanType<T>> Collection<BT> filter(Class<T> beanType, Collection<BT> candidates) {
+        return select(candidates);
+    }
+
+    @Override
+    public <BT extends QualifiedBeanType<T>> Collection<BT> filterQualified(Class<T> beanType, Collection<BT> candidates) {
+        return select(candidates);
+    }
+
+    /**
+     * Selects the origin bean, or the beans derived from it when it is not among the candidates.
+     */
+    private <BT extends BeanType<T>> Collection<BT> select(Collection<BT> candidates) {
+        List<BT> derived = new ArrayList<>(candidates.size());
+        for (BT candidate : candidates) {
+            if (candidate.equals(beanDefinition)) {
+                return List.of(candidate);
+            }
+            if (isDerived(candidate)) {
+                derived.add(candidate);
+            }
+        }
+        return derived;
+    }
+
+    /**
+     * Whether the candidate is derived from the origin bean, directly or through another
+     * {@link io.micronaut.context.annotation.EachBean @EachBean}, which hands its qualifier on.
+     */
+    private boolean isDerived(BeanType<T> candidate) {
+        Qualifier<T> declaredQualifier = candidate instanceof QualifiedBeanType<T> qualified ? qualified.getDeclaredQualifier() : null;
+        return declaredQualifier != null && declaredQualifier.contains(this);
     }
 
     @Override
