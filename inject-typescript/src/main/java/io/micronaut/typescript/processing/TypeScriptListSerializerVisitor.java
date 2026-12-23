@@ -325,16 +325,19 @@ final class TypeScriptListSerializerVisitor implements TypeElementVisitor<Object
                 .addField(FieldDef.builder("PATHS", PATHS_TYPE).addModifiers(Modifier.PRIVATE, Modifier.STATIC, Modifier.FINAL).initializer(LISTS.invokeStatic("of", LISTS, paths)).build())
                 .addField(ELEMENT).addField(NULLS).addField(EMPTIES)
                 .addMethod(MethodDef.constructor().addModifiers(Modifier.PUBLIC).addAnnotation(Inject.class)
-                    .build((self, parameters) -> self.invokeConstructor(ExpressionDef.nullValue(), ExpressionDef.falseValue(), ExpressionDef.falseValue())))
+                    .build((self, parameters) -> constructed(self, ExpressionDef.nullValue(), ExpressionDef.falseValue(), ExpressionDef.falseValue())))
                 .addMethod(MethodDef.constructor().addModifiers(Modifier.PRIVATE)
                     .addParameter(ELEMENT.getName(), ARGUMENT).addParameter(NULLS.getName(), BOOLEAN).addParameter(EMPTIES.getName(), BOOLEAN)
-                    .build((self, parameters) -> StatementDef.multi(
-                        self.field(ELEMENT).assign(parameters.get(0)), self.field(NULLS).assign(parameters.get(1)), self.field(EMPTIES).assign(parameters.get(2)))))
+                    .build((self, parameters) -> constructed(self, parameters.get(0), parameters.get(1), parameters.get(2))))
                 .addMethod(createSpecific()).addMethod(createSpecificOfFormat())
                 .addMethod(forEveryList()).addMethod(configured()).addMethod(namesSettings()).addMethod(uses())
                 .addMethod(isEmpty()).addMethod(isAbsent())
                 .addMethod(serialize).addMethod(failed())
                 .build();
+        }
+
+        private static StatementDef constructed(VariableDef.This self, ExpressionDef element, ExpressionDef nulls, ExpressionDef empties) {
+            return StatementDef.multi(self.field(ELEMENT).assign(element), self.field(NULLS).assign(nulls), self.field(EMPTIES).assign(empties));
         }
 
         // This serializer where the list would have had the one for every list and the element and what it holds those
