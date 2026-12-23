@@ -12,6 +12,8 @@ import spock.lang.AutoCleanup
 import spock.lang.Shared
 import spock.lang.Specification
 
+import java.nio.charset.StandardCharsets
+
 class MutableRequestUriBuilderSpec extends Specification {
 
     @Shared
@@ -43,6 +45,12 @@ class MutableRequestUriBuilderSpec extends Specification {
         client.toBlocking().retrieve("/rebuild") == '/other?x=y'
     }
 
+    void "query values are kept when the request has another charset"() {
+        expect:
+        client.toBlocking().retrieve(HttpRequest.GET('/path-only?q=%C3%A9')
+                .header('Content-Type', 'text/plain; charset=ISO-8859-1')) == '/other?q=%C3%A9 true'
+    }
+
     @Requires(property = 'spec.name', value = 'MutableRequestUriBuilderSpec')
     @Controller
     static class RebuildController {
@@ -50,6 +58,13 @@ class MutableRequestUriBuilderSpec extends Specification {
         String rebuild(HttpRequest<?> request) {
             MutableHttpRequest<?> mutable = request.mutate()
             return mutable.uri { it.replacePath('/other').queryParam('x', 'y') }.uri.toString()
+        }
+
+        @Get('/path-only')
+        String pathOnly(HttpRequest<?> request) {
+            assert request.characterEncoding == StandardCharsets.ISO_8859_1
+            MutableHttpRequest<?> mutable = request.mutate().uri { it.replacePath('/other') }
+            return "$mutable.uri ${mutable.parameters.get('q') == request.parameters.get('q')}"
         }
     }
 }

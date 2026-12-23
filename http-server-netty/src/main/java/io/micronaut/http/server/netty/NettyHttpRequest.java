@@ -123,6 +123,7 @@ import java.net.SocketAddress;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.nio.charset.Charset;
+import java.nio.charset.StandardCharsets;
 import java.security.cert.Certificate;
 import java.util.Iterator;
 import java.util.Map;
@@ -1392,12 +1393,14 @@ public final class NettyHttpRequest<T> extends AbstractNettyHttpRequest<T> imple
             if (current.getRawQuery() == null) {
                 return MutableHttpRequest.super.uri(consumer);
             }
-            // Start from the parameters that getParameters() has, with the same limit
+            // Apply the limit of getParameters(). Decode as UTF-8, whatever the charset of the
+            // request is, because UriBuilder encodes as UTF-8.
+            var decoder = new QueryStringDecoder(current, StandardCharsets.UTF_8, getMaxParams(), isSemicolonIsNormalChar());
             String withQuery = current.toString();
             String fragment = current.getRawFragment();
             String withoutQuery = withQuery.substring(0, withQuery.indexOf('?'));
             UriBuilder builder = UriBuilder.of(URI.create(fragment == null ? withoutQuery : withoutQuery + '#' + fragment));
-            createDecoder(current).parameters().forEach((name, values) -> builder.queryParam(name, values.toArray()));
+            decoder.parameters().forEach((name, values) -> builder.queryParam(name, values.toArray()));
             consumer.accept(builder);
             return uri(builder.build());
         }
