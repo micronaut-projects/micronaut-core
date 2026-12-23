@@ -659,6 +659,35 @@ Reflect.deleteProperty(Unnamed.prototype, "constructor");
         context?.close()
     }
 
+    void "an object is asked for its class where the function of that class does not say whether another extends it"() {
+        given: "a class that nothing extends, and one with a function as the build wrote it before functions said so"
+        ApplicationContext context = buildContext(ITEM + KINDS)
+        ClassLoader loader = getBean(context, "app.Items").class.classLoader
+        Class<?> labelled = loader.loadClass("app.Labelled")
+        Class<?> item = loader.loadClass("app.Item")
+        String module = labelled.micronautDataCopy.module
+        Earlier.micronautDataCopy = new JsDataCopy(module, "Item", item, "(function (Type, javaType, nested, ...c) { return (v) => null; })", [] as Class<?>[])
+        JsDataCopy copy = new JsDataCopy(module, "Labelled", labelled, "(function () { return (v) => null; })", [item, Earlier] as Class<?>[])
+
+        when:
+        JsEventLoop loop = eventLoops(context).loops()[0]
+        def extended = loop.submit {
+            def isExtended = copy.parts().getMember("isExtended")
+            [isExtended.execute(0).asBoolean(), isExtended.execute(1).asBoolean()]
+        }.get(5, TimeUnit.SECONDS)
+
+        then:
+        extended == [false, true]
+
+        cleanup:
+        context?.close()
+        Earlier.micronautDataCopy = null
+    }
+
+    static class Earlier {
+        public static JsDataCopy micronautDataCopy
+    }
+
     void "an object that is data is copied as it passes between Java and JavaScript"() {
         given:
         ApplicationContext context = buildContext(BOOKS)

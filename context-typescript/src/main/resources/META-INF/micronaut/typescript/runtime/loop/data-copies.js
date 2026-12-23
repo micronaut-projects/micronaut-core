@@ -18,7 +18,8 @@
         // read when first needed: a class whose property is of the class itself is still being initialised
         const copyOf = i => copies[i] ?? (copies[i] = nested[i].static.micronautDataCopy.function());
         const heldBy = i => held[i] ?? (held[i] = nested[i].static.micronautDataCopy.type());
-        const isExtended = i => copyOf(i).extended;
+        // a function that does not say was written before functions did, so the objects are asked
+        const isExtended = i => copyOf(i).extended !== false;
         const one = (i, value, convert) => value == null ? null : (copyOf(i)(value) ?? convert.convert(value));
         const many = (i, values, convert, each) => {
             if (values === null || values === undefined) {

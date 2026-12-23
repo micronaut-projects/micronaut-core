@@ -55,8 +55,8 @@ import java.util.function.Predicate;
  * them, by the function of that class, which it reads from the public field of the class's Java type when it first
  * needs it. Any other property is converted by the converter the generated type already has, which the function
  * calls, and so is an object the function of its class returns nothing for. A value of another type than the declared
- * one, or an object of a class that extends the class and has a Java type too, makes the function return {@code null}, and Java converts the
- * object as it would without it, failing where it fails.</p>
+ * one, or an object of a class that extends the class and has a Java type too, makes the function return
+ * {@code null}, and Java converts the object as it would without it, failing where it fails.</p>
  *
  * <p>What the functions of all data classes share is in a script of the run time, {@code data-copies.js}.</p>
  */
