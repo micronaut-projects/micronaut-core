@@ -1,4 +1,5 @@
 import io.micronaut.build.internal.typescript.TypeScriptToolVersions
+import io.micronaut.build.internal.typescript.TypeScriptTools
 
 plugins {
     id("io.micronaut.build.internal.convention-library")
@@ -89,4 +90,12 @@ val writeCompilerVersion = tasks.register("writeTypeScriptCompilerVersion") {
 }
 sourceSets.main {
     resources.srcDir(writeCompilerVersion)
+}
+
+// The lock that pins that release by hash, and the npm packages the tests of an application run with: a build that
+// compiles TypeScript with this module installs the native compiler from it, as the plugin of micronaut-build does.
+tasks.processResources {
+    from(rootProject.layout.projectDirectory.file(TypeScriptTools.LOCK_FILE)) {
+        into("META-INF/micronaut/typescript")
+    }
 }
