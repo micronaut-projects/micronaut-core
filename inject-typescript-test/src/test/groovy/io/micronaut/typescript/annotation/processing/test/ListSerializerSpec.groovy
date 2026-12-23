@@ -195,7 +195,7 @@ export class Computed {
         "Computed"     || true
     }
 
-    void "a type in a package that Java would read as a variable of the serializer is left to Micronaut Serialization"() {
+    void "a type in package #packageName, whose name starts as a variable of the serializer is called, has a serializer"() {
         given:
         ClassLoader classes = buildTypeScriptClassLoader(packageName, '''\
 import { Serdeable } from "java:io.micronaut.serde.annotation";
@@ -209,14 +209,67 @@ export class Item {
 
         expect:
         classes.loadClass(packageName + ".Item")
-        serializer == isWritten(classes, packageName + ".ItemSerdeListSerializer")
+        isWritten(classes, packageName + ".ItemSerdeListSerializer")
 
         where:
-        packageName  || serializer
-        "values"     || false
-        "type.items" || false
-        "p1"         || false
-        "app.values" || true
+        packageName << ["values", "type.items", "value0", "io.items", "app.values"]
+    }
+
+    void "a type that is called as one the serializer names has a serializer: #name"() {
+        given:
+        ClassLoader classes = buildTypeScriptClassLoader("app", """\
+import { Serdeable } from "java:io.micronaut.serde.annotation";
+
+@Serdeable
+export class $name {
+    constructor(readonly name: string, readonly tags: string[]) {
+    }
+}
+
+@Serdeable
+export class Holder {
+    constructor(readonly held: $name, readonly tags: string[]) {
+    }
+}
+""")
+
+        expect:
+        serializer == isWritten(classes, "app." + name + "SerdeListSerializer")
+        serializer == isWritten(classes, "app.HolderSerdeListSerializer")
+
+        where:
+        name             || serializer
+        "Encoder"        || true
+        "Argument"       || true
+        "Serializer"     || true
+        "Throwable"      || true
+        "List"           || true
+        // one the serializer inherits from its interface
+        "EncoderContext" || false
+    }
+
+    void "a property whose name is no more than text to Java has its name written"() {
+        given:
+        ClassLoader classes = buildTypeScriptClassLoader("app", '''\
+import { Serdeable } from "java:io.micronaut.serde.annotation";
+
+@Serdeable
+export class Item {
+    constructor(readonly at: string, readonly value: string, readonly index_1: string) {
+    }
+}
+
+@Serdeable
+export class Dollar {
+    constructor(readonly $ref: string) {
+    }
+}
+''')
+
+        expect:
+        isWritten(classes, "app.ItemSerdeListSerializer")
+        // the source generator reads the dollar sign as its own
+        !isWritten(classes, "app.DollarSerdeListSerializer")
     }
 
     void "a list is left to Micronaut Serialization where its processor wrote no serializer of the element"() {

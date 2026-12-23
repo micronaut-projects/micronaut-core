@@ -16,9 +16,11 @@
 package io.micronaut.typescript.processing;
 
 import io.micronaut.context.annotation.BeanProperties;
+import io.micronaut.context.annotation.Secondary;
 import io.micronaut.core.annotation.AnnotationMetadata;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.annotation.Introspected;
+import io.micronaut.core.type.Argument;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.Element;
 import io.micronaut.inject.ast.ElementQuery;
@@ -28,17 +30,36 @@ import io.micronaut.inject.ast.PropertyElement;
 import io.micronaut.inject.beans.visitor.IntrospectedTypeElementVisitor;
 import io.micronaut.inject.visitor.TypeElementVisitor;
 import io.micronaut.inject.visitor.VisitorContext;
-import io.micronaut.inject.writer.GeneratedFile;
+import io.micronaut.sourcegen.generator.SourceGenerators;
+import io.micronaut.sourcegen.model.AnnotationDef;
+import io.micronaut.sourcegen.model.ClassDef;
+import io.micronaut.sourcegen.model.ClassTypeDef;
+import io.micronaut.sourcegen.model.ExpressionDef;
+import io.micronaut.sourcegen.model.FieldDef;
+import io.micronaut.sourcegen.model.MethodDef;
+import io.micronaut.sourcegen.model.StatementDef;
+import io.micronaut.sourcegen.model.TypeDef;
+import io.micronaut.sourcegen.model.VariableDef;
+import jakarta.inject.Inject;
+import jakarta.inject.Singleton;
 import org.jspecify.annotations.Nullable;
 
+import javax.annotation.processing.Generated;
+import javax.lang.model.element.Modifier;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collection;
 import java.util.HashMap;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
-import java.util.regex.Pattern;
+import java.util.Set;
+import java.util.function.Function;
 import java.util.stream.Stream;
 
 /**
@@ -93,9 +114,8 @@ final class TypeScriptListSerializerVisitor implements TypeElementVisitor<Object
     private static final int MOST_VALUES = 60;
     private static final int DEEPEST = 3;
     private static final String NAME_SUFFIX = "SerdeListSerializer";
-    // The fields and variables of the serializer. A type in a package that starts with one of these names cannot be
-    // named there: Java reads the name as the variable.
-    private static final Pattern VARIABLES = Pattern.compile("array|at|collection|context|e|element|elements|empties|encoder|error|index|nulls|s|string|strings|type|v|values|[elpP][0-9]+");
+    // What a type cannot be called: the serializer inherits a type of this name, which Java reads the name as
+    private static final String INHERITED_TYPE = "EncoderContext";
 
     private boolean enabled;
 
@@ -115,15 +135,10 @@ final class TypeScriptListSerializerVisitor implements TypeElementVisitor<Object
         if (properties == null || count(properties) > MOST_VALUES) {
             return;
         }
-        String simpleName = type.getSimpleName() + NAME_SUFFIX;
-        Optional<GeneratedFile> file = context.visitGeneratedSourceFile(type.getPackageName(), simpleName, type);
-        if (file.isPresent()) {
-            try {
-                file.get().write(writer -> writer.write(new Source(type.getName(), serializerOf(type)).write(type.getPackageName(), simpleName, properties)));
-            } catch (IOException e) {
-                context.fail("Failed to write the serializer of a list of " + type.getName() + ": " + e.getMessage(), type);
-            }
-        }
+        ClassDef serializer = new Definition(type, type.getName() + NAME_SUFFIX).define(properties);
+        SourceGenerators.findByLanguage(context.getLanguage())
+            .orElseThrow(() -> new IllegalStateException("The Java source generator of Micronaut Sourcegen is not on the processor path"))
+            .write(serializer, context, type);
     }
 
     /**
@@ -146,7 +161,7 @@ final class TypeScriptListSerializerVisitor implements TypeElementVisitor<Object
         if (depth > DEEPEST || !type.isData() || type.isAbstract() || type.getArrayDimensions() != 0 || !type.getTypeArguments().isEmpty()
             || type.getEnclosingType().isPresent() || !type.getInterfaces().isEmpty()
             || type.getSuperType().filter(extended -> !extended.getName().equals(Object.class.getName())).isPresent()
-            || VARIABLES.matcher(type.getName().split("\\.")[0]).matches() || !saysNothing(type)) {
+            || type.getSimpleName().equals(INHERITED_TYPE) || type.getName().indexOf('$') >= 0 || !saysNothing(type)) {
             return null;
         }
         MethodElement constructor = type.getPrimaryConstructor().orElse(null);
@@ -171,7 +186,8 @@ final class TypeScriptListSerializerVisitor implements TypeElementVisitor<Object
     private static @Nullable Property property(PropertyElement property, int depth) {
         MethodElement getter = property.getReadMethod().orElse(null);
         ClassElement type = property.getType();
-        if (getter == null || property.isExcluded() || type.getArrayDimensions() != 0) {
+        // the Java source generator of Sourcegen reads a dollar sign in the name of a method as a place to fill
+        if (getter == null || getter.getName().indexOf('$') >= 0 || property.isExcluded() || type.getArrayDimensions() != 0) {
             return null;
         }
         if (SCALARS.containsKey(type.getName()) || type.getName().equals(STRING)) {
@@ -236,297 +252,382 @@ final class TypeScriptListSerializerVisitor implements TypeElementVisitor<Object
     }
 
     /**
-     * The source of the serializer of a list of a class.
+     * The serializer of a list of a class, as the model of Micronaut Sourcegen that the Java source is written from.
      */
-    private static final class Source {
+    private static final class Definition {
 
-        private static final String HEAD = """
-            package %1$s;
+        private static final ClassTypeDef ARGUMENT = ClassTypeDef.of(Argument.class);
+        private static final ClassTypeDef METADATA = ClassTypeDef.of(AnnotationMetadata.class);
+        // by its name: of a class, the model gives a method of any number of values an array of what it declares,
+        // and a list of an Object[] is no list of lists
+        private static final ClassTypeDef LISTS = ClassTypeDef.of(LIST);
+        private static final ClassTypeDef COLLECTION = ClassTypeDef.of(Collection.class);
+        private static final ClassTypeDef THROWABLE = ClassTypeDef.of(Throwable.class);
+        private static final ClassTypeDef IO_EXCEPTION = ClassTypeDef.of(IOException.class);
+        private static final ClassTypeDef ENCODER = ClassTypeDef.of("io.micronaut.serde.Encoder");
+        private static final ClassTypeDef SERIALIZER = ClassTypeDef.of("io.micronaut.serde.Serializer");
+        private static final ClassTypeDef CONTEXT = ClassTypeDef.of("io.micronaut.serde.Serializer.EncoderContext");
+        private static final ClassTypeDef FORMATTED_SERIALIZER = ClassTypeDef.of("io.micronaut.serde.FormattedSerializer");
+        private static final ClassTypeDef FORMAT = ClassTypeDef.of("io.micronaut.serde.FormatConfiguration");
+        private static final ClassTypeDef CONFIGURATION = ClassTypeDef.of(SERIALIZATION_CONFIGURATION);
+        private static final ClassTypeDef INCLUSION = ClassTypeDef.of(SERDE_CONFIG + ".SerInclude");
+        private static final ClassTypeDef SERDE_EXCEPTION = ClassTypeDef.of("io.micronaut.serde.exceptions.SerdeException");
+        private static final ClassTypeDef REFERENCE_PATH = ClassTypeDef.of("io.micronaut.serde.exceptions.path.ReferencePath");
+        private static final TypeDef BOOLEAN = TypeDef.Primitive.BOOLEAN;
+        private static final TypeDef INT = TypeDef.Primitive.INT;
+        private static final TypeDef STRINGS = TypeDef.parameterized(List.class, String.class);
+        private static final TypeDef ARGUMENTS = TypeDef.parameterized(LISTS, ARGUMENT);
+        private static final TypeDef PATHS_TYPE = TypeDef.parameterized(LISTS, ARGUMENTS);
 
-            import io.micronaut.context.annotation.Secondary;
-            import io.micronaut.core.annotation.AnnotationMetadata;
-            import io.micronaut.core.annotation.Internal;
-            import io.micronaut.core.type.Argument;
-            import io.micronaut.serde.Encoder;
-            import io.micronaut.serde.FormatConfiguration;
-            import io.micronaut.serde.FormattedSerializer;
-            import io.micronaut.serde.Serializer;
-            import io.micronaut.serde.config.SerializationConfiguration;
-            import io.micronaut.serde.config.annotation.SerdeConfig;
-            import io.micronaut.serde.exceptions.SerdeException;
-            import io.micronaut.serde.exceptions.path.ReferencePath;
-            import java.io.IOException;
-            import java.lang.Boolean;
-            import java.lang.Class;
-            import java.lang.Double;
-            import java.lang.Error;
-            import java.lang.Integer;
-            import java.lang.Iterable;
-            import java.lang.Long;
-            import java.lang.Override;
-            import java.lang.RuntimeException;
-            import java.lang.String;
-            import java.lang.SuppressWarnings;
-            import java.lang.Throwable;
-            import java.util.Collection;
-            import java.util.List;
-            import java.util.stream.Stream;
-            import javax.annotation.processing.Generated;
-            import jakarta.inject.Inject;
-            import jakarta.inject.Singleton;
+        // null in the bean, which only creates the serializers of the lists it is asked for
+        private static final FieldDef ELEMENT = FieldDef.builder("element", ARGUMENT).addModifiers(Modifier.PRIVATE, Modifier.FINAL).build();
+        // whether what is null is written, and what is empty
+        private static final FieldDef NULLS = FieldDef.builder("nulls", BOOLEAN).addModifiers(Modifier.PRIVATE, Modifier.FINAL).build();
+        private static final FieldDef EMPTIES = FieldDef.builder("empties", BOOLEAN).addModifiers(Modifier.PRIVATE, Modifier.FINAL).build();
 
-            /** Serializes a list of {@link %2$s} in one loop, where Micronaut Serialization would use the serializers it generates. */
-            @Singleton
-            @Secondary
-            @Internal
-            @Generated("Micronaut")
-            @SuppressWarnings({"rawtypes", "unchecked", "NullAway"})
-            public final class %3$s implements FormattedSerializer<Iterable<%2$s>> {
+        // what serialize keeps for an error: the place of the object in the list, the property that is being written
+        // by its place in PATHS, the list of strings that is being written, and the place in it, which counts no null
+        private static final VariableDef.Local INDEX = new VariableDef.Local("index", INT);
+        private static final VariableDef.Local AT = new VariableDef.Local("at", INT);
+        private static final VariableDef.Local WRITTEN_STRINGS = new VariableDef.Local("strings", STRINGS);
+        private static final VariableDef.Local STRING_INDEX = new VariableDef.Local("string", INT);
 
-            """;
-        private static final String CREATION = """
-                // null in the bean, which only creates the serializers of the lists it is asked for
-                private final Argument element;
-                // whether what is null is written, and what is empty
-                private final boolean nulls;
-                private final boolean empties;
+        private final ClassTypeDef type;
+        private final ClassTypeDef serializerType;
+        private final String elementSerializer;
+        private final TypeDef values;
+        private final TypeDef listArgument;
+        // the argument of each value, in the order they are written
+        private final List<FieldDef> arguments = new ArrayList<>();
+        // the arguments each value is reached by, for an error
+        private final List<ExpressionDef> paths = new ArrayList<>();
+        // the arguments that are given to an encoder, each with the serializer that would have been used for it
+        private final Map<ExpressionDef, String> serializers = new LinkedHashMap<>();
 
-                @Inject
-                public %2$s() {
-                    this(null, false, false);
-                }
-
-                private %2$s(Argument element, boolean nulls, boolean empties) {
-                    this.element = element;
-                    this.nulls = nulls;
-                    this.empties = empties;
-                }
-
-                @Override
-                public Serializer<Iterable<%1$s>> createSpecific(Serializer.EncoderContext context, Argument<? extends Iterable<%1$s>> type)
-                    throws SerdeException {
-                    Serializer others = forEveryList(context, type).createSpecific(context, type);
-                    Argument<?>[] elements = type.getTypeParameters();
-                    SerdeConfig.SerInclude inclusion = context.getSerializationConfiguration().map(SerializationConfiguration::getInclusion)
-                        .orElse(SerdeConfig.SerInclude.ALWAYS);
-                    boolean withNulls = inclusion == SerdeConfig.SerInclude.ALWAYS || inclusion == SerdeConfig.SerInclude.USE_DEFAULTS;
-                    boolean withEmpties = withNulls || inclusion == SerdeConfig.SerInclude.NON_NULL || inclusion == SerdeConfig.SerInclude.NON_ABSENT;
-                    return (withEmpties || inclusion == SerdeConfig.SerInclude.NON_EMPTY)
-                        && elements.length == 1 && elements[0].getType() == %1$s.class && !configured(type) && !configured(elements[0])
-                        && SerializationConfiguration.DEFAULT_FEATURES.equals(context.getFeatures())
-                        && others.getClass().getName().equals("io.micronaut.serde.support.serializers.CustomizedIterableSerializer")
-                        && uses(context, elements[0], "%3$s")""";
-        private static final String METHODS = """
-                        ? new %2$s(elements[0], withNulls, withEmpties) : others;
-                }
-
-                @Override
-                public Serializer<Iterable<%1$s>> createSpecific(Serializer.EncoderContext context, Argument<? extends Iterable<%1$s>> type,
-                                                                 FormatConfiguration format) throws SerdeException {
-                    Serializer others = forEveryList(context, type);
-                    return others instanceof FormattedSerializer formatted ? formatted.createSpecific(context, type, format) : others.createSpecific(context, type);
-                }
-
-                // the serializer of a list whose element says nothing of how it is serialized
-                private static Serializer forEveryList(Serializer.EncoderContext context, Argument<?> type) throws SerdeException {
-                    return context.findSerializer((Argument) Argument.of(type.getType(), Argument.OBJECT_ARGUMENT));
-                }
-
-                // whether an annotation where the list is declared says how it is serialized
-                private static boolean configured(Argument<?> type) {
-                    AnnotationMetadata metadata = type.getAnnotationMetadata();
-                    return !metadata.getValues(SerdeConfig.class.getName()).isEmpty()
-                        || Stream.concat(metadata.getAnnotationNames().stream(), metadata.getStereotypeAnnotationNames().stream())
-                            .anyMatch(name -> name.startsWith(SerdeConfig.class.getName() + "$"));
-                }
-
-                private static boolean uses(Serializer.EncoderContext context, Argument type, String serializer) throws SerdeException {
-                    return context.findSerializer(type).createSpecific(context, type).getClass().getName().equals(serializer);
-                }
-
-                @Override
-                public boolean isEmpty(Serializer.EncoderContext context, Iterable<%1$s> values) {
-                    return values == null || (values instanceof Collection<?> collection ? collection.isEmpty() : !values.iterator().hasNext());
-                }
-
-                @Override
-                public boolean isAbsent(Serializer.EncoderContext context, Iterable<%1$s> values) {
-                    return values == null;
-                }
-
-                // The failure with where it was, as the serializers of Micronaut Serialization say it: the place in the list
-                // of strings that was being written, the property, and the place of the object in the list
-                private static IOException failed(Throwable error, Argument<?> type, Iterable<?> values, int index, int at, List<String> strings, int string) {
-                    Throwable failure = error;
-                    if (strings != null && failure instanceof SerdeException described) {
-                        described.getPath().add(ReferencePath.ofCollection(strings.getClass(), PATHS[at][PATHS[at].length - 1], string));
-                    }
-                    for (int i = at < 0 ? -1 : PATHS[at].length - 1; i >= 0; i--) {
-                        Argument<?> property = PATHS[at][i];
-                        Class<?> owner = i == 0 ? %1$s.class : PATHS[at][i - 1].getType();
-                        SerdeException described = failure instanceof SerdeException known ? known
-                            : new SerdeException("Error getting property [" + property + "] of type [" + owner + "]: " + failure.getMessage(), failure);
-                        described.getPath().add(ReferencePath.ofProperty(owner, property));
-                        failure = described;
-                    }
-                    if (failure instanceof SerdeException described) {
-                        described.getPath().add(ReferencePath.ofCollection(values.getClass(), type, index));
-                    }
-                    if (failure instanceof RuntimeException unchecked) {
-                        throw unchecked;
-                    }
-                    if (failure instanceof Error unchecked) {
-                        throw unchecked;
-                    }
-                    return failure instanceof IOException known ? known : new IOException(failure);
-                }
-
-                @Override
-                public void serialize(Encoder encoder, Serializer.EncoderContext context, Argument<? extends Iterable<%1$s>> type,
-                                      Iterable<%1$s> values) throws IOException {
-                    if (element == null) {
-                        createSpecific(context, type).serialize(encoder, context, type, values);
-                        return;
-                    }
-                    int index = 0;
-                    // the property that is being written, by its place in PATHS
-                    int at = -1;
-                    // the list of strings that is being written, and the place in it, which counts no null
-                    List<String> strings = null;
-                    int string = 0;
-                    try (Encoder array = encoder.encodeArray(type)) {
-                        try {
-                            // Every value is written here, and not by a method for each object: the virtual machine
-                            // compiles such a method by itself, and a list took a third longer
-                            for (%1$s v : values) {
-                                if (v == null) {
-                                    array.encodeNull();
-                                } else {
-                                    Encoder e = array.encodeObject(element);
-            """;
-        private static final String END = """
-                                    at = -1;
-                                    e.finishStructure();
-                                }
-                                index++;
-                            }
-                        } catch (Throwable error) {
-                            throw failed(error, type, values, index, at, strings, string);
-                        }
-                    }
-                }
-            }
-            """;
-
-        private final String type;
-        private final String serializer;
-        private final StringBuilder arguments = new StringBuilder();
-        private final StringBuilder paths = new StringBuilder();
-        private final StringBuilder checks = new StringBuilder();
-        private final StringBuilder body = new StringBuilder();
-        private int count;
-
-        Source(String type, String serializer) {
-            this.type = type;
-            this.serializer = serializer;
+        Definition(ClassElement type, String name) {
+            this.type = ClassTypeDef.of(type.getName());
+            this.serializerType = ClassTypeDef.of(name);
+            this.elementSerializer = serializerOf(type);
+            this.values = TypeDef.parameterized(ClassTypeDef.of(Iterable.class), this.type);
+            this.listArgument = TypeDef.parameterized(ARGUMENT, TypeDef.wildcardSubtypeOf(values));
         }
 
-        String write(String packageName, String simpleName, List<Property> properties) {
-            write(properties, "v", "e", "", "                        ");
-            return HEAD.formatted(packageName, type, simpleName)
-                + arguments
-                + "    // what each value is reached by, for an error\n"
-                + "    private static final Argument<?>[][] PATHS = {\n" + paths + "    };\n\n"
-                + CREATION.formatted(type, simpleName, serializer).indent(4).stripTrailing() + checks + '\n'
-                + METHODS.formatted(type, simpleName) + body + END;
+        ClassDef define(List<Property> properties) {
+            // first, as it finds the arguments the other members name
+            MethodDef serialize = serialize(properties);
+            return ClassDef.builder(serializerType.getName()).addModifiers(Modifier.PUBLIC, Modifier.FINAL)
+                .addJavadoc("Serializes a list in one loop, where Micronaut Serialization would use the serializers it generates.")
+                .addAnnotation(Singleton.class).addAnnotation(Secondary.class).addAnnotation(Internal.class)
+                .addAnnotation(AnnotationDef.builder(Generated.class).addMember("value", "Micronaut").build())
+                .addAnnotation(AnnotationDef.builder(SuppressWarnings.class).addMember("value", List.of("rawtypes", "unchecked", "NullAway")).build())
+                .addSuperinterface(TypeDef.parameterized(FORMATTED_SERIALIZER, values))
+                .addFields(arguments)
+                .addField(FieldDef.builder("PATHS", PATHS_TYPE).addModifiers(Modifier.PRIVATE, Modifier.STATIC, Modifier.FINAL).initializer(LISTS.invokeStatic("of", LISTS, paths)).build())
+                .addField(ELEMENT).addField(NULLS).addField(EMPTIES)
+                .addMethod(MethodDef.constructor().addModifiers(Modifier.PUBLIC).addAnnotation(Inject.class)
+                    .build((self, parameters) -> self.invokeConstructor(ExpressionDef.nullValue(), ExpressionDef.falseValue(), ExpressionDef.falseValue())))
+                .addMethod(MethodDef.constructor().addModifiers(Modifier.PRIVATE)
+                    .addParameter(ELEMENT.getName(), ARGUMENT).addParameter(NULLS.getName(), BOOLEAN).addParameter(EMPTIES.getName(), BOOLEAN)
+                    .build((self, parameters) -> StatementDef.multi(
+                        self.field(ELEMENT).assign(parameters.get(0)), self.field(NULLS).assign(parameters.get(1)), self.field(EMPTIES).assign(parameters.get(2)))))
+                .addMethod(createSpecific()).addMethod(createSpecificOfFormat())
+                .addMethod(forEveryList()).addMethod(configured()).addMethod(namesSettings()).addMethod(uses())
+                .addMethod(isEmpty()).addMethod(isAbsent())
+                .addMethod(serialize).addMethod(failed())
+                .build();
+        }
+
+        // This serializer where the list would have had the one for every list and the element and what it holds those
+        // that Micronaut Serialization generated, and else what the list would have had
+        private MethodDef createSpecific() {
+            return overriding("createSpecific").addThrows(SERDE_EXCEPTION)
+                .addParameter("context", CONTEXT).addParameter("type", listArgument).returns(TypeDef.parameterized(SERIALIZER, values))
+                .build((self, parameters) -> {
+                    VariableDef context = parameters.get(0);
+                    VariableDef list = parameters.get(1);
+                    VariableDef.Local others = new VariableDef.Local("others", SERIALIZER);
+                    VariableDef.Local elements = new VariableDef.Local("elements", ARGUMENTS);
+                    VariableDef.Local configuration = new VariableDef.Local("configuration", TypeDef.parameterized(ClassTypeDef.of(Optional.class), CONFIGURATION));
+                    VariableDef.Local inclusion = new VariableDef.Local("inclusion", INCLUSION);
+                    VariableDef.Local withNulls = new VariableDef.Local("withNulls", BOOLEAN);
+                    VariableDef.Local withEmpties = new VariableDef.Local("withEmpties", BOOLEAN);
+                    ExpressionDef first = elements.invoke("get", ARGUMENT, ExpressionDef.constant(0));
+                    ExpressionDef.ConditionExpressionDef generated = withEmpties.isTrue().or(is(inclusion, "NON_EMPTY"))
+                        .and(elements.invoke("size", INT).equalsReferentially(ExpressionDef.constant(1)))
+                        .and(first.invoke("getType", TypeDef.CLASS).equalsReferentially(literal(type)))
+                        .and(serializerType.invokeStatic("configured", BOOLEAN, list).isFalse())
+                        .and(serializerType.invokeStatic("configured", BOOLEAN, first).isFalse())
+                        .and(CONFIGURATION.getStaticField("DEFAULT_FEATURES", TypeDef.of(Set.class)).invoke("equals", BOOLEAN, context.invoke("getFeatures", TypeDef.of(Set.class))).isTrue())
+                        .and(nameOfClass(others).invoke("equals", BOOLEAN, ExpressionDef.constant("io.micronaut.serde.support.serializers.CustomizedIterableSerializer")).isTrue())
+                        .and(uses(context, first, elementSerializer));
+                    for (Map.Entry<ExpressionDef, String> held : serializers.entrySet()) {
+                        generated = generated.and(uses(context, held.getKey(), held.getValue()));
+                    }
+                    return StatementDef.multi(
+                        others.defineAndAssign(serializerType.invokeStatic("forEveryList", SERIALIZER, context, list).invoke("createSpecific", SERIALIZER, context, list)),
+                        elements.defineAndAssign(ClassTypeDef.of(Arrays.class).invokeStatic("asList", LISTS, list.invoke("getTypeParameters", ARGUMENT.array()))),
+                        configuration.defineAndAssign(context.invoke("getSerializationConfiguration", configuration.type())),
+                        inclusion.defineAndAssign(configuration.invoke("isPresent", BOOLEAN).isTrue()
+                            .doIfElse(configuration.invoke("get", CONFIGURATION).invoke("getInclusion", INCLUSION), INCLUSION.getStaticField("ALWAYS", INCLUSION))),
+                        withNulls.defineAndAssign(is(inclusion, "ALWAYS").or(is(inclusion, "USE_DEFAULTS"))),
+                        withEmpties.defineAndAssign(withNulls.isTrue().or(is(inclusion, "NON_NULL")).or(is(inclusion, "NON_ABSENT"))),
+                        generated.doIf(serializerType.instantiate(first, withNulls, withEmpties).returning()),
+                        others.returning());
+                });
+        }
+
+        private MethodDef createSpecificOfFormat() {
+            return overriding("createSpecific").addThrows(SERDE_EXCEPTION)
+                .addParameter("context", CONTEXT).addParameter("type", listArgument).addParameter("format", FORMAT).returns(TypeDef.parameterized(SERIALIZER, values))
+                .build((self, parameters) -> serializerType.invokeStatic("forEveryList", SERIALIZER, parameters.get(0), parameters.get(1)).newLocal("others", others -> StatementDef.multi(
+                    others.instanceOf(FORMATTED_SERIALIZER).doIf(others.cast(FORMATTED_SERIALIZER).invoke("createSpecific", SERIALIZER, parameters).returning()),
+                    others.invoke("createSpecific", SERIALIZER, parameters.get(0), parameters.get(1)).returning())));
+        }
+
+        // the serializer of a list whose element says nothing of how it is serialized
+        private static MethodDef forEveryList() {
+            return MethodDef.builder("forEveryList").addModifiers(Modifier.PRIVATE, Modifier.STATIC).addThrows(SERDE_EXCEPTION)
+                .addParameter("context", CONTEXT).addParameter("type", ARGUMENT).returns(SERIALIZER)
+                .buildStatic(parameters -> parameters.get(0).invoke("findSerializer", SERIALIZER, ARGUMENT.invokeStatic("of", ARGUMENT,
+                    parameters.get(1).invoke("getType", TypeDef.CLASS), ARGUMENT.getStaticField("OBJECT_ARGUMENT", ARGUMENT))).returning());
+        }
+
+        // whether an annotation where the list is declared says how it is serialized
+        private MethodDef configured() {
+            return MethodDef.builder("configured").addModifiers(Modifier.PRIVATE, Modifier.STATIC).addParameter("type", ARGUMENT).returns(BOOLEAN)
+                .buildStatic(parameters -> parameters.get(0).invoke("getAnnotationMetadata", METADATA).newLocal("metadata", metadata ->
+                    metadata.invoke("getValues", TypeDef.of(Map.class), ExpressionDef.constant(SERDE_CONFIG)).invoke("isEmpty", BOOLEAN).isFalse()
+                        .or(serializerType.invokeStatic("namesSettings", BOOLEAN, metadata.invoke("getAnnotationNames", TypeDef.of(Set.class))).isTrue())
+                        .or(serializerType.invokeStatic("namesSettings", BOOLEAN, metadata.invoke("getStereotypeAnnotationNames", TypeDef.of(Set.class))).isTrue())
+                        .returning()));
+        }
+
+        private static MethodDef namesSettings() {
+            return MethodDef.builder("namesSettings").addModifiers(Modifier.PRIVATE, Modifier.STATIC)
+                .addParameter("annotations", TypeDef.parameterized(Set.class, String.class)).returns(BOOLEAN)
+                .buildStatic(parameters -> StatementDef.multi(
+                    forEach(parameters.get(0), "names", "name", TypeDef.STRING, name ->
+                        name.invoke("startsWith", BOOLEAN, ExpressionDef.constant(SERDE_CONFIG + "$")).isTrue().doIf(ExpressionDef.trueValue().returning())),
+                    ExpressionDef.falseValue().returning()));
+        }
+
+        private static MethodDef uses() {
+            return MethodDef.builder("uses").addModifiers(Modifier.PRIVATE, Modifier.STATIC).addThrows(SERDE_EXCEPTION)
+                .addParameter("context", CONTEXT).addParameter("type", ARGUMENT).addParameter("serializer", TypeDef.STRING).returns(BOOLEAN)
+                .buildStatic(parameters -> nameOfClass(parameters.get(0).invoke("findSerializer", SERIALIZER, parameters.get(1)).invoke("createSpecific", SERIALIZER, parameters.get(0), parameters.get(1)))
+                    .invoke("equals", BOOLEAN, parameters.get(2)).returning());
+        }
+
+        private ExpressionDef.ConditionExpressionDef uses(ExpressionDef context, ExpressionDef argument, String serializer) {
+            return serializerType.invokeStatic("uses", BOOLEAN, context, argument, ExpressionDef.constant(serializer)).isTrue();
+        }
+
+        private MethodDef isEmpty() {
+            return overriding("isEmpty").addParameter("context", CONTEXT).addParameter("values", values).returns(BOOLEAN)
+                .build((self, parameters) -> {
+                    VariableDef list = parameters.get(1);
+                    return StatementDef.multi(
+                        list.isNull().doIf(ExpressionDef.trueValue().returning()),
+                        list.instanceOf(COLLECTION).doIf(list.cast(COLLECTION).invoke("isEmpty", BOOLEAN).returning()),
+                        list.invoke("iterator", TypeDef.of(Iterator.class)).invoke("hasNext", BOOLEAN).isFalse().returning());
+                });
+        }
+
+        private MethodDef isAbsent() {
+            return overriding("isAbsent").addParameter("context", CONTEXT).addParameter("values", values).returns(BOOLEAN)
+                .build((self, parameters) -> parameters.get(1).isNull().returning());
+        }
+
+        // Every value is written in the loop, and not by a method for each object: the virtual machine compiles such a
+        // method by itself, and a list took a third longer
+        private MethodDef serialize(List<Property> properties) {
+            return overriding("serialize").addThrows(IO_EXCEPTION)
+                .addParameter("encoder", ENCODER).addParameter("context", CONTEXT).addParameter("type", listArgument).addParameter("values", values)
+                .build((self, parameters) -> {
+                    VariableDef encoder = parameters.get(0);
+                    VariableDef context = parameters.get(1);
+                    VariableDef list = parameters.get(2);
+                    VariableDef objects = parameters.get(3);
+                    VariableDef.Local array = new VariableDef.Local("array", ENCODER);
+                    VariableDef.Local object = new VariableDef.Local("object", ENCODER);
+                    StatementDef each = forEach(objects, "objects", "value", type, value -> StatementDef.multi(
+                        value.ifNull(array.invoke("encodeNull", TypeDef.VOID), StatementDef.multi(
+                            object.defineAndAssign(array.invoke("encodeObject", ENCODER, self.field(ELEMENT))),
+                            written(self, properties, value, object, List.of()),
+                            AT.assign(ExpressionDef.constant(-1)),
+                            object.invoke("finishStructure", TypeDef.VOID))),
+                        next(INDEX)));
+                    return StatementDef.multi(
+                        self.field(ELEMENT).ifNull(StatementDef.multi(
+                            self.invoke("createSpecific", SERIALIZER, context, list).invoke("serialize", TypeDef.VOID, parameters),
+                            new StatementDef.Return(null))),
+                        INDEX.defineAndAssign(ExpressionDef.constant(0)),
+                        AT.defineAndAssign(ExpressionDef.constant(-1)),
+                        WRITTEN_STRINGS.defineAndAssign(ExpressionDef.nullValue()),
+                        STRING_INDEX.defineAndAssign(ExpressionDef.constant(0)),
+                        array.defineAndAssign(encoder.invoke("encodeArray", ENCODER, list)),
+                        each.doTry().doCatch(Throwable.class, error ->
+                            serializerType.invokeStatic("failed", IO_EXCEPTION, array, error, list, objects, INDEX, AT, WRITTEN_STRINGS, STRING_INDEX).doThrow()),
+                        array.invoke("close", TypeDef.VOID));
+                });
         }
 
         // The statements that write the properties of the object a variable holds with the encoder another holds
-        private void write(List<Property> properties, String object, String encoder, String path, String indent) {
+        private StatementDef written(VariableDef.This self, List<Property> properties, ExpressionDef object, ExpressionDef encoder, List<ExpressionDef> path) {
+            List<StatementDef> statements = new ArrayList<>();
             for (Property property : properties) {
-                int at = count++;
-                String argument = "P" + at;
-                String here = path.isEmpty() ? argument : path + ", " + argument;
-                paths.append("        {").append(here).append("},\n");
-                line(indent, "at = " + at + ";");
-                String value = "p" + at;
-                String read = object + "." + property.getter() + "()";
-                String key = encoder + ".encodeKey(" + quoted(property.name()) + ");";
+                int place = arguments.size();
                 String scalar = SCALARS.get(property.type());
-                if (scalar != null && property.type().indexOf('.') < 0) {
-                    argument(argument, "Argument.of(" + primitive(scalar) + ".class)", property);
-                    line(indent, key);
-                    line(indent, encoder + "." + scalar + "(" + read + ");");
+                TypeDef declared = declared(property);
+                FieldDef field = FieldDef.builder("P" + place, ARGUMENT).addModifiers(Modifier.PRIVATE, Modifier.STATIC, Modifier.FINAL)
+                    .initializer(argument(property, scalar, declared).invoke("withName", ARGUMENT, ExpressionDef.constant(property.name()))).build();
+                arguments.add(field);
+                ExpressionDef argument = serializerType.getStaticField(field);
+                List<ExpressionDef> here = Stream.concat(path.stream(), Stream.of(argument)).toList();
+                paths.add(LISTS.invokeStatic("of", LISTS, here));
+                statements.add(AT.assign(ExpressionDef.constant(place)));
+                StatementDef key = encoder.invoke("encodeKey", TypeDef.VOID, ExpressionDef.constant(property.name()));
+                ExpressionDef read = object.invoke(property.getter(), declared);
+                if (scalar != null && declared.isPrimitive()) {
+                    statements.add(key);
+                    statements.add(encoder.invoke(scalar, TypeDef.VOID, read));
                     continue;
                 }
-                line(indent, declared(property) + " " + value + " = " + read + ";");
-                // what may be left out by the setting for what is included: null, and what is empty
-                line(indent, "if (" + value + " == null) {");
-                line(indent, "    if (nulls) {");
-                line(indent, "        " + key);
-                line(indent, "        " + encoder + ".encodeNull();");
-                line(indent, "    }");
-                boolean mayBeEmpty = property.type().equals(STRING) || property.type().equals(LIST);
-                line(indent, mayBeEmpty ? "} else if (empties || !" + value + ".isEmpty()) {" : "} else {");
-                String inner = indent + "    ";
-                line(inner, key);
+                VariableDef.Local value = new VariableDef.Local("value" + place, declared);
+                StatementDef some;
                 if (scalar != null) {
-                    argument(argument, "Argument.of(" + primitive(scalar) + ".class)", property);
-                    line(inner, encoder + "." + scalar + "(" + value + ");");
+                    some = encoder.invoke(scalar, TypeDef.VOID, value);
                 } else if (property.type().equals(STRING)) {
-                    argument(argument, "Argument.of(String.class)", property);
-                    line(inner, encoder + ".encodeString(" + value + ");");
-                } else if (property.type().equals(LIST)) {
-                    argument(argument, "Argument.of(List.class, new Argument[] {Argument.ofTypeVariable(String.class, \"E\")})", property);
-                    checks.append("\n            && uses(context, ").append(argument).append(", \"io.micronaut.serde.support.serializers.StringIterableSerializer\")");
-                    line(inner, "Encoder l" + at + " = " + encoder + ".encodeArray(" + argument + ");");
-                    line(inner, "strings = " + value + ";");
-                    line(inner, "string = 0;");
-                    line(inner, "for (String s : " + value + ") {");
-                    line(inner, "    if (s == null) {");
-                    line(inner, "        l" + at + ".encodeNull();");
-                    line(inner, "    } else {");
-                    line(inner, "        l" + at + ".encodeString(s);");
-                    line(inner, "        string++;");
-                    line(inner, "    }");
-                    line(inner, "}");
-                    line(inner, "strings = null;");
-                    line(inner, "l" + at + ".finishStructure();");
+                    some = encoder.invoke("encodeString", TypeDef.VOID, value);
+                } else if (property.nested() == null) {
+                    some = writtenStrings(encoder, argument, value);
                 } else {
-                    argument(argument, "Argument.of(" + property.type() + ".class)", property);
-                    checks.append("\n            && uses(context, ").append(argument).append(", \"").append(property.serializer()).append("\")");
-                    line(inner, "Encoder e" + at + " = " + encoder + ".encodeObject(" + argument + ");");
-                    write(property.nested() == null ? List.of() : property.nested(), value, "e" + at, here, inner);
-                    line(inner, "at = " + at + ";");
-                    line(inner, "e" + at + ".finishStructure();");
+                    serializers.put(argument, Objects.requireNonNull(property.serializer()));
+                    VariableDef.Local nested = new VariableDef.Local("object" + place, ENCODER);
+                    some = StatementDef.multi(
+                        nested.defineAndAssign(encoder.invoke("encodeObject", ENCODER, argument)),
+                        written(self, property.nested(), value, nested, here),
+                        AT.assign(ExpressionDef.constant(place)),
+                        nested.invoke("finishStructure", TypeDef.VOID));
                 }
-                line(indent, "}");
+                // what may be left out by the setting for what is included: null, and what is empty
+                some = StatementDef.multi(key, some);
+                if (property.type().equals(STRING) || property.type().equals(LIST)) {
+                    some = self.field(EMPTIES).isTrue().or(value.invoke("isEmpty", BOOLEAN).isFalse()).doIf(some);
+                }
+                statements.add(value.defineAndAssign(read));
+                statements.add(value.ifNull(self.field(NULLS).ifTrue(StatementDef.multi(key, encoder.invoke("encodeNull", TypeDef.VOID))), some));
             }
+            return StatementDef.multi(statements);
         }
 
-        private void argument(String name, String type, Property property) {
-            arguments.append("    private static final Argument ").append(name).append(" = ").append(type).append(".withName(").append(quoted(property.name())).append(");\n");
+        private StatementDef writtenStrings(ExpressionDef encoder, ExpressionDef argument, VariableDef value) {
+            serializers.put(argument, "io.micronaut.serde.support.serializers.StringIterableSerializer");
+            VariableDef.Local texts = new VariableDef.Local("texts", ENCODER);
+            return StatementDef.multi(
+                texts.defineAndAssign(encoder.invoke("encodeArray", ENCODER, argument)),
+                WRITTEN_STRINGS.assign(value),
+                STRING_INDEX.assign(ExpressionDef.constant(0)),
+                forEach(value, "each", "text", TypeDef.STRING, text -> text.ifNull(
+                    texts.invoke("encodeNull", TypeDef.VOID),
+                    StatementDef.multi(texts.invoke("encodeString", TypeDef.VOID, text), next(STRING_INDEX)))),
+                WRITTEN_STRINGS.assign(ExpressionDef.nullValue()),
+                texts.invoke("finishStructure", TypeDef.VOID));
         }
 
-        private void line(String indent, String line) {
-            body.append(indent).append(line).append('\n');
+        // The failure with where it was, as the serializers of Micronaut Serialization say it: the place in the list
+        // of strings that was being written, the property, and the place of the object in the list. It closes the
+        // encoder of the list too, as a try statement with resources does.
+        private MethodDef failed() {
+            return MethodDef.builder("failed").addModifiers(Modifier.PRIVATE, Modifier.STATIC).returns(IO_EXCEPTION)
+                .addParameter("array", ENCODER).addParameter("error", THROWABLE).addParameter("type", ARGUMENT).addParameter("values", TypeDef.of(Iterable.class))
+                .addParameter(INDEX.name(), INT).addParameter(AT.name(), INT).addParameter(WRITTEN_STRINGS.name(), STRINGS).addParameter(STRING_INDEX.name(), INT)
+                .buildStatic(parameters -> {
+                    VariableDef array = parameters.get(0);
+                    VariableDef at = parameters.get(5);
+                    VariableDef strings = parameters.get(6);
+                    VariableDef.Local failure = new VariableDef.Local("failure", THROWABLE);
+                    VariableDef.Local path = new VariableDef.Local("path", ARGUMENTS);
+                    VariableDef.Local place = new VariableDef.Local("place", INT);
+                    VariableDef.Local property = new VariableDef.Local("property", ARGUMENT);
+                    VariableDef.Local owner = new VariableDef.Local("owner", TypeDef.CLASS);
+                    ExpressionDef.ConditionExpressionDef described = failure.instanceOf(SERDE_EXCEPTION);
+                    StatementDef properties = StatementDef.multi(
+                        path.defineAndAssign(serializerType.getStaticField("PATHS", PATHS_TYPE).invoke("get", ARGUMENTS, at)),
+                        place.defineAndAssign(path.invoke("size", INT).math(ExpressionDef.MathBinaryOperation.OpType.SUBTRACTION, ExpressionDef.constant(1))),
+                        strings.isNonNull().and(described).doIf(reached(failure, "ofCollection", strings.invokeGetClass(), path.invoke("get", ARGUMENT, place), parameters.get(7))),
+                        place.compare(ExpressionDef.ComparisonOperation.OpType.GREATER_THAN_OR_EQUAL, ExpressionDef.constant(0)).whileLoop(StatementDef.multi(
+                            property.defineAndAssign(path.invoke("get", ARGUMENT, place)),
+                            place.assign(place.math(ExpressionDef.MathBinaryOperation.OpType.SUBTRACTION, ExpressionDef.constant(1))),
+                            owner.defineAndAssign(place.compare(ExpressionDef.ComparisonOperation.OpType.LESS_THAN, ExpressionDef.constant(0))
+                                .doIfElse(literal(type), path.invoke("get", ARGUMENT, place).invoke("getType", TypeDef.CLASS))),
+                            described.isFalse().doIf(failure.assign(SERDE_EXCEPTION.instantiate(
+                                ExpressionDef.constant("Error getting property [").stringConcat(property).stringConcat(ExpressionDef.constant("] of type [")).stringConcat(owner)
+                                    .stringConcat(ExpressionDef.constant("]: ")).stringConcat(failure.invoke("getMessage", TypeDef.STRING)),
+                                failure))),
+                            reached(failure, "ofProperty", owner, property))));
+                    return StatementDef.multi(
+                        failure.defineAndAssign(parameters.get(1)),
+                        at.compare(ExpressionDef.ComparisonOperation.OpType.GREATER_THAN_OR_EQUAL, ExpressionDef.constant(0)).doIf(properties),
+                        described.doIf(reached(failure, "ofCollection", parameters.get(3).invokeGetClass(), parameters.get(2), parameters.get(4))),
+                        array.invoke("close", TypeDef.VOID).doTry().doCatch(Throwable.class, closing -> failure.invoke("addSuppressed", TypeDef.VOID, closing)),
+                        thrown(failure, RuntimeException.class),
+                        thrown(failure, Error.class),
+                        failure.instanceOf(IO_EXCEPTION).doIf(failure.cast(IO_EXCEPTION).returning()),
+                        IO_EXCEPTION.instantiate(failure).returning());
+                });
         }
 
-        private static String declared(Property property) {
-            return property.type().equals(LIST) ? "List<String>" : property.nested() != null ? property.type() : simple(property.type());
+        private static StatementDef reached(ExpressionDef failure, String kind, ExpressionDef... place) {
+            return failure.cast(SERDE_EXCEPTION).invoke("getPath", TypeDef.of(Collection.class)).invoke("add", BOOLEAN, REFERENCE_PATH.invokeStatic(kind, REFERENCE_PATH, place));
         }
 
-        // the primitive type an encoder's method writes, which an error names for a Long too
-        private static String primitive(String method) {
-            return method.substring("encode".length()).toLowerCase(Locale.ROOT);
+        private static StatementDef thrown(ExpressionDef failure, Class<? extends Throwable> unchecked) {
+            return failure.instanceOf(ClassTypeDef.of(unchecked)).doIf(failure.cast(unchecked).doThrow());
         }
 
-        private static String simple(String type) {
-            return type.substring(type.lastIndexOf('.') + 1);
+        // what is done for each element of an Iterable, by an Iterator as the model has no other loop
+        private static StatementDef forEach(ExpressionDef iterable, String iterator, String name, TypeDef type, Function<VariableDef, StatementDef> body) {
+            VariableDef.Local iterated = new VariableDef.Local(iterator, TypeDef.parameterized(ClassTypeDef.of(Iterator.class), type));
+            return StatementDef.multi(
+                iterated.defineAndAssign(iterable.invoke("iterator", iterated.type())),
+                iterated.invoke("hasNext", BOOLEAN).isTrue().whileLoop(iterated.invoke("next", type).newLocal(name, body)));
         }
 
-        private static String quoted(String text) {
-            return "\"" + text.replace("\\", "\\\\").replace("\"", "\\\"") + "\"";
+        private static StatementDef next(VariableDef.Local place) {
+            return place.assign(place.math(ExpressionDef.MathBinaryOperation.OpType.ADDITION, ExpressionDef.constant(1)));
+        }
+
+        private static ExpressionDef.ConditionExpressionDef is(ExpressionDef inclusion, String constant) {
+            return inclusion.equalsReferentially(INCLUSION.getStaticField(constant, INCLUSION));
+        }
+
+        private static ExpressionDef nameOfClass(ExpressionDef object) {
+            return object.invokeGetClass().invoke("getName", TypeDef.STRING);
+        }
+
+        private static ExpressionDef literal(TypeDef type) {
+            return new ExpressionDef.Constant(TypeDef.CLASS, type);
+        }
+
+        private static MethodDef.MethodDefBuilder overriding(String method) {
+            return MethodDef.builder(method).overrides().addAnnotation(Override.class).addModifiers(Modifier.PUBLIC);
+        }
+
+        // the argument Micronaut Serialization has for a property, but for its name: the primitive type for a Long too
+        private static ExpressionDef argument(Property property, @Nullable String scalar, TypeDef declared) {
+            if (scalar != null) {
+                return ARGUMENT.invokeStatic("of", ARGUMENT, literal(TypeDef.primitive(scalar.substring("encode".length()).toLowerCase(Locale.ROOT))));
+            }
+            return property.type().equals(LIST)
+                ? ARGUMENT.invokeStatic("of", ARGUMENT, literal(LISTS), ARGUMENT.invokeStatic("ofTypeVariable", ARGUMENT, literal(TypeDef.STRING), ExpressionDef.constant("E")))
+                : ARGUMENT.invokeStatic("of", ARGUMENT, literal(declared));
+        }
+
+        private static TypeDef declared(Property property) {
+            return property.type().equals(LIST) ? STRINGS
+                : SCALARS.containsKey(property.type()) && property.type().indexOf('.') < 0 ? TypeDef.primitive(property.type())
+                : ClassTypeDef.of(property.type());
         }
     }
 }
