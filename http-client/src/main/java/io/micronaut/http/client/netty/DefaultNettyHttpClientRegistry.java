@@ -31,6 +31,7 @@ import io.micronaut.core.annotation.AnnotationMetadata;
 import io.micronaut.core.annotation.Internal;
 import org.jspecify.annotations.Nullable;
 import io.micronaut.core.convert.ConversionService;
+import io.micronaut.core.naming.NameUtils;
 import io.micronaut.core.type.Argument;
 import io.micronaut.core.util.StringUtils;
 import io.micronaut.http.MediaType;
@@ -59,7 +60,6 @@ import io.micronaut.http.client.StreamingHttpClientRegistry;
 import io.micronaut.http.client.annotation.Client;
 import io.micronaut.http.client.exceptions.HttpClientException;
 import io.micronaut.http.client.filter.ClientFilterResolutionContext;
-import io.micronaut.http.client.internal.ClientConfigurationLookup;
 import io.micronaut.http.client.netty.ssl.ClientSslBuilder;
 import io.micronaut.http.client.netty.ssl.NettyClientSslFactory;
 import io.micronaut.http.client.sse.SseClient;
@@ -584,7 +584,10 @@ class DefaultNettyHttpClientRegistry implements AutoCloseable,
             if (configurationClass != null) {
                 configuration = (HttpClientConfiguration) this.beanContext.getBean(configurationClass);
             } else if (clientId != null) {
-                configuration = ClientConfigurationLookup.find(this.beanContext, clientId, defaultHttpClientConfiguration);
+                // the load balancer converts the id to kebab case too
+                configuration = this.beanContext.findBean(HttpClientConfiguration.class, Qualifiers.byName(clientId))
+                    .or(() -> this.beanContext.findBean(HttpClientConfiguration.class, Qualifiers.byName(NameUtils.hyphenate(clientId))))
+                    .orElse(defaultHttpClientConfiguration);
             } else {
                 configuration = defaultHttpClientConfiguration;
             }

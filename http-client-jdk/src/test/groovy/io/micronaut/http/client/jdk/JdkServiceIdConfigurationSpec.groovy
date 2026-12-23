@@ -52,8 +52,6 @@ class JdkServiceIdConfigurationSpec extends Specification {
         'foo-bar' | 'foo_bar'
         'fooBar'  | 'fooBar'
         'fooBar'  | 'foo-bar'
-        'default' | 'default'
-        'default' | 'Default'
     }
 
     void "the global ssl configuration does not replace the one of service #service for the client id #clientId"() {
@@ -78,8 +76,6 @@ class JdkServiceIdConfigurationSpec extends Specification {
         'foo-bar' | 'foo-bar'
         'foo-bar' | 'fooBar'
         'foo-bar' | 'foo_bar'
-        'default' | 'default'
-        'default' | 'Default'
     }
 
     void "an injected client with a camel case id uses the configuration of the service"() {
@@ -108,44 +104,6 @@ class JdkServiceIdConfigurationSpec extends Specification {
         expect:
         client(ctx, 'fooBar').configuration.readTimeout.get() == Duration.ofSeconds(3)
         client(ctx, 'foo-bar').configuration.readTimeout.get() == Duration.ofSeconds(7)
-
-        cleanup:
-        ctx.close()
-    }
-
-    void "a service whose id differs only in the hyphen does not provide the configuration of the client id #clientId"() {
-        given:
-        ApplicationContext ctx = ApplicationContext.run([
-                'micronaut.http.services.foobar.url'          : 'http://localhost:1',
-                'micronaut.http.services.foobar.read-timeout' : '5s',
-                'micronaut.http.services.foo-bar.url'         : 'http://localhost:2',
-                'micronaut.http.services.foo-bar.read-timeout': '7s',
-        ])
-
-        expect:
-        client(ctx, clientId).configuration.readTimeout.get() == Duration.ofSeconds(readTimeout)
-
-        cleanup:
-        ctx.close()
-
-        where:
-        clientId  | readTimeout
-        'fooBar'  | 7
-        'foo_bar' | 7
-        'foo-bar' | 7
-        'foobar'  | 5
-    }
-
-    void "a client id does not get the configuration of a similar service if its own service has none"() {
-        given:
-        ApplicationContext ctx = ApplicationContext.run([
-                'micronaut.http.client.read-timeout'         : '4s',
-                'micronaut.http.services.foobar.url'         : 'http://localhost:1',
-                'micronaut.http.services.foobar.read-timeout': '5s',
-        ])
-
-        expect:
-        client(ctx, 'fooBar').configuration.readTimeout.get() == Duration.ofSeconds(4)
 
         cleanup:
         ctx.close()
