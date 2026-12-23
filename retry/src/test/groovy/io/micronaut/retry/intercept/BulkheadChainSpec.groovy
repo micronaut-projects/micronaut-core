@@ -383,67 +383,33 @@ class BulkheadChainSpec extends Specification {
         context.close()
     }
 
-    void "a call that read its plan before the configuration changed takes a place of the bulkhead there is now, of #method as [#name] with 1"() {
-        given:
-        ApplicationContext context = start('spec.refreshed': true, 'chain.refreshed': 2)
-        Refreshed refreshed = context.getBean(Refreshed)
-        ExecutableMethod<?, ?> executable = context.getBeanDefinition(Refreshed).getRequiredMethod(method)
-        BulkheadPlan now = BulkheadPlan.of(executable, context.conversionService)
-        BulkheadPlan before = new BulkheadPlan(name, 1, TimeUnit.SECONDS.toNanos(30))
-
-        expect: "also where it changed between its plan and those of the other methods being read"
-        !refreshed."$method"().done
-        !context.getBean(BulkheadInterceptor).intercept(late(refreshed, executable, plans(before, now))).done
-
-        when: "the bulkhead there is now is full, and has no wait"
-        CompletableFuture<String> refused = context.getBean(BulkheadInterceptor).intercept(late(refreshed, executable, plans(before, now)))
-
-        then: "the call does not wait as its plan before said"
-        refused.done
-        failure(refused) instanceof BulkheadFullException
-        failure(refreshed."$method"()) instanceof BulkheadFullException
-
-        and: "what was is not brought back"
-        !context.getBean(BulkheadRegistry).names.contains("chain-gone")
-
-        cleanup:
-        context.close()
-
-        where:
-        method    | name              | plans
-        "unnamed" | ""                | { b, n -> [b, n] }
-        "unnamed" | "chain-refreshed" | { b, n -> [b, n] }
-        "unnamed" | "chain-refreshed" | { b, n -> [b, b, n] }
-        "one"     | "chain-refreshed" | { b, n -> [b, n] }
-        "one"     | "chain-refreshed" | { b, n -> [b, b, n] }
-        "one"     | ""                | { b, n -> [b, n] }
-        "one"     | ""                | { b, n -> [b, b, n] }
-        "one"     | "chain-gone"      | { b, n -> [b, n] }
-        "one"     | "chain-gone"      | { b, n -> [b, b, n] }
-        "unnamed" | "chain-gone"      | { b, n -> [b, b, n] }
-    }
-
-    void "the only method of a name that the configuration changes while its call chooses finds the bulkhead of the new one full, and leaves none of the old"() {
-        given: "a method of a, which has a wait, and a full bulkhead of another name"
+    void "a method that the configuration changes while its call chooses finds the bulkhead of the new one full, and leaves none of the old"() {
+        given: "a method of a, which has a wait and only a call tells of, and a full bulkhead of another name"
         ApplicationContext context = start('spec.moved': true, 'moved.name': 'a', 'moved.number': 1, 'moved.wait': '30s')
         Moved moved = context.getBean(Moved)
         moved.full()
         ExecutableMethod<?, ?> executable = context.getBeanDefinition(Moved).getRequiredMethod("moved")
         int reads = 0
-        MethodInvocationContext<Object, Object> call = Stub(MethodInvocationContext) {
-            getTarget() >> moved
-            getExecutableMethod() >> executable
+        ExecutableMethod<?, ?> called = Stub(ExecutableMethod) {
             getDeclaringType() >> executable.declaringType
             getMethodName() >> executable.methodName
-            getReturnType() >> executable.returnType
+            getAnnotation(Bulkhead) >> executable.getAnnotation(Bulkhead)
             getCachedValue(_, _) >> {
                 BulkheadPlan plan = BulkheadPlan.of(executable, context.conversionService)
-                if (++reads == 2) {
-                    // after the call read its plan to choose by
+                if (++reads == 1) {
+                    // after the methods before it were read
                     supply(context, ['moved.name': 'moved-full', 'moved.number': 1, 'moved.wait': '0s'])
                 }
                 plan
             }
+        }
+        MethodInvocationContext<Object, Object> call = Stub(MethodInvocationContext) {
+            hasStereotype(Bulkhead) >> true
+            getTarget() >> moved
+            getExecutableMethod() >> called
+            getDeclaringType() >> executable.declaringType
+            getMethodName() >> executable.methodName
+            getReturnType() >> executable.returnType
             proceed(_) >> new CompletableFuture<String>()
         }
 
@@ -457,18 +423,6 @@ class BulkheadChainSpec extends Specification {
 
         cleanup:
         context.close()
-    }
-
-    private MethodInvocationContext<Object, Object> late(Object bean, ExecutableMethod<?, ?> executable, List<BulkheadPlan> plans) {
-        Stub(MethodInvocationContext) {
-            getTarget() >> bean
-            getExecutableMethod() >> executable
-            getDeclaringType() >> executable.declaringType
-            getMethodName() >> executable.methodName
-            getReturnType() >> executable.returnType
-            getCachedValue(_, _) >>> plans
-            proceed(_) >> new CompletableFuture<String>()
-        }
     }
 
     void "a method follows the name and the number the configuration gives it, #description"() {
@@ -707,6 +661,78 @@ class BulkheadChainSpec extends Specification {
 
         cleanup:
         context.close()
+    }
+
+    void "a bean that came after the start follows the configuration, #description"() {
+        given:
+        ApplicationContext context = start(configuration(before))
+        context.registerSingleton(Account, new Account(), Qualifiers.byName("late"))
+        PerAccount late = context.getBean(PerAccount, Qualifiers.byName("late"))
+        BulkheadRegistry registry = context.getBean(BulkheadRegistry)
+
+        when: "its method is called"
+        CompletableFuture<String> first = late.configured()
+
+        then:
+        first.done == (before.number == "none")
+
+        when: "the configuration changes"
+        supply(context, configuration(after))
+
+        then: "the registry knows of it without a call"
+        registry.names.findAll { it in ["archive", "other"] } == names as Set
+        !after.name || registry.findSnapshot(after.name).get().maxConcurrent() == after.number
+
+        and: "the next calls go by it"
+        after.number == "none"
+            ? failure(late.configured()).message.contains("[none]")
+            : (1..after.number).every { !late.configured().done }
+        after.number == "none" || failure(late.configured()) instanceof BulkheadFullException
+
+        cleanup:
+        context.close()
+
+        where:
+        description                       | before                            | after                        | names
+        "from none to a name"             | [name: "", number: 1]             | [name: "archive", number: 1] | ["archive"]
+        "from none to another number"     | [name: "", number: 1]             | [name: "", number: 2]        | []
+        "from a name to none"             | [name: "archive", number: 1]      | [name: "", number: 1]        | []
+        "to another name"                 | [name: "archive", number: 1]      | [name: "other", number: 1]   | ["other"]
+        "to another number"               | [name: "archive", number: 1]      | [name: "archive", number: 2] | ["archive"]
+        "to a number that cannot be read" | [name: "archive", number: 1]      | [name: "", number: "none"]   | ["archive"]
+        "from one that cannot be read"    | [name: "archive", number: "none"] | [name: "archive", number: 1] | ["archive"]
+        "from none that cannot be read"   | [name: "", number: "none"]        | [name: "", number: 1]        | []
+    }
+
+    private static Map<String, Object> configuration(Map<String, Object> bulkhead) {
+        ['account.name': bulkhead.name, 'account.number': bulkhead.number]
+    }
+
+    void "a call of a method whose bulkhead was chosen takes no lock, #description"() {
+        given:
+        ApplicationContext context = start('spec.moved': true, 'moved.name': name, 'moved.number': 2, 'account.name': name, 'account.number': 2)
+        context.registerSingleton(Account, new Account(), Qualifiers.byName("late"))
+        Moved moved = context.getBean(Moved)
+        PerAccount late = context.getBean(PerAccount, Qualifiers.byName("late"))
+        chosen(moved, late)
+
+        when: "another call goes on while this thread holds the lock"
+        context.getBean(NamedBulkheads).lock().lock()
+        boolean done = CompletableFuture.supplyAsync { chosen(moved, late).done }.get(5, TimeUnit.SECONDS)
+
+        then: "it has the second place"
+        !done
+
+        cleanup:
+        context.getBean(NamedBulkheads).lock().unlock()
+        context.close()
+
+        where:
+        description                                           | name      | chosen
+        "with a name"                                         | "archive" | { m, l -> m.moved() }
+        "without a name"                                      | ""        | { m, l -> m.moved() }
+        "with a name, of a bean that came after the start"    | "archive" | { m, l -> l.configured() }
+        "without a name, of a bean that came after the start" | ""        | { m, l -> l.configured() }
     }
 
     void "a method is recorded once, whether the start or its first call tells of it"() {

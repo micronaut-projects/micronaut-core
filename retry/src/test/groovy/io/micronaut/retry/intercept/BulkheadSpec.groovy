@@ -497,14 +497,17 @@ class BulkheadSpec extends Specification {
         BeanDefinition<Calls> definition = context.getBeanDefinition(Calls)
         ExecutableMethod<?, ?> method = definition.getRequiredMethod("disagreeOne")
         BeanExecutableMethod<Bulkhead> one = new BeanExecutableMethod<>(definition, method)
-        BulkheadPlan plan = BulkheadPlan.of(method, ConversionService.SHARED)
 
         when: "a call comes before the watch"
-        BulkheadPermits permits = named.join(method, plan)
+        NamedBulkheads.Declaration called = named.declaration(method)
+        named.plan(called)
+        BulkheadPermits permits = named.join(called)
         named.onChange(new ExecutableMethodChange<Bulkhead>([one], [], [one], false))
 
         then: "the bulkhead stays"
-        named.join(method, plan).is(permits)
+        called.gone
+        !named.declaration(method).is(called)
+        named.join(named.declaration(method)).is(permits)
         named.@declared.size() == 1
 
         when:

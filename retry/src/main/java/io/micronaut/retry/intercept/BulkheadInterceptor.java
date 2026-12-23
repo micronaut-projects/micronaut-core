@@ -46,7 +46,6 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
@@ -60,7 +59,6 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.function.Function;
 
 /**
  * A {@link MethodInterceptor} that limits how many calls of a method run at the same time, as its
@@ -84,11 +82,10 @@ public final class BulkheadInterceptor implements MethodInterceptor<Object, Obje
     private final @Nullable BeanWatch watch;
     private final NamedBulkheads named;
     /**
-     * The bulkhead each method has, with the plan it was chosen for: a call whose plan is still that one takes it
-     * without a lock, and any other chooses anew, whatever changed. Changed under the lock of {@link #named} only.
+     * The bulkhead each method has, with the declaration and the plan it was chosen for: a call takes it without a lock
+     * while the declaration says the same, and chooses anew when it does not, whatever changed. Changed under the lock of {@link #named} only.
      */
     private final Map<Key, Chosen> chosen = new ConcurrentHashMap<>();
-    private final Function<ExecutableMethod<?, ?>, BulkheadPlan> planOf;
 
     /**
      * @param conversionService The conversion service
@@ -106,7 +103,6 @@ public final class BulkheadInterceptor implements MethodInterceptor<Object, Obje
         this.scheduler = (ScheduledExecutorService) executorService;
         this.resumes = blockingExecutor;
         this.named = named;
-        this.planOf = method -> BulkheadPlan.of(method, conversionService);
         this.watch = beanContext instanceof WatchableBeanContext watchable ? watchable.methods(Bulkhead.class).watch(this::drop) : null;
     }
 
@@ -150,13 +146,7 @@ public final class BulkheadInterceptor implements MethodInterceptor<Object, Obje
     @Nullable
     @Override
     public Object intercept(MethodInvocationContext<Object, Object> context) {
-        BulkheadPlan plan;
-        try {
-            plan = plan(context);
-        } catch (RuntimeException e) {
-            return InterceptedMethod.of(context, conversionService).handleException(e);
-        }
-        if (plan.maxConcurrent() == BulkheadPlan.NONE) {
+        if (!context.hasStereotype(Bulkhead.class)) {
             return context.proceed();
         }
         InterceptedMethod interceptedMethod = InterceptedMethod.of(context, conversionService);
@@ -166,10 +156,10 @@ public final class BulkheadInterceptor implements MethodInterceptor<Object, Obje
                     return interceptedMethod.handleResult(publisher(context));
                 }
                 case COMPLETION_STAGE -> {
-                    return interceptedMethod.handleResult(completionStage(chosen(plan, context), context, interceptedMethod));
+                    return interceptedMethod.handleResult(completionStage(chosen(context), context, interceptedMethod));
                 }
                 case SYNCHRONOUS -> {
-                    return synchronous(chosen(plan, context), interceptedMethod);
+                    return synchronous(chosen(context), interceptedMethod);
                 }
                 default -> {
                     return interceptedMethod.unsupported();
@@ -181,43 +171,31 @@ public final class BulkheadInterceptor implements MethodInterceptor<Object, Obje
     }
 
     /**
-     * What the annotation says now.
-     */
-    private BulkheadPlan plan(MethodInvocationContext<Object, Object> context) {
-        // never null: the function that makes the plan answers one for every method
-        return Objects.requireNonNull(context.getCachedValue(BulkheadPlan.class, planOf), "plan");
-    }
-
-    /**
-     * @param plan The plan the call read
      * @param context The call
      * @return The bulkhead of the call, and the plan to use it by
-     * @throws IllegalStateException where the methods of the name declare different numbers
+     * @throws IllegalStateException where what the method declares cannot be read, or the methods of the name declare
+     * different numbers
      */
-    private Chosen chosen(BulkheadPlan plan, MethodInvocationContext<Object, Object> context) {
+    private Chosen chosen(MethodInvocationContext<Object, Object> context) {
         Chosen choice = chosen.get(Key.of(context));
-        return choice != null && choice.plan().equals(plan) && !choice.permits().isReplaced() ? choice : choose(context);
+        return choice != null && !choice.declaration().isGone() && choice.declaration().read().equals(choice.plan())
+            && !choice.permits().isReplaced() ? choice : choose(context);
     }
 
     /**
-     * Chooses the bulkhead of a method by its whole plan as it is now, and not by the one the call read before, so that
-     * a call that was on its way when the configuration changed does not bring back what was.
+     * Chooses the bulkhead of a method by what declares it now, which the registry says for every method: the call brings
+     * nothing of its own, which could be what was before the configuration changed or a reload.
      */
     private Chosen choose(MethodInvocationContext<Object, Object> context) {
         named.lock().lock();
         try {
-            BulkheadPlan plan;
-            do {
-                plan = plan(context);
-                named.readAgain();
-                // the plans of the methods are of one configuration where this one is the same before and after the others
-                // were read
-            } while (!plan.equals(plan(context)));
+            NamedBulkheads.Declaration declaration = named.declaration(context.getExecutableMethod());
+            BulkheadPlan plan = named.plan(declaration);
             Key key = Key.of(context);
             Chosen before = chosen.remove(key);
-            Chosen choice = new Chosen(plan, plan.name().isEmpty()
+            Chosen choice = new Chosen(declaration, plan, plan.name().isEmpty()
                 ? unnamed(key, before, plan, context)
-                : named.join(context.getExecutableMethod(), plan));
+                : named.join(declaration));
             chosen.put(key, choice);
             return choice;
         } finally {
@@ -235,7 +213,7 @@ public final class BulkheadInterceptor implements MethodInterceptor<Object, Obje
             return before.permits();
         }
         // an equal method that was not called since its plan changed does not bring back what it had either
-        chosen.entrySet().removeIf(entry -> entry.getKey().isLike(key) && !isCurrent(entry.getKey(), entry.getValue().plan()));
+        chosen.entrySet().removeIf(entry -> entry.getKey().isLike(key) && !isCurrent(entry.getValue()));
         return chosen.entrySet().stream()
             .filter(entry -> entry.getKey().isLike(key) && entry.getValue().plan().isSameBulkhead(plan))
             .map(entry -> entry.getValue().permits())
@@ -243,10 +221,9 @@ public final class BulkheadInterceptor implements MethodInterceptor<Object, Obje
             .orElseGet(() -> new BulkheadPermits(user(context), plan.maxConcurrent(), user(context)));
     }
 
-    private boolean isCurrent(Key key, BulkheadPlan plan) {
+    private static boolean isCurrent(Chosen choice) {
         try {
-            BulkheadPlan now = key.method().getCachedValue(BulkheadPlan.class, planOf);
-            return now != null && now.isSameBulkhead(plan);
+            return choice.declaration().read().isSameBulkhead(choice.plan());
         } catch (RuntimeException e) {
             // it cannot be read now, and chooses anew when it can be
             return false;
@@ -448,7 +425,7 @@ public final class BulkheadInterceptor implements MethodInterceptor<Object, Obje
     private Publisher<Object> publisher(MethodInvocationContext<Object, Object> context) {
         return Flux.defer(() -> {
             // the bulkhead there is when it is subscribed, which can be long after the call
-            Chosen choice = chosen(plan(context), context);
+            Chosen choice = chosen(context);
             BulkheadPermits permits = choice.permits();
             CompletableFuture<Boolean> place = place(permits, choice.plan());
             // a subscriber that waited goes on with the context of its own and on a thread of the executor, as a
@@ -510,10 +487,11 @@ public final class BulkheadInterceptor implements MethodInterceptor<Object, Obje
     }
 
     /**
+     * @param declaration What declares the bulkhead of the method
      * @param plan The plan of the method when its bulkhead was chosen
      * @param permits The bulkhead
      */
-    private record Chosen(BulkheadPlan plan, BulkheadPermits permits) {
+    private record Chosen(NamedBulkheads.Declaration declaration, BulkheadPlan plan, BulkheadPermits permits) {
     }
 
     /**
