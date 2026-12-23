@@ -23,6 +23,8 @@ import io.micronaut.core.util.ObjectUtils;
 import io.micronaut.inject.BeanDefinition;
 import io.micronaut.inject.BeanIdentifier;
 import io.micronaut.inject.ProxyBeanDefinition;
+import io.micronaut.inject.qualifiers.EachBeanPrimaryQualifier;
+import io.micronaut.inject.qualifiers.EachBeanQualifier;
 
 import java.util.ArrayList;
 import java.util.Collection;
@@ -367,6 +369,15 @@ final class SingletonScope {
             if (((Qualifier<Object>) qualifier).doesQualify(beanDefinition.getBeanType(), beanDefinition)) {
                 beanRegistrations.add(beanRegistration);
             }
+        }
+        if (beanRegistrations.size() > 1 && (qualifier instanceof EachBeanPrimaryQualifier<?> || qualifier instanceof EachBeanQualifier<?>)) {
+            // these choose among all the candidates, not only by each one alone
+            List<BeanDefinition<Object>> definitions = new ArrayList<>(beanRegistrations.size());
+            for (BeanRegistration<?> beanRegistration : beanRegistrations) {
+                definitions.add((BeanDefinition<Object>) beanRegistration.beanDefinition);
+            }
+            Collection<BeanDefinition<Object>> selected = ((Qualifier<Object>) qualifier).filterQualified(Object.class, definitions);
+            beanRegistrations.removeIf(beanRegistration -> !selected.contains(beanRegistration.beanDefinition));
         }
         return beanRegistrations;
     }

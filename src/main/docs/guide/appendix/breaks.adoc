@@ -3,7 +3,7 @@ This section documents breaking changes between Micronaut versions
 
 === Interceptors of an `@EachBean` bean receive its qualifier when a factory makes the origin (5.3.4)
 
-A non-singleton interceptor can inject the `Qualifier` of the ann:context.annotation.EachBean[] bean it is created for. It used to receive `null` if the origin bean was made by a factory instead of configuration, and now receives the qualifier of the bean. A lookup with that qualifier no longer finds a bean that is neither derived from the origin nor has the same qualifier. This is already so for an origin that comes from configuration.
+An interceptor that no scope holds, such as a ann:context.annotation.Prototype[], can inject the `Qualifier` of the ann:context.annotation.EachBean[] bean it is created for. It used to receive `null` if the origin bean was made by a factory instead of configuration, and now receives the qualifier of the bean. A lookup with that qualifier no longer finds a bean that is neither derived from the origin nor has the same qualifier. This is already so for an origin that comes from configuration.
 
 A bean derived from an unnamed ann:context.annotation.Primary[] origin is now told apart from the beans of other primary origins, so two such origins of one type give two derived beans instead of one. Nothing changes for an origin that is the only primary bean of its type.
 

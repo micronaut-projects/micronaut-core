@@ -678,7 +678,8 @@ final class DefaultApplicationContext extends DefaultBeanContext implements Conf
                     createAndAddDelegate(resolutionContext, originBeanDefinition, transformedCandidates, dependentPath);
                 } else {
                     Qualifier<?> qualifier = dependentCandidate.getDeclaredQualifier();
-                    if (qualifier == null) {
+                    if (qualifier == null || qualifier == PrimaryQualifier.INSTANCE) {
+                        // a runtime definition declares the primary qualifier itself
                         if (dependentCandidate.isPrimary()) {
                             // Backwards compatibility, `getDeclaredQualifier` strips @Primary
                             // This should be removed if @Primary is no longer qualifier

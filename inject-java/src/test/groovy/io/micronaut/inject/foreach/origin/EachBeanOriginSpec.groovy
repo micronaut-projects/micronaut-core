@@ -63,6 +63,38 @@ class EachBeanOriginSpec extends Specification {
         context.close()
     }
 
+    void "each bean uses its own origin with two primary runtime beans"() {
+        given:
+        ApplicationContext context = run('none', null)
+        ['first', 'second'].each { name ->
+            context.registerBeanDefinition(RuntimeBeanDefinition.builder(Db, { { -> name } as Db } as Supplier)
+                    .qualifier(PrimaryQualifier.instance()).singleton(true).build())
+        }
+
+        expect:
+        names(context, DbOperations) == ['first', 'second']
+        names(context, DbTransactions) == ['first', 'second']
+        names(context, DbSession) == ['first', 'second']
+
+        cleanup:
+        context.close()
+    }
+
+    void "the active beans of an unnamed primary origin do not include another primary origin"() {
+        given:
+        ApplicationContext context = run('two-primaries', null)
+        names(context, Db)
+
+        expect:
+        context.getBeanDefinitions(DbOperations).every { BeanDefinition<DbOperations> definition ->
+            List<String> active = context.getActiveBeanRegistrations(definition.declaredQualifier)*.bean.findAll { it instanceof Db }*.name()
+            active == [context.getBean(definition).name()]
+        }
+
+        cleanup:
+        context.close()
+    }
+
     void "the each bean of the only unnamed primary bean is the primary one"() {
         given:
         ApplicationContext context = run('primary', 'other')
