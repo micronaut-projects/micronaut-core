@@ -176,6 +176,16 @@ class NpmLockTest {
     }
 
     @Test
+    void aPackageWithoutAVersionIsRefused() {
+        for (String version : List.of("", "\"version\": null, ", "\"version\": 1, ")) {
+            IllegalArgumentException failure = assertThrows(IllegalArgumentException.class, () -> lock("""
+                "node_modules/x": {%s"resolved": "https://registry.npmjs.org/x/-/x-1.0.0.tgz", "integrity": "sha512-AAAA"}
+                """.formatted(version)));
+            assertTrue(failure.getMessage().contains("pins no version for node_modules/x"), failure.getMessage());
+        }
+    }
+
+    @Test
     void theLockOfTheRepositoryPinsTheToolsForThePlatformsOfItsWorkflow() {
         NpmLock lock = NpmLock.read(new File(System.getProperty("micronaut.typescript.test.lock")));
 

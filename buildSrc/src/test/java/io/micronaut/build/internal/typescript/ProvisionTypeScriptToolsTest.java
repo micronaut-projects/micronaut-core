@@ -234,6 +234,32 @@ class ProvisionTypeScriptToolsTest {
     }
 
     @Test
+    void aRedirectIsFollowedUnderTheSameRule() throws IOException {
+        registry.serve("/moved.tgz", chaiTarball);
+        registry.redirect(chai, "/moved.tgz");
+
+        runner().build();
+
+        assertEquals("export const assert = 1;\n", Files.readString(nodeModules.resolve("chai/lib/chai/assert.js")));
+        assertTrue(registry.requests().contains("/moved.tgz"), registry.requests().toString());
+
+        for (Map.Entry<String, String> refused : Map.of(
+            "http://registry.example/chai.tgz", "Refusing to download chai 6.3.0 from http://registry.example/chai.tgz",
+            chai, "more than 5 redirects"
+        ).entrySet()) {
+            deleteRecursively(nodeModules);
+            deleteRecursively(tarballs);
+            registry.redirect(chai, refused.getKey());
+
+            BuildResult result = runner().buildAndFail();
+
+            assertTrue(result.getOutput().contains(refused.getValue()), result.getOutput());
+            assertEquals(List.of(), filesBelow(nodeModules));
+            assertTrue(filesBelow(tarballs).stream().noneMatch(file -> file.endsWith(".part")), filesBelow(tarballs).toString());
+        }
+    }
+
+    @Test
     void aPlatformTheLockHasNoCompilerForFailsTheTask() {
         BuildResult result = runner("-Pos=win32", "-Pcpu=x64").buildAndFail();
 
@@ -327,6 +353,9 @@ class ProvisionTypeScriptToolsTest {
     }
 
     private static void deleteRecursively(Path directory) throws IOException {
+        if (!Files.exists(directory)) {
+            return;
+        }
         try (Stream<Path> files = Files.walk(directory)) {
             for (Path file : files.sorted(Comparator.reverseOrder()).toList()) {
                 Files.delete(file);

@@ -81,7 +81,9 @@ public final class NpmLock {
                 throw new IllegalArgumentException(file + " pins no tarball and hash for " + path);
             }
             // the version is part of the name of the file the tarball is kept in
-            String version = String.valueOf(entry.get("version"));
+            if (!(entry.get("version") instanceof String version)) {
+                throw new IllegalArgumentException(file + " pins no version for " + path);
+            }
             if (!VERSION.matcher(version).matches() || version.contains("..")) {
                 throw new IllegalArgumentException(file + " pins " + path + " at a version that is none: " + version);
             }

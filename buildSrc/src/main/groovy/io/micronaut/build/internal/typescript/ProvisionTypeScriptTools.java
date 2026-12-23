@@ -61,6 +61,7 @@ import java.util.List;
 public abstract class ProvisionTypeScriptTools extends DefaultTask {
 
     private static final int ATTEMPTS = 3;
+    private static final int REDIRECTS = 5;
     private static final int CONNECT_TIMEOUT = 30_000;
     private static final int READ_TIMEOUT = 120_000;
 
@@ -186,7 +187,7 @@ public abstract class ProvisionTypeScriptTools extends DefaultTask {
         IOException failure = null;
         for (int attempt = 1; attempt <= ATTEMPTS; attempt++) {
             try {
-                download(address, partial);
+                download(address, partial, pkg);
                 failure = null;
                 break;
             } catch (RefusedDownload e) {
@@ -199,6 +200,10 @@ public abstract class ProvisionTypeScriptTools extends DefaultTask {
                 if (attempt < ATTEMPTS) {
                     pause(attempt);
                 }
+            } catch (GradleException e) {
+                // a redirect to an address that is refused
+                Files.deleteIfExists(partial);
+                throw e;
             }
         }
         if (failure != null) {
@@ -236,14 +241,31 @@ public abstract class ProvisionTypeScriptTools extends DefaultTask {
         }
     }
 
-    private static void download(URI address, Path target) throws IOException {
+    private static void download(URI address, Path target, NpmLock.Package pkg) throws IOException {
+        URI current = address;
+        for (int redirects = 0; redirects <= REDIRECTS; redirects++) {
+            refuseInsecure(current, pkg);
+            current = request(current, target);
+            if (current == null) {
+                return;
+            }
+        }
+        throw new RefusedDownload("more than " + REDIRECTS + " redirects");
+    }
+
+    // Downloads what an address has and returns null, or returns the address it redirects to
+    private static URI request(URI address, Path target) throws IOException {
         URLConnection connection = address.toURL().openConnection();
         try {
             connection.setConnectTimeout(CONNECT_TIMEOUT);
             connection.setReadTimeout(READ_TIMEOUT);
             if (connection instanceof HttpURLConnection http) {
-                // it follows a redirect to the scheme it has alone, so https stays https
+                http.setInstanceFollowRedirects(false);
                 int status = http.getResponseCode();
+                String location = http.getHeaderField("Location");
+                if (status > 300 && status < 400 && location != null) {
+                    return redirected(address, location);
+                }
                 if (status >= 400 && status < 500 && status != 408 && status != 429) {
                     throw new RefusedDownload("HTTP status " + status);
                 }
@@ -254,10 +276,19 @@ public abstract class ProvisionTypeScriptTools extends DefaultTask {
             try (InputStream in = connection.getInputStream()) {
                 Files.copy(in, target, StandardCopyOption.REPLACE_EXISTING);
             }
+            return null;
         } finally {
             if (connection instanceof HttpURLConnection http) {
                 http.disconnect();
             }
+        }
+    }
+
+    private static URI redirected(URI address, String location) throws RefusedDownload {
+        try {
+            return address.resolve(location);
+        } catch (IllegalArgumentException e) {
+            throw new RefusedDownload("a redirect to " + location + ", which is no address");
         }
     }
 

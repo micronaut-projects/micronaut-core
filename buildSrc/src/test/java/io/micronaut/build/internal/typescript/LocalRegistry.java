@@ -44,6 +44,7 @@ final class LocalRegistry implements AutoCloseable {
 
     private final HttpServer server;
     private final Map<String, byte[]> tarballs = new ConcurrentHashMap<>();
+    private final Map<String, String> redirects = new ConcurrentHashMap<>();
     private final List<String> requests = new CopyOnWriteArrayList<>();
     private final List<String> entries = new ArrayList<>();
 
@@ -53,7 +54,11 @@ final class LocalRegistry implements AutoCloseable {
             String path = exchange.getRequestURI().getPath();
             requests.add(path);
             byte[] body = tarballs.get(path);
-            if (body == null) {
+            String location = redirects.get(path);
+            if (location != null) {
+                exchange.getResponseHeaders().set("Location", location);
+                exchange.sendResponseHeaders(302, -1);
+            } else if (body == null) {
                 exchange.sendResponseHeaders(404, -1);
             } else {
                 exchange.sendResponseHeaders(200, body.length);
@@ -119,6 +124,13 @@ final class LocalRegistry implements AutoCloseable {
      */
     void serve(String served, byte[] tarball) {
         tarballs.put(served, tarball);
+    }
+
+    /**
+     * Answers a request for a path with the address of another place.
+     */
+    void redirect(String served, String location) {
+        redirects.put(served, location);
     }
 
     void unpin(String path) {
