@@ -22,6 +22,7 @@ A Java `byte[]` is represented by the `bytes` type from the `micronaut` moduleâ€
 
 * **Java to TypeScript**: Java passes its native `byte[]`, which supports index access and `.length`. Elements are signed integers from `-128` to `127`. Use `Uint8Array.from(data)` to copy them into a standard `Uint8Array`.
 * **TypeScript to Java**: Passing a `Uint8Array` or `number[]` copies the contents into a Java `byte[]`. Passing a `bytes` array that originated from Java passes the underlying array back directly without copying.
+* **Generic parameters**: Where the Java parameter is a type variable or `Object`, such as the key of a cache or of a message, a `Uint8Array` is copied into a `byte[]` as well, but a `number[]` becomes a `List`. Pass a `Uint8Array` there.
 
 snippet::docs.javaimports.bytes[tags="bytes", indent=0, language="typescript"]
 

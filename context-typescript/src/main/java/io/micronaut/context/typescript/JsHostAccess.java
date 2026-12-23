@@ -87,9 +87,9 @@ final class JsHostAccess {
         //   crosses is a copy, here as everywhere;
         // - what an async generator returns is a publisher, as it is where a method of a class returns it:
         //   HttpResponse.ok(lines());
-        // - what has no class is a copy: a plain object and a Map as a map, an array as a list, each with what it
-        //   holds copied the same way. A view of the JavaScript object would be good on this thread only, and only
-        //   until the loop goes on.
+        // - what has no class is a copy: a plain object and a Map as a map, a Uint8Array as a byte[], any other array
+        //   as a list, each with what it holds copied the same way. A view of the JavaScript object would be good on
+        //   this thread only, and only until the loop goes on.
         // - anything else arrives as the engine hands it over.
         // One mapping decides, in that order: the engine checks every mapping that targets Object for each
         // value of JavaScript handed to such a parameter, converting it for each, and a string or a Java object is
@@ -143,15 +143,26 @@ final class JsHostAccess {
         return builder.build();
     }
 
+    /**
+     * @param array An array of JavaScript
+     * @return Whether each of its elements is one byte, as those of a Uint8Array and of a Buffer are
+     */
+    static boolean isBytes(Value array) {
+        if (!array.hasMembers()) {
+            return false;
+        }
+        Value width = array.getMember("BYTES_PER_ELEMENT");
+        return width != null && width.fitsInInt() && width.asInt() == 1;
+    }
+
     static byte[] toBytes(Value array) {
         byte[] bytes = new byte[Math.toIntExact(array.getArraySize())];
         // an array of bytes over a buffer, as a Uint8Array is, is read from the buffer in one piece: an element at a
         // time is a call into the context for each byte
-        if (bytes.length > 16 && array.hasMembers()) {
-            Value width = array.getMember("BYTES_PER_ELEMENT");
+        if (bytes.length > 16 && isBytes(array)) {
             Value buffer = array.getMember("buffer");
             Value offset = array.getMember("byteOffset");
-            if (width != null && width.fitsInInt() && width.asInt() == 1 && buffer != null && buffer.hasBufferElements() && offset != null && offset.fitsInLong()) {
+            if (buffer != null && buffer.hasBufferElements() && offset != null && offset.fitsInLong()) {
                 buffer.readBuffer(offset.asLong(), bytes, 0, bytes.length);
                 return bytes;
             }

@@ -284,6 +284,80 @@ export class Wire {
         context?.close()
     }
 
+    void "a Uint8Array is bytes where the Java type is a type variable or Object"() {
+        given:
+        java('''
+package handed;
+
+import java.util.Arrays;
+import java.util.Collection;
+
+public class Entries<K, V> {
+    public static String nameOf(Object value) {
+        return value instanceof byte[] bytes ? "bytes " + Arrays.toString(bytes) : value.getClass().getSimpleName() + " " + value;
+    }
+
+    public String set(K key, V value) {
+        return nameOf(key) + "=" + nameOf(value);
+    }
+
+    public String all(Collection<V> values) {
+        StringBuilder names = new StringBuilder();
+        for (Object value : values) {
+            names.append(nameOf(value)).append(';');
+        }
+        return names.toString();
+    }
+}
+''')
+        ApplicationContext context = buildContext('''
+import { Singleton } from "java:jakarta.inject";
+import { Entries } from "java:handed";
+import type { bytes, int } from "micronaut";
+import { Buffer } from "node:buffer";
+
+@Singleton
+export class Keys {
+    typed(): string {
+        return new Entries<bytes, bytes>().set(new Uint8Array([107, 200]), Buffer.from("v"));
+    }
+
+    // more than the few that are read one by one, from the middle of a buffer
+    many(): string {
+        const all = Uint8Array.from({ length: 40 }, (_, index) => index);
+        return Entries.nameOf(all.subarray(10, 30));
+    }
+
+    held(): string {
+        return new Entries<string, bytes>().all([new Uint8Array([1]), new Uint8Array(0)]);
+    }
+
+    numbers(): string {
+        return new Entries<int[], number[]>().set([1, 2], [1.5]);
+    }
+
+    wide(): string {
+        return Entries.nameOf(new Uint16Array([1, 300]));
+    }
+}
+''', [:])
+        def keys = getBean(context, "app.Keys")
+
+        expect: "a Uint8Array and a Buffer are a Java array, whatever their length and where they start"
+        keys.typed() == "bytes [107, -56]=bytes [118]"
+        keys.many() == "bytes " + (10..29).toList()
+
+        and: "also as elements of a collection"
+        keys.held() == "bytes [1];bytes [];"
+
+        and: "an array of numbers, and one of wider numbers, says nothing of bytes: it is a list"
+        keys.numbers() == "ArrayList [1, 2]=ArrayList [1.5]"
+        keys.wide() == "ArrayList [1, 300]"
+
+        cleanup:
+        context?.close()
+    }
+
     void "what an async generator returns is a publisher where a Java method takes one"() {
         given:
         ApplicationContext context = buildContext('''\

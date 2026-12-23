@@ -8,7 +8,8 @@ declare module "micronaut" {
     /**
      * A Java byte[]: the bytes of an upload, of a file, of a digest. What Java hands over is its own array, which
      * is read by index and has a length, each byte a number from -128 to 127; `Uint8Array.from(bytes)` copies it.
-     * Where Java takes one, a `Uint8Array` or an array of numbers is copied to a Java array.
+     * Where Java takes one, a `Uint8Array` or an array of numbers is copied to a Java array. Where Java takes any
+     * object, as the key of a generic type, give a `Uint8Array`: an array of numbers is a list there.
      */
     export interface bytes extends ArrayLike<int>, Iterable<int> {
     }

@@ -440,7 +440,8 @@ public final class JsConversions {
             return host;
         }
         if (value.hasArrayElements()) {
-            return copyElements(value, new ArrayList<>(), ANY);
+            // a Uint8Array says that it holds bytes where the Java type does not, a type variable for example
+            return JsHostAccess.isBytes(value) ? JsHostAccess.toBytes(value) : copyElements(value, new ArrayList<>(), ANY);
         }
         if (value.hasHashEntries()) {
             return mapOf(ANY, ANY).convert(value);
