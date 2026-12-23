@@ -31,6 +31,7 @@ import io.micronaut.core.type.Argument;
 import io.micronaut.http.BasicHttpAttributes;
 import io.micronaut.http.HttpRequest;
 import io.micronaut.http.annotation.QueryValue;
+import io.micronaut.http.bind.ReadableArguments;
 import io.micronaut.http.uri.UriMatchInfo;
 import io.micronaut.http.uri.UriMatchVariable;
 
@@ -64,6 +65,10 @@ public class QueryValueArgumentBinder<T> extends AbstractArgumentBinder<T> imple
      */
     private final boolean hasFormat;
     /**
+     * Whether the argument of a specific binder is a {@link io.micronaut.core.io.Readable}, which is not bound.
+     */
+    private final boolean readable;
+    /**
      * The introspection of the argument type of a specific binder, resolved on the first POJO binding:
      * {@link #NOT_RESOLVED}, {@link #NO_INTROSPECTION} or the introspection.
      */
@@ -80,6 +85,7 @@ public class QueryValueArgumentBinder<T> extends AbstractArgumentBinder<T> imple
         this.specific = false;
         this.hasQueryValue = false;
         this.hasFormat = false;
+        this.readable = false;
     }
 
     /**
@@ -94,6 +100,7 @@ public class QueryValueArgumentBinder<T> extends AbstractArgumentBinder<T> imple
         AnnotationMetadata annotationMetadata = argument.getAnnotationMetadata();
         this.hasQueryValue = annotationMetadata.hasAnnotation(QUERY_VALUE);
         this.hasFormat = annotationMetadata.hasAnnotation(FORMAT);
+        this.readable = ReadableArguments.isReadable(argument);
     }
 
     @Override
@@ -126,6 +133,9 @@ public class QueryValueArgumentBinder<T> extends AbstractArgumentBinder<T> imple
         if (source.getMethod().permitsRequestBody() && !(specific ? hasQueryValue : annotationMetadata.hasAnnotation(QUERY_VALUE))) {
             // During the unmatched check avoid requests that don't allow bodies
             return BindingResult.unsatisfied();
+        }
+        if (specific ? readable : ReadableArguments.isReadable(argument)) {
+            return ReadableArguments.refuse(context);
         }
 
         BindingResult<T> bindSimpleResult = bindSimple(context, source, annotationMetadata, parameters, argument);
@@ -197,6 +207,10 @@ public class QueryValueArgumentBinder<T> extends AbstractArgumentBinder<T> imple
 
         for (int index = 0; index < builderArguments.length; index++) {
             Argument<?> builderArg = builderArguments[index];
+            if (ReadableArguments.isReadable(builderArg)) {
+                context.reject(ReadableArguments.error(builderArg));
+                return propagateConversionError(context.getLastError());
+            }
             String propertyName = builderArg.getAnnotationMetadata().stringValue(Introspected.Property.class, AnnotationMetadata.VALUE_MEMBER).orElse(builderArg.getName());
             List<String> values = parameters.getAll(propertyName);
             if (values.isEmpty() && !propertyName.equals(builderArg.getName())) {

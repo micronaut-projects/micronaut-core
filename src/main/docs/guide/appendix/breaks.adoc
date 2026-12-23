@@ -10,6 +10,16 @@ An `ssl` block of a service, `micronaut.http.services.<id>.ssl`, used to replace
 
 Set `micronaut.http.services.<id>.ssl.inherit` to `false` to restore the previous behaviour for a service.
 
+=== `Readable` is always the content of a request or response (5.3.4)
+
+A api:core.io.Readable[] in an HTTP message is now the content itself. The text of the message was used as the location of a resource before, such as `classpath:data.json`, and ordinary text failed to convert. In particular:
+
+- A `@Part` argument of type `Readable` is the content of the part, and a `Readable` WebSocket message is the content of the message.
+- A response that the HTTP client reads as `Readable` is the response body.
+- An argument of type `Readable`, or a collection of them, is no longer bound from a query value, path variable, header or cookie, including its default value. Such a request is answered with `400 Bad Request`. Bind a `String` and resolve the resource in the application instead.
+
+Configuration properties of type `Readable` still name a resource.
+
 === Requests from other origins are rejected on endpoints and on loopback servers (5.3)
 
 The CORS filter now answers a request that carries an `Origin` header with `403 Forbidden` when the origin is neither the host and port of the request nor allowed by name by a CORS configuration, if the request is:

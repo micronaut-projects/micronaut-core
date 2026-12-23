@@ -16,18 +16,15 @@
 package io.micronaut.http.server.binding;
 
 import io.micronaut.core.annotation.Internal;
-import io.micronaut.core.annotation.NonNull;
 import io.micronaut.core.convert.ArgumentConversionContext;
 import io.micronaut.core.convert.ConversionContext;
 import io.micronaut.core.io.Readable;
 import io.micronaut.core.type.Argument;
 import io.micronaut.http.HttpRequest;
 import io.micronaut.http.bind.binders.NonBlockingBodyArgumentBinder;
+import io.micronaut.http.body.ContentReadable;
 
-import java.io.IOException;
 import java.io.InputStream;
-import java.io.Reader;
-import java.nio.charset.Charset;
 import java.util.Optional;
 
 /**
@@ -65,39 +62,7 @@ final class ReadableBodyBinder implements NonBlockingBodyArgumentBinder<Readable
         if (stream.isEmpty()) {
             return BindingResult.empty();
         }
-        Readable readable = new BodyReadable(stream.get(), source.getCharacterEncoding(), source.getPath());
+        Readable readable = ContentReadable.of(stream.get(), source.getCharacterEncoding(), source.getPath());
         return () -> Optional.of(readable);
-    }
-
-    /**
-     * The body of the request.
-     *
-     * @param stream  The stream of the body
-     * @param charset The character encoding of the request
-     * @param name    The path of the request
-     */
-    private record BodyReadable(InputStream stream, Charset charset, String name) implements Readable {
-
-        @NonNull
-        @Override
-        public InputStream asInputStream() {
-            return stream;
-        }
-
-        @Override
-        public Reader asReader() throws IOException {
-            return asReader(charset);
-        }
-
-        @Override
-        public boolean exists() {
-            return true;
-        }
-
-        @NonNull
-        @Override
-        public String getName() {
-            return name;
-        }
     }
 }

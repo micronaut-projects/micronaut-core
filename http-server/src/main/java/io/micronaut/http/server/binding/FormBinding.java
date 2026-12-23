@@ -24,12 +24,15 @@ import io.micronaut.core.convert.ConversionError;
 import io.micronaut.core.convert.ConversionService;
 import io.micronaut.core.execution.CompletableFutureExecutionFlow;
 import io.micronaut.core.execution.ExecutionFlow;
+import io.micronaut.core.io.Readable;
 import io.micronaut.core.type.Argument;
 import io.micronaut.http.BasicHttpAttributes;
 import io.micronaut.http.HttpRequest;
 import io.micronaut.http.MediaType;
 import io.micronaut.http.annotation.Part;
+import io.micronaut.http.bind.ReadableArguments;
 import io.micronaut.http.bind.binders.PendingRequestBindingResult;
+import io.micronaut.http.body.ContentReadable;
 import io.micronaut.http.body.InternalByteBody;
 import io.micronaut.http.form.FileUpload;
 import io.micronaut.http.form.FormCapableHttpRequest;
@@ -796,6 +799,9 @@ public final class FormBinding {
             return Optional.empty();
         }
         Argument<T> argument = context.getArgument();
+        if (ReadableArguments.isReadable(argument)) {
+            return convertReadable(context, argument, values.get(0));
+        }
         boolean many = isMany(argument);
         if (many && argument.getType() == Optional.class) {
             // converted to the collection, with its own context: the conversion to an Optional
@@ -817,6 +823,20 @@ public final class FormBinding {
         // a collection is converted from the values that convert, and the others are rejected:
         // that is not the value of the argument, which fails with the error of the conversion
         return context.getLastError().isPresent() ? Optional.empty() : converted;
+    }
+
+    /**
+     * The text of the field, not the resource it names.
+     */
+    @SuppressWarnings("unchecked")
+    private static <T> Optional<T> convertReadable(ArgumentConversionContext<T> context, Argument<T> argument, String value) {
+        boolean optional = argument.getType() == Optional.class && argument.getFirstTypeVariable().orElseThrow().getType() == Readable.class;
+        if (!optional && argument.getType() != Readable.class) {
+            context.reject(value, ReadableArguments.error(argument));
+            return Optional.empty();
+        }
+        Readable readable = ContentReadable.of(value.getBytes(context.getCharset()), context.getCharset(), name(argument));
+        return Optional.of((T) (optional ? Optional.of(readable) : readable));
     }
 
     /**

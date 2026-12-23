@@ -19,6 +19,7 @@ import io.micronaut.context.BeanProvider;
 import io.micronaut.context.annotation.Prototype;
 import io.micronaut.context.exceptions.ConfigurationException;
 import io.micronaut.core.convert.ArgumentConversionContext;
+import io.micronaut.core.convert.ConversionContext;
 import io.micronaut.core.convert.MutableConversionService;
 import io.micronaut.core.convert.TypeConverterRegistrar;
 import io.micronaut.core.io.Readable;
@@ -27,6 +28,7 @@ import io.micronaut.core.io.ResourceResolver;
 import io.micronaut.core.io.buffer.ReadBuffer;
 import io.micronaut.core.type.Argument;
 import io.micronaut.http.MediaType;
+import io.micronaut.http.body.ContentReadable;
 import io.micronaut.http.body.MessageBodyHandlerRegistry;
 import io.micronaut.http.body.MessageBodyReader;
 import io.micronaut.http.codec.CodecException;
@@ -39,6 +41,7 @@ import org.jspecify.annotations.Nullable;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.UncheckedIOException;
 import java.net.URL;
 import java.nio.charset.Charset;
 import java.nio.charset.IllegalCharsetNameException;
@@ -96,7 +99,9 @@ public class HttpConverterRegistrar implements TypeConverterRegistrar {
         conversionService.addConverter(CompletedFileUpload.class, Object.class, (object, targetType, context) -> {
             Argument<Object> argument = context instanceof ArgumentConversionContext<?> ctx ? (Argument<Object>) ctx.getArgument() : Argument.of(targetType);
             try {
-                if (argument.isAssignableFrom(InputStream.class)) {
+                if (isReadable(argument)) {
+                    return readable(object, targetType, context);
+                } else if (argument.isAssignableFrom(InputStream.class)) {
                     return Optional.of(object.getInputStream());
                 } else if (argument.isAssignableFrom(ReadBuffer.class)) {
                     if (!object.isInMemory()) {
@@ -134,7 +139,9 @@ public class HttpConverterRegistrar implements TypeConverterRegistrar {
         });
         conversionService.addConverter(CompletedAttribute.class, Object.class, (object, targetType, context) -> {
             Argument<Object> argument = context instanceof ArgumentConversionContext<?> ctx ? (Argument<Object>) ctx.getArgument() : Argument.of(targetType);
-            if (argument.isAssignableFrom(ReadBuffer.class)) {
+            if (isReadable(argument)) {
+                return readable(object, targetType, context);
+            } else if (argument.isAssignableFrom(ReadBuffer.class)) {
                 return Optional.of(object.toReadBuffer());
             } else if (argument.isAssignableFrom(InputStream.class)) {
                 return Optional.of(object.getInputStream());
@@ -166,6 +173,24 @@ public class HttpConverterRegistrar implements TypeConverterRegistrar {
                 }
             }
         });
+    }
+
+    private static boolean isReadable(Argument<?> argument) {
+        return argument.getType() == Readable.class
+            || argument.getType() == Optional.class && argument.getFirstTypeVariable().filter(v -> v.getType() == Readable.class).isPresent();
+    }
+
+    /**
+     * The content of the part, not the resource that its text names.
+     */
+    private static Optional<Object> readable(CompletedPart part, Class<?> targetType, ConversionContext context) {
+        try {
+            Charset charset = declaredCharset(part);
+            Readable readable = ContentReadable.of(part.getInputStream(), charset == null ? context.getCharset() : charset, part.getName());
+            return Optional.of(targetType == Optional.class ? Optional.of(readable) : readable);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
     }
 
     /**

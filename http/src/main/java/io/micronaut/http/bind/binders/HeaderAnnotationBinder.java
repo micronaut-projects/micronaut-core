@@ -23,6 +23,7 @@ import io.micronaut.core.naming.NameUtils;
 import io.micronaut.core.type.Argument;
 import io.micronaut.http.HttpRequest;
 import io.micronaut.http.annotation.Header;
+import io.micronaut.http.bind.ReadableArguments;
 
 /**
  * An {@link io.micronaut.core.bind.annotation.AnnotatedArgumentBinder} implementation that uses the {@link Header}
@@ -57,6 +58,9 @@ public class HeaderAnnotationBinder<T> extends AbstractArgumentBinder<T> impleme
 
     @Override
     public BindingResult<T> bind(ArgumentConversionContext<T> argument, HttpRequest<?> source) {
+        if (ReadableArguments.isReadable(argument.getArgument())) {
+            return ReadableArguments.refuse(argument);
+        }
         return doBind(argument, source.getHeaders());
     }
 

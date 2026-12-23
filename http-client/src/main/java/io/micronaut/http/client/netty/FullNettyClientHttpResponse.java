@@ -21,6 +21,7 @@ import io.micronaut.core.convert.ConversionContext;
 import io.micronaut.core.convert.ConversionService;
 import io.micronaut.core.convert.value.MutableConvertibleValues;
 import io.micronaut.core.convert.value.MutableConvertibleValuesMap;
+import io.micronaut.core.io.Readable;
 import io.micronaut.core.type.Argument;
 import io.micronaut.http.HttpHeaders;
 import io.micronaut.http.HttpResponse;
@@ -29,6 +30,7 @@ import io.micronaut.http.MediaType;
 import io.micronaut.http.MutableByteBodyHttpResponse;
 import io.micronaut.http.MutableHttpResponse;
 import io.micronaut.http.body.ByteBodyFactory;
+import io.micronaut.http.body.ContentReadable;
 import io.micronaut.http.body.MessageBodyHandlerRegistry;
 import io.micronaut.http.body.MessageBodyReader;
 import io.micronaut.http.cookie.Cookie;
@@ -261,6 +263,11 @@ public class FullNettyClientHttpResponse<B> implements HttpResponse<B>, NettyHtt
         }
         // All content operation should call slice to prevent reading the buffer completely
         Optional<MediaType> contentType = getContentType();
+        if (type.getType() == Readable.class) {
+            // the body itself, not the resource that its text names
+            Charset charset = contentType.flatMap(MediaType::getCharset).orElse(StandardCharsets.UTF_8);
+            return Optional.of((T) ContentReadable.of(ByteBufUtil.getBytes(unpooledContent), charset, type.getName()));
+        }
         if (contentType.isPresent()) {
             Optional<MessageBodyReader<T>> reader = handlerRegistry.findReader(type, List.of(contentType.get()));
             if (reader.isPresent()) {

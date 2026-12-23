@@ -25,6 +25,7 @@ import io.micronaut.core.type.Argument;
 import io.micronaut.http.BasicHttpAttributes;
 import io.micronaut.http.HttpRequest;
 import io.micronaut.http.annotation.PathVariable;
+import io.micronaut.http.bind.ReadableArguments;
 import io.micronaut.http.uri.UriMatchInfo;
 import io.micronaut.http.uri.UriMatchVariable;
 
@@ -64,6 +65,9 @@ public class PathVariableAnnotationBinder<T> extends AbstractArgumentBinder<T> i
     public BindingResult<T> bind(ArgumentConversionContext<T> context, HttpRequest<?> source) {
         ConvertibleMultiValues<String> parameters = source.getParameters();
         Argument<T> argument = context.getArgument();
+        if (ReadableArguments.isReadable(argument)) {
+            return ReadableArguments.refuse(context);
+        }
 
         // If we need to bind all request params to command object
         // checks if the variable is defined with modifier char *

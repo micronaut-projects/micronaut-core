@@ -29,6 +29,7 @@ import io.micronaut.core.type.ReturnType;
 import io.micronaut.http.HttpRequest;
 import io.micronaut.http.MediaType;
 import io.micronaut.http.bind.PrimitiveValueConverters;
+import io.micronaut.http.bind.ReadableArguments;
 import io.micronaut.http.bind.RequestBinderRegistry;
 import io.micronaut.http.bind.binders.PostponedRequestArgumentBinder;
 import io.micronaut.http.bind.binders.RequestArgumentBinder;
@@ -265,7 +266,7 @@ abstract class AbstractRouteMatch<T, R> implements MethodBasedRouteMatch<T, R> {
             }
             Object value = variableValueOf(i);
             if (value != null) {
-                setValue(i, argument, value);
+                setVariableValue(i, argument, value);
                 continue;
             }
             if (argument.isOptional()) {
@@ -425,7 +426,7 @@ abstract class AbstractRouteMatch<T, R> implements MethodBasedRouteMatch<T, R> {
             }
             Object value = argumentPlan.notFromVariables[i] ? null : variables.get(argumentPlan.argumentNames[i]);
             if (value != null) {
-                setValue(i, argument, value);
+                setVariableValue(i, argument, value);
                 continue;
             }
             if (argumentBinders == null) {
@@ -580,6 +581,16 @@ abstract class AbstractRouteMatch<T, R> implements MethodBasedRouteMatch<T, R> {
 
     private void setValue(int index, Argument<?> argument, @Nullable Object value) {
         argumentValues()[index] = value == null ? null : convertValue(conversionService, argument, value);
+    }
+
+    /**
+     * Sets an argument to the value of a path variable.
+     */
+    private void setVariableValue(int index, Argument<?> argument, Object value) {
+        if (ReadableArguments.isReadable(argument)) {
+            throw new ConversionErrorException(argument, ReadableArguments.error(argument));
+        }
+        setValue(index, argument, value);
     }
 
     private boolean isArgumentFulfilled(int index) {

@@ -17,6 +17,7 @@ package io.micronaut.http.body;
 
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.convert.ConversionService;
+import io.micronaut.core.io.Readable;
 import io.micronaut.core.io.buffer.ByteBuffer;
 import io.micronaut.core.io.buffer.ReferenceCounted;
 import io.micronaut.core.type.Argument;
@@ -71,7 +72,11 @@ public final class TextPlainObjectBodyReader<T> implements TypedMessageBodyReade
     @Override
     public T read(Argument<T> type, @Nullable MediaType mediaType, Headers httpHeaders, InputStream inputStream) throws CodecException {
         try {
-            String string = new String(inputStream.readAllBytes(), getCharset(mediaType));
+            byte[] bytes = inputStream.readAllBytes();
+            if (type.getType() == Readable.class) {
+                return (T) ContentReadable.of(bytes, getCharset(mediaType), type.getName());
+            }
+            String string = new String(bytes, getCharset(mediaType));
             return conversionService.convertRequired(string, type);
         } catch (IOException e) {
             throw new CodecException("Failed to read InputStream", e);
@@ -84,8 +89,13 @@ public final class TextPlainObjectBodyReader<T> implements TypedMessageBodyReade
     }
 
     private T read0(Argument<T> type, ByteBuffer<?> byteBuffer, Charset charset) {
-        String string = byteBuffer.toString(charset);
-        T conv = conversionService.convertRequired(string, type);
+        T conv;
+        if (type.getType() == Readable.class) {
+            // the text itself, not the resource it names
+            conv = (T) ContentReadable.of(byteBuffer.toByteArray(), charset, type.getName());
+        } else {
+            conv = conversionService.convertRequired(byteBuffer.toString(charset), type);
+        }
         if (byteBuffer instanceof ReferenceCounted rc) {
             rc.release();
         }
