@@ -24,6 +24,7 @@ import org.jspecify.annotations.Nullable;
 
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Objects;
 
 /**
  * What JavaScript holds in place of a Java object that has blocking methods. A blocking method returns a promise: its
@@ -53,7 +54,7 @@ final class JsBlockingView implements ProxyObject {
             if (method != null && direct != null) {
                 member = (ProxyExecutable) arguments -> overloaded(method, direct, arguments);
             } else if (method != null) {
-                member = (ProxyExecutable) arguments -> loop.blocking(method.prepare(arguments));
+                member = (ProxyExecutable) arguments -> loop.blocking(method.prepare(arguments).call());
             } else if (direct != null) {
                 // called here and now: the data it returns becomes what TypeScript declares it to be
                 member = (ProxyExecutable) arguments -> direct(key, direct, arguments);
@@ -71,27 +72,37 @@ final class JsBlockingView implements ProxyObject {
 
     // A name that has methods that block and others that do not, as a repository has that extends one interface of
     // each kind. The build knows all methods of such a name. The engine is not asked for another: it might call one
-    // that blocks here on the loop.
+    // that blocks here on the loop. One that the arguments fit comes before one they do not, whether it blocks or not.
     private @Nullable Object overloaded(JsBlockingMethods.Method blocking, JsBlockingMethods.Method direct, Value[] arguments) {
-        java.util.concurrent.Callable<?> prepared;
+        JsBlockingMethods.Prepared blocked = null;
+        IllegalArgumentException refused = null;
         try {
-            prepared = blocking.prepare(arguments);
-        } catch (IllegalArgumentException refused) {
-            try {
-                prepared = direct.prepare(arguments);
-            } catch (IllegalArgumentException e) {
+            blocked = blocking.prepare(arguments);
+            if (blocked.fits()) {
+                return loop.blocking(blocked.call());
+            }
+        } catch (IllegalArgumentException e) {
+            refused = e;
+        }
+        JsBlockingMethods.Prepared other = null;
+        try {
+            other = direct.prepare(arguments);
+        } catch (IllegalArgumentException e) {
+            if (refused != null) {
                 refused.addSuppressed(e);
                 throw refused;
             }
-            return JsConversions.dataToJs(loop, call(prepared));
         }
-        return loop.blocking(prepared);
+        if (blocked != null && (other == null || !other.fits())) {
+            return loop.blocking(blocked.call());
+        }
+        return JsConversions.dataToJs(loop, call(Objects.requireNonNull(other).call()));
     }
 
     // A method the build wrote the call of. The build knows the methods of a name that are given data or return
     // it, and not the others of that name: one of those is called as the engine calls any method.
     private @Nullable Object direct(String name, JsBlockingMethods.Method direct, Value[] arguments) {
-        java.util.concurrent.Callable<?> prepared;
+        JsBlockingMethods.Prepared prepared;
         try {
             prepared = direct.prepare(arguments);
         } catch (IllegalArgumentException e) {
@@ -100,7 +111,7 @@ final class JsBlockingView implements ProxyObject {
             }
             return returned(host().getMember(name), arguments);
         }
-        return JsConversions.dataToJs(loop, call(prepared));
+        return JsConversions.dataToJs(loop, call(prepared.call()));
     }
 
     private @Nullable Object returned(Value method, Value[] arguments) {

@@ -256,7 +256,7 @@ public record JsBlockingMethods(Object target, Map<String, Method> methods, Map<
             return new JsBlockingMethods(target, methods, directMethods, returning);
         }
 
-        private Callable<?> prepare(String name, List<Overload> declared, Value[] arguments, boolean leavesLoop) {
+        private Prepared prepare(String name, List<Overload> declared, Value[] arguments, boolean leavesLoop) {
             RuntimeException refused = null;
             // A class of JavaScript is a class to Java before it is anything else: the engine would also hand it
             // over as an object of any interface, an Argument for example, which it is not
@@ -294,7 +294,7 @@ public record JsBlockingMethods(Object target, Map<String, Method> methods, Map<
                     }
                     Callable<?> call = call(candidate, converted);
                     if (fits) {
-                        return call;
+                        return new Prepared(call, true);
                     }
                     misfit = misfit == null ? call : misfit;
                 } catch (ClassCastException | IllegalArgumentException | NullPointerException e) {
@@ -302,7 +302,7 @@ public record JsBlockingMethods(Object target, Map<String, Method> methods, Map<
                 }
             }
             if (misfit != null) {
-                return misfit;
+                return new Prepared(misfit, false);
             }
             throw new IllegalArgumentException("No method [" + name + "] of [" + target.getClass().getName() + "] takes the "
                 + arguments.length + " argument(s) given" + (refused == null ? "" : ": " + refused.getMessage()), refused);
@@ -371,6 +371,15 @@ public record JsBlockingMethods(Object target, Map<String, Method> methods, Map<
          * @param arguments The arguments JavaScript gave
          * @return The call of the Java method, which runs on a thread that may block
          */
-        Callable<?> prepare(Value[] arguments);
+        Prepared prepare(Value[] arguments);
+    }
+
+    /**
+     * A call of a Java method with its arguments.
+     *
+     * @param call The call
+     * @param fits Whether the arguments are what the method declares, and not only something the engine makes that of
+     */
+    public record Prepared(Callable<?> call, boolean fits) {
     }
 }

@@ -709,6 +709,8 @@ public interface Crud<E, K> {
     long count();
 
     E save(E entity);
+
+    String remove(Iterable<E> entities);
 }
 ''', '''
 package queries;
@@ -721,6 +723,20 @@ public interface Specifications<E> {
     String save(One<E> function);
 
     String save(Two<E> function);
+
+    String remove(Matching<E> matching);
+
+    interface Matching<E> {
+        boolean matches(E entity);
+
+        default Matching<E> or(Matching<E> other) {
+            return entity -> matches(entity) || other.matches(entity);
+        }
+
+        static <E> Matching<E> where(Matching<E> matching) {
+            return matching;
+        }
+    }
 
     interface One<E> {
         String apply(E entity);
@@ -742,6 +758,8 @@ public class Queries implements MethodInterceptor<Object, Object> {
         Object[] arguments = context.getParameterValues();
         return switch (context.getMethodName()) {
             case "count" -> arguments.length == 0 ? 10L : (long) ((String) arguments[0]).length();
+            case "remove" -> arguments[0] instanceof Specifications.Matching<?> ? "matching"
+                : ((Iterable<?>) arguments[0]).iterator().next().getClass().getSimpleName();
             case "save" -> arguments[0] instanceof Specifications.One<?> ? "one" : arguments[0] instanceof Specifications.Two<?> ? "two" : arguments[0];
             default -> arguments[0].getClass().getSimpleName();
         };
@@ -807,6 +825,15 @@ export class Desk {
         const one: string = this.people.save(entity => entity.name);
         return `${one} ${two}`;
     }
+
+    // one that Java hands back is of the interface it was given as, and of no other the engine makes of it
+    async removed(): Promise<string> {
+        const ada = Specifications.Matching.where<Person>(entity => entity.name === "Ada");
+        const matching: string = this.people.remove(ada);
+        const either: string = this.people.remove(ada.or(entity => false));
+        const listed = this.people.remove([new Person("Ada")]);
+        return `${matching} ${either} ${listed instanceof Promise} ${await listed}`;
+    }
 }
 '''
 
@@ -820,6 +847,7 @@ export class Desk {
         desk.counts().toCompletableFuture().get(5, TimeUnit.SECONDS) == "10 4"
         desk.saved().toCompletableFuture().get(5, TimeUnit.SECONDS) == "Ada Person"
         desk.functions() == "one two"
+        desk.removed().toCompletableFuture().get(5, TimeUnit.SECONDS) == "matching matching true Person"
 
         and: "to Java the class implements both, with their type arguments"
         def people = context.classLoader.loadClass("app.People")

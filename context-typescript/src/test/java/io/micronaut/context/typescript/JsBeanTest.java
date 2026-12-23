@@ -164,11 +164,11 @@ class JsBeanTest {
         System.out.printf("[model] %d contexts created together in %d ms%n", group.size(), (System.nanoTime() - start) / 1_000_000);
         // what the generated type would hand over: the Java object, and the calls of its blocking methods
         JsBlockingMethods blocking = new JsBlockingMethods(repository, Map.of(
-            "findAllBlocking", arguments -> repository::findAllBlocking,
-            "blockingNoop", arguments -> repository::blockingNoop,
+            "findAllBlocking", arguments -> new JsBlockingMethods.Prepared(repository::findAllBlocking, true),
+            "blockingNoop", arguments -> new JsBlockingMethods.Prepared(repository::blockingNoop, true),
             "titleOf", arguments -> {
                 Map<?, ?> data = JsBlockingMethods.argument(arguments[0], Map.class);
-                return () -> repository.titleOf(data);
+                return new JsBlockingMethods.Prepared(() -> repository.titleOf(data), true);
             }));
         bean = new JsBean(group, MODULE, "BookService", blocking, audit);
     }
