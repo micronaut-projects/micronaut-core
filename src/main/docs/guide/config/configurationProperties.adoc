@@ -11,7 +11,12 @@ snippet::io.micronaut.docs.config.properties.EngineConfig[tags="imports,class",i
 <2> You can use `jakarta.validation` annotations to validate the configuration
 <3> Default values can be assigned to the property
 <4> Static inner classes can provide nested configuration
-<5> Optional configuration values can be wrapped in `java.util.Optional`, or in an `Option` in Scala
+<5> Optional configuration values can be wrapped in `java.util.Optional`
+
+[.lang-scala]
+--
+NOTE: In Scala, declare optional configuration values as `Option`, as the example does.
+--
 
 Once you have prepared a type-safe configuration it can be injected into your beans like any other bean:
 

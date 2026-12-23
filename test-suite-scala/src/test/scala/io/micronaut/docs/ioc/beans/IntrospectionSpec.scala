@@ -18,10 +18,8 @@ package io.micronaut.docs.ioc.beans
 import io.micronaut.core.beans.BeanIntrospection
 import io.micronaut.core.beans.BeanWrapper
 import org.junit.jupiter.api.Assertions.assertEquals
-import org.junit.jupiter.api.Disabled
 import org.junit.jupiter.api.Test
 
-import java.time.Clock
 import scala.jdk.CollectionConverters.*
 
 class IntrospectionSpec:
@@ -77,16 +75,6 @@ class IntrospectionSpec:
     assertEquals(2, introspection.getBeanProperties.size)
     introspection.getRequiredProperty("age", classOf[Int]).set(user, 23)
     assertEquals(23, user.age)
-
-  @Disabled("Needs a Micronaut Scala release built on Micronaut Core 5.3 (micronaut-scala#61)")
-  @Test
-  def testGreeter(): Unit =
-    val introspection = BeanIntrospection.getIntrospection(classOf[Greeter])
-    val greeter = introspection.instantiate()
-    val clock = Clock.systemUTC()
-    introspection.getRequiredProperty("clock", classOf[Clock]).set(greeter, clock)
-    assertEquals(1, introspection.getBeanProperties.size)
-    assertEquals(clock, greeter.getClock)
 
   @Test
   def testShipmentConstructors(): Unit =

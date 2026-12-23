@@ -144,7 +144,7 @@ proxy, shared by every target the proxy resolves, and not the instance that inte
 post-construct of the target. When the proxy is destroyed together with a target it holds, the target is destroyed
 first: its pre-destroy is intercepted by the instance of the proxy, which is destroyed after it.
 
-[.lang-java.lang-groovy.lang-kotlin.lang-scala]
+[.lang-java.lang-groovy.lang-kotlin]
 --
 Set `lazyInterceptorsPerTarget` to have the interceptors resolved for each target instead:
 
@@ -203,6 +203,11 @@ NOTE: An advised Python bean is proxied at run time, by a ann:aop.runtime.Runtim
 interceptors it was created with, so a non-singleton interceptor is one instance per proxy.
 --
 
+[.lang-scala]
+--
+NOTE: Micronaut Scala 1.0.0-M3 does not support `lazyInterceptorsPerTarget` yet, nor injecting the target into the interceptors of such a proxy, which the next section describes.
+--
+
 [[interceptionTarget]]
 === Knowing the Target
 
@@ -226,7 +231,7 @@ is not known to a singleton or custom-scoped interceptor, which is shared, or to
 lookup; an injection point declared `@Nullable` receives `null` in those cases and any other fails with a
 `NoSuchBeanException`.
 
-[.lang-java.lang-groovy.lang-kotlin.lang-scala]
+[.lang-java.lang-groovy.lang-kotlin]
 --
 The target is known whenever the container creates the interceptor for a bean: while the bean itself is created,
 whether the context resolves it or a call to `createBean` creates it with the arguments of the caller, to
