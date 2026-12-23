@@ -175,6 +175,7 @@ class WebSocketErrorLogSpec extends Specification {
 
         @OnMessage
         void onMessage(String message) {
+            // the test sends only pongs
         }
 
         @OnError
@@ -189,10 +190,12 @@ class WebSocketErrorLogSpec extends Specification {
         @OnMessage
         @ExecuteOn('rejecting')
         void onPong(WebSocketPongMessage message) {
+            // never runs, the executor rejects it
         }
 
         @OnMessage
         void onMessage(String message) {
+            // the test sends only pongs
         }
 
         @OnError
