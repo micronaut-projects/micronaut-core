@@ -54,7 +54,9 @@ import io.micronaut.http.MutableHttpRequest;
 import io.micronaut.http.annotation.Consumes;
 import io.micronaut.http.annotation.CustomHttpMethod;
 import io.micronaut.http.annotation.HttpMethodMapping;
+import io.micronaut.http.annotation.PathVariable;
 import io.micronaut.http.annotation.Produces;
+import io.micronaut.http.annotation.QueryValue;
 import io.micronaut.http.body.BodyElements;
 import io.micronaut.http.client.AsyncHttpClient;
 import io.micronaut.http.client.BlockingHttpClient;
@@ -93,12 +95,14 @@ import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -424,7 +428,7 @@ public class HttpClientIntroductionAdvice implements MethodInterceptor<Object, O
 
         Object body = bindRequestBody(request, bodyArguments, parameters);
 
-        bindPathParams(uriVariables, pathParams, body);
+        bindPathParams(context.getArguments(), uriVariables, pathParams, body);
 
         if (!HttpMethod.permitsRequestBody(httpMethod)) {
             // If a binder set the body and the method does not permit it, reset to null
@@ -457,28 +461,52 @@ public class HttpClientIntroductionAdvice implements MethodInterceptor<Object, O
         return RequestBinderResult.withRequest(request);
     }
 
-    private void bindPathParams(List<String> uriVariables, Map<String, Object> pathParams, @Nullable Object body) {
-        boolean variableSatisfied = uriVariables.isEmpty() || pathParams.keySet().containsAll(uriVariables);
-        if (body != null && !variableSatisfied) {
-            if (body instanceof Map<?, ?> map) {
-                for (Map.Entry<?, ?> entry : map.entrySet()) {
-                    String k = entry.getKey().toString();
-                    Object v = entry.getValue();
-                    if (v != null) {
-                        pathParams.putIfAbsent(k, v);
-                    }
-                }
-            } else if (!Publishers.isConvertibleToPublisher(body)) {
-                BeanMap<Object> beanMap = BeanMap.of(body);
-                for (Map.Entry<String, Object> entry : beanMap.entrySet()) {
-                    String k = entry.getKey();
-                    Object v = entry.getValue();
-                    if (v != null) {
-                        pathParams.putIfAbsent(k, v);
-                    }
-                }
+    private void bindPathParams(Argument<?>[] arguments, List<String> uriVariables, Map<String, Object> pathParams, @Nullable Object body) {
+        if (body == null || pathParams.keySet().containsAll(uriVariables)) {
+            return;
+        }
+        // Only take values for URI variables from the body. Other body properties must not
+        // end up in pathParams, since leftover path parameters are added to the query.
+        Set<String> unboundVariables = new HashSet<>(uriVariables);
+        for (Argument<?> argument : arguments) {
+            // A variable that has its own argument stays unset when that argument is null or empty
+            String variable = findUriVariable(argument);
+            if (variable != null) {
+                unboundVariables.remove(variable);
             }
         }
+        if (unboundVariables.isEmpty()) {
+            return;
+        }
+        if (body instanceof Map<?, ?> map) {
+            bindUnboundVariables(unboundVariables, pathParams, map);
+        } else if (!Publishers.isConvertibleToPublisher(body)) {
+            bindUnboundVariables(unboundVariables, pathParams, BeanMap.of(body));
+        }
+    }
+
+    private static void bindUnboundVariables(Set<String> unboundVariables, Map<String, Object> pathParams, Map<?, ?> values) {
+        for (Map.Entry<?, ?> entry : values.entrySet()) {
+            String k = entry.getKey().toString();
+            Object v = entry.getValue();
+            if (v != null && unboundVariables.contains(k)) {
+                pathParams.putIfAbsent(k, v);
+            }
+        }
+    }
+
+    /**
+     * @param argument A client method argument
+     * @return The name of the URI variable that the argument sets if there is one with that name,
+     * or {@code null} if the argument is sent in another way
+     */
+    @Nullable
+    private static String findUriVariable(Argument<?> argument) {
+        AnnotationMetadata metadata = argument.getAnnotationMetadata();
+        if (metadata.hasAnnotation(PathVariable.class) || metadata.hasAnnotation(QueryValue.class)) {
+            return metadata.stringValue(Bindable.class).filter(StringUtils::isNotEmpty).orElse(argument.getName());
+        }
+        return metadata.hasStereotype(Bindable.class) ? null : argument.getName();
     }
 
     @Nullable
