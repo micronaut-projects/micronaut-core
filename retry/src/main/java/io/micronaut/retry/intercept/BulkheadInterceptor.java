@@ -60,7 +60,6 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Function;
 
 /**
@@ -86,10 +85,9 @@ public final class BulkheadInterceptor implements MethodInterceptor<Object, Obje
     private final NamedBulkheads named;
     /**
      * The bulkhead each method has, with the plan it was chosen for: a call whose plan is still that one takes it
-     * without a lock, and any other chooses anew, whatever changed. Changed under {@link #lock} only.
+     * without a lock, and any other chooses anew, whatever changed. Changed under the lock of {@link #named} only.
      */
     private final Map<Key, Chosen> chosen = new ConcurrentHashMap<>();
-    private final ReentrantLock lock = new ReentrantLock();
     private final Function<ExecutableMethod<?, ?>, BulkheadPlan> planOf;
 
     /**
@@ -124,13 +122,13 @@ public final class BulkheadInterceptor implements MethodInterceptor<Object, Obje
         List<BeanExecutableMethod<Bulkhead>> left = new ArrayList<>(change.current());
         left.removeAll(change.added());
         left.removeAll(change.removed());
-        lock.lock();
+        named.lock().lock();
         try {
             chosen.keySet().removeIf(key -> key.isOf(change.removed()) && !key.isOf(left)
                 // the class of what a factory made is known from the bean only, and can be any the type of the factory has
                 || key.fits(change.removed()) && !key.fits(left));
         } finally {
-            lock.unlock();
+            named.lock().unlock();
         }
     }
 
@@ -163,16 +161,15 @@ public final class BulkheadInterceptor implements MethodInterceptor<Object, Obje
         }
         InterceptedMethod interceptedMethod = InterceptedMethod.of(context, conversionService);
         try {
-            BulkheadPermits permits = permits(plan, context);
             switch (interceptedMethod.resultType()) {
                 case PUBLISHER -> {
-                    return interceptedMethod.handleResult(publisher(permits, plan, context));
+                    return interceptedMethod.handleResult(publisher(context));
                 }
                 case COMPLETION_STAGE -> {
-                    return interceptedMethod.handleResult(completionStage(permits, plan, context, interceptedMethod));
+                    return interceptedMethod.handleResult(completionStage(chosen(plan, context), context, interceptedMethod));
                 }
                 case SYNCHRONOUS -> {
-                    return synchronous(permits, plan, interceptedMethod);
+                    return synchronous(chosen(plan, context), interceptedMethod);
                 }
                 default -> {
                     return interceptedMethod.unsupported();
@@ -191,44 +188,42 @@ public final class BulkheadInterceptor implements MethodInterceptor<Object, Obje
         return Objects.requireNonNull(context.getCachedValue(BulkheadPlan.class, planOf), "plan");
     }
 
-    private BulkheadPermits permits(BulkheadPlan plan, MethodInvocationContext<Object, Object> context) {
+    /**
+     * @param plan The plan the call read
+     * @param context The call
+     * @return The bulkhead of the call, and the plan to use it by
+     * @throws IllegalStateException where the methods of the name declare different numbers
+     */
+    private Chosen chosen(BulkheadPlan plan, MethodInvocationContext<Object, Object> context) {
         Chosen choice = chosen.get(Key.of(context, plan));
-        return choice != null && choice.plan().equals(plan) && !choice.permits().isReplaced() ? choice.permits() : choose(context);
+        return choice != null && choice.plan().equals(plan) && !choice.permits().isReplaced() ? choice : choose(context);
     }
 
     /**
      * Chooses the bulkhead of a method by its whole plan as it is now, and not by the one the call read before, so that
      * a call that was on its way when the configuration changed does not bring back what was.
-     *
-     * @throws IllegalStateException where the methods of the name declare different numbers
      */
-    private BulkheadPermits choose(MethodInvocationContext<Object, Object> context) {
-        lock.lock();
+    private Chosen choose(MethodInvocationContext<Object, Object> context) {
+        named.lock().lock();
         try {
             BulkheadPlan plan = plan(context);
-            try {
-                return choose(plan, context);
-            } catch (IllegalStateException e) {
-                BulkheadPlan now = plan(context);
-                if (now.equals(plan)) {
-                    chosen.remove(Key.of(context, plan));
-                    throw e;
-                }
-                // the configuration changed between the plans of the methods being read
-                return choose(now, context);
+            named.readAgain();
+            // the plans of the methods are of one configuration where this one is the same before and after the others
+            // were read, except for one of the call, which can differ each time and which the others do not have
+            for (BulkheadPlan now = plan(context); !now.ofCall() && !now.equals(plan); now = plan(context)) {
+                plan = now;
+                named.readAgain();
             }
+            Key key = Key.of(context, plan);
+            Chosen before = chosen.remove(key);
+            Chosen choice = new Chosen(plan, plan.name().isEmpty()
+                ? unnamed(key, before, plan, context)
+                : named.join(plan.name(), plan.maxConcurrent(), "@Bulkhead of " + user(context)));
+            chosen.put(key, choice);
+            return choice;
         } finally {
-            lock.unlock();
+            named.lock().unlock();
         }
-    }
-
-    private BulkheadPermits choose(BulkheadPlan plan, MethodInvocationContext<Object, Object> context) {
-        Key key = Key.of(context, plan);
-        BulkheadPermits permits = plan.name().isEmpty()
-            ? unnamed(key, plan, context)
-            : named.join(plan.name(), plan.maxConcurrent(), "@Bulkhead of " + user(context));
-        chosen.put(key, new Chosen(plan, permits));
-        return permits;
     }
 
     /**
@@ -236,8 +231,7 @@ public final class BulkheadInterceptor implements MethodInterceptor<Object, Obje
      * an equal method of the same class has with that number, or a new one. The calls that hold a place of the one it
      * had leave that one.
      */
-    private BulkheadPermits unnamed(Key key, BulkheadPlan plan, MethodInvocationContext<Object, Object> context) {
-        Chosen before = chosen.get(key);
+    private BulkheadPermits unnamed(Key key, @Nullable Chosen before, BulkheadPlan plan, MethodInvocationContext<Object, Object> context) {
         if (before != null && before.plan().isSameBulkhead(plan)) {
             return before.permits();
         }
@@ -259,8 +253,8 @@ public final class BulkheadInterceptor implements MethodInterceptor<Object, Obje
             BulkheadPlan now = key.method().getCachedValue(BulkheadPlan.class, planOf);
             return now != null && now.isSameBulkhead(plan);
         } catch (RuntimeException e) {
-            // it cannot be read now, which changes nothing until it can be
-            return true;
+            // it cannot be read now, and chooses anew when it can be
+            return false;
         }
     }
 
@@ -284,9 +278,10 @@ public final class BulkheadInterceptor implements MethodInterceptor<Object, Obje
     }
 
     @Nullable
-    private Object synchronous(BulkheadPermits permits, BulkheadPlan plan, InterceptedMethod interceptedMethod) {
+    private Object synchronous(Chosen choice, InterceptedMethod interceptedMethod) {
+        BulkheadPermits permits = choice.permits();
         CompletableFuture<Boolean> place = permits.enter();
-        if (!place.isDone() && !waited(permits, place, plan.maxWaitNanos())) {
+        if (!place.isDone() && !waited(permits, place, choice.plan().maxWaitNanos())) {
             throw full(permits);
         }
         try {
@@ -352,14 +347,14 @@ public final class BulkheadInterceptor implements MethodInterceptor<Object, Obje
         return place;
     }
 
-    private CompletionStage<Object> completionStage(BulkheadPermits permits,
-                                                    BulkheadPlan plan,
+    private CompletionStage<Object> completionStage(Chosen choice,
                                                     MethodInvocationContext<Object, Object> context,
                                                     InterceptedMethod interceptedMethod) {
+        BulkheadPermits permits = choice.permits();
         // the stage of a function that suspends stands for its caller: cancelling it does not reach the function, which
         // holds its place until it ends
         boolean cancellable = !context.isSuspend();
-        CompletableFuture<Boolean> place = place(permits, plan);
+        CompletableFuture<Boolean> place = place(permits, choice.plan());
         CancellableResult result = new CancellableResult();
         AtomicReference<@Nullable CompletionStage<?>> returned = new AtomicReference<>();
         // a place that was handed to the call is used by its method or given back, by whichever of the two is first
@@ -455,9 +450,12 @@ public final class BulkheadInterceptor implements MethodInterceptor<Object, Obje
         });
     }
 
-    private Publisher<Object> publisher(BulkheadPermits permits, BulkheadPlan plan, MethodInvocationContext<Object, Object> context) {
+    private Publisher<Object> publisher(MethodInvocationContext<Object, Object> context) {
         return Flux.defer(() -> {
-            CompletableFuture<Boolean> place = place(permits, plan);
+            // the bulkhead there is when it is subscribed, which can be long after the call
+            Chosen choice = chosen(plan(context), context);
+            BulkheadPermits permits = choice.permits();
+            CompletableFuture<Boolean> place = place(permits, choice.plan());
             // a subscriber that waited goes on with the context of its own and on a thread of the executor, as a
             // call that returns a stage does
             PropagatedContext propagated = place.isDone() ? null : PropagatedContext.getOrEmpty();

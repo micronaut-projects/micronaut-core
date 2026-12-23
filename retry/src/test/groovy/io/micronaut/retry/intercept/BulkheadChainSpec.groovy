@@ -388,13 +388,22 @@ class BulkheadChainSpec extends Specification {
         Refreshed refreshed = context.getBean(Refreshed)
         ExecutableMethod<?, ?> executable = context.getBeanDefinition(Refreshed).getRequiredMethod(method)
         BulkheadPlan now = BulkheadPlan.of(executable, context.conversionService)
-        BulkheadPlan before = new BulkheadPlan(name, 1, 0, false)
+        BulkheadPlan before = new BulkheadPlan(name, 1, TimeUnit.SECONDS.toNanos(30), false)
 
         expect: "also where it changed between its plan and those of the other methods being read"
         !refreshed."$method"().done
         !context.getBean(BulkheadInterceptor).intercept(late(refreshed, executable, plans(before, now))).done
-        failure(context.getBean(BulkheadInterceptor).intercept(late(refreshed, executable, plans(before, now)))) instanceof BulkheadFullException
+
+        when: "the bulkhead there is now is full, and has no wait"
+        CompletableFuture<String> refused = context.getBean(BulkheadInterceptor).intercept(late(refreshed, executable, plans(before, now)))
+
+        then: "the call does not wait as its plan before said"
+        refused.done
+        failure(refused) instanceof BulkheadFullException
         failure(refreshed."$method"()) instanceof BulkheadFullException
+
+        and: "what was is not brought back"
+        !context.getBean(BulkheadRegistry).names.contains("chain-gone")
 
         cleanup:
         context.close()
@@ -407,6 +416,10 @@ class BulkheadChainSpec extends Specification {
         "one"     | "chain-refreshed" | { b, n -> [b, n] }
         "one"     | "chain-refreshed" | { b, n -> [b, b, n] }
         "one"     | ""                | { b, n -> [b, n] }
+        "one"     | ""                | { b, n -> [b, b, n] }
+        "one"     | "chain-gone"      | { b, n -> [b, n] }
+        "one"     | "chain-gone"      | { b, n -> [b, b, n] }
+        "unnamed" | "chain-gone"      | { b, n -> [b, b, n] }
     }
 
     private MethodInvocationContext<Object, Object> late(Object bean, ExecutableMethod<?, ?> executable, List<BulkheadPlan> plans) {
@@ -472,6 +485,94 @@ class BulkheadChainSpec extends Specification {
 
     private static Set<String> named(BulkheadRegistry registry) {
         registry.names.findAll { it in ["a", "b", "moved-full"] }
+    }
+
+    void "a method whose number cannot be read does not keep the others of its name from theirs, #description"() {
+        given:
+        ApplicationContext context = start(['spec.pair': true] + numbers(steps[0]))
+        Pair pair = context.getBean(Pair)
+        BulkheadRegistry registry = context.getBean(BulkheadRegistry)
+
+        expect: "each step says how many calls of the second method find a place"
+        steps.eachWithIndex { step, i ->
+            if (i > 0) {
+                supply(context, numbers(step))
+            }
+            if (step[2] < 0) {
+                assert failure(pair.two()) instanceof IllegalStateException
+            } else {
+                step[2].times { assert !pair.two().done }
+                assert failure(pair.two()) instanceof BulkheadFullException
+                assert registry.findSnapshot("chain-pair").get().maxConcurrent() == step[1]
+                assert (failure(pair.one()) instanceof BulkheadFullException) == (step[0] == step[1])
+            }
+        }
+
+        cleanup:
+        context.close()
+
+        where:
+        description                              | steps
+        "which others change"                    | [[1, 1, 1], ["none", 2, 2], [2, 2, 0]]
+        "which others do not"                    | [[1, 1, 1], ["none", 1, 0], [1, 1, 0]]
+        "which disagreed before"                 | [[1, 2, -1], ["none", 2, 2]]
+        "which disagrees when it can be again"   | [[1, 1, 1], ["none", 2, 2], [1, 2, 0]]
+        "which it could not from the start"      | [["none", 2, 2], [2, 2, 0], [3, 3, 3]]
+    }
+
+    private static Map<String, Object> numbers(List<?> step) {
+        ['pair.one': step[0], 'pair.two': step[1]]
+    }
+
+    void "a publisher that is subscribed after the configuration changed takes a place of the bulkhead there is then"() {
+        given:
+        ApplicationContext context = start('spec.refreshed': true, 'chain.refreshed': 1)
+        Publisher<String> held = context.getBean(Refreshed).reactive()
+
+        when:
+        CompletableFuture<String> first = Mono.from(held).toFuture()
+
+        then:
+        !first.done
+        failure(Mono.from(held).toFuture()) instanceof BulkheadFullException
+
+        when:
+        limit(context, 2)
+
+        then:
+        !Mono.from(held).toFuture().done
+        !Mono.from(held).toFuture().done
+        failure(Mono.from(held).toFuture()) instanceof BulkheadFullException
+
+        cleanup:
+        context.close()
+    }
+
+    void "an equal method that cannot be read does not bring back the bulkhead they shared"() {
+        given:
+        ApplicationContext context = start('spec.siblings': true, 'siblings.first': 1, 'siblings.second': 1)
+        Client first = context.getBean(Client, Qualifiers.byName("sibling-first"))
+        Client second = context.getBean(Client, Qualifiers.byName("sibling-second"))
+
+        expect:
+        !first.send().done
+        failure(second.send()) instanceof BulkheadFullException
+
+        when:
+        supply(context, ['siblings.first': 2, 'siblings.second': 'none'])
+
+        then:
+        !first.send().done
+
+        when:
+        supply(context, ['siblings.first': 1, 'siblings.second': 'none'])
+
+        then:
+        !first.send().done
+        failure(first.send()) instanceof BulkheadFullException
+
+        cleanup:
+        context.close()
     }
 
     void "the registry follows the configuration before a method is called"() {
@@ -705,6 +806,11 @@ class BulkheadChainSpec extends Specification {
             new CompletableFuture<String>()
         }
 
+        @Bulkhead(name = "chain-refreshed-reactive", maxConcurrent = '${chain.refreshed}')
+        Publisher<String> reactive() {
+            Mono.never()
+        }
+
         @Bulkhead(maxConcurrent = '${chain.refreshed}')
         CompletableFuture<String> unnamed() {
             new CompletableFuture<String>()
@@ -798,6 +904,38 @@ class BulkheadChainSpec extends Specification {
         @Bulkhead(maxConcurrent = "#{this.number}")
         CompletableFuture<String> counted() {
             new CompletableFuture<String>()
+        }
+    }
+
+    @Singleton
+    @Requires(property = "spec.pair")
+    static class Pair {
+        @Bulkhead(name = "chain-pair", maxConcurrent = '${pair.one}')
+        CompletableFuture<String> one() {
+            new CompletableFuture<String>()
+        }
+
+        @Bulkhead(name = "chain-pair", maxConcurrent = '${pair.two}')
+        CompletableFuture<String> two() {
+            new CompletableFuture<String>()
+        }
+    }
+
+    @Factory
+    @Requires(property = "spec.siblings")
+    static class SiblingFactory {
+        @Singleton
+        @Named("sibling-first")
+        @Bulkhead(maxConcurrent = '${siblings.first}')
+        Client first() {
+            new Client()
+        }
+
+        @Singleton
+        @Named("sibling-second")
+        @Bulkhead(maxConcurrent = '${siblings.second}')
+        Client second() {
+            new Client()
         }
     }
 

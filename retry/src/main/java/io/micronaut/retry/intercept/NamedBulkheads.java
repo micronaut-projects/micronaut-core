@@ -75,7 +75,8 @@ public final class NamedBulkheads implements BulkheadRegistry, ExecutableMethodP
      */
     private final Map<BeanExecutableMethod<Bulkhead>, BulkheadPlan> declared = new LinkedHashMap<>();
     /**
-     * The methods whose plan cannot be read, which is said once.
+     * The methods whose plan cannot be read now, which is said once. What each declared before stands only where no
+     * method that can be read declares the name.
      */
     private final Set<BeanExecutableMethod<Bulkhead>> unreadable = new HashSet<>();
     /**
@@ -110,11 +111,18 @@ public final class NamedBulkheads implements BulkheadRegistry, ExecutableMethodP
             lock.lock();
             try {
                 declared.put(new BeanExecutableMethod<>(beanDefinition, method), UNREAD);
-                read(Set.of());
+                readAgain();
             } finally {
                 lock.unlock();
             }
         }
+    }
+
+    /**
+     * @return The lock held while the bulkhead of a method is chosen, named or not
+     */
+    ReentrantLock lock() {
+        return lock;
     }
 
     /**
@@ -143,27 +151,53 @@ public final class NamedBulkheads implements BulkheadRegistry, ExecutableMethodP
     }
 
     /**
-     * Reads what every method declares, and has the named bulkheads be those that are declared now: one that no method
-     * declares any more is replaced by the one that the methods of its name declare, if any. The calls that hold a place
-     * of the one that goes leave that one.
-     *
-     * @param left The names that a method which is gone declared
+     * Reads what every method declares, and has the named bulkheads be those that are declared now.
      */
-    private void read(Set<String> left) {
-        Set<String> names = new HashSet<>(left);
+    void readAgain() {
+        lock.lock();
+        try {
+            read(Set.of());
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /**
+     * Reads what every method declares: a bulkhead that no method declares any more is replaced by the one that the
+     * methods of its name declare, if any. The calls that hold a place of the one that goes leave that one.
+     *
+     * @param gone The names that methods which are gone declared
+     */
+    private void read(Set<String> gone) {
+        Set<String> left = new HashSet<>(gone);
         Set<BeanExecutableMethod<Bulkhead>> changed = new HashSet<>();
         for (Map.Entry<BeanExecutableMethod<Bulkhead>, BulkheadPlan> entry : declared.entrySet()) {
+            BeanExecutableMethod<Bulkhead> method = entry.getKey();
             BulkheadPlan before = entry.getValue();
-            BulkheadPlan now = read(entry.getKey(), before);
+            boolean wasUnreadable = unreadable.contains(method);
+            BulkheadPlan now = read(method, before);
             if (!now.isSameBulkhead(before)) {
                 entry.setValue(now);
-                names.add(before.name());
-                changed.add(entry.getKey());
+                left.add(before.name());
+                changed.add(method);
+            } else if (wasUnreadable != unreadable.contains(method)) {
+                changed.add(method);
             }
         }
-        names.removeIf(name -> !dropped(name));
+        if (left.isEmpty() && changed.isEmpty()) {
+            return;
+        }
+        Set<String> dropped = new HashSet<>();
+        bulkheads.values().removeIf(permits -> {
+            if (isDeclared(permits, left)) {
+                return false;
+            }
+            permits.replace();
+            dropped.add(permits.name());
+            return true;
+        });
         declared.forEach((method, plan) -> {
-            if (!plan.name().isEmpty() && (changed.contains(method) || names.contains(plan.name()))) {
+            if (!plan.name().isEmpty() && !unreadable.contains(method) && (changed.contains(method) || dropped.contains(plan.name()))) {
                 declare(method, plan);
             }
         });
@@ -177,7 +211,7 @@ public final class NamedBulkheads implements BulkheadRegistry, ExecutableMethodP
             return plan;
         } catch (RuntimeException e) {
             // a value that cannot be read, e.g. a placeholder without one: every call of the method fails with the same
-            // message, which is said once here and names the method. It changes nothing until it can be read.
+            // message, which is said once here and names the method
             if (unreadable.add(method)) {
                 String user = BulkheadPlan.user(method.method());
                 String message = String.valueOf(e.getMessage());
@@ -188,16 +222,29 @@ public final class NamedBulkheads implements BulkheadRegistry, ExecutableMethodP
     }
 
     /**
-     * @return Whether there was a bulkhead of the name that no method declares any more, which is gone now
+     * @param permits A bulkhead
+     * @param left The names that a method declared before and does not now
+     * @return Whether the bulkhead stays: a method that can be read declares it or, where none declares the name, one
+     * that cannot be read now did, or no method left it, as it is one that only calls declare, by an expression
      */
-    private boolean dropped(String name) {
-        BulkheadPermits permits = bulkheads.get(name);
-        if (permits == null || declared.values().stream().anyMatch(plan -> plan.name().equals(name) && plan.maxConcurrent() == permits.maxConcurrent())) {
-            return false;
+    private boolean isDeclared(BulkheadPermits permits, Set<String> left) {
+        boolean stays = !left.contains(permits.name());
+        boolean named = false;
+        for (Map.Entry<BeanExecutableMethod<Bulkhead>, BulkheadPlan> entry : declared.entrySet()) {
+            BulkheadPlan plan = entry.getValue();
+            if (plan.name().equals(permits.name())) {
+                boolean same = plan.maxConcurrent() == permits.maxConcurrent();
+                if (!unreadable.contains(entry.getKey())) {
+                    if (same) {
+                        return true;
+                    }
+                    named = true;
+                } else if (same) {
+                    stays = true;
+                }
+            }
         }
-        bulkheads.remove(name);
-        permits.replace();
-        return true;
+        return stays && !named;
     }
 
     private void declare(BeanExecutableMethod<Bulkhead> method, BulkheadPlan plan) {
@@ -221,8 +268,8 @@ public final class NamedBulkheads implements BulkheadRegistry, ExecutableMethodP
     }
 
     /**
-     * The bulkhead of a name, for a method whose call chooses one: what the other methods declare is read again first,
-     * so that they do not disagree where the configuration gave all of them another number.
+     * The bulkhead of a name, for a method whose call chooses one, after {@link #readAgain()} under the same lock: the
+     * methods do not disagree then where the configuration gave all of them another number.
      *
      * @param name The name
      * @param maxConcurrent The number the method declares
@@ -233,7 +280,6 @@ public final class NamedBulkheads implements BulkheadRegistry, ExecutableMethodP
     BulkheadPermits join(String name, int maxConcurrent, String user) {
         lock.lock();
         try {
-            read(Set.of());
             BulkheadPermits permits = permits(name, maxConcurrent, user);
             if (permits.maxConcurrent() != maxConcurrent) {
                 throw new IllegalStateException(disagreement(permits, maxConcurrent, user));
@@ -248,7 +294,7 @@ public final class NamedBulkheads implements BulkheadRegistry, ExecutableMethodP
     public Set<String> getNames() {
         lock.lock();
         try {
-            read(Set.of());
+            readAgain();
             return Collections.unmodifiableSet(new TreeSet<>(bulkheads.keySet()));
         } finally {
             lock.unlock();
@@ -259,7 +305,7 @@ public final class NamedBulkheads implements BulkheadRegistry, ExecutableMethodP
     public Optional<BulkheadSnapshot> findSnapshot(String name) {
         lock.lock();
         try {
-            read(Set.of());
+            readAgain();
             BulkheadPermits permits = bulkheads.get(name);
             return permits == null ? Optional.empty() : Optional.of(permits.snapshot());
         } finally {
