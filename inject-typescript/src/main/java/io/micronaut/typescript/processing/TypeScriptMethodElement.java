@@ -200,7 +200,7 @@ class TypeScriptMethodElement extends AbstractTypeScriptElement implements Metho
         // The Java type of the class has to declare what Java takes for an override: the return type of the Java
         // method, or a class that is narrower. TypeScript has one type for the numbers Java tells apart, and the
         // compiler has already checked the method against the declarations of the Java type.
-        ClassElement declared = implemented.bound(implemented.method().getGenericReturnType());
+        ClassElement declared = implemented.returned();
         boolean narrower = !written.isPrimitive() && !declared.isPrimitive() && written.getArrayDimensions() == declared.getArrayDimensions()
             && !written.getName().equals(declared.getName()) && written.isAssignable(declared.getName());
         return narrower ? written : declared;
@@ -410,11 +410,10 @@ class TypeScriptMethodElement extends AbstractTypeScriptElement implements Metho
             }
             JavaMethod implemented = javaBinding();
             JavaMethod owned = ownedJavaBinding();
-            ParameterElement[] javaParameters = implemented == null ? ParameterElement.ZERO_PARAMETER_ELEMENTS : implemented.method().getParameters();
             resolved = new ParameterElement[declared.size()];
             for (int i = 0; i < resolved.length; i++) {
-                ClassElement javaType = implemented == null ? null : implemented.bound(javaParameters[i].getGenericType());
-                ClassElement ownedType = owned == null || implemented == null ? null : owned.bound(javaParameters[i].getGenericType());
+                ClassElement javaType = implemented == null ? null : implemented.parameter(i);
+                ClassElement ownedType = owned == null || implemented == null ? null : owned.parameter(i);
                 resolved[i] = new TypeScriptParameterElement(environment, this, declared.get(i), i, javaType, ownedType);
             }
             parameters = resolved;

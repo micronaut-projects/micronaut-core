@@ -83,6 +83,93 @@ export class Typed implements GenericSaveRepository.Required<Book> {
         context.close()
     }
 
+    void "a method of Java with a type variable bounded by a class of TypeScript is implemented with it"() {
+        given:
+        java('''
+package overrides;
+
+import java.util.List;
+
+public interface EntityRepository<E> {
+    <S extends E> S save(S entity);
+
+    <S extends E> S update(S entity);
+
+    <S extends E> List<S> saveAll(Iterable<S> entities);
+}
+''')
+        ApplicationContext context = buildContext('''
+import { Introspected } from "java:io.micronaut.core.annotation";
+import { Singleton } from "java:jakarta.inject";
+import type { EntityRepository } from "java:overrides";
+import type { JavaIterable } from "micronaut";
+
+@Introspected
+export class Account {
+    constructor(readonly name: string) {
+    }
+}
+
+export abstract class Entities<T> implements EntityRepository.Required<T> {
+    save<S extends T>(entity: S): S {
+        return entity;
+    }
+
+    update(entity: T): any {
+        return entity;
+    }
+
+    saveAll<S extends T>(entities: JavaIterable<S>): S[] {
+        return [...entities];
+    }
+}
+
+@Singleton
+export class Accounts implements EntityRepository.Required<Account> {
+    save<S extends Account>(entity: S): S {
+        return entity;
+    }
+
+    // with the types of the class, and no variable of its own
+    update(entity: Account): any {
+        return entity;
+    }
+
+    saveAll<S extends Account>(entities: JavaIterable<S>): S[] {
+        return [...entities];
+    }
+}
+
+@Singleton
+export class OtherAccounts extends Entities<Account> {
+}
+''')
+        Class<?> account = context.classLoader.loadClass("app.Account")
+        def ada = account.newInstance("Ada")
+
+        expect: "the Java types declare the type variable, bounded as the class says"
+        for (name in ["Accounts", "Entities"]) {
+            Class<?> type = context.classLoader.loadClass("app.$name")
+            for (method in type.declaredMethods.findAll { it.name in ["save", "update", "saveAll"] && !it.bridge }) {
+                assert method.typeParameters*.name == ["S"]
+                assert method.typeParameters[0].bounds*.typeName == [name == "Accounts" ? "app.Account" : "T"]
+                assert method.genericParameterTypes*.typeName == [method.name == "saveAll" ? "java.lang.Iterable<S>" : "S"]
+                assert method.genericReturnType.typeName == (method.name == "saveAll" ? "java.util.List<S>" : "S")
+            }
+        }
+
+        and:
+        for (name in ["Accounts", "OtherAccounts"]) {
+            def repository = getBean(context, "app.$name")
+            assert repository.save(ada).name == "Ada"
+            assert repository.update(ada).name == "Ada"
+            assert repository.saveAll([ada])*.name == ["Ada"]
+        }
+
+        cleanup:
+        context?.close()
+    }
+
     void "a wildcard of a signature that is implemented is on the argument, and one of a type argument of the interface"() {
         given:
         java(BOOK, '''

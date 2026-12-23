@@ -73,7 +73,7 @@ final class TypeScriptJavaBaseStubs {
             arities.computeIfAbsent(method.getName(), ignored -> new LinkedHashSet<>())
                 .add((method.isVarArgs() ? VARARGS_ARITY : FIXED_ARITY) + method.getParameters().length);
             if (element.directJavaBase() != null && bridged.add(erasedSignature(method))) {
-                builder.addMethod(superBridge(new JavaMethod(method, TypeScriptClassElement.typeArguments(javaBase, method))));
+                builder.addMethod(superBridge(new JavaMethod(element.environment, method, TypeScriptClassElement.typeArguments(javaBase, method))));
             }
         }
     }
@@ -180,7 +180,7 @@ final class TypeScriptJavaBaseStubs {
         Set<Integer> erasedParameters = inherited.erasedParameters();
         ClassElement returned = method.getGenericReturnType();
         TypeDef returns = erasedParameters.contains(TypeScriptMethodElement.RETURN_TYPE) ? ClassTypeDef.of(returned.getName())
-            : JavaSignatures.sourceSignatureType(inherited.bound(returned));
+            : JavaSignatures.sourceSignatureType(inherited.returned());
         MethodDef.MethodDefBuilder definition = MethodDef.builder(SUPER_PREFIX + method.getName()).addModifiers(Modifier.PUBLIC).returns(returns);
         TypeScriptStubCalls.typeVariables(inherited).forEach(definition::addTypeVariable);
         ParameterElement[] declared = method.getParameters();
@@ -189,7 +189,7 @@ final class TypeScriptJavaBaseStubs {
             ClassElement parameterType = declared[i].getGenericType();
             // a wildcard bounded by what the class passes as a type argument, as in Function<? super K, ? extends V>,
             // has no element of its own: the parameter is the type without its arguments
-            definition.addParameter("argument" + i, erasedParameters.contains(i) ? ClassTypeDef.of(parameterType.getName()) : JavaSignatures.sourceSignatureType(inherited.bound(parameterType)));
+            definition.addParameter("argument" + i, erasedParameters.contains(i) ? ClassTypeDef.of(parameterType.getName()) : JavaSignatures.sourceSignatureType(inherited.parameter(i)));
         }
         for (ClassElement thrown : method.getThrownTypes()) {
             definition.addThrows(ClassTypeDef.of(thrown.getName()));

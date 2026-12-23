@@ -144,7 +144,7 @@ final class TypeScriptClassStubs {
         List<ClassElement> javaParameterTypes = new ArrayList<>();
         List<TypeDef> javaParameterDefs = new ArrayList<>();
         if (javaSuper != null && extendedJava != null) {
-            JavaMethod bound = new JavaMethod(javaSuper, TypeScriptClassElement.typeArguments(extendedJava, javaSuper));
+            JavaMethod bound = new JavaMethod(environment, javaSuper, TypeScriptClassElement.typeArguments(extendedJava, javaSuper));
             for (ParameterElement parameter : javaSuper.getParameters()) {
                 ClassElement type = bound.bound(parameter.getGenericType());
                 javaParameterTypes.add(type);
@@ -575,10 +575,10 @@ final class TypeScriptClassStubs {
             if (!javaMethod.isAbstract() || implemented != null && TypeScriptJavaBaseStubs.erasedSignature(javaMethod).equals(TypeScriptJavaBaseStubs.erasedSignature(implemented))) {
                 continue;
             }
-            ClassElement returnType = overload.bound(javaMethod.getGenericReturnType());
+            ClassElement returnType = overload.returned();
             List<ClassElement> parameterTypes = new ArrayList<>();
-            for (ParameterElement parameter : javaMethod.getParameters()) {
-                parameterTypes.add(overload.bound(parameter.getGenericType()));
+            for (int i = 0; i < javaMethod.getParameters().length; i++) {
+                parameterTypes.add(overload.parameter(i));
             }
             if (!writtenSignatures.add(erased(parameterTypes))) {
                 continue;

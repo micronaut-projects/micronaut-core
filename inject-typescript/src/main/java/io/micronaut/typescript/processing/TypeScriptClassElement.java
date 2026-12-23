@@ -572,7 +572,7 @@ class TypeScriptClassElement extends AbstractTypeScriptElement implements Arraya
         for (ClassElement javaType : javaSupertypes()) {
             for (MethodElement method : javaType.getEnclosedElements(ElementQuery.ALL_METHODS.named(name))) {
                 if (!method.isStatic() && !method.isPrivate()) {
-                    named.merge(signature(method), new JavaMethod(method, typeArguments(javaType, method)),
+                    named.merge(signature(method), new JavaMethod(environment, method, typeArguments(javaType, method)),
                         (first, second) -> moreSpecific(first.method(), second.method()) == first.method() ? first : second);
                 }
             }
@@ -739,10 +739,62 @@ class TypeScriptClassElement extends AbstractTypeScriptElement implements Arraya
      * A method of a Java type as a class has it: the element says {@code E} where the class has said what
      * {@code E} is.
      *
+     * @param environment The types of the compilation
      * @param method The method
      * @param typeArguments What the type variables of the type that declares the method stand for, by their names
      */
-    record JavaMethod(MethodElement method, Map<String, ClassElement> typeArguments) {
+    record JavaMethod(TypeScriptProcessingEnvironment environment, MethodElement method, Map<String, ClassElement> typeArguments) {
+
+        // no name of a type variable, so none of the class has it
+        private static final String BOUND = "<bound>";
+
+        /**
+         * @return The type the method returns, as the class has it
+         */
+        ClassElement returned() {
+            ClassElement type = bound(method.getGenericReturnType());
+            ExecutableElement executable = executable();
+            return executable == null ? type : withOwnVariables(executable.getReturnType(), type, 0);
+        }
+
+        /**
+         * @param index The index of a parameter
+         * @return The type of the parameter, as the class has it
+         */
+        ClassElement parameter(int index) {
+            ClassElement type = bound(method.getParameters()[index].getGenericType());
+            ExecutableElement executable = executable();
+            return executable == null ? type : withOwnVariables(executable.getParameters().get(index).asType(), type, 0);
+        }
+
+        private @Nullable ExecutableElement executable() {
+            return method.getNativeType() instanceof ElementProvider provider && provider.element() instanceof ExecutableElement executable ? executable : null;
+        }
+
+        // The element of a type variable of the method, <S extends E>, is what E stands for where that is a class or a
+        // type variable of TypeScript, as the variable of Java is bounded by types of Java alone. A signature without the
+        // variable overrides nothing, so it is put back wherever the method names it.
+        private ClassElement withOwnVariables(TypeMirror declared, ClassElement type, int depth) {
+            if (declared instanceof TypeVariable variable) {
+                boolean kept = type instanceof GenericPlaceholderElement && !(type instanceof TypeScriptGenericPlaceholderElement);
+                return kept || type.isArray() || !(variable.asElement().getEnclosingElement() instanceof ExecutableElement) ? type
+                    : new TypeScriptGenericPlaceholderElement(environment, new TypeParameter(variable.asElement().getSimpleName().toString(),
+                        new TypeReference(BOUND, List.of(), true, false)), method, () -> Map.of(BOUND, type), 0);
+            }
+            Map<String, ClassElement> own = type.getTypeArguments();
+            if (depth > 8 || !(declared instanceof DeclaredType generic) || generic.getTypeArguments().size() != own.size()) {
+                return type;
+            }
+            Map<String, ClassElement> replaced = new LinkedHashMap<>();
+            boolean changed = false;
+            int index = 0;
+            for (Map.Entry<String, ClassElement> argument : own.entrySet()) {
+                ClassElement value = withOwnVariables(generic.getTypeArguments().get(index++), argument.getValue(), depth + 1);
+                changed |= value != argument.getValue();
+                replaced.put(argument.getKey(), value);
+            }
+            return changed ? type.withTypeArguments(replaced) : type;
+        }
 
         /**
          * @return The indexes of the parameters whose type has a wildcard that is bounded by a type variable of the
@@ -752,7 +804,8 @@ class TypeScriptClassElement extends AbstractTypeScriptElement implements Arraya
          */
         Set<Integer> erasedParameters() {
             Set<Integer> erased = new HashSet<>();
-            if (!typeArguments.isEmpty() && method.getNativeType() instanceof ElementProvider provider && provider.element() instanceof ExecutableElement executable) {
+            ExecutableElement executable = executable();
+            if (!typeArguments.isEmpty() && executable != null) {
                 if (boundsWildcard(executable.getReturnType())) {
                     erased.add(TypeScriptMethodElement.RETURN_TYPE);
                 }

@@ -251,18 +251,25 @@ final class TypeScriptStubCalls {
                 }
             }
         }
-        return JavaSignatures.methodTypeVariables(implemented.method(), implemented.typeArguments(), bounds);
+        List<TypeDef.TypeVariable> variables = new ArrayList<>();
+        for (TypeDef.TypeVariable variable : JavaSignatures.methodTypeVariables(implemented.method(), implemented.typeArguments(), bounds)) {
+            // a type variable of the class that has no bound is an object, and is the bound all the same
+            variables.add(variable.bounds().isEmpty() && bounds.get(variable.name()) instanceof GenericPlaceholderElement bound
+                ? TypeDef.variable(variable.name(), List.of(JavaSignatures.typeVariableReferencesAsClassNames(JavaSignatures.sourceSignatureType(bound)))) : variable);
+        }
+        return variables;
     }
 
     // The signature of a Java method as the class has it, for the method of the generated type that implements it
     static MethodDef.MethodDefBuilder javaSignature(JavaMethod implemented) {
         MethodElement method = implemented.method();
         MethodDef.MethodDefBuilder definition = MethodDef.builder(method.getName()).addModifiers(Modifier.PUBLIC)
-            .returns(JavaSignatures.sourceSignatureType(implemented.bound(method.getGenericReturnType())));
+            .returns(JavaSignatures.sourceSignatureType(implemented.returned()));
         typeVariables(implemented).forEach(definition::addTypeVariable);
         addThrown(definition, method);
-        for (ParameterElement parameter : method.getParameters()) {
-            definition.addParameter(JavaNames.variable(parameter.getName()), JavaSignatures.sourceSignatureType(implemented.bound(parameter.getGenericType())));
+        ParameterElement[] parameters = method.getParameters();
+        for (int i = 0; i < parameters.length; i++) {
+            definition.addParameter(JavaNames.variable(parameters[i].getName()), JavaSignatures.sourceSignatureType(implemented.parameter(i)));
         }
         return definition;
     }
