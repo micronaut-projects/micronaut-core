@@ -10,6 +10,12 @@ An `ssl` block of a service, `micronaut.http.services.<id>.ssl`, used to replace
 
 Set `micronaut.http.services.<id>.ssl.inherit` to `false` to restore the previous behaviour for a service.
 
+=== HTTPS response bodies that end without a TLS `close_notify` fail (5.3.4)
+
+An HTTP/1.1 response that has neither a `Content-Length` nor chunked encoding ends when the server closes the connection. Over TLS, the server announces the end with a `close_notify` alert; without it, a complete body cannot be told apart from one that was cut off. The Netty HTTP client used to accept such a body as complete. It now fails with a api:http.client.exceptions.ResponseClosedException[]. Responses with a `Content-Length` or chunked encoding, HTTP/2 and HTTP/3 are not affected.
+
+Some old or simple servers leave out the alert. Set `micronaut.http.services.<id>.ssl.allow-missing-close-notify`, to `true` to accept their responses as before. For a client that is not a service, set `micronaut.http.client.ssl.allow-missing-close-notify`. That setting also applies to every service without an `ssl` block, as such a service uses the whole `ssl` configuration of the default client, so prefer the setting of the service if only one server needs it.
+
 === Requests from other origins are rejected on endpoints and on loopback servers (5.3)
 
 The CORS filter now answers a request that carries an `Origin` header with `403 Forbidden` when the origin is neither the host and port of the request nor allowed by name by a CORS configuration, if the request is:

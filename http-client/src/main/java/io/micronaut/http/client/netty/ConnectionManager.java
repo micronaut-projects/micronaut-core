@@ -68,6 +68,7 @@ import io.netty.channel.EventLoopGroup;
 import io.netty.channel.MultiThreadIoEventLoopGroup;
 import io.netty.channel.MultithreadEventLoopGroup;
 import io.netty.channel.nio.NioIoHandler;
+import io.netty.channel.socket.ChannelInputShutdownEvent;
 import io.netty.handler.codec.DecoderException;
 import io.netty.handler.codec.http.DefaultFullHttpRequest;
 import io.netty.handler.codec.http.HttpClientCodec;
@@ -113,6 +114,7 @@ import io.netty.handler.proxy.HttpProxyHandler;
 import io.netty.handler.proxy.Socks5ProxyHandler;
 import io.netty.handler.ssl.ApplicationProtocolNames;
 import io.netty.handler.ssl.ApplicationProtocolNegotiationHandler;
+import io.netty.handler.ssl.SslCloseCompletionEvent;
 import io.netty.handler.ssl.SslContext;
 import io.netty.handler.ssl.SslHandler;
 import io.netty.handler.ssl.SslHandshakeCompletionEvent;
@@ -2690,6 +2692,8 @@ public class ConnectionManager {
         final class Http1ConnectionHolder extends ConnectionHolder {
             private final Pool.Http1PoolEntry poolEntry;
             private final Http1ResponseHandler responseHandler = new Http1ResponseHandler();
+            private final boolean allowMissingCloseNotify =
+                configuration.getSslConfiguration() instanceof AbstractClientSslConfiguration ssl && ssl.isAllowMissingCloseNotify();
             private volatile boolean hasLiveRequest = false;
             /**
              * The identity of the settings this connection was made with, or under which it was taken back, or
@@ -2946,7 +2950,8 @@ public class ConnectionManager {
             /**
              * The {@link UnsolicitedDataHandler} in front of the codec, which also tracks the reads,
              * so that a request given this connection during a read only starts after it, see
-             * {@link #dispatch0}.
+             * {@link #dispatch0}, and fails a response body that the end of the TLS connection cuts
+             * off, before the codec sees that end.
              */
             private final class UnsolicitedBytesHandler extends UnsolicitedDataHandler {
                 @Override
@@ -2967,6 +2972,25 @@ public class ConnectionManager {
                     readInProgress = false;
                     dispatchDeferred();
                     ctx.fireChannelInactive();
+                }
+
+                @Override
+                public void userEventTriggered(ChannelHandlerContext ctx, Object evt) {
+                    // A body without Content-Length or chunked encoding ends with the connection,
+                    // and only the close_notify tells a complete body from one that was cut off
+                    // (RFC 9112 section 9.8). The connection ends with a failed close event of the
+                    // SslHandler, or, with ChannelOption.ALLOW_HALF_CLOSURE, with the shutdown of
+                    // its input. On either, the codec would end the body successfully next.
+                    // With TLS to a proxy, the close event may be the one of the proxy connection,
+                    // so the state of the TLS connection to the server decides
+                    boolean ended = evt instanceof ChannelInputShutdownEvent
+                        || evt instanceof SslCloseCompletionEvent closeEvent && !closeEvent.isSuccess();
+                    if (ended && !allowMissingCloseNotify
+                        && ctx.pipeline().get(ChannelPipelineCustomizer.HANDLER_SSL) instanceof SslHandler sslHandler
+                        && !sslHandler.sslCloseFuture().isSuccess()) {
+                        responseHandler.tlsCutOff();
+                    }
+                    ctx.fireUserEventTriggered(evt);
                 }
 
                 private void dispatchDeferred() {
