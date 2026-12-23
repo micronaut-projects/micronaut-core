@@ -3,12 +3,20 @@
 // its objects hold, it answers the parts the function of that class is put together from:
 //
 // - FALLBACK, what a part answers for a value it does not copy, which Java then converts
-// - heldBy, the class of what is held, by its place among the Java types, and isExtended, whether another class with a
-//   Java type extends it
+// - kindOf, what the objects of a class are instances of, and heldBy, the same for the class of what is held, by its
+//   place among the Java types
+// - isExtended, whether another class with a Java type extends the class of what is held
 // - one, the copy of an object that is held, and many, the copy of an array of them
 // - strings, the copy of an array of strings
 (() => {
     const FALLBACK = {};
+    // A function of its own with the prototype of the class. An object is an instance of both, but the class can have a
+    // Symbol.hasInstance, which instanceof would call.
+    const kindOf = Type => {
+        const Kind = function () {};
+        Kind.prototype = Type.prototype;
+        return Kind;
+    };
     // The lists are made and filled by methods of the run time, and not by ArrayList.add: that takes an Object, about
     // which the engine asks a mapping for every value of JavaScript, and it has two forms, between which the engine
     // chooses by asking again.
@@ -17,7 +25,7 @@
         const held = [];
         // read when first needed: a class whose property is of the class itself is still being initialised
         const copyOf = i => copies[i] ?? (copies[i] = nested[i].static.micronautDataCopy.function());
-        const heldBy = i => held[i] ?? (held[i] = nested[i].static.micronautDataCopy.type());
+        const heldBy = i => held[i] ?? (held[i] = kindOf(nested[i].static.micronautDataCopy.type()));
         // a function that does not say was written before functions did, so the objects are asked
         const isExtended = i => copyOf(i).extended !== false;
         const one = (i, value, convert) => value == null ? null : (copyOf(i)(value) ?? convert.convert(value));
@@ -66,6 +74,6 @@
             }
             return list;
         };
-        return { FALLBACK, heldBy, isExtended, one, many, strings };
+        return { FALLBACK, kindOf, heldBy, isExtended, one, many, strings };
     };
 })()

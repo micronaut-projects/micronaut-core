@@ -97,9 +97,10 @@ final class TypeScriptDataCopies {
     // and has a Java type of its own. The Java type of the class tells that the same way, by instanceof, for the
     // classes it knows to extend it. Where there is none, instanceof is all that is asked: the engine remembers its
     // answer where it is written, and the answer of Object.getPrototypeOf for two kinds of objects in the whole
-    // application, which took a tenth of a response with a list of 50 objects. Neither reads a property of the object.
-    private static String isOther(String object, String type, String extended) {
-        return "!(" + object + " instanceof " + type + ") || " + extended + " && Object.getPrototypeOf(" + object + ") !== " + type + ".prototype";
+    // application, which took a tenth of a response with a list of 50 objects. Neither reads a property of the object,
+    // and the class is not asked: a kind is a function of the run time with the prototype of the class.
+    private static String isOther(String object, String kind, String extended) {
+        return "!(" + object + " instanceof " + kind + ") || " + extended + " && Object.getPrototypeOf(" + object + ") !== " + kind + ".prototype";
     }
 
     /**
@@ -187,7 +188,8 @@ final class TypeScriptDataCopies {
             .append("(function (Type, javaType, nested, ...c) {\n")
             .append("  const Copy = javaType.static;\n")
             // what is the same for every data class, see data-copies.js of the run time
-            .append("  const { FALLBACK, heldBy, isExtended, one, many, strings } = Copy.").append(FIELD).append(".parts();\n")
+            .append("  const { FALLBACK, kindOf, heldBy, isExtended, one, many, strings } = Copy.").append(FIELD).append(".parts();\n")
+            .append("  const Kind = kindOf(Type);\n")
             // one of an application may extend a class of a library, which the run time knows
             .append("  const extended = ").append(extended ? "true" : "Copy." + FIELD + ".isExtendedLater()").append(";\n");
         if (flat != null) {
@@ -198,7 +200,7 @@ final class TypeScriptDataCopies {
             // written twice, for an object by itself and for one of a list, so that neither asks which it is
             String given = String.join(", ", flat.arguments);
             source.append("  const flatOne = (v) => {\n")
-                .append("    if (v === null || typeof v !== 'object' || ").append(isOther("v", "Type", "extended")).append(") return FALLBACK;\n");
+                .append("    if (v === null || typeof v !== 'object' || ").append(isOther("v", "Kind", "extended")).append(") return FALLBACK;\n");
             for (String read : flat.reads) {
                 source.append("    ").append(read).append('\n');
             }
@@ -216,7 +218,7 @@ final class TypeScriptDataCopies {
             source.append("    outer: for (let k = 0; k < len; k++) {\n")
                 .append("      const v = a[k];\n")
                 .append("      if (v == null) { list.put(null); continue; }\n")
-                .append("      if (typeof v !== 'object' || ").append(isOther("v", "Type", "extended")).append(") { list.put(copy(v) ?? each.convert(v)); continue; }\n");
+                .append("      if (typeof v !== 'object' || ").append(isOther("v", "Kind", "extended")).append(") { list.put(copy(v) ?? each.convert(v)); continue; }\n");
             for (String read : flat.batchReads) {
                 source.append("      ").append(read).append('\n');
             }
@@ -230,7 +232,7 @@ final class TypeScriptDataCopies {
             source.append("    const made = flatOne(v);\n")
                 .append("    if (made !== FALLBACK) return made;\n");
         }
-        source.append("    if (v === null || typeof v !== 'object' || ").append(isOther("v", "Type", "extended")).append(") return null;\n");
+        source.append("    if (v === null || typeof v !== 'object' || ").append(isOther("v", "Kind", "extended")).append(") return null;\n");
         for (String read : reads) {
             source.append("    ").append(read).append('\n');
         }

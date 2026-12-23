@@ -174,6 +174,25 @@ class ListSerializerTest {
         });
     }
 
+    @Test
+    void theEncoderIsClosedOnceWhateverAFailureDoes() throws Exception {
+        compare(Map.of("micronaut.serde.serialization.inclusion", "ALWAYS"), (context, without) -> {
+            List<?> list = list(context);
+            int count = calls(context, listOf(item), list, -1, null).size();
+            for (int at = 0; at < count; at++) {
+                int failing = at;
+                List<String> expected = new ArrayList<>();
+                List<String> calls = new ArrayList<>();
+                // the message of the failure is part of what the error says
+                assertThrows(Exception.class, () -> calls(without, listOf(item), list, failing, new Unspeakable(), expected));
+                assertThrows(Exception.class, () -> calls(context, listOf(item), list, failing, new Unspeakable(), calls));
+                assertEquals(expected, calls, () -> "call " + failing);
+                // the first call makes the encoder, and the last closes it: there is nothing to close after either
+                assertEquals(failing == 0 || failing == count - 1 ? List.of() : List.of("finishStructure"), calls.subList(failing + 1, calls.size()), () -> "call " + failing);
+            }
+        });
+    }
+
     // that both make the same calls of the encoder, and write the same JSON, of a list and of an object that has one
     private void assertSame(ApplicationContext context, ApplicationContext without) throws Exception {
         List<?> list = list(context);
@@ -261,8 +280,12 @@ class ListSerializerTest {
     // The calls of the encoder that serialize a value, of which one can be made to fail
     @SuppressWarnings({"rawtypes", "unchecked"})
     private static List<String> calls(ApplicationContext context, Argument type, Object value, int failing, Exception failure) throws IOException {
+        return calls(context, type, value, failing, failure, new ArrayList<>());
+    }
+
+    @SuppressWarnings({"rawtypes", "unchecked"})
+    private static List<String> calls(ApplicationContext context, Argument type, Object value, int failing, Exception failure, List<String> calls) throws IOException {
         Serializer.EncoderContext encoders = context.getBean(SerdeRegistry.class).newEncoderContext(null);
-        List<String> calls = new ArrayList<>();
         ((Serializer) encoders.findSerializer(type).createSpecific(encoders, type)).serialize(encoder(calls, failing, failure), encoders, type, value);
         return calls;
     }
@@ -285,6 +308,14 @@ class ListSerializerTest {
 
     private interface Comparison {
         void compare(ApplicationContext context, ApplicationContext without) throws Exception;
+    }
+
+    // a failure that fails when it is asked what it says
+    private static final class Unspeakable extends IllegalStateException {
+        @Override
+        public String getMessage() {
+            throw new IllegalArgumentException("no message");
+        }
     }
 
     private static final class Names extends ArrayList<String> {

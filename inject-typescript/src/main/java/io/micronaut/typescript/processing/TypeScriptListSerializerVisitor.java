@@ -332,7 +332,7 @@ final class TypeScriptListSerializerVisitor implements TypeElementVisitor<Object
                 .addMethod(createSpecific()).addMethod(createSpecificOfFormat())
                 .addMethod(forEveryList()).addMethod(configured()).addMethod(namesSettings()).addMethod(uses())
                 .addMethod(isEmpty()).addMethod(isAbsent())
-                .addMethod(serialize).addMethod(failed())
+                .addMethod(serialize).addMethod(failed()).addMethod(closeAfter())
                 .build();
         }
 
@@ -469,8 +469,12 @@ final class TypeScriptListSerializerVisitor implements TypeElementVisitor<Object
                         WRITTEN_STRINGS.defineAndAssign(ExpressionDef.nullValue()),
                         STRING_INDEX.defineAndAssign(ExpressionDef.constant(0)),
                         array.defineAndAssign(encoder.invoke("encodeArray", ENCODER, list)),
+                        // as a try statement with the array as its resource, which the model has none of: it is closed
+                        // too where saying what failed fails itself
                         each.doTry().doCatch(Throwable.class, error ->
-                            serializerType.invokeStatic("failed", IO_EXCEPTION, array, error, list, objects, INDEX, AT, WRITTEN_STRINGS, STRING_INDEX).doThrow()),
+                                serializerType.invokeStatic("failed", IO_EXCEPTION, error, list, objects, INDEX, AT, WRITTEN_STRINGS, STRING_INDEX).doThrow())
+                            .doTry().doCatch(Throwable.class, failure -> StatementDef.multi(
+                                serializerType.invokeStatic("closeAfter", TypeDef.VOID, failure, array), failure.doThrow())),
                         array.invoke("close", TypeDef.VOID));
                 });
         }
@@ -539,16 +543,14 @@ final class TypeScriptListSerializerVisitor implements TypeElementVisitor<Object
         }
 
         // The failure with where it was, as the serializers of Micronaut Serialization say it: the place in the list
-        // of strings that was being written, the property, and the place of the object in the list. It closes the
-        // encoder of the list too, as a try statement with resources does.
+        // of strings that was being written, the property, and the place of the object in the list
         private MethodDef failed() {
             return MethodDef.builder("failed").addModifiers(Modifier.PRIVATE, Modifier.STATIC).returns(IO_EXCEPTION)
-                .addParameter("array", ENCODER).addParameter("error", THROWABLE).addParameter("type", ARGUMENT).addParameter("values", TypeDef.of(Iterable.class))
+                .addParameter("error", THROWABLE).addParameter("type", ARGUMENT).addParameter("values", TypeDef.of(Iterable.class))
                 .addParameter(INDEX.name(), INT).addParameter(AT.name(), INT).addParameter(WRITTEN_STRINGS.name(), STRINGS).addParameter(STRING_INDEX.name(), INT)
                 .buildStatic(parameters -> {
-                    VariableDef array = parameters.get(0);
-                    VariableDef at = parameters.get(5);
-                    VariableDef strings = parameters.get(6);
+                    VariableDef at = parameters.get(4);
+                    VariableDef strings = parameters.get(5);
                     VariableDef.Local failure = new VariableDef.Local("failure", THROWABLE);
                     VariableDef.Local path = new VariableDef.Local("path", ARGUMENTS);
                     VariableDef.Local place = new VariableDef.Local("place", INT);
@@ -558,7 +560,7 @@ final class TypeScriptListSerializerVisitor implements TypeElementVisitor<Object
                     StatementDef properties = StatementDef.multi(
                         path.defineAndAssign(serializerType.getStaticField("PATHS", PATHS_TYPE).invoke("get", ARGUMENTS, at)),
                         place.defineAndAssign(path.invoke("size", INT).math(ExpressionDef.MathBinaryOperation.OpType.SUBTRACTION, ExpressionDef.constant(1))),
-                        strings.isNonNull().and(described).doIf(reached(failure, "ofCollection", strings.invokeGetClass(), path.invoke("get", ARGUMENT, place), parameters.get(7))),
+                        strings.isNonNull().and(described).doIf(reached(failure, "ofCollection", strings.invokeGetClass(), path.invoke("get", ARGUMENT, place), parameters.get(6))),
                         place.compare(ExpressionDef.ComparisonOperation.OpType.GREATER_THAN_OR_EQUAL, ExpressionDef.constant(0)).whileLoop(StatementDef.multi(
                             property.defineAndAssign(path.invoke("get", ARGUMENT, place)),
                             place.assign(place.math(ExpressionDef.MathBinaryOperation.OpType.SUBTRACTION, ExpressionDef.constant(1))),
@@ -570,15 +572,21 @@ final class TypeScriptListSerializerVisitor implements TypeElementVisitor<Object
                                 failure))),
                             reached(failure, "ofProperty", owner, property))));
                     return StatementDef.multi(
-                        failure.defineAndAssign(parameters.get(1)),
+                        failure.defineAndAssign(parameters.get(0)),
                         at.compare(ExpressionDef.ComparisonOperation.OpType.GREATER_THAN_OR_EQUAL, ExpressionDef.constant(0)).doIf(properties),
-                        described.doIf(reached(failure, "ofCollection", parameters.get(3).invokeGetClass(), parameters.get(2), parameters.get(4))),
-                        array.invoke("close", TypeDef.VOID).doTry().doCatch(Throwable.class, closing -> failure.invoke("addSuppressed", TypeDef.VOID, closing)),
+                        described.doIf(reached(failure, "ofCollection", parameters.get(2).invokeGetClass(), parameters.get(1), parameters.get(3))),
                         thrown(failure, RuntimeException.class),
                         thrown(failure, Error.class),
                         failure.instanceOf(IO_EXCEPTION).doIf(failure.cast(IO_EXCEPTION).returning()),
                         IO_EXCEPTION.instantiate(failure).returning());
                 });
+        }
+
+        private static MethodDef closeAfter() {
+            return MethodDef.builder("closeAfter").addModifiers(Modifier.PRIVATE, Modifier.STATIC).returns(TypeDef.VOID)
+                .addParameter("failure", THROWABLE).addParameter("array", ENCODER)
+                .buildStatic(parameters -> parameters.get(1).invoke("close", TypeDef.VOID)
+                    .doTry().doCatch(Throwable.class, closing -> parameters.get(0).invoke("addSuppressed", TypeDef.VOID, closing)));
         }
 
         private static StatementDef reached(ExpressionDef failure, String kind, ExpressionDef... place) {

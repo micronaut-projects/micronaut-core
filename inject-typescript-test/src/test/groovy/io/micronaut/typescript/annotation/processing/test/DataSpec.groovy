@@ -623,6 +623,74 @@ Reflect.deleteProperty(Unnamed.prototype, "constructor");
         classes = extended ? "with classes that extend its class" : "where nothing extends its class"
     }
 
+    void "a class is not asked what its objects are, as it may say otherwise: #classes"() {
+        given: "a class whose Symbol.hasInstance fails"
+        ApplicationContext context = buildContext('''\
+import { Introspected } from "java:io.micronaut.core.annotation";
+import { Singleton } from "java:jakarta.inject";
+
+@Introspected
+export class Guarded {
+    constructor(readonly name: string) {
+    }
+}
+''' + (extended ? '''
+@Introspected
+export class Extended extends Guarded {
+    constructor(name: string, readonly note: string) {
+        super(name);
+    }
+}
+''' : "") + '''
+Object.defineProperty(Guarded, Symbol.hasInstance, { value() { throw new Error("the class was asked"); } });
+
+@Introspected
+export class Holder {
+    constructor(readonly held: Guarded, readonly all: Guarded[]) {
+    }
+}
+
+@Singleton
+export class Guards {
+    one(): Guarded {
+        return new Guarded("one");
+    }
+
+    all(): Guarded[] {
+        return [new Guarded("a"), new Guarded("b")];
+    }
+
+    holder(): Holder {
+        return new Holder(new Guarded("held"), [new Guarded("c")]);
+    }
+
+    holders(): Holder[] {
+        return [new Holder(new Guarded("listed"), [new Guarded("d")])];
+    }
+}
+''')
+        def guards = getBean(context, "app.Guards")
+        JsEventLoop loop = eventLoops(context).loops()[0]
+        def call = { String method -> loop.submit { guards."$method"() }.get(5, TimeUnit.SECONDS) }
+
+        expect: "by itself, in a list, and held by another object"
+        call("one").name == "one"
+        call("all")*.name == ["a", "b"]
+        with(call("holder")) {
+            held.name == "held"
+            all*.name == ["c"]
+        }
+        call("holders")*.held*.name == ["listed"]
+        call("holders")[0].all*.name == ["d"]
+
+        cleanup:
+        context?.close()
+
+        where:
+        extended << [false, true]
+        classes = extended ? "with a class that extends it" : "where nothing extends it"
+    }
+
     void "a function that copies by the Java types it is given needs nothing else of the run time"() {
         given: "a class with a function as the build wrote it before the functions shared anything"
         ApplicationContext context = buildContext(ITEM + KINDS)
