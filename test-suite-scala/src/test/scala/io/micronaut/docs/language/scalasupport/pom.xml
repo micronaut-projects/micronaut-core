@@ -2,6 +2,7 @@
 <project>
   <properties>
     <scala.version>3.9.0</scala.version>
+    <micronaut.version>5.3.0</micronaut.version>
     <micronaut.scala.version>1.0.0-M3</micronaut.scala.version>
   </properties>
   <dependencies>
@@ -9,6 +10,11 @@
       <groupId>org.scala-lang</groupId>
       <artifactId>scala3-library_3</artifactId>
       <version>${scala.version}</version>
+    </dependency>
+    <dependency>
+      <groupId>io.micronaut</groupId>
+      <artifactId>micronaut-runtime</artifactId>
+      <version>${micronaut.version}</version>
     </dependency>
     <dependency>
       <groupId>io.micronaut.scala</groupId>

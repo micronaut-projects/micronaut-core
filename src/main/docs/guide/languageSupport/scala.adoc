@@ -85,7 +85,7 @@ include::{testsuitescala}/language/scalasupport/ScalaFeatures.scala[tags="dto",i
 include::{testsuitescala}/language/scalasupport/ScalaFeatures.scala[tags="configuration",indent=0]
 ----
 
-Validation and binding annotations can be applied directly to constructor parameters in constructor-bound configuration case classes:
+Validation and binding annotations can be applied directly to constructor parameters in constructor-bound configuration case classes. Validation requires `io.micronaut.validation:micronaut-validation` on the compile classpath:
 
 [source,scala]
 ----
