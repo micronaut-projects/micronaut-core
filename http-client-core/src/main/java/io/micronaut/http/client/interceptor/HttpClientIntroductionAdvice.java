@@ -83,6 +83,7 @@ import io.micronaut.http.client.sse.SseClient;
 import io.micronaut.http.sse.Event;
 import io.micronaut.http.uri.UriBuilder;
 import io.micronaut.http.uri.UriMatchTemplate;
+import io.micronaut.http.uri.UriMatchVariable;
 import io.micronaut.json.codec.JsonMediaTypeCodec;
 import jakarta.inject.Inject;
 import org.reactivestreams.Publisher;
@@ -432,7 +433,7 @@ public class HttpClientIntroductionAdvice implements MethodInterceptor<Object, O
 
         Object body = bindRequestBody(request, bodyArguments, parameters);
 
-        bindPathParams(context.getArguments(), uriVariables, pathParams, body);
+        bindPathParams(context.getArguments(), uriBinding, pathParams, body, HttpMethod.permitsRequestBody(httpMethod));
 
         if (!HttpMethod.permitsRequestBody(httpMethod)) {
             // If a binder set the body and the method does not permit it, reset to null
@@ -465,65 +466,107 @@ public class HttpClientIntroductionAdvice implements MethodInterceptor<Object, O
         return RequestBinderResult.withRequest(request);
     }
 
-    private void bindPathParams(Argument<?>[] arguments, List<String> uriVariables, Map<String, Object> pathParams, @Nullable Object body) {
+    /**
+     * Take the URI variables that no argument has set from the body.
+     *
+     * @param arguments  The method arguments
+     * @param uriBinding The URI template
+     * @param pathParams The variables that are already set
+     * @param body       The body
+     * @param sendsBody  Whether the request is sent with the body. If not, the other body
+     *                   properties are added to the query, since they would be lost otherwise
+     */
+    private void bindPathParams(Argument<?>[] arguments,
+                                UriBinding uriBinding,
+                                Map<String, Object> pathParams,
+                                @Nullable Object body,
+                                boolean sendsBody) {
+        List<String> uriVariables = uriBinding.variableNames();
         if (body == null || pathParams.keySet().containsAll(uriVariables)) {
             return;
         }
-        // Only take values for URI variables from the body. Other body properties must not
-        // end up in pathParams, since leftover path parameters are added to the query.
         Set<String> unboundVariables = new HashSet<>(uriVariables);
-        for (Argument<?> argument : arguments) {
-            // A variable that has its own argument stays unset when that argument is null or empty
-            if (binderRegistry.findArgumentBinder(argument).isEmpty()) {
-                // same rule as in buildDefaultBinder
-                if (uriVariables.contains(argument.getName())) {
-                    unboundVariables.remove(argument.getAnnotationMetadata().stringValue(Bindable.class).orElse(argument.getName()));
-                }
-            } else {
-                removeDeclaredVariables(argument, unboundVariables, new HashSet<>());
+        unboundVariables.removeAll(pathParams.keySet());
+        // These variables have an argument, but it is null or empty. An optional variable stays unset,
+        // and a required one is an error if the body has another value for it.
+        Set<String> declaredVariables = findDeclaredVariables(arguments, uriVariables);
+        declaredVariables.retainAll(unboundVariables);
+        for (UriMatchVariable variable : uriBinding.uriTemplate().getVariables()) {
+            if (variable.isOptional() && declaredVariables.contains(variable.getName())) {
+                unboundVariables.remove(variable.getName());
             }
         }
-        if (unboundVariables.isEmpty()) {
+        if (sendsBody && unboundVariables.isEmpty()) {
             return;
         }
         if (body instanceof Map<?, ?> map) {
-            bindUnboundVariables(unboundVariables, pathParams, map);
+            for (Map.Entry<?, ?> entry : map.entrySet()) {
+                if (entry.getKey() != null) {
+                    String k = entry.getKey().toString();
+                    if (unboundVariables.contains(k) || (!sendsBody && !uriVariables.contains(k))) {
+                        putBodyValue(pathParams, declaredVariables, k, entry.getValue());
+                    }
+                }
+            }
         } else if (!Publishers.isConvertibleToPublisher(body)) {
-            bindUnboundVariables(unboundVariables, pathParams, BeanMap.of(body));
+            BeanMap<Object> beanMap = BeanMap.of(body);
+            for (String k : sendsBody ? unboundVariables : beanMap.keySet()) {
+                if (unboundVariables.contains(k) || !uriVariables.contains(k)) {
+                    putBodyValue(pathParams, declaredVariables, k, beanMap.get(k));
+                }
+            }
         }
     }
 
-    private static void bindUnboundVariables(Set<String> unboundVariables, Map<String, Object> pathParams, Map<?, ?> values) {
-        for (Map.Entry<?, ?> entry : values.entrySet()) {
-            String k = entry.getKey().toString();
-            Object v = entry.getValue();
-            if (v != null && unboundVariables.contains(k)) {
-                pathParams.putIfAbsent(k, v);
+    private static void putBodyValue(Map<String, Object> pathParams, Set<String> declaredVariables, String name, @Nullable Object value) {
+        if (value == null) {
+            return;
+        }
+        if (declaredVariables.contains(name)) {
+            throw new IllegalArgumentException(("The argument for the path variable [%s] is null or empty, but the body has a value with that name. "
+                + "Pass a value, or remove the argument to use the value of the body").formatted(name));
+        }
+        pathParams.putIfAbsent(name, value);
+    }
+
+    /**
+     * Find the names that the arguments set as URI variables when they have a value.
+     */
+    private Set<String> findDeclaredVariables(Argument<?>[] arguments, List<String> uriVariables) {
+        Set<String> names = new HashSet<>();
+        for (Argument<?> argument : arguments) {
+            Class<? extends Annotation> bindingType = findBindingType(argument);
+            if (bindingType == RequestBean.class) {
+                BeanIntrospector.SHARED.findIntrospection(argument.getType()).ifPresent(introspection -> {
+                    for (BeanProperty<?, ?> property : introspection.getBeanProperties()) {
+                        Argument<?> propertyArgument = property.asArgument();
+                        addDeclaredVariable(names, propertyArgument, findBindingType(propertyArgument));
+                    }
+                });
+            } else if (binderRegistry.findArgumentBinder(argument).isPresent()) {
+                addDeclaredVariable(names, argument, bindingType);
+            } else if (uriVariables.contains(argument.getName())) {
+                // see buildDefaultBinder
+                names.add(argument.getAnnotationMetadata().stringValue(Bindable.class).orElse(argument.getName()));
             }
+        }
+        return names;
+    }
+
+    private static void addDeclaredVariable(Set<String> names, Argument<?> argument, @Nullable Class<? extends Annotation> bindingType) {
+        if (bindingType == PathVariable.class || bindingType == QueryValue.class) {
+            names.add(argument.getAnnotationMetadata().stringValue(bindingType).filter(StringUtils::isNotEmpty).orElse(argument.getName()));
+        } else if (bindingType == RequestAttribute.class) {
+            names.add(argument.getName());
         }
     }
 
     /**
-     * Remove the URI variables that the annotations of an argument, or of the properties of a
-     * {@link RequestBean}, declare.
-     *
-     * @param argument  The argument or bean property
-     * @param variables The URI variables to remove from
-     * @param beanTypes The types of the request beans that were already visited
+     * Find the annotation that selects the binder of an argument, like {@link HttpClientBinderRegistry}.
      */
-    private static void removeDeclaredVariables(Argument<?> argument, Set<String> variables, Set<Class<?>> beanTypes) {
-        AnnotationMetadata metadata = argument.getAnnotationMetadata();
-        if (metadata.hasAnnotation(PathVariable.class) || metadata.hasAnnotation(QueryValue.class)) {
-            variables.remove(metadata.stringValue(Bindable.class).filter(StringUtils::isNotEmpty).orElse(argument.getName()));
-        } else if (metadata.hasAnnotation(RequestAttribute.class)) {
-            variables.remove(argument.getName());
-        } else if (metadata.hasAnnotation(RequestBean.class) && beanTypes.add(argument.getType())) {
-            BeanIntrospector.SHARED.findIntrospection(argument.getType()).ifPresent(introspection -> {
-                for (BeanProperty<?, ?> property : introspection.getBeanProperties()) {
-                    removeDeclaredVariables(property.asArgument(), variables, beanTypes);
-                }
-            });
-        }
+    @Nullable
+    private static Class<? extends Annotation> findBindingType(Argument<?> argument) {
+        return argument.getAnnotationMetadata().getAnnotationTypeByStereotype(Bindable.class).orElse(null);
     }
 
     @Nullable

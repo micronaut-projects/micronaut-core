@@ -10,6 +10,12 @@ An `ssl` block of a service, `micronaut.http.services.<id>.ssl`, used to replace
 
 Set `micronaut.http.services.<id>.ssl.inherit` to `false` to restore the previous behaviour for a service.
 
+=== Declarative clients no longer copy the body to the query (5.3.4)
+
+When a URI variable of a declarative client method was not set, for example because the argument for `{?verbose}` was `null`, all properties of the body were added to the query as well as sent in the body. Now only the value of an unset URI variable is taken from the body. A server that read the other properties from the query has to read them from the body, or the client has to declare them with ann:http.annotation.QueryValue[]. Methods that are sent without a body, such as `GET`, are not affected.
+
+If a URI variable has its own argument, and that argument is `null` or empty, the value of the body is no longer used in its place. An optional variable stays unset, and for a required path variable the call fails with an `IllegalArgumentException` if the body has a value for it. To use the value of the body, remove the argument.
+
 === Requests from other origins are rejected on endpoints and on loopback servers (5.3)
 
 The CORS filter now answers a request that carries an `Origin` header with `403 Forbidden` when the origin is neither the host and port of the request nor allowed by name by a CORS configuration, if the request is:

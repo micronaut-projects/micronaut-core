@@ -3,11 +3,13 @@ package io.micronaut.http.client.aop
 import io.micronaut.context.ApplicationContext
 import io.micronaut.context.annotation.Requires
 import io.micronaut.core.annotation.Introspected
+import io.micronaut.core.async.annotation.SingleResult
 import io.micronaut.core.annotation.Nullable
 import io.micronaut.core.bind.annotation.Bindable
 import io.micronaut.http.HttpRequest
 import io.micronaut.http.annotation.Body
 import io.micronaut.http.annotation.Controller
+import io.micronaut.http.annotation.Get
 import io.micronaut.http.annotation.PathVariable
 import io.micronaut.http.annotation.Post
 import io.micronaut.http.annotation.Put
@@ -16,9 +18,18 @@ import io.micronaut.http.annotation.RequestAttribute
 import io.micronaut.http.annotation.RequestBean
 import io.micronaut.http.client.annotation.Client
 import io.micronaut.runtime.server.EmbeddedServer
+import org.reactivestreams.Publisher
+import reactor.core.publisher.Mono
 import spock.lang.AutoCleanup
 import spock.lang.Shared
 import spock.lang.Specification
+
+import java.lang.annotation.ElementType
+import java.lang.annotation.Retention
+import java.lang.annotation.RetentionPolicy
+import java.lang.annotation.Target
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ExecutionException
 
 class BodyUriVariableSpec extends Specification {
 
@@ -111,6 +122,61 @@ class BodyUriVariableSpec extends Specification {
         then:
         result.path == '/body-uri-variable/optional'
         result.query == null
+    }
+
+    void "a null or empty argument of a required path variable is an error if the body has a value for it"() {
+        given:
+        def client = embeddedServer.applicationContext.getBean(BodyClient)
+
+        when:
+        client.updateRequired(user, [user: 'bob'])
+
+        then:
+        def e = thrown(IllegalArgumentException)
+        e.message.contains('[user]')
+        !e.message.contains('bob')
+
+        when:
+        client.updateRequiredAsync(user, [user: 'bob']).get()
+
+        then:
+        e = thrown(ExecutionException)
+        e.cause instanceof IllegalArgumentException
+
+        when:
+        Mono.from(client.updateRequiredReactive(user, [user: 'bob'])).block()
+
+        then:
+        thrown(IllegalArgumentException)
+
+        where:
+        user << [null, '']
+    }
+
+    void "a null argument without annotation is not replaced by a body entry"() {
+        given:
+        def client = embeddedServer.applicationContext.getBean(BodyClient)
+
+        expect:
+        client.unannotated(null, [verbose: true]).query == null
+    }
+
+    void "a null argument with a composed annotation is not replaced by a body entry"() {
+        given:
+        def client = embeddedServer.applicationContext.getBean(BodyClient)
+
+        expect:
+        client.composed(null, [verbose: true]).query == null
+        client.composed(false, [verbose: true]).query == 'verbose=false'
+    }
+
+    void "a method without a body still sends the body properties in the query"() {
+        given:
+        def client = embeddedServer.applicationContext.getBean(BodyClient)
+
+        expect:
+        client.search(null, 5).query == 'age=5'
+        client.searchBean(null, new Cred(user: 'bob', secret: 's')).query.split('&').toList().toSet() == ['user=bob', 'secret=s'].toSet()
     }
 
     void "an argument of a URI variable wins over a body property"() {
@@ -206,6 +272,28 @@ class BodyUriVariableSpec extends Specification {
         @Post('/things{?verbose}')
         Echo requestBean(@RequestBean Options options, @Body Map<String, Object> body)
 
+        @Put('/users/{user}')
+        Echo updateRequired(@Nullable @PathVariable String user, @Body Map<String, Object> body)
+
+        @Put('/users/{user}')
+        CompletableFuture<Echo> updateRequiredAsync(@Nullable @PathVariable String user, @Body Map<String, Object> body)
+
+        @Put('/users/{user}')
+        @SingleResult
+        Publisher<Echo> updateRequiredReactive(@Nullable @PathVariable String user, @Body Map<String, Object> body)
+
+        @Post('/things{?verbose}')
+        Echo unannotated(@Nullable String verbose, @Body Map<String, Object> body)
+
+        @Post('/things{?verbose}')
+        Echo composed(@Nullable @Verbose Boolean flag, @Body Map<String, Object> body)
+
+        @Get('/things{?name}')
+        Echo search(@Nullable String name, Integer age)
+
+        @Get('/things{?name}')
+        Echo searchBean(@Nullable String name, @Body Cred cred)
+
         @Post('/things{?locale}')
         Echo alias(@Bindable('locale') String hint, @Body Map<String, Object> body)
 
@@ -230,6 +318,11 @@ class BodyUriVariableSpec extends Specification {
             echo(request, body)
         }
 
+        @Get('/things')
+        Echo search(HttpRequest<?> request) {
+            echo(request, '')
+        }
+
         @Post('/things')
         Echo things(HttpRequest<?> request, @Body String body) {
             echo(request, body)
@@ -244,4 +337,10 @@ class BodyUriVariableSpec extends Specification {
             new Echo(path: request.uri.rawPath, query: request.uri.rawQuery, language: request.headers.get('Accept-Language'), body: body)
         }
     }
+}
+
+@QueryValue('verbose')
+@Retention(RetentionPolicy.RUNTIME)
+@Target(ElementType.PARAMETER)
+@interface Verbose {
 }
