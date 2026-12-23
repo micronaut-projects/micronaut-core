@@ -73,6 +73,17 @@ class StaticResourceResolutionSpec extends AbstractMicronautSpec {
         response.body() == "<html><head></head><body>HTML Page from static file</body></html>"
     }
 
+    void "test a name the file system does not allow is not found"() {
+        when: "the name has a NUL character, which no file system allows"
+        def connection = (HttpURLConnection) new URL(embeddedServer.URL, "/a%00.html").openConnection()
+
+        then:
+        connection.responseCode == 404
+
+        cleanup:
+        connection?.disconnect()
+    }
+
     void "test resources from the classpath are returned"() {
         when:
         HttpResponse<String> response = Flux.from(httpClient.exchange(

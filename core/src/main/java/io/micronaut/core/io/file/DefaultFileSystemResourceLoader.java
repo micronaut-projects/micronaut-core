@@ -25,6 +25,7 @@ import java.io.InputStream;
 import java.net.MalformedURLException;
 import java.net.URL;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.Optional;
@@ -81,7 +82,7 @@ public class DefaultFileSystemResourceLoader implements FileSystemResourceLoader
     @Override
     public Optional<InputStream> getResourceAsStream(String path) {
         Path filePath = getFilePath(normalize(path));
-        if (isResolvableFile(filePath)) {
+        if (filePath != null && isResolvableFile(filePath)) {
             try {
                 return Optional.of(Files.newInputStream(filePath));
             } catch (IOException e) {
@@ -94,7 +95,7 @@ public class DefaultFileSystemResourceLoader implements FileSystemResourceLoader
     @Override
     public Optional<URL> getResource(String path) {
         Path filePath = getFilePath(normalize(path));
-        if (isResolvableFile(filePath)) {
+        if (filePath != null && isResolvableFile(filePath)) {
             try {
                 URL url = filePath.toUri().toURL();
                 return Optional.of(url);
@@ -133,12 +134,17 @@ public class DefaultFileSystemResourceLoader implements FileSystemResourceLoader
         return path;
     }
 
-    private Path getFilePath(String path) {
+    private @Nullable Path getFilePath(String path) {
         BaseDir base = baseDir.get();
-        if (base != null) {
-            return base.resolve(path);
-        } else {
-            return Paths.get(path);
+        try {
+            if (base != null) {
+                return base.resolve(path);
+            } else {
+                return Paths.get(path);
+            }
+        } catch (InvalidPathException e) {
+            // a name the file system does not allow, e.g. with a NUL character, or a? on Windows
+            return null;
         }
     }
 
