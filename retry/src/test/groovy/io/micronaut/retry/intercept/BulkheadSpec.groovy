@@ -310,8 +310,9 @@ class BulkheadSpec extends Specification {
         then: "the first returns, and a thread of the executor calls the second"
         running.get(5, TimeUnit.SECONDS) == "done"
         conditions.eventually {
-            calls.mixedThreads.size() == 1
+            calls.mixed.size() == 1
         }
+        calls.mixedThreads.size() == 1
         calls.mixedThreads[0] != leaves.get()
         calls.mixedThreads[0] != Thread.currentThread()
 

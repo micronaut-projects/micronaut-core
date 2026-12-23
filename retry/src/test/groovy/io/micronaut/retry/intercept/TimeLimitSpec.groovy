@@ -273,7 +273,8 @@ class TimeLimitSpec extends Specification {
         then:
         new PollingConditions(timeout: 10).eventually {
             System.gc()
-            assert value.get() == null
+            // a comparison with the value would keep it, in the failure of the attempt before
+            assert value.refersTo(null)
         }
         result.completedExceptionally
     }
