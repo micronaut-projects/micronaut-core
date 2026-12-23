@@ -59,6 +59,8 @@ import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.locks.ReentrantLock
 import java.util.function.Supplier
 
 /**
@@ -420,6 +422,62 @@ class BulkheadChainSpec extends Specification {
         "one"     | "chain-gone"      | { b, n -> [b, n] }
         "one"     | "chain-gone"      | { b, n -> [b, b, n] }
         "unnamed" | "chain-gone"      | { b, n -> [b, b, n] }
+    }
+
+    void "the only method of a name that the configuration changes while its call chooses finds the bulkhead of the new one full, and leaves none of the old"() {
+        given: "a method of a, which has a wait, and a full bulkhead of another name"
+        ApplicationContext context = start('spec.moved': true, 'moved.name': 'a', 'moved.number': 1, 'moved.wait': '30s')
+        Moved moved = context.getBean(Moved)
+        moved.full()
+        ExecutableMethod<?, ?> executable = context.getBeanDefinition(Moved).getRequiredMethod("moved")
+        int reads = 0
+        MethodInvocationContext<Object, Object> call = Stub(MethodInvocationContext) {
+            getTarget() >> moved
+            getExecutableMethod() >> executable
+            getDeclaringType() >> executable.declaringType
+            getMethodName() >> executable.methodName
+            getReturnType() >> executable.returnType
+            getCachedValue(_, _) >> {
+                BulkheadPlan plan = BulkheadPlan.of(executable, context.conversionService)
+                if (++reads == 2) {
+                    // after the call read its plan to choose by
+                    supply(context, ['moved.name': 'moved-full', 'moved.number': 1, 'moved.wait': '0s'])
+                }
+                plan
+            }
+            proceed(_) >> new CompletableFuture<String>()
+        }
+
+        when:
+        CompletableFuture<String> refused = context.getBean(BulkheadInterceptor).intercept(call)
+
+        then: "it does not wait, as the new plan has no wait"
+        refused.done
+        failure(refused) instanceof BulkheadFullException
+        named(context.getBean(BulkheadRegistry)) == ["moved-full"] as Set
+
+        cleanup:
+        context.close()
+    }
+
+    void "an expression, which can create a bean, is not evaluated while the bulkhead of a method is chosen"() {
+        given:
+        ApplicationContext context = start('spec.expressions': true)
+        Watching watching = context.getBean(Watching)
+        watching.lock = context.getBean(NamedBulkheads).lock()
+
+        when:
+        watching.unnamed()
+        watching.named()
+        context.getBean(Expressions).one()
+        context.getBean(BulkheadRegistry).names
+
+        then:
+        watching.evaluated.get() > 0
+        !watching.locked.get()
+
+        cleanup:
+        context.close()
     }
 
     private MethodInvocationContext<Object, Object> late(Object bean, ExecutableMethod<?, ?> executable, List<BulkheadPlan> plans) {
@@ -890,8 +948,34 @@ class BulkheadChainSpec extends Specification {
             new CompletableFuture<String>()
         }
 
-        @Bulkhead(name = '${moved.name:}', maxConcurrent = '${moved.number}')
+        @Bulkhead(name = '${moved.name:}', maxConcurrent = '${moved.number}', maxWait = '${moved.wait:0s}')
         CompletableFuture<String> moved() {
+            new CompletableFuture<String>()
+        }
+    }
+
+    @Singleton
+    @Requires(property = "spec.expressions")
+    static class Watching {
+        ReentrantLock lock
+        final AtomicInteger evaluated = new AtomicInteger()
+        final AtomicBoolean locked = new AtomicBoolean()
+
+        int getNumber() {
+            evaluated.incrementAndGet()
+            if (lock?.heldByCurrentThread) {
+                locked.set(true)
+            }
+            3
+        }
+
+        @Bulkhead(maxConcurrent = "#{this.number}")
+        CompletableFuture<String> unnamed() {
+            new CompletableFuture<String>()
+        }
+
+        @Bulkhead(name = "chain-watching", maxConcurrent = "#{this.number}")
+        CompletableFuture<String> named() {
             new CompletableFuture<String>()
         }
     }

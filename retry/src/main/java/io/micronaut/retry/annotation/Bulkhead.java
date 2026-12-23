@@ -52,7 +52,8 @@ import static java.lang.annotation.RetentionPolicy.RUNTIME;
  *
  * <p>The members are strings, so that each can be a placeholder. A value is meant to be the same for every call
  * of a bean: one that an expression reads from the call makes a bulkhead for each value, which stays until the
- * application ends.</p>
+ * application ends. A bulkhead whose name or number an expression says is there from its first call and not from
+ * the start.</p>
  *
  * <p>The advice runs inside {@link Retryable} and {@link TimeLimit}: each attempt of a retry takes a
  * place of its own, and a time limit counts the wait for a place. A {@link Retryable} without

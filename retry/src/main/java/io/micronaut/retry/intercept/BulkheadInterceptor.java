@@ -196,23 +196,26 @@ public final class BulkheadInterceptor implements MethodInterceptor<Object, Obje
      */
     private Chosen chosen(BulkheadPlan plan, MethodInvocationContext<Object, Object> context) {
         Chosen choice = chosen.get(Key.of(context, plan));
-        return choice != null && choice.plan().equals(plan) && !choice.permits().isReplaced() ? choice : choose(context);
+        return choice != null && choice.plan().equals(plan) && !choice.permits().isReplaced() ? choice : choose(plan, context);
     }
 
     /**
      * Chooses the bulkhead of a method by its whole plan as it is now, and not by the one the call read before, so that
-     * a call that was on its way when the configuration changed does not bring back what was.
+     * a call that was on its way when the configuration changed does not bring back what was. A plan of the call stays
+     * the one it read: an expression can create a bean, which is not for a thread that holds the lock.
      */
-    private Chosen choose(MethodInvocationContext<Object, Object> context) {
+    private Chosen choose(BulkheadPlan read, MethodInvocationContext<Object, Object> context) {
         named.lock().lock();
         try {
-            BulkheadPlan plan = plan(context);
+            BulkheadPlan plan = read.ofCall() ? read : plan(context);
             named.readAgain();
             // the plans of the methods are of one configuration where this one is the same before and after the others
-            // were read, except for one of the call, which can differ each time and which the others do not have
-            for (BulkheadPlan now = plan(context); !now.ofCall() && !now.equals(plan); now = plan(context)) {
-                plan = now;
+            // were read
+            BulkheadPlan after = read.ofCall() ? read : plan(context);
+            while (!after.equals(plan)) {
+                plan = after;
                 named.readAgain();
+                after = plan(context);
             }
             Key key = Key.of(context, plan);
             Chosen before = chosen.remove(key);

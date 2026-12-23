@@ -22,6 +22,7 @@ import io.micronaut.context.watch.BeanExecutableMethod;
 import io.micronaut.context.watch.BeanWatch;
 import io.micronaut.context.watch.ExecutableMethodChange;
 import io.micronaut.context.watch.ExecutableMethodWatcher;
+import io.micronaut.core.annotation.AnnotationValue;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.convert.ConversionService;
 import io.micronaut.inject.BeanDefinition;
@@ -110,11 +111,21 @@ public final class NamedBulkheads implements BulkheadRegistry, ExecutableMethodP
         if (watch == null) {
             lock.lock();
             try {
-                declared.put(new BeanExecutableMethod<>(beanDefinition, method), UNREAD);
+                put(new BeanExecutableMethod<>(beanDefinition, method));
                 readAgain();
             } finally {
                 lock.unlock();
             }
+        }
+    }
+
+    /**
+     * Records a method, except for one whose plan an expression says, which only its calls can read.
+     */
+    private void put(BeanExecutableMethod<Bulkhead> method) {
+        AnnotationValue<Bulkhead> bulkhead = method.method().getAnnotation(Bulkhead.class);
+        if (bulkhead != null && !bulkhead.hasEvaluatedExpressions()) {
+            declared.put(method, UNREAD);
         }
     }
 
@@ -143,7 +154,9 @@ public final class NamedBulkheads implements BulkheadRegistry, ExecutableMethodP
                     left.add(plan.name());
                 }
             }
-            change.added().forEach(method -> declared.put(method, UNREAD));
+            for (BeanExecutableMethod<Bulkhead> method : change.added()) {
+                put(method);
+            }
             read(left);
         } finally {
             lock.unlock();
