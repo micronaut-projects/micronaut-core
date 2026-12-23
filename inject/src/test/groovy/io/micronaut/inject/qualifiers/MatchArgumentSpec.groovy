@@ -216,6 +216,47 @@ class MatchArgumentSpec extends Specification {
             Argument.listOf(Argument.listOf(String))         || IterableElementSerializer
             Argument.of(ArrayList, Argument.listOf(MyType1)) || ListListMyType1Serializer
             Argument.of(ArrayList, Argument.listOf(String))  || IterableElementSerializer
+            Argument.of(ArrayList, Argument.INT)             || ListIntegerSerializer
+            Argument.of(ArrayList, Argument.LONG)            || IterableElementSerializer
+            Argument.of(ArrayList, wildcard(MyType1))        || ListMyType1Serializer
+            Argument.of(ArrayList, wildcard(String))         || IterableElementSerializer
+            Argument.of(ArrayList, typeVariable())           || IterableElementSerializer
+            Argument.of(ArrayList, Argument.of(List))        || IterableElementSerializer
+            rawType(ArrayList)                               || IterableElementSerializer
+    }
+
+    void "test match deserialize #argument ignores a candidate of other elements"() {
+        when:
+            def beanDefinitions = context.getBeanDefinitions(MyElementDeserializer,
+                    MatchArgumentQualifier.covariant(MyElementDeserializer, argument)
+            )
+
+        then:
+            beanDefinitions*.beanType == [expected]
+
+        where:
+            argument                                          || expected
+            Argument.of(Collection, MyType1)                  || ArrayListMyType1Deserializer
+            Argument.of(Collection, String)                   || ListElementDeserializer
+            Argument.of(Collection, Argument.INT)             || ArrayListIntegerDeserializer
+            Argument.of(Collection, Argument.listOf(MyType1)) || CollectionListMyType1Deserializer
+            Argument.of(Collection, Argument.listOf(String))  || ListElementDeserializer
+            Argument.of(Collection, wildcard(MyType1))        || ArrayListMyType1Deserializer
+            Argument.of(Collection, wildcard(String))         || ListElementDeserializer
+            Argument.of(Collection, typeVariable())           || ListElementDeserializer
+            rawType(Collection)                               || ListElementDeserializer
+    }
+
+    private static Argument<?> wildcard(Class<?> bound) {
+        Argument.ofWildcard(bound, "E", null, null, [Argument.of(bound)] as Argument[], null)
+    }
+
+    private static Argument<?> typeVariable() {
+        Argument.ofTypeVariable(Object, "E")
+    }
+
+    private static Argument<?> rawType(Class<?> type) {
+        Argument.ofRawType(type, null, null, [typeVariable()] as Argument[])
     }
 
     void "test match deserialize List String argument"() {
@@ -395,10 +436,27 @@ class MatchArgumentSpec extends Specification {
     static class ListMyType1Serializer implements MyElementSerializer<List<MyType1>> {}
 
     @Singleton
+    static class ListIntegerSerializer implements MyElementSerializer<List<Integer>> {}
+
+    @Singleton
     static class ListListMyType1Serializer implements MyElementSerializer<List<List<MyType1>>> {}
 
     @Singleton
     static class IterableElementSerializer<T> implements MyElementSerializer<Iterable<T>> {}
+
+    interface MyElementDeserializer<E> {}
+
+    @Singleton
+    static class ArrayListMyType1Deserializer implements MyElementDeserializer<ArrayList<MyType1>> {}
+
+    @Singleton
+    static class ArrayListIntegerDeserializer implements MyElementDeserializer<ArrayList<Integer>> {}
+
+    @Singleton
+    static class CollectionListMyType1Deserializer implements MyElementDeserializer<Collection<List<MyType1>>> {}
+
+    @Singleton
+    static class ListElementDeserializer<T> implements MyElementDeserializer<List<T>> {}
 
     interface MyDeserializer<E> {}
 

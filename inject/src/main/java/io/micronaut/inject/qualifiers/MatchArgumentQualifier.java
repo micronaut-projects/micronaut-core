@@ -20,7 +20,6 @@ import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.reflect.ClassUtils;
 import io.micronaut.core.reflect.ReflectionUtils;
 import io.micronaut.core.type.Argument;
-import io.micronaut.core.type.WildcardArgument;
 import io.micronaut.inject.BeanDefinition;
 import io.micronaut.inject.BeanType;
 import org.jspecify.annotations.Nullable;
@@ -167,19 +166,13 @@ public final class MatchArgumentQualifier<T> implements Qualifier<T> {
      * @return true if the candidate can be eliminated before the closest type is selected
      */
     private boolean declaresOtherTypeParameters(Argument<?> argument, Argument<?> candidateArgument) {
-        if (covariantArgument != null) {
-            return false;
-        }
         Argument<?>[] typeParameters = argument.getTypeParameters();
         Argument<?>[] candidateTypeParameters = candidateArgument.getTypeParameters();
         int length = Math.min(typeParameters.length, candidateTypeParameters.length);
         for (int i = 0; i < length; i++) {
             Argument<?> typeParameter = typeParameters[i];
-            if (isOpenTypeParameter(typeParameter)) {
-                continue;
-            }
             Argument<?> candidateTypeParameter = candidateTypeParameters[i];
-            if (!doesMatch(candidateTypeParameter, candidateTypeParameter.getType(), typeParameter, typeParameter.getType())
+            if (!matchesArgument(typeParameter, getBoxedType(typeParameter), candidateTypeParameter)
                 || declaresOtherTypeParameters(typeParameter, candidateTypeParameter)) {
                 return true;
             }
@@ -187,11 +180,9 @@ public final class MatchArgumentQualifier<T> implements Qualifier<T> {
         return false;
     }
 
-    private static boolean isOpenTypeParameter(Argument<?> typeParameter) {
-        // An unbounded type variable is also what a raw type has for its type parameters. The type has to be checked
-        // because Argument.of(List.class, String.class) creates a type variable for String as well
-        return typeParameter instanceof WildcardArgument<?>
-            || (typeParameter.isTypeVariable() && typeParameter.getType().equals(Object.class));
+    private static Class<?> getBoxedType(Argument<?> argument) {
+        Class<?> type = argument.getType();
+        return type.isPrimitive() ? ReflectionUtils.getWrapperType(type) : type;
     }
 
     private <BT extends BeanType<T>> Collection<BT> filterArgumentTypeParameters(Argument<?> argument,
@@ -234,10 +225,7 @@ public final class MatchArgumentQualifier<T> implements Qualifier<T> {
         candidatesForLoop:
         for (BT candidate : candidates) {
 
-            Class<?> argumentTypeClass = argument.getType();
-            if (argumentTypeClass.isPrimitive()) {
-                argumentTypeClass = ReflectionUtils.getWrapperType(argumentTypeClass);
-            }
+            Class<?> argumentTypeClass = getBoxedType(argument);
             Argument<?> candidateArgument = typeArgumentExtractor.apply(candidate);
             if (candidateArgument == null) {
                 continue;
@@ -351,7 +339,7 @@ public final class MatchArgumentQualifier<T> implements Qualifier<T> {
                 continue;
             }
             if (isUnboundedTypeVariableCandidate(candidateArgument)
-                && matchesRawArgument(argument, argumentTypeClass, candidateArgument)) {
+                && matchesArgument(argument, argumentTypeClass, candidateArgument)) {
                 if (genericCandidates == null) {
                     genericCandidates = new ArrayList<>(candidates.size());
                 }
@@ -394,9 +382,9 @@ public final class MatchArgumentQualifier<T> implements Qualifier<T> {
         return genericCandidates == null ? candidates : genericCandidates;
     }
 
-    private boolean matchesRawArgument(Argument<?> argument,
-                                       Class<?> argumentTypeClass,
-                                       Argument<?> candidateArgument) {
+    private boolean matchesArgument(Argument<?> argument,
+                                    Class<?> argumentTypeClass,
+                                    Argument<?> candidateArgument) {
         Class<?> candidateType = candidateArgument.getType();
         if (argumentTypeClass.equals(candidateType)) {
             return matchesArgumentTypeParameters(argument, candidateArgument);
@@ -409,7 +397,7 @@ public final class MatchArgumentQualifier<T> implements Qualifier<T> {
                                              Argument<?> candidateArgument) {
         return candidateArgument.getType().getTypeParameters().length > 0
             && matchesArgumentTypeParameters(argument, candidateArgument)
-            && matchesRawArgument(argument, argumentTypeClass, candidateArgument);
+            && matchesArgument(argument, argumentTypeClass, candidateArgument);
     }
 
     private static boolean isRawGenericType(Argument<?> argument) {
