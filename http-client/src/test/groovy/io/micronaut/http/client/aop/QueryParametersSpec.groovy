@@ -5,14 +5,21 @@ import io.micronaut.context.annotation.Requires
 import io.micronaut.core.annotation.Introspected
 import io.micronaut.core.beans.exceptions.IntrospectionException
 import io.micronaut.http.HttpRequest
+import io.micronaut.http.HttpResponse
+import io.micronaut.http.MutableHttpRequest
 import io.micronaut.http.HttpStatus
 import io.micronaut.http.annotation.Controller
+import io.micronaut.http.annotation.Filter
 import io.micronaut.http.annotation.Get
+import io.micronaut.http.annotation.Header
 import io.micronaut.http.annotation.QueryValue
 import io.micronaut.http.client.HttpClient
 import io.micronaut.http.client.annotation.Client
 import io.micronaut.http.client.exceptions.HttpClientResponseException
+import io.micronaut.http.filter.ClientFilterChain
+import io.micronaut.http.filter.HttpClientFilter
 import io.micronaut.runtime.server.EmbeddedServer
+import org.reactivestreams.Publisher
 import spock.lang.AutoCleanup
 import spock.lang.Issue
 import spock.lang.Shared
@@ -26,6 +33,7 @@ class QueryParametersSpec extends Specification {
     @AutoCleanup
     EmbeddedServer embeddedServer = ApplicationContext.run(EmbeddedServer, [
             'spec.name': 'QueryParametersSpec',
+            'micronaut.server.netty.max-initial-line-length': 65536,
     ])
 
     @Shared
@@ -154,6 +162,52 @@ class QueryParametersSpec extends Specification {
         lowLevelClient.close()
     }
 
+    void "test template query parameters are not dropped when extra query values are appended"() {
+        given:
+        def ids = (0..<1100).collect { String.valueOf(it) }
+
+        when:
+        String rawQuery = client.rawQuery(ids, "alice", "x")
+        List<String> params = rawQuery.split('&') as List<String>
+
+        then:
+        params == ids.collect { "ids=$it".toString() } + ['owner=alice', 'extra=x']
+    }
+
+    void "test a client filter adding #name=#value keeps all existing parameters"() {
+        given:
+        def ids = (0..<1100).collect { String.valueOf(it) }
+
+        when:
+        String rawQuery = client.rawQueryFiltered(ids, "alice", "$name=$value")
+        List<String> params = rawQuery.split('&') as List<String>
+
+        then:
+        params == (ids + extraIds).collect { "ids=$it".toString() } + expectedRest
+
+        where:
+        name     | value    | extraIds | expectedRest
+        'apikey' | 'secret' | []       | ['owner=alice', 'apikey=secret']
+        'ids'    | 'x'      | ['x']    | ['owner=alice']
+        'owner'  | 'bob'    | []       | ['owner=alice', 'owner=bob']
+    }
+
+    void "test template literal query is still encoded when extra query values are appended"() {
+        expect:
+        client.rawQueryLiteral("x") == 'filter=a%7Cb&extra=x'
+    }
+
+    @Requires(property = 'spec.name', value = 'QueryParametersSpec')
+    @Filter('/itunes/raw-query-filtered')
+    static class AddQueryParameterFilter implements HttpClientFilter {
+        @Override
+        Publisher<? extends HttpResponse<?>> doFilter(MutableHttpRequest<?> request, ClientFilterChain chain) {
+            String[] param = request.headers.get('X-Add-Param').split('=', 2)
+            request.parameters.add(param[0], param[1])
+            return chain.proceed(request)
+        }
+    }
+
     static class SearchParamsAsList {
         List<String> term // POJO parameters can bind request params to list fields
     }
@@ -244,6 +298,17 @@ class QueryParametersSpec extends Specification {
             return new SearchResult(albums: albums)
         }
 
+        @Get("/raw-query")
+        String rawQuery(HttpRequest<?> request) {
+            // read the raw query: the server side decoder has its own parameter limit
+            return request.uri.rawQuery
+        }
+
+        @Get("/raw-query-filtered")
+        String rawQueryFiltered(HttpRequest<?> request) {
+            return request.uri.rawQuery
+        }
+
         @Get("/search-default")
         SearchResult searchDefault(@QueryValue(defaultValue = "Tool") String term) {
             def albums = artists.get(term)
@@ -284,6 +349,15 @@ class QueryParametersSpec extends Specification {
 
         @Get("/search-exploded/{flavour}{?params*}")
         SearchResult searchExplodedIntrospectedPojo(String flavour, IntrospectedSearchParamsAsList params)
+
+        @Get("/raw-query{?ids*,owner}")
+        String rawQuery(List<String> ids, String owner, @QueryValue("extra") String extra)
+
+        @Get("/raw-query-filtered{?ids*,owner}")
+        String rawQueryFiltered(List<String> ids, String owner, @Header('X-Add-Param') String addParam)
+
+        @Get("/raw-query?filter=a|b")
+        String rawQueryLiteral(@QueryValue("extra") String extra)
 
         @Get("/search-default")
         SearchResult searchDefault(@QueryValue(defaultValue = "Tool") String term)

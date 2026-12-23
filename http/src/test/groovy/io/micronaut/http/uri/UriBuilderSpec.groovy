@@ -277,4 +277,24 @@ class UriBuilderSpec extends Specification {
         then:
         thrown(UriSyntaxException)
     }
+
+    void "test query parameters beyond the decoder limit are kept when rebuilding from #type"() {
+        given:
+        String query = (0..<1100).collect { "ids=$it" }.join('&') + '&owner=alice'
+
+        when:
+        String result = builder(query).queryParam('extra', 'x').toString()
+        List<String> params = result.substring(result.indexOf('?') + 1).split('&') as List<String>
+
+        then:
+        params.count { it.startsWith('ids=') } == 1100
+        params.contains('owner=alice')
+        params.contains('extra=x')
+
+        where:
+        type                     | builder
+        'a relative URI string'  | { String q -> UriBuilder.of("/docs?" + q) }
+        'an absolute URI string' | { String q -> UriBuilder.of("http://example.com/docs?" + q) }
+        'a java.net.URI'         | { String q -> UriBuilder.of(URI.create("http://example.com/docs?" + q)) }
+    }
 }

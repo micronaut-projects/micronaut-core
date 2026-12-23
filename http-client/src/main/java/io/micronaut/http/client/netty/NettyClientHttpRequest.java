@@ -51,7 +51,6 @@ import org.reactivestreams.Publisher;
 
 import java.net.URI;
 import java.net.URISyntaxException;
-import java.nio.charset.Charset;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
@@ -214,8 +213,9 @@ public class NettyClientHttpRequest<B> implements MutableHttpRequest<B>, NettyHt
      * @return The query string decoder
      */
     protected QueryStringDecoder createDecoder(URI uri) {
-        Charset charset = getCharacterEncoding();
-        return charset != null ? new QueryStringDecoder(uri, charset) : new QueryStringDecoder(uri);
+        // No parameter limit: the mutation callback rebuilds the URI from this view, so a
+        // truncated view would drop or replace parameters of the outgoing request.
+        return new QueryStringDecoder(uri, getCharacterEncoding(), Integer.MAX_VALUE);
     }
 
     private static io.netty.handler.codec.http.HttpMethod getMethod(String httpMethodName) {
