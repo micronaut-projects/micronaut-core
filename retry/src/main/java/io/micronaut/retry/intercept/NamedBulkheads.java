@@ -38,6 +38,7 @@ import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -68,6 +69,8 @@ import java.util.stream.Stream;
 @Singleton
 public final class NamedBulkheads implements BulkheadRegistry, ExecutableMethodProcessor<Bulkhead>, ExecutableMethodWatcher<Bulkhead> {
     private static final Logger LOG = LoggerFactory.getLogger(NamedBulkheads.class);
+    private static final int SAME_NAME = 1;
+    private static final int SAME_ANNOTATION = 2;
     private static final BulkheadPlan UNREAD = new BulkheadPlan("", BulkheadPlan.NONE, 0);
 
     private final Map<String, BulkheadPermits> bulkheads = new HashMap<>();
@@ -136,7 +139,7 @@ public final class NamedBulkheads implements BulkheadRegistry, ExecutableMethodP
         lock.lock();
         try {
             for (BeanExecutableMethod<Bulkhead> gone : change.removed()) {
-                forget(gone.definition(), gone.method());
+                forget(gone.definition(), gone.method(), SAME_ANNOTATION);
             }
             for (BeanExecutableMethod<Bulkhead> method : change.added()) {
                 add(method.definition(), method.method());
@@ -149,18 +152,21 @@ public final class NamedBulkheads implements BulkheadRegistry, ExecutableMethodP
     }
 
     private void add(BeanDefinition<?> definition, ExecutableMethod<?, ?> method) {
-        forget(definition, method);
+        forget(definition, method, SAME_NAME);
         int known = (int) declared.stream().filter(declaration -> declaration.definition != null).count();
         declared.add(known, new Declaration(definition, method));
     }
 
     /**
-     * Forgets a method, and what a call told of it, or of what it was before a reload.
+     * Forgets a method, and what a call told of it, or of what it was before a reload: its class stays where a method of
+     * a factory has the annotation, which has another number then.
+     *
+     * @param likeness How like the annotation of an equal method is that is the same one
      */
-    private void forget(BeanDefinition<?> definition, ExecutableMethod<?, ?> method) {
+    private void forget(BeanDefinition<?> definition, ExecutableMethod<?, ?> method, int likeness) {
         declared.removeIf(declaration -> {
             declaration.gone = declaration.definition == null
-                ? declaration.isEditedTo(method)
+                ? declaration.isReloaded(method) || declaration.method.equals(method) && declaration.likeness(method) >= likeness
                 : declaration.definition.equals(definition) && declaration.method.equals(method);
             return declaration.gone;
         });
@@ -174,8 +180,9 @@ public final class NamedBulkheads implements BulkheadRegistry, ExecutableMethodP
      * @return What declares the bulkhead of the method, which is the method of the call where the watch did not tell of it
      */
     Declaration declaration(ExecutableMethod<?, ?> method) {
-        return declared.stream().filter(declaration -> declaration.isLike(method)).findFirst()
-            .or(() -> declared.stream().filter(declaration -> declaration.definition != null && declaration.isReloaded(method)).findFirst())
+        return declared.stream().filter(declaration -> declaration.method.equals(method) && declaration.likeness(method) == SAME_ANNOTATION).findFirst()
+            .or(() -> declared.stream().filter(declaration -> declaration.definition != null && declaration.isReloaded(method))
+                .max(Comparator.comparingInt(declaration -> declaration.likeness(method))))
             .orElseGet(() -> {
                 Declaration declaration = new Declaration(null, method);
                 declared.add(declaration);
@@ -360,8 +367,9 @@ public final class NamedBulkheads implements BulkheadRegistry, ExecutableMethodP
          * @throws IllegalStateException where that cannot be read
          */
         BulkheadPlan read() {
+            // kept where the method has an expression elsewhere, as an annotation with one is refused before it is read; and
             // never null: the function that makes the plan answers one for every method
-            return Objects.requireNonNull(method.getCachedValue(BulkheadPlan.class, planOf), "plan");
+            return Objects.requireNonNull(method.getCachedUnevaluatedValue(BulkheadPlan.class, planOf), "plan");
         }
 
         private boolean isChanged() {
@@ -384,17 +392,20 @@ public final class NamedBulkheads implements BulkheadRegistry, ExecutableMethodP
         }
 
         /**
-         * An equal method can be declared otherwise, as those of what the methods of a factory make are. Two annotations
-         * with an expression, which is refused, are never equal.
+         * How like the annotation of another method is, as it is written: an equal method can be declared otherwise, as
+         * those of what the methods of a factory make are. Two annotations with an expression, which is refused, are
+         * never equal.
          */
-        private boolean isLike(ExecutableMethod<?, ?> other) {
-            if (!method.equals(other)) {
-                return false;
-            }
+        private int likeness(ExecutableMethod<?, ?> other) {
             AnnotationValue<Bulkhead> bulkhead = method.getAnnotation(Bulkhead.class);
             AnnotationValue<Bulkhead> otherBulkhead = other.getAnnotation(Bulkhead.class);
-            return Objects.equals(bulkhead, otherBulkhead)
-                || bulkhead != null && bulkhead.hasEvaluatedExpressions() && otherBulkhead != null && otherBulkhead.hasEvaluatedExpressions();
+            if (bulkhead == null || otherBulkhead == null) {
+                return 0;
+            }
+            if (bulkhead.equals(otherBulkhead) || bulkhead.hasEvaluatedExpressions() && otherBulkhead.hasEvaluatedExpressions()) {
+                return SAME_ANNOTATION;
+            }
+            return Objects.equals(bulkhead.getValues().get("name"), otherBulkhead.getValues().get("name")) ? SAME_NAME : 0;
         }
 
         /**
@@ -406,20 +417,8 @@ public final class NamedBulkheads implements BulkheadRegistry, ExecutableMethodP
                 && types(method).equals(types(other));
         }
 
-        /**
-         * Whether another is what a reload made of the method, whose class stays where a factory method has the annotation.
-         */
-        private boolean isEditedTo(ExecutableMethod<?, ?> other) {
-            return isReloaded(other) || method.equals(other) && Objects.equals(writtenName(method), writtenName(other));
-        }
-
         private static List<String> types(ExecutableMethod<?, ?> method) {
             return Stream.concat(Stream.of(method.getDeclaringType()), Stream.of(method.getArgumentTypes())).map(Class::getName).toList();
-        }
-
-        private static @Nullable Object writtenName(ExecutableMethod<?, ?> method) {
-            AnnotationValue<Bulkhead> bulkhead = method.getAnnotation(Bulkhead.class);
-            return bulkhead == null ? null : bulkhead.getValues().get("name");
         }
     }
 }

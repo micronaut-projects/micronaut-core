@@ -46,8 +46,13 @@ class BulkheadReloadSpec extends AbstractTypeElementSpec {
     @AutoCleanup("shutdownNow")
     ScheduledExecutorService executor = Executors.newSingleThreadScheduledExecutor()
 
+    List<ApplicationContext> contexts = []
     NamedBulkheads named = new NamedBulkheads(ConversionService.SHARED, null)
     BulkheadInterceptor interceptor = new BulkheadInterceptor(ConversionService.SHARED, executor, executor, named, null)
+
+    void cleanup() {
+        contexts*.close()
+    }
 
     void "a call of a bean from before a reload goes by what its method declares now, #description, where #told told of it"() {
         given:
@@ -93,10 +98,7 @@ class BulkheadReloadSpec extends AbstractTypeElementSpec {
     void "the edited method of a factory takes the place of the one that a call told of"() {
         given: "three generations of one bean, whose methods are equal"
         ApplicationContext context = ApplicationContext.run('spec.name': 'BulkheadReloadSpec')
-        List<BeanExecutableMethod<Bulkhead>> made = ["one", "two", "three"].collect {
-            BeanDefinition<Made> definition = context.getBeanDefinition(Made, Qualifiers.byName(it))
-            new BeanExecutableMethod<>(definition, definition.executableMethods.find { it.methodName == "work" })
-        }
+        List<BeanExecutableMethod<Bulkhead>> made = ["one", "two", "three"].collect { madeBy(context, it) }
 
         expect:
         !send(made[0]).done
@@ -118,6 +120,88 @@ class BulkheadReloadSpec extends AbstractTypeElementSpec {
 
         cleanup:
         context.close()
+    }
+
+    void "a bean from before a reload goes by the one of the methods of a factory that is declared as its own is"() {
+        given: "the beans of a factory whose class a reload replaced"
+        List<BeanExecutableMethod<Bulkhead>> before = generations()
+        List<BeanExecutableMethod<Bulkhead>> after = generations()
+        named.onChange(new ExecutableMethodChange<Bulkhead>(before, [], before, true))
+        named.onChange(new ExecutableMethodChange<Bulkhead>(after, before, after, false))
+
+        expect:
+        named.declaration(before[i].method()).method.is(after[i].method())
+
+        where:
+        i << [0, 1]
+    }
+
+    void "a method that a call told of stays when another one of its name goes"() {
+        given:
+        ApplicationContext context = ApplicationContext.run('spec.name': 'BulkheadReloadSpec')
+        List<BeanExecutableMethod<Bulkhead>> made = ["one", "patient"].collect { madeBy(context, it) }
+        named.onChange(new ExecutableMethodChange<Bulkhead>([made[0]], [], [made[0]], true))
+
+        expect:
+        !send(made[1]).done
+
+        when:
+        named.onChange(new ExecutableMethodChange<Bulkhead>([], [made[0]], [], false))
+
+        then: "its call has the one place"
+        named.findSnapshot("made").get().active() == 1
+
+        cleanup:
+        context.close()
+    }
+
+    /**
+     * What a factory makes, two of one class whose methods are declared otherwise.
+     */
+    private List<BeanExecutableMethod<Bulkhead>> generations() {
+        ApplicationContext context = buildContext("""
+package test;
+
+import io.micronaut.context.annotation.Factory;
+import io.micronaut.retry.annotation.Bulkhead;
+import jakarta.inject.Named;
+import jakarta.inject.Singleton;
+import java.util.concurrent.CompletableFuture;
+
+class Client {
+    public CompletableFuture<String> work() {
+        return new CompletableFuture<>();
+    }
+}
+
+@Factory
+class Clients {
+    @Singleton
+    @Named("narrow")
+    @Bulkhead(maxConcurrent = "1")
+    Client narrow() {
+        return new Client();
+    }
+
+    @Singleton
+    @Named("wide")
+    @Bulkhead(maxConcurrent = "2")
+    Client wide() {
+        return new Client();
+    }
+}
+""")
+        contexts << context
+        Class<?> type = context.classLoader.loadClass("test.Client")
+        ["narrow", "wide"].collect { name ->
+            BeanDefinition<?> definition = context.getBeanDefinition(type, Qualifiers.byName(name))
+            new BeanExecutableMethod<>(definition, definition.executableMethods.find { it.methodName == "work" })
+        }
+    }
+
+    private static BeanExecutableMethod<Bulkhead> madeBy(ApplicationContext context, String name) {
+        BeanDefinition<Made> definition = context.getBeanDefinition(Made, Qualifiers.byName(name))
+        new BeanExecutableMethod<>(definition, definition.executableMethods.find { it.methodName == "work" })
     }
 
     private static Throwable failure(CompletableFuture<?> future) {
@@ -179,6 +263,13 @@ class Argument {
         @Named("one")
         @Bulkhead(name = "made", maxConcurrent = "1")
         Made one() {
+            new Made()
+        }
+
+        @Singleton
+        @Named("patient")
+        @Bulkhead(name = "made", maxConcurrent = "1", maxWait = "30s")
+        Made patient() {
             new Made()
         }
 

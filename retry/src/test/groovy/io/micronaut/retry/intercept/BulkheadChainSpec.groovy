@@ -394,7 +394,7 @@ class BulkheadChainSpec extends Specification {
             getDeclaringType() >> executable.declaringType
             getMethodName() >> executable.methodName
             getAnnotation(Bulkhead) >> executable.getAnnotation(Bulkhead)
-            getCachedValue(_, _) >> {
+            getCachedUnevaluatedValue(_, _) >> {
                 BulkheadPlan plan = BulkheadPlan.of(executable, context.conversionService)
                 if (++reads == 1) {
                     // after the methods before it were read
@@ -735,6 +735,22 @@ class BulkheadChainSpec extends Specification {
         "without a name, of a bean that came after the start" | ""        | { m, l -> l.configured() }
     }
 
+    void "a random name of a method that has an expression elsewhere stays the same"() {
+        when:
+        ApplicationContext context = CompletableFuture.supplyAsync { start('spec.drawn': true) }.get(20, TimeUnit.SECONDS)
+        BulkheadRegistry registry = context.getBean(BulkheadRegistry)
+        Set<String> names = registry.names
+
+        then:
+        !context.getBean(Drawn).drawn().done
+        failure(context.getBean(Drawn).drawn()) instanceof BulkheadFullException
+        names.any { it.startsWith("drawn-") }
+        registry.names == names
+
+        cleanup:
+        context?.close()
+    }
+
     void "a method is recorded once, whether the start or its first call tells of it"() {
         given:
         ApplicationContext context = start('spec.moved': true, 'moved.name': 'chain-moved', 'moved.number': 1)
@@ -1030,6 +1046,16 @@ class BulkheadChainSpec extends Specification {
         @Bulkhead(maxConcurrent = '${chain.refreshed}')
         Client second() {
             new Client()
+        }
+    }
+
+    @Singleton
+    @Requires(property = "spec.drawn")
+    static class Drawn {
+        @Retryable(attempts = "#{1 + 1}", excludes = BulkheadFullException)
+        @Bulkhead(name = 'drawn-${random.uuid}', maxConcurrent = "1")
+        CompletableFuture<String> drawn() {
+            new CompletableFuture<String>()
         }
     }
 
