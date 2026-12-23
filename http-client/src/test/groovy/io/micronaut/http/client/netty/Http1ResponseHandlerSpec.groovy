@@ -14,11 +14,13 @@ import io.netty.channel.ChannelOutboundHandlerAdapter
 import io.netty.channel.DefaultEventLoopGroup
 import io.netty.channel.embedded.EmbeddedChannel
 import io.netty.channel.local.LocalChannel
+import io.netty.channel.socket.ChannelOutputShutdownException
 import io.netty.handler.codec.DecoderResult
 import io.netty.handler.codec.http.DefaultFullHttpResponse
 import io.netty.handler.codec.http.DefaultHttpContent
 import io.netty.handler.codec.http.DefaultHttpHeaders
 import io.netty.handler.codec.http.DefaultHttpResponse
+import io.netty.handler.codec.http.DefaultLastHttpContent
 import io.netty.handler.codec.http.EmptyHttpHeaders
 import io.netty.handler.codec.http.HttpHeaderNames
 import io.netty.handler.codec.http.HttpResponse
@@ -28,6 +30,7 @@ import io.netty.handler.codec.http.LastHttpContent
 import spock.lang.Specification
 
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.TimeUnit
 
 class Http1ResponseHandlerSpec extends Specification {
     def simple() {
@@ -531,6 +534,124 @@ class Http1ResponseHandlerSpec extends Specification {
         group.shutdownGracefully().sync()
     }
 
+    def "after a failed write the response is still read"() {
+        given:
+        def listener = new WriteFailureListener()
+        def channel = new EmbeddedChannel(new Http1ResponseHandler(listener))
+
+        when: "the write of the head and that of the body fail"
+        channel.pipeline().fireExceptionCaught(new ChannelOutputShutdownException("shutdown", new IOException("Broken pipe")))
+        channel.pipeline().fireExceptionCaught(new ChannelOutputShutdownException("shutdown", new IOException("Broken pipe")))
+        then: "the exchange stops writing, and goes on"
+        listener.outputShutdowns == 1
+        listener.failure == null
+        !listener.finished
+
+        when:
+        channel.writeInbound(new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.REQUEST_ENTITY_TOO_LARGE))
+        channel.advanceTimeBy(1, TimeUnit.MINUTES)
+        channel.runScheduledPendingTasks()
+        then:
+        listener.response.status() == HttpResponseStatus.REQUEST_ENTITY_TOO_LARGE
+        listener.failure == null
+        listener.finished
+
+        cleanup:
+        listener.body?.close()
+        channel.checkException()
+    }
+
+    def "the response fails with the failure of the write if there is none (#end, interim response: #interim)"() {
+        given:
+        def writeFailure = new IOException("Broken pipe")
+        def listener = new WriteFailureListener()
+        def channel = new EmbeddedChannel(new Http1ResponseHandler(listener))
+        if (interim) {
+            channel.writeInbound(new DefaultHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.EARLY_HINTS))
+        }
+
+        when:
+        channel.pipeline().fireExceptionCaught(new ChannelOutputShutdownException("shutdown", writeFailure))
+        then:
+        listener.failure == null
+
+        when:
+        if (end == 'close') {
+            channel.close()
+        } else if (end == 'reset') {
+            channel.pipeline().fireExceptionCaught(new IOException("Connection reset by peer"))
+        } else {
+            channel.advanceTimeBy(1, TimeUnit.MINUTES)
+            channel.runScheduledPendingTasks()
+        }
+        then:
+        listener.failure.is(writeFailure)
+        listener.finished
+
+        cleanup:
+        channel.checkException()
+
+        where:
+        [end, interim] << [['close', 'reset', 'time limit'], [false, true]].combinations()
+    }
+
+    def "a failed write fails the response at once if the listener does not wait for it"() {
+        given:
+        def failure = new ChannelOutputShutdownException("shutdown", new IOException("Broken pipe"))
+        def listener = new WriteFailureListener(waitForResponse: false)
+        def channel = new EmbeddedChannel(new Http1ResponseHandler(listener))
+
+        when:
+        channel.pipeline().fireExceptionCaught(failure)
+        then:
+        listener.failure.is(failure)
+        listener.finished
+
+        cleanup:
+        channel.checkException()
+    }
+
+    def "after a failed write the response body is read without waiting for its consumer"() {
+        given:
+        def listener = new WriteFailureListener()
+        def reads = new ReadCounter()
+        def channel = new EmbeddedChannel(reads, new Http1ResponseHandler(listener))
+        def writeFailure = new ChannelOutputShutdownException("shutdown", new IOException("Broken pipe"))
+        def response = new DefaultHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.OK, new DefaultHttpHeaders()
+                .add(HttpHeaderNames.CONTENT_LENGTH, 6))
+
+        when: "the write fails before or after the body started"
+        if (before) {
+            channel.pipeline().fireExceptionCaught(writeFailure)
+        }
+        channel.writeInbound(response, new DefaultHttpContent(Unpooled.copiedBuffer("foo", StandardCharsets.UTF_8)))
+        def readsBefore = reads.reads
+        if (!before) {
+            channel.pipeline().fireExceptionCaught(writeFailure)
+        }
+        then:
+        listener.body instanceof StreamingNettyByteBody
+        before || reads.reads > readsBefore
+
+        when: "nobody consumes the body"
+        readsBefore = reads.reads
+        channel.writeInbound(new DefaultHttpContent(Unpooled.copiedBuffer("b", StandardCharsets.UTF_8)))
+        then: "the next piece is asked for"
+        reads.reads > readsBefore
+
+        when:
+        channel.writeInbound(new DefaultLastHttpContent(Unpooled.copiedBuffer("ar", StandardCharsets.UTF_8)))
+        then:
+        listener.finished
+        InternalByteBody.bufferFlow(listener.body).tryCompleteValue().toString(StandardCharsets.UTF_8) == "foobar"
+
+        cleanup:
+        channel.checkException()
+
+        where:
+        before << [true, false]
+    }
+
     private static final class TailRecorder extends ChannelInboundHandlerAdapter {
         final List<Object> messages = []
         int writabilityChanges = 0
@@ -606,6 +727,23 @@ class Http1ResponseHandlerSpec extends Specification {
         @Override
         void finish(ChannelHandlerContext ctx) {
             finished = true
+        }
+    }
+
+    private static class WriteFailureListener extends SimpleListener {
+        boolean waitForResponse = true
+        int outputShutdowns
+        Throwable failure
+
+        @Override
+        boolean outputShutdown() {
+            outputShutdowns++
+            return waitForResponse
+        }
+
+        @Override
+        void fail(ChannelHandlerContext ctx, Throwable t) {
+            failure = t
         }
     }
 }

@@ -30,6 +30,9 @@ import io.micronaut.http.netty.body.NettyByteBodyFactory;
 import io.micronaut.http.netty.channel.ChannelPipelineCustomizer;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
+import io.netty.channel.ChannelHandlerContext;
+import io.netty.channel.ChannelOutboundHandlerAdapter;
+import io.netty.channel.ChannelPromise;
 import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.handler.codec.http.DefaultFullHttpResponse;
 import io.netty.handler.codec.http.DefaultHttpContent;
@@ -449,6 +452,38 @@ class ClientExchangeOrderingTest {
 
         respond("first");
         first.assertResponse("first");
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aWriteThatFailsAfterTheResponseEndedIsNotReported(boolean expectContinue) {
+        List<ChannelPromise> writes = new ArrayList<>();
+        channel.pipeline().addFirst(new ChannelOutboundHandlerAdapter() {
+            @Override
+            public void write(ChannelHandlerContext ctx, Object msg, ChannelPromise promise) {
+                // still being written
+                ReferenceCountUtil.release(msg);
+                writes.add(promise);
+            }
+        });
+        ByteBuf payload = payload();
+        Attempt attempt = start(expectContinue ? expectContinue() : put(), buffered(payload), false);
+        if (expectContinue) {
+            channel.writeInbound(new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.CONTINUE));
+        }
+
+        respond("early");
+        attempt.assertResponse("early");
+        Assertions.assertEquals(expectContinue ? 2 : 1, writes.size());
+        for (ChannelPromise write : writes) {
+            write.setFailure(new IOException("Broken pipe"));
+        }
+
+        // nothing reached the end of the pipeline
+        channel.checkException();
+        assertFinished(attempt, false, LoadBalancer.Outcome.SUCCESS);
+        Assertions.assertEquals(1, payload.refCnt());
+        payload.release();
     }
 
     private void assertFinished(Attempt attempt, boolean tainted, LoadBalancer.Outcome... outcome) {

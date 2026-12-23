@@ -31,6 +31,7 @@ import io.micronaut.http.netty.body.StreamingNettyByteBody;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.CompositeByteBuf;
 import io.netty.channel.ChannelHandlerContext;
+import io.netty.channel.socket.ChannelOutputShutdownException;
 import io.netty.handler.codec.http.HttpContent;
 import io.netty.handler.codec.http.HttpHeaderNames;
 import io.netty.handler.codec.http.HttpObject;
@@ -69,6 +70,12 @@ final class Http1ResponseHandler extends SimpleChannelInboundHandlerInstrumented
      * A response body that is abandoned before it ended is drained for at most this long.
      */
     private static final long DISCARD_TIME_LIMIT_MILLIS = 5000;
+    /**
+     * After a write failed, the response is awaited for at most this long. It must have arrived
+     * already: a peer that caused the failure is gone, so reading runs into the end of the
+     * connection at once. The limit is for a failure that leaves the peer connected.
+     */
+    private static final long WRITE_FAILURE_TIME_LIMIT_MILLIS = 1000;
 
     private ReaderState<?> state;
     @Nullable
@@ -78,6 +85,14 @@ final class Http1ResponseHandler extends SimpleChannelInboundHandlerInstrumented
      */
     @Nullable
     private ResponseListener listener;
+    /**
+     * The failure of a write of the request in progress, after which the connection is only read
+     * for the response that the server may have sent before, see {@link #outputShutdown}.
+     */
+    @Nullable
+    private Throwable writeFailure;
+    @Nullable
+    private ScheduledFuture<?> writeFailureTimeLimit;
 
     /**
      * Create a handler that is installed once and serves any number of sequential requests, each
@@ -182,7 +197,55 @@ final class Http1ResponseHandler extends SimpleChannelInboundHandlerInstrumented
 
     @Override
     public void exceptionCaught(ChannelHandlerContext ctx, Throwable cause) {
+        if (cause instanceof ChannelOutputShutdownException && outputShutdown(cause)) {
+            return;
+        }
         state.exceptionCaught(ctx, cause);
+    }
+
+    /**
+     * Writing the request failed, but the connection is still open for reading. A server that
+     * answers without reading the whole request and closes the connection, e.g. with a
+     * {@code 413}, makes the write fail although its response arrived (RFC 9112 section 9.5 and
+     * 9.6). So what the connection still holds is read before the request fails: a response goes
+     * to the listener as usual, and the request fails with the failure of the write if there is
+     * none.
+     *
+     * @param failure The failure. That of the write is the cause of a
+     *                {@link ChannelOutputShutdownException}
+     * @return {@code false} if this is an ordinary failure to the request in progress, or if there
+     * is no request in progress
+     */
+    boolean outputShutdown(Throwable failure) {
+        ResponseListener current = this.listener;
+        ChannelHandlerContext context = this.ctx;
+        if (current == null || context == null) {
+            return false;
+        }
+        if (writeFailure != null) {
+            // another part of the same request
+            return true;
+        }
+        if (!current.outputShutdown()) {
+            return false;
+        }
+        Throwable cause = failure instanceof ChannelOutputShutdownException ? failure.getCause() : null;
+        writeFailure = cause == null ? failure : cause;
+        if (isAwaitingResponse(state)) {
+            writeFailureTimeLimit = context.executor().schedule(() -> {
+                Throwable unanswered = writeFailure;
+                if (unanswered != null && isAwaitingResponse(state)) {
+                    state.exceptionCaught(context, unanswered);
+                }
+            }, WRITE_FAILURE_TIME_LIMIT_MILLIS, TimeUnit.MILLISECONDS);
+        } else if (state instanceof UnbufferedContent content) {
+            content.disregardBackpressure0();
+        }
+        return true;
+    }
+
+    private static boolean isAwaitingResponse(ReaderState<?> state) {
+        return state instanceof BeforeResponse || state instanceof DiscardingInterimContent;
     }
 
     /**
@@ -243,10 +306,16 @@ final class Http1ResponseHandler extends SimpleChannelInboundHandlerInstrumented
         }
         fromState.leave(ctx);
         state = nextState;
+        ScheduledFuture<?> timeLimit = writeFailureTimeLimit;
+        if (timeLimit != null && !isAwaitingResponse(nextState)) {
+            writeFailureTimeLimit = null;
+            timeLimit.cancel(false);
+        }
         if (nextState == Idle.INSTANCE) {
             // the request is done. The listener is notified by the caller, after which the next
             // request may start on this handler
             this.listener = null;
+            this.writeFailure = null;
             setPropagatedContext(PropagatedContext.empty());
         }
     }
@@ -331,8 +400,10 @@ final class Http1ResponseHandler extends SimpleChannelInboundHandlerInstrumented
          * @param cause        The failure
          */
         void fail(ChannelHandlerContext ctx, ReaderState<?> currentState, Throwable cause) {
+            // the connection ended without a response after a write failed: the write failed first
+            Throwable failure = writeFailure == null ? cause : writeFailure;
             transitionToState(ctx, currentState, Idle.INSTANCE);
-            listener.fail(ctx, cause);
+            listener.fail(ctx, failure);
             listener.finish(ctx);
         }
     }
@@ -428,6 +499,9 @@ final class Http1ResponseHandler extends SimpleChannelInboundHandlerInstrumented
                 }
             }
             complete(new StreamingNettyByteBody(unbufferedContent.streaming));
+            if (writeFailure != null) {
+                unbufferedContent.disregardBackpressure0();
+            }
         }
 
         private void complete(CloseableByteBody body) {
@@ -572,6 +646,11 @@ final class Http1ResponseHandler extends SimpleChannelInboundHandlerInstrumented
             }
         }
 
+        /**
+         * Read the rest of the body without waiting for its consumer. Also used after a write
+         * failed: only what arrived before is left to read, and NIO keeps selecting a connection
+         * for the write that failed until it is closed.
+         */
         private void disregardBackpressure0() {
             long oldDemand = demand;
             demand = Long.MAX_VALUE;
@@ -789,6 +868,18 @@ final class Http1ResponseHandler extends SimpleChannelInboundHandlerInstrumented
          *                   taken for a failure of the server
          */
         default void bodyFailed(ChannelHandlerContext ctx, Throwable cause, boolean readPaused) {
+        }
+
+        /**
+         * Called when writing the request failed, while the connection can still be read. The
+         * listener must stop writing the request, and the connection must not be used for another
+         * one.
+         *
+         * @return {@code true} to read the response that the server may have sent before the
+         * write failed. {@code false} by default: the failure is then handled like any other
+         */
+        default boolean outputShutdown() {
+            return false;
         }
 
         /**
