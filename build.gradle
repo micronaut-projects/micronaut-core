@@ -43,9 +43,8 @@ def languageSnippetSources = files(
         fileTree("test-suite-python/src/test/python") {
             include "**/*.py"
         },
-        fileTree("test-suite-scala/src/test/scala") {
-            include "**/*.scala"
-        }
+        // all files: the build examples of the Scala chapter are among them
+        fileTree("test-suite-scala/src/test/scala")
 )
 
 tasks.withType(PublishGuideTask).configureEach {
