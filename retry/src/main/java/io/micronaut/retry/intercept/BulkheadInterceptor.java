@@ -181,7 +181,7 @@ public final class BulkheadInterceptor implements MethodInterceptor<Object, Obje
     }
 
     /**
-     * What the annotation says now, read by way of the call: an expression can depend on it.
+     * What the annotation says now.
      */
     private BulkheadPlan plan(MethodInvocationContext<Object, Object> context) {
         // never null: the function that makes the plan answers one for every method
@@ -195,29 +195,25 @@ public final class BulkheadInterceptor implements MethodInterceptor<Object, Obje
      * @throws IllegalStateException where the methods of the name declare different numbers
      */
     private Chosen chosen(BulkheadPlan plan, MethodInvocationContext<Object, Object> context) {
-        Chosen choice = chosen.get(Key.of(context, plan));
-        return choice != null && choice.plan().equals(plan) && !choice.permits().isReplaced() ? choice : choose(plan, context);
+        Chosen choice = chosen.get(Key.of(context));
+        return choice != null && choice.plan().equals(plan) && !choice.permits().isReplaced() ? choice : choose(context);
     }
 
     /**
      * Chooses the bulkhead of a method by its whole plan as it is now, and not by the one the call read before, so that
-     * a call that was on its way when the configuration changed does not bring back what was. A plan of the call stays
-     * the one it read: an expression can create a bean, which is not for a thread that holds the lock.
+     * a call that was on its way when the configuration changed does not bring back what was.
      */
-    private Chosen choose(BulkheadPlan read, MethodInvocationContext<Object, Object> context) {
+    private Chosen choose(MethodInvocationContext<Object, Object> context) {
         named.lock().lock();
         try {
-            BulkheadPlan plan = read.ofCall() ? read : plan(context);
-            named.readAgain();
-            // the plans of the methods are of one configuration where this one is the same before and after the others
-            // were read
-            BulkheadPlan after = read.ofCall() ? read : plan(context);
-            while (!after.equals(plan)) {
-                plan = after;
+            BulkheadPlan plan;
+            do {
+                plan = plan(context);
                 named.readAgain();
-                after = plan(context);
-            }
-            Key key = Key.of(context, plan);
+                // the plans of the methods are of one configuration where this one is the same before and after the others
+                // were read
+            } while (!plan.equals(plan(context)));
+            Key key = Key.of(context);
             Chosen before = chosen.remove(key);
             Chosen choice = new Chosen(plan, plan.name().isEmpty()
                 ? unnamed(key, before, plan, context)
@@ -248,10 +244,6 @@ public final class BulkheadInterceptor implements MethodInterceptor<Object, Obje
     }
 
     private boolean isCurrent(Key key, BulkheadPlan plan) {
-        if (key.ofCall() != null) {
-            // only a call of the method can read it
-            return true;
-        }
         try {
             BulkheadPlan now = key.method().getCachedValue(BulkheadPlan.class, planOf);
             return now != null && now.isSameBulkhead(plan);
@@ -529,22 +521,21 @@ public final class BulkheadInterceptor implements MethodInterceptor<Object, Obje
      *
      * @param targetType The class of the intercepted bean
      * @param method The method
-     * @param ofCall The plan where it is one of the call, each of which has a bulkhead, or {@code null}
      */
-    private record Key(Class<?> targetType, ExecutableMethod<?, ?> method, @Nullable BulkheadPlan ofCall) {
+    private record Key(Class<?> targetType, ExecutableMethod<?, ?> method) {
 
-        static Key of(MethodInvocationContext<Object, Object> context, BulkheadPlan plan) {
-            return new Key(context.getTarget().getClass(), context.getExecutableMethod(), plan.ofCall() ? plan : null);
+        static Key of(MethodInvocationContext<Object, Object> context) {
+            return new Key(context.getTarget().getClass(), context.getExecutableMethod());
         }
 
         @Override
         public boolean equals(@Nullable Object other) {
-            return other instanceof Key key && key.targetType == targetType && key.method == method && Objects.equals(key.ofCall, ofCall);
+            return other instanceof Key key && key.targetType == targetType && key.method == method;
         }
 
         @Override
         public int hashCode() {
-            return 31 * (31 * targetType.hashCode() + System.identityHashCode(method)) + Objects.hashCode(ofCall);
+            return 31 * targetType.hashCode() + System.identityHashCode(method);
         }
 
         /**

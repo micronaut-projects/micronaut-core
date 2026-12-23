@@ -220,7 +220,7 @@ snippet::io.micronaut.docs.aop.retry.ReportService[tags="named", indent=0, title
 <1> One call of either method runs at a time, and the next waits up to five seconds for it to end
 <2> The method shares the place of the `archive` bulkhead
 
-The members of the annotation are strings, so each can be a placeholder: `@Bulkhead(maxConcurrent = "${reports.concurrent:2}")`. A name or a number that a refresh of the configuration changes gives the method another bulkhead from its next call on, and the calls that run then end in the old one.
+The members of the annotation are strings, so each can be a placeholder: `@Bulkhead(maxConcurrent = "${reports.concurrent:2}")`. An <<evaluatedExpressions, evaluated expression>> is refused, and fails each call of the method, as a bulkhead is shared by its callers and does not depend on one call. A name or a number that a refresh of the configuration changes gives the method another bulkhead from its next call on, and the calls that run then end in the old one.
 
 == Time Limit
 

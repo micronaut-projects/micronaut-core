@@ -22,7 +22,6 @@ import io.micronaut.context.watch.BeanExecutableMethod;
 import io.micronaut.context.watch.BeanWatch;
 import io.micronaut.context.watch.ExecutableMethodChange;
 import io.micronaut.context.watch.ExecutableMethodWatcher;
-import io.micronaut.core.annotation.AnnotationValue;
 import io.micronaut.core.annotation.Internal;
 import io.micronaut.core.convert.ConversionService;
 import io.micronaut.inject.BeanDefinition;
@@ -65,7 +64,7 @@ import java.util.concurrent.locks.ReentrantLock;
 @Singleton
 public final class NamedBulkheads implements BulkheadRegistry, ExecutableMethodProcessor<Bulkhead>, ExecutableMethodWatcher<Bulkhead> {
     private static final Logger LOG = LoggerFactory.getLogger(NamedBulkheads.class);
-    private static final BulkheadPlan UNREAD = new BulkheadPlan("", BulkheadPlan.NONE, 0, false);
+    private static final BulkheadPlan UNREAD = new BulkheadPlan("", BulkheadPlan.NONE, 0);
 
     private final Map<String, BulkheadPermits> bulkheads = new HashMap<>();
     /**
@@ -111,21 +110,11 @@ public final class NamedBulkheads implements BulkheadRegistry, ExecutableMethodP
         if (watch == null) {
             lock.lock();
             try {
-                put(new BeanExecutableMethod<>(beanDefinition, method));
+                declared.put(new BeanExecutableMethod<>(beanDefinition, method), UNREAD);
                 readAgain();
             } finally {
                 lock.unlock();
             }
-        }
-    }
-
-    /**
-     * Records a method, except for one whose plan an expression says, which only its calls can read.
-     */
-    private void put(BeanExecutableMethod<Bulkhead> method) {
-        AnnotationValue<Bulkhead> bulkhead = method.method().getAnnotation(Bulkhead.class);
-        if (bulkhead != null && !bulkhead.hasEvaluatedExpressions()) {
-            declared.put(method, UNREAD);
         }
     }
 
@@ -146,18 +135,15 @@ public final class NamedBulkheads implements BulkheadRegistry, ExecutableMethodP
     public void onChange(ExecutableMethodChange<Bulkhead> change) {
         lock.lock();
         try {
-            Set<String> left = new HashSet<>();
+            boolean removed = false;
             for (BeanExecutableMethod<Bulkhead> gone : change.removed()) {
-                BulkheadPlan plan = declared.remove(gone);
+                removed |= declared.remove(gone) != null;
                 unreadable.remove(gone);
-                if (plan != null) {
-                    left.add(plan.name());
-                }
             }
             for (BeanExecutableMethod<Bulkhead> method : change.added()) {
-                put(method);
+                declared.put(method, UNREAD);
             }
-            read(left);
+            read(removed);
         } finally {
             lock.unlock();
         }
@@ -169,7 +155,7 @@ public final class NamedBulkheads implements BulkheadRegistry, ExecutableMethodP
     void readAgain() {
         lock.lock();
         try {
-            read(Set.of());
+            read(false);
         } finally {
             lock.unlock();
         }
@@ -179,10 +165,9 @@ public final class NamedBulkheads implements BulkheadRegistry, ExecutableMethodP
      * Reads what every method declares: a bulkhead that no method declares any more is replaced by the one that the
      * methods of its name declare, if any. The calls that hold a place of the one that goes leave that one.
      *
-     * @param gone The names that methods which are gone declared
+     * @param removed Whether methods are gone, whose bulkheads can be ones that no method declares any more
      */
-    private void read(Set<String> gone) {
-        Set<String> left = new HashSet<>(gone);
+    private void read(boolean removed) {
         Set<BeanExecutableMethod<Bulkhead>> changed = new HashSet<>();
         for (Map.Entry<BeanExecutableMethod<Bulkhead>, BulkheadPlan> entry : declared.entrySet()) {
             BeanExecutableMethod<Bulkhead> method = entry.getKey();
@@ -191,18 +176,17 @@ public final class NamedBulkheads implements BulkheadRegistry, ExecutableMethodP
             BulkheadPlan now = read(method, before);
             if (!now.isSameBulkhead(before)) {
                 entry.setValue(now);
-                left.add(before.name());
                 changed.add(method);
             } else if (wasUnreadable != unreadable.contains(method)) {
                 changed.add(method);
             }
         }
-        if (left.isEmpty() && changed.isEmpty()) {
+        if (!removed && changed.isEmpty()) {
             return;
         }
         Set<String> dropped = new HashSet<>();
         bulkheads.values().removeIf(permits -> {
-            if (isDeclared(permits, left)) {
+            if (isDeclared(permits)) {
                 return false;
             }
             permits.replace();
@@ -236,12 +220,11 @@ public final class NamedBulkheads implements BulkheadRegistry, ExecutableMethodP
 
     /**
      * @param permits A bulkhead
-     * @param left The names that a method declared before and does not now
      * @return Whether the bulkhead stays: a method that can be read declares it or, where none declares the name, one
-     * that cannot be read now did, or no method left it, as it is one that only calls declare, by an expression
+     * that cannot be read now did
      */
-    private boolean isDeclared(BulkheadPermits permits, Set<String> left) {
-        boolean stays = !left.contains(permits.name());
+    private boolean isDeclared(BulkheadPermits permits) {
+        boolean stays = false;
         boolean named = false;
         for (Map.Entry<BeanExecutableMethod<Bulkhead>, BulkheadPlan> entry : declared.entrySet()) {
             BulkheadPlan plan = entry.getValue();

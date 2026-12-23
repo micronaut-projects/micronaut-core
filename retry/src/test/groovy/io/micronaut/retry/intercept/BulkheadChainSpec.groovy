@@ -23,7 +23,6 @@ import io.micronaut.context.ApplicationContext
 import io.micronaut.context.DefaultBeanContext
 import io.micronaut.context.annotation.Bean
 import io.micronaut.context.annotation.Factory
-import io.micronaut.context.annotation.Prototype
 import io.micronaut.context.annotation.Replaces
 import io.micronaut.context.annotation.Requires
 import io.micronaut.context.env.PropertySource
@@ -60,7 +59,6 @@ import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.locks.ReentrantLock
 import java.util.function.Supplier
 
 /**
@@ -390,7 +388,7 @@ class BulkheadChainSpec extends Specification {
         Refreshed refreshed = context.getBean(Refreshed)
         ExecutableMethod<?, ?> executable = context.getBeanDefinition(Refreshed).getRequiredMethod(method)
         BulkheadPlan now = BulkheadPlan.of(executable, context.conversionService)
-        BulkheadPlan before = new BulkheadPlan(name, 1, TimeUnit.SECONDS.toNanos(30), false)
+        BulkheadPlan before = new BulkheadPlan(name, 1, TimeUnit.SECONDS.toNanos(30))
 
         expect: "also where it changed between its plan and those of the other methods being read"
         !refreshed."$method"().done
@@ -455,26 +453,6 @@ class BulkheadChainSpec extends Specification {
         refused.done
         failure(refused) instanceof BulkheadFullException
         named(context.getBean(BulkheadRegistry)) == ["moved-full"] as Set
-
-        cleanup:
-        context.close()
-    }
-
-    void "an expression, which can create a bean, is not evaluated while the bulkhead of a method is chosen"() {
-        given:
-        ApplicationContext context = start('spec.expressions': true)
-        Watching watching = context.getBean(Watching)
-        watching.lock = context.getBean(NamedBulkheads).lock()
-
-        when:
-        watching.unnamed()
-        watching.named()
-        context.getBean(Expressions).one()
-        context.getBean(BulkheadRegistry).names
-
-        then:
-        watching.evaluated.get() > 0
-        !watching.locked.get()
 
         cleanup:
         context.close()
@@ -650,46 +628,46 @@ class BulkheadChainSpec extends Specification {
         context.close()
     }
 
-    void "beans of one class whose number an expression reads from the bean do not take each other's bulkhead"() {
-        given:
-        ApplicationContext context = start('spec.expressions': true)
-        Counting one = context.createBean(Counting)
-        Counting two = context.createBean(Counting)
-        two.number = 2
-
-        expect:
-        !one.counted().done
-        !two.counted().done
-        failure(one.counted()) instanceof BulkheadFullException
-        !two.counted().done
-        failure(two.counted()) instanceof BulkheadFullException
-        failure(one.counted()) instanceof BulkheadFullException
-
-        cleanup:
-        context.close()
-    }
-
     private static void supply(ApplicationContext context, Map<String, Object> values) {
         context.environment.addPropertySource(PropertySource.of("supplied", values, Integer.MAX_VALUE))
         context.environment.refresh()
     }
 
-    void "a number that an expression reads from the bean limits its calls, and two that differ are a disagreement"() {
+    void "a bulkhead that has an expression is refused through the result of the method, of #method"() {
         given:
         ApplicationContext context = start('spec.expressions': true)
         Expressions expressions = context.getBean(Expressions)
 
-        expect:
-        !expressions.unnamed().done
-        failure(expressions.unnamed()) instanceof BulkheadFullException
+        when:
+        Throwable refused = result.call(expressions)
 
-        and: "which leaves the bulkhead of the other method as it is"
-        !expressions.one().done
-        failure(expressions.two()) instanceof IllegalStateException
-        failure(expressions.one()) instanceof BulkheadFullException
+        then: "which names the method and says what to write"
+        refused instanceof IllegalStateException
+        refused.message.startsWith("@Bulkhead of ${Expressions.name}#$method: ")
+        refused.message.contains("shared by its callers and takes no expression")
+        refused.message.contains('placeholder, as in ${bulkhead.limit}')
+
+        and: "the method is not called, and there is no bulkhead"
+        expressions.calls.get() == 0
+        !context.getBean(BulkheadRegistry).names.contains("chain-expressions")
 
         cleanup:
         context.close()
+
+        where:
+        method        | result
+        "stage"       | { Expressions e -> failure(e.stage()) }
+        "publisher"   | { Expressions e -> Flux.from(e.publisher("a")).materialize().blockLast().throwable }
+        "synchronous" | { Expressions e -> thrownBy { e.synchronous() } }
+    }
+
+    private static Throwable thrownBy(Runnable call) {
+        try {
+            call.run()
+            return null
+        } catch (RuntimeException e) {
+            return e
+        }
     }
 
     void "a value whose placeholder has none fails the result and not the call, of #method"() {
@@ -778,6 +756,35 @@ class BulkheadChainSpec extends Specification {
 
         cleanup:
         context.close()
+    }
+
+    void "a bulkhead that has an expression is reported when the application starts, and once"() {
+        given:
+        Logger logger = (Logger) LoggerFactory.getLogger(NamedBulkheads)
+        ListAppender<ILoggingEvent> appender = new ListAppender<>()
+        appender.start()
+        logger.addAppender(appender)
+
+        when:
+        ApplicationContext context = start('spec.expressions': true)
+        List<String> reported = appender.list*.formattedMessage
+
+        then:
+        ["stage", "publisher", "synchronous"].every { method ->
+            reported.count { it.startsWith("@Bulkhead of ${Expressions.name}#$method: ") && it.contains("takes no expression") } == 1
+        }
+
+        when: "they are called, and the configuration changes"
+        failure(context.getBean(Expressions).stage())
+        supply(context, ['chain.other': 1])
+        context.getBean(BulkheadRegistry).names
+
+        then:
+        appender.list.size() == reported.size()
+
+        cleanup:
+        logger.detachAppender(appender)
+        context?.close()
     }
 
     void "what is declared wrongly is reported when the application starts, before a bean is asked for"() {
@@ -902,27 +909,28 @@ class BulkheadChainSpec extends Specification {
     @Singleton
     @Requires(property = "spec.expressions")
     static class Expressions {
-        int getNarrow() {
+        final AtomicInteger calls = new AtomicInteger()
+
+        int getNumber() {
             1
         }
 
-        int getWide() {
-            2
-        }
-
-        @Bulkhead(maxConcurrent = "#{this.narrow}")
-        CompletableFuture<String> unnamed() {
+        @Bulkhead(name = "chain-expressions", maxConcurrent = "#{this.number}")
+        CompletableFuture<String> stage() {
+            calls.incrementAndGet()
             new CompletableFuture<String>()
         }
 
-        @Bulkhead(name = "chain-expressions", maxConcurrent = "#{this.narrow}")
-        CompletableFuture<String> one() {
-            new CompletableFuture<String>()
+        @Bulkhead(name = "#{tenant}")
+        Publisher<String> publisher(String tenant) {
+            calls.incrementAndGet()
+            Mono.just(tenant)
         }
 
-        @Bulkhead(name = "chain-expressions", maxConcurrent = "#{this.wide}")
-        CompletableFuture<String> two() {
-            new CompletableFuture<String>()
+        @Bulkhead(name = "chain-expressions", maxWait = "#{'1' + 's'}")
+        String synchronous() {
+            calls.incrementAndGet()
+            "called"
         }
     }
 
@@ -950,43 +958,6 @@ class BulkheadChainSpec extends Specification {
 
         @Bulkhead(name = '${moved.name:}', maxConcurrent = '${moved.number}', maxWait = '${moved.wait:0s}')
         CompletableFuture<String> moved() {
-            new CompletableFuture<String>()
-        }
-    }
-
-    @Singleton
-    @Requires(property = "spec.expressions")
-    static class Watching {
-        ReentrantLock lock
-        final AtomicInteger evaluated = new AtomicInteger()
-        final AtomicBoolean locked = new AtomicBoolean()
-
-        int getNumber() {
-            evaluated.incrementAndGet()
-            if (lock?.heldByCurrentThread) {
-                locked.set(true)
-            }
-            3
-        }
-
-        @Bulkhead(maxConcurrent = "#{this.number}")
-        CompletableFuture<String> unnamed() {
-            new CompletableFuture<String>()
-        }
-
-        @Bulkhead(name = "chain-watching", maxConcurrent = "#{this.number}")
-        CompletableFuture<String> named() {
-            new CompletableFuture<String>()
-        }
-    }
-
-    @Prototype
-    @Requires(property = "spec.expressions")
-    static class Counting {
-        int number = 1
-
-        @Bulkhead(maxConcurrent = "#{this.number}")
-        CompletableFuture<String> counted() {
             new CompletableFuture<String>()
         }
     }

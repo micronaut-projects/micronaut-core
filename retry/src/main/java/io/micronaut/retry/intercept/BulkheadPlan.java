@@ -29,12 +29,11 @@ import java.time.Duration;
  * @param name The name of the bulkhead, empty where the method has its own
  * @param maxConcurrent How many calls run at the same time, or {@link #NONE} without the annotation
  * @param maxWaitNanos How long a call waits for a place
- * @param ofCall Whether an expression says a part of it, which can be another for another bean or argument
  * @author Graeme Rocher
  * @since 5.4.0
  */
 @Internal
-record BulkheadPlan(String name, int maxConcurrent, long maxWaitNanos, boolean ofCall) {
+record BulkheadPlan(String name, int maxConcurrent, long maxWaitNanos) {
     static final int NONE = -1;
     private static final String MAX_CONCURRENT = "maxConcurrent";
     private static final String MAX_WAIT = "maxWait";
@@ -43,14 +42,18 @@ record BulkheadPlan(String name, int maxConcurrent, long maxWaitNanos, boolean o
      * @param method A method
      * @param conversionService The conversion service
      * @return What its annotation says
-     * @throws IllegalStateException where the annotation has a value that cannot be read
+     * @throws IllegalStateException where the annotation has a value that cannot be read, or an expression
      */
     static BulkheadPlan of(ExecutableMethod<?, ?> method, ConversionService conversionService) {
         AnnotationValue<Bulkhead> bulkhead = method.getAnnotation(Bulkhead.class);
         if (bulkhead == null) {
-            return new BulkheadPlan("", NONE, 0, false);
+            return new BulkheadPlan("", NONE, 0);
         }
         String user = user(method);
+        if (bulkhead.hasEvaluatedExpressions()) {
+            throw new IllegalStateException(user + ": a bulkhead is shared by its callers and takes no expression, which can say"
+                + " something else for each call: use a value or a placeholder, as in ${bulkhead.limit}");
+        }
         // each value is read as it is written: one that cannot be read is an error, and never the default
         String written = bulkhead.stringValue(MAX_CONCURRENT).orElse("10");
         int maxConcurrent = conversionService.convert(written, Integer.class).orElse(0);
@@ -63,7 +66,7 @@ record BulkheadPlan(String name, int maxConcurrent, long maxWaitNanos, boolean o
             throw new IllegalStateException(user + ": maxWait is [" + written
                 + "] and must be a time, which is written as 2s or 500ms");
         }
-        return new BulkheadPlan(bulkhead.stringValue("name").orElse(""), maxConcurrent, maxWait.toNanos(), bulkhead.hasEvaluatedExpressions());
+        return new BulkheadPlan(bulkhead.stringValue("name").orElse(""), maxConcurrent, maxWait.toNanos());
     }
 
     /**

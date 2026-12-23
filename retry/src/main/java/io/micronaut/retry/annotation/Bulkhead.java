@@ -50,10 +50,8 @@ import static java.lang.annotation.RetentionPolicy.RUNTIME;
  * once it runs it holds its place until it ends. Work that goes on although its future was cancelled, as the
  * body of an {@link io.micronaut.scheduling.annotation.Async} method does, goes on without a place.</p>
  *
- * <p>The members are strings, so that each can be a placeholder. A value is meant to be the same for every call
- * of a bean: one that an expression reads from the call makes a bulkhead for each value, which stays until the
- * application ends. A bulkhead whose name or number an expression says is there from its first call and not from
- * the start.</p>
+ * <p>The members are strings, so that each can be a placeholder. An evaluated expression is refused, and fails each
+ * call of the method: a bulkhead is shared by its callers and does not depend on one call.</p>
  *
  * <p>The advice runs inside {@link Retryable} and {@link TimeLimit}: each attempt of a retry takes a
  * place of its own, and a time limit counts the wait for a place. A {@link Retryable} without
