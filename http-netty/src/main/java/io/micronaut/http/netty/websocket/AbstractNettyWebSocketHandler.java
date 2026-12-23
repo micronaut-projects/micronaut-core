@@ -563,16 +563,16 @@ public abstract class AbstractNettyWebSocketHandler extends SimpleChannelInbound
                     content.retain();
                     invokeExecutable(boundExecutable, pongHandler).onComplete((v, t) -> {
                         if (t != null) {
-                            if (LOG.isErrorEnabled()) {
-                                LOG.error("Error Processing WebSocket Pong Message [{}]: {}", webSocketBean, t.getMessage(), t);
+                            if (LOG.isDebugEnabled()) {
+                                LOG.debug("Error Processing WebSocket Pong Message [{}]: {}", webSocketBean, t.getMessage(), t);
                             }
                             exceptionCaught(ctx, t);
                         }
                         content.release();
                     });
                 } catch (Throwable e) {
-                    if (LOG.isErrorEnabled()) {
-                        LOG.error("Error Processing WebSocket Message [{}]: {}", webSocketBean, e.getMessage(), e);
+                    if (LOG.isDebugEnabled()) {
+                        LOG.debug("Error Processing WebSocket Message [{}]: {}", webSocketBean, e.getMessage(), e);
                     }
                     exceptionCaught(ctx, e);
                 }
@@ -635,8 +635,10 @@ public abstract class AbstractNettyWebSocketHandler extends SimpleChannelInbound
     }
 
     private void messageProcessingException(ChannelHandlerContext ctx, Throwable e) {
-        if (LOG.isErrorEnabled()) {
-            LOG.error("Error Processing WebSocket Message [{}]: {}", webSocketBean, e.getMessage(), e);
+        // the failure goes to @OnError or, without one, to handleUnexpected, which logs it at
+        // error level and closes the connection
+        if (LOG.isDebugEnabled()) {
+            LOG.debug("Error Processing WebSocket Message [{}]: {}", webSocketBean, e.getMessage(), e);
         }
         exceptionCaught(ctx, e);
     }
