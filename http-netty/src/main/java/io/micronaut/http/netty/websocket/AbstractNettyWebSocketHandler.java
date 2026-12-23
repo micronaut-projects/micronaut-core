@@ -27,6 +27,7 @@ import io.micronaut.core.bind.exceptions.UnsatisfiedArgumentException;
 import io.micronaut.core.convert.ConversionService;
 import io.micronaut.core.execution.CompletableFutureExecutionFlow;
 import io.micronaut.core.execution.ExecutionFlow;
+import io.micronaut.core.io.Readable;
 import io.micronaut.core.io.buffer.ByteBuffer;
 import io.micronaut.core.io.buffer.ReadBuffer;
 import io.micronaut.core.propagation.PropagatedContext;
@@ -36,6 +37,7 @@ import io.micronaut.http.HttpRequest;
 import io.micronaut.http.MediaType;
 import io.micronaut.http.annotation.Consumes;
 import io.micronaut.http.bind.RequestBinderRegistry;
+import io.micronaut.http.body.ContentReadable;
 import io.micronaut.http.body.MessageBodyHandlerRegistry;
 import io.micronaut.http.body.MessageBodyReader;
 import io.micronaut.http.codec.CodecException;
@@ -53,6 +55,7 @@ import io.micronaut.websocket.bind.WebSocketState;
 import io.micronaut.websocket.bind.WebSocketStateBinderRegistry;
 import io.micronaut.websocket.context.WebSocketBean;
 import io.netty.buffer.ByteBuf;
+import io.netty.buffer.ByteBufUtil;
 import io.netty.buffer.CompositeByteBuf;
 import io.netty.channel.ChannelFuture;
 import io.netty.channel.ChannelHandlerContext;
@@ -75,6 +78,7 @@ import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.Collections;
 import java.util.List;
@@ -499,7 +503,12 @@ public abstract class AbstractNettyWebSocketHandler extends SimpleChannelInbound
 
                     boolean converted = false;
                     try {
-                        data = conversionService.convert(content, ByteBuf.class, bodyArgument).orElse(null);
+                        if (bodyArgument.getType() == Readable.class) {
+                            // the message itself, not the resource that its text names
+                            data = ContentReadable.of(ByteBufUtil.getBytes(content), StandardCharsets.UTF_8, bodyArgument.getName());
+                        } else {
+                            data = conversionService.convert(content, ByteBuf.class, bodyArgument).orElse(null);
+                        }
                         converted = true;
                     } finally {
                         if (!converted) {

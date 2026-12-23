@@ -18,6 +18,7 @@ package io.micronaut.http.server.netty.binding
 import io.micronaut.context.ApplicationContext
 import io.micronaut.context.annotation.Requires
 import io.micronaut.core.annotation.Introspected
+import io.micronaut.core.convert.format.Format
 import io.micronaut.core.io.Readable
 import io.micronaut.http.HttpRequest
 import io.micronaut.http.HttpStatus
@@ -41,6 +42,7 @@ import io.micronaut.http.client.HttpClient
 import io.micronaut.http.client.exceptions.HttpClientResponseException
 import io.micronaut.http.client.multipart.MultipartBody
 import io.micronaut.http.cookie.Cookie
+import io.micronaut.http.form.FormData
 import io.micronaut.runtime.server.EmbeddedServer
 import io.micronaut.scheduling.TaskExecutors
 import io.micronaut.scheduling.annotation.ExecuteOn
@@ -85,6 +87,8 @@ class ReadableBindingSpec extends Specification {
         "an optional query value"         | HttpRequest.GET("/readable-binding/optional?p=$RESOURCE")
         "an unannotated query value"      | HttpRequest.GET("/readable-binding/unannotated?p=$RESOURCE")
         "a property of a query bean"      | HttpRequest.GET("/readable-binding/pojo?p=$RESOURCE")
+        "a formatted query bean"          | HttpRequest.GET("/readable-binding/pojo-format?bean=p,$RESOURCE")
+        "a formatted bean with a setter"  | HttpRequest.GET("/readable-binding/setter-format?bean=p,$RESOURCE")
         "a header"                        | HttpRequest.GET("/readable-binding/header").header("X-P", RESOURCE)
         "a cookie"                        | HttpRequest.GET("/readable-binding/cookie").cookie(Cookie.of("p", RESOURCE))
         "a path variable"                 | HttpRequest.GET("/readable-binding/path/$RESOURCE")
@@ -112,6 +116,35 @@ class ReadableBindingSpec extends Specification {
         "optional"          | multipart("/part-optional", MultipartBody.builder().addPart("p", RESOURCE))
         "optional file"     | multipart("/part-optional", file(MediaType.TEXT_PLAIN_TYPE))
         "form field"        | HttpRequest.POST("/readable-binding/part-form", [p: RESOURCE]).contentType(MediaType.APPLICATION_FORM_URLENCODED)
+    }
+
+    void "an exploded query bean does not open the resource"() {
+        when:
+        client.toBlocking().retrieve("/readable-binding/pojo-exploded?p=$RESOURCE")
+
+        then:
+        def e = thrown(HttpClientResponseException)
+        e.status == HttpStatus.BAD_REQUEST
+    }
+
+    void "a part keeps its bytes and its charset: #path"() {
+        given: "a part with a charset of its own"
+        String body = "--b\r\nContent-Disposition: form-data; name=\"p\"\r\nContent-Type: text/plain; charset=$charset\r\n\r\n\u00e9\r\n--b--\r\n"
+
+        expect:
+        client.toBlocking().retrieve(HttpRequest.POST("/readable-binding" + path, body.getBytes(StandardCharsets.ISO_8859_1))
+            .contentType(MediaType.of("multipart/form-data; boundary=b"))) == expected
+
+        where:
+        path              | charset      || expected
+        "/part-bytes"     | "ISO-8859-1" || "[-23] \u00e9"
+        "/part-with-form" | "ISO-8859-1" || "[-23] \u00e9"
+        "/part-bytes"     | "unknown"    || "[-23] \ufffd"
+    }
+
+    void "a part can be read more than once"() {
+        expect:
+        client.toBlocking().retrieve(multipart("/part-twice", file(MediaType.TEXT_PLAIN_TYPE))) == RESOURCE + RESOURCE
     }
 
     void "the body is bound to its content"() {
@@ -192,6 +225,15 @@ class ReadableBindingSpec extends Specification {
         @Get("/pojo")
         String pojo(@QueryValue QueryBean bean) { bean.p().asReader().text }
 
+        @Get("/pojo-format")
+        String pojoFormat(@QueryValue @Format("csv") QueryBean bean) { bean.p().asReader().text }
+
+        @Get("/setter-format")
+        String setterFormat(@QueryValue @Format("csv") SetterBean bean) { bean.p.asReader().text }
+
+        @Get("/pojo-exploded{?bean*}")
+        String pojoExploded(@QueryValue QueryBean bean) { bean.p().asReader().text }
+
         @Get("/header")
         String header(@Header("X-P") Readable p) { p.asReader().text }
 
@@ -216,6 +258,20 @@ class ReadableBindingSpec extends Specification {
         @Post("/part")
         @Consumes(MediaType.MULTIPART_FORM_DATA)
         String part(@Part("p") Readable p) { p.asReader().text }
+
+        @Post("/part-bytes")
+        @Consumes(MediaType.MULTIPART_FORM_DATA)
+        @Produces("text/plain;charset=UTF-8")
+        String partBytes(@Part("p") Readable p) { p.asInputStream().bytes.toString() + " " + p.asReader().text }
+
+        @Post("/part-with-form")
+        @Consumes(MediaType.MULTIPART_FORM_DATA)
+        @Produces("text/plain;charset=UTF-8")
+        String partWithForm(FormData form, @Part("p") Readable p) { p.asInputStream().bytes.toString() + " " + p.asReader().text }
+
+        @Post("/part-twice")
+        @Consumes(MediaType.MULTIPART_FORM_DATA)
+        String partTwice(@Part("p") Readable p) { p.asReader().text + p.asReader().text }
 
         @Post("/part-optional")
         @Consumes(MediaType.MULTIPART_FORM_DATA)
@@ -264,6 +320,11 @@ class ReadableBindingSpec extends Specification {
     @Introspected
     static class Bean {
         @QueryValue
+        Readable p
+    }
+
+    @Introspected
+    static class SetterBean {
         Readable p
     }
 

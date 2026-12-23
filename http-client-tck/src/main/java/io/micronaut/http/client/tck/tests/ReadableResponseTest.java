@@ -33,6 +33,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import java.io.IOException;
 import java.io.Reader;
 import java.io.StringWriter;
+import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 
@@ -55,6 +56,7 @@ class ReadableResponseTest {
     @ValueSource(strings = {
         MediaType.TEXT_PLAIN,
         MediaType.TEXT_PLAIN + ";charset=ISO-8859-1",
+        MediaType.TEXT_PLAIN + ";charset=unknown",
         MediaType.TEXT_HTML,
         MediaType.APPLICATION_JSON,
         MediaType.APPLICATION_OCTET_STREAM
@@ -80,7 +82,8 @@ class ReadableResponseTest {
         @Get
         HttpResponse<byte[]> get(@QueryValue String type) {
             MediaType mediaType = MediaType.of(type);
-            return HttpResponse.ok(BODY.getBytes(mediaType.getCharset().orElse(StandardCharsets.UTF_8)))
+            Charset charset = type.contains("ISO-8859-1") ? StandardCharsets.ISO_8859_1 : StandardCharsets.UTF_8;
+            return HttpResponse.ok(BODY.getBytes(charset))
                 .contentType(mediaType);
         }
     }

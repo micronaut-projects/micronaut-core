@@ -181,16 +181,22 @@ public class HttpConverterRegistrar implements TypeConverterRegistrar {
     }
 
     /**
-     * The content of the part, not the resource that its text names.
+     * The content of the part, not the resource that its text names. It holds no resource of its own: a file is
+     * opened when it is read, for as long as the upload is open, and an attribute is copied.
      */
     private static Optional<Object> readable(CompletedPart part, Class<?> targetType, ConversionContext context) {
-        try {
-            Charset charset = declaredCharset(part);
-            Readable readable = ContentReadable.of(part.getInputStream(), charset == null ? context.getCharset() : charset, part.getName());
-            return Optional.of(targetType == Optional.class ? Optional.of(readable) : readable);
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
+        Charset charset = ContentReadable.charset(part.getMetadata().mediaType(), context.getCharset());
+        Readable readable;
+        if (part instanceof CompletedFileUpload upload) {
+            readable = ContentReadable.of(upload::getInputStream, charset, part.getName());
+        } else {
+            try {
+                readable = ContentReadable.of(part.getBytes(), charset, part.getName());
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
         }
+        return Optional.of(targetType == Optional.class ? Optional.of(readable) : readable);
     }
 
     /**

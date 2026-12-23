@@ -113,7 +113,7 @@ public class HttpResponseAdapter<O> extends BaseHttpResponseAdapter<byte[], O> {
         }
         if (type.getType() == Readable.class) {
             // the body itself, not the resource that its text names
-            Charset charset = contentType == null ? StandardCharsets.UTF_8 : contentType.getCharset().orElse(StandardCharsets.UTF_8);
+            Charset charset = ContentReadable.charset(contentType, StandardCharsets.UTF_8);
             return Optional.of((T) ContentReadable.of(bytes, charset, type.getName()));
         }
         if (contentType != null) {

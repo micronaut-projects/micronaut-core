@@ -265,7 +265,7 @@ public class FullNettyClientHttpResponse<B> implements HttpResponse<B>, NettyHtt
         Optional<MediaType> contentType = getContentType();
         if (type.getType() == Readable.class) {
             // the body itself, not the resource that its text names
-            Charset charset = contentType.flatMap(MediaType::getCharset).orElse(StandardCharsets.UTF_8);
+            Charset charset = ContentReadable.charset(contentType.orElse(null), StandardCharsets.UTF_8);
             return Optional.of((T) ContentReadable.of(ByteBufUtil.getBytes(unpooledContent), charset, type.getName()));
         }
         if (contentType.isPresent()) {

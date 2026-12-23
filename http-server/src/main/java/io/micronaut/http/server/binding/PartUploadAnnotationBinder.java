@@ -25,6 +25,7 @@ import io.micronaut.core.type.Argument;
 import io.micronaut.http.BasicHttpAttributes;
 import io.micronaut.http.HttpRequest;
 import io.micronaut.http.annotation.Part;
+import io.micronaut.http.bind.ReadableArguments;
 import io.micronaut.http.bind.binders.AnnotatedRequestArgumentBinder;
 import io.micronaut.http.bind.binders.PendingRequestBindingResult;
 import io.micronaut.http.bind.binders.RequestArgumentBinder;
@@ -156,7 +157,8 @@ public final class PartUploadAnnotationBinder<T> implements AnnotatedRequestArgu
                 boolean skipClose = false;
                 try {
                     Optional<T> converted = conversionService.convert(d, context);
-                    if (converted.isPresent() && converted.get() == d) {
+                    if (converted.isPresent() && (converted.get() == d || d instanceof CompletedFileUpload && ReadableArguments.isReadable(context.getArgument()))) {
+                        // a Readable opens the upload when it is read: the request releases the upload when it ends
                         skipClose = true;
                     }
                     return converted;

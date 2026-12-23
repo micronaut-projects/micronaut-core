@@ -74,7 +74,7 @@ public final class TextPlainObjectBodyReader<T> implements TypedMessageBodyReade
         try {
             byte[] bytes = inputStream.readAllBytes();
             if (type.getType() == Readable.class) {
-                return (T) ContentReadable.of(bytes, getCharset(mediaType), type.getName());
+                return (T) ContentReadable.of(bytes, ContentReadable.charset(mediaType, defaultCharset), type.getName());
             }
             String string = new String(bytes, getCharset(mediaType));
             return conversionService.convertRequired(string, type);

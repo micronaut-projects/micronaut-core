@@ -20,6 +20,7 @@ import io.micronaut.core.annotation.Introspected;
 import org.jspecify.annotations.Nullable;
 import io.micronaut.core.beans.BeanIntrospection;
 import io.micronaut.core.beans.BeanIntrospector;
+import io.micronaut.core.beans.BeanProperty;
 import io.micronaut.core.bind.annotation.AbstractArgumentBinder;
 import io.micronaut.core.bind.annotation.Bindable;
 import io.micronaut.core.convert.ArgumentConversionContext;
@@ -154,6 +155,11 @@ public class QueryValueArgumentBinder<T> extends AbstractArgumentBinder<T> imple
         // Otherwise, use the given uri template to deduce what to do with the variable
         Optional<T> multiValueConversion;
         if (specific ? hasFormat : annotationMetadata.hasAnnotation(FORMAT)) {
+            Argument<?> readableProperty = findReadableProperty(argument);
+            if (readableProperty != null) {
+                context.reject(ReadableArguments.error(readableProperty));
+                return propagateConversionError(context.getLastError());
+            }
             multiValueConversion = conversionService.convert(parameters, context);
         } else {
             multiValueConversion = Optional.empty();
@@ -298,6 +304,27 @@ public class QueryValueArgumentBinder<T> extends AbstractArgumentBinder<T> imple
      * @return The introspection
      */
     @SuppressWarnings("unchecked")
+    /**
+     * The {@link io.micronaut.core.io.Readable} that the conversion of the parameters to a bean would set.
+     */
+    private @Nullable Argument<?> findReadableProperty(Argument<T> argument) {
+        BeanIntrospection<T> bean = findIntrospection(argument).orElse(null);
+        if (bean == null) {
+            return null;
+        }
+        for (Argument<?> constructorArgument : bean.getConstructorArguments()) {
+            if (ReadableArguments.isReadable(constructorArgument)) {
+                return constructorArgument;
+            }
+        }
+        for (BeanProperty<T, Object> property : bean.getBeanProperties()) {
+            if (!property.isReadOnly() && ReadableArguments.isReadable(property.asArgument())) {
+                return property.asArgument();
+            }
+        }
+        return null;
+    }
+
     private Optional<BeanIntrospection<T>> findIntrospection(Argument<T> argument) {
         if (!specific) {
             return BeanIntrospector.SHARED.findIntrospection(argument.getType());

@@ -43,6 +43,7 @@ import io.micronaut.http.form.FormParts;
 import io.micronaut.http.multipart.CompletedAttribute;
 import io.micronaut.http.multipart.CompletedFileUpload;
 import io.micronaut.http.multipart.CompletedPart;
+import io.micronaut.http.multipart.FormFieldMetadata;
 import io.micronaut.http.multipart.RawFormField;
 import io.micronaut.http.multipart.StreamingFileUpload;
 import io.micronaut.http.server.multipart.FormFactory;
@@ -55,6 +56,7 @@ import org.reactivestreams.Publisher;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.nio.charset.Charset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -324,7 +326,7 @@ public final class FormBinding {
             if (form == null) {
                 return ArgumentBinder.BindingResult.unsatisfied();
             }
-            Optional<T> value = convert(conversionService, context, form.getValues(name));
+            Optional<T> value = convert(conversionService, context, form, name);
             return new ArgumentBinder.BindingResult<>() {
                 @Override
                 public Optional<T> getValue() {
@@ -351,7 +353,7 @@ public final class FormBinding {
         return switch (mode) {
             case FIELDS -> null;
             case COLLECTED -> {
-                CompletableFuture<Optional<T>> value = map(binding.form(factory, conversionService), form -> convert(conversionService, context, form.getValues(name)));
+                CompletableFuture<Optional<T>> value = map(binding.form(factory, conversionService), form -> convert(conversionService, context, form, name));
                 BasicHttpAttributes.addRouteWaitsFor(request, CompletableFutureExecutionFlow.just(value));
                 yield new PendingRequestBindingResult<>() {
                     @Override
@@ -440,7 +442,7 @@ public final class FormBinding {
             Object value = kind == Kind.FILES ? files(form, name) : file(form, name);
             return () -> Optional.ofNullable((T) value);
         }
-        Optional<T> value = convert(conversionService, context, form.getValues(name));
+        Optional<T> value = convert(conversionService, context, form, name);
         return new ArgumentBinder.BindingResult<>() {
             @Override
             public Optional<T> getValue() {
@@ -793,6 +795,18 @@ public final class FormBinding {
         }
     }
 
+    private static <T> Optional<T> convert(ConversionService conversionService, ArgumentConversionContext<T> context, FormData form, String name) {
+        List<String> values = form.getValues(name);
+        Argument<T> argument = context.getArgument();
+        if (!values.isEmpty() && ReadableArguments.isReadable(argument)) {
+            // the bytes of the field: the text is encoded with the charset it was decoded with
+            List<FormFieldMetadata> metadata = form.getFieldMetadata(name);
+            Charset charset = ContentReadable.charset(metadata.isEmpty() ? null : metadata.get(0).mediaType(), context.getCharset());
+            return convertReadable(context, argument, values.get(0), charset);
+        }
+        return convert(conversionService, context, values);
+    }
+
     @SuppressWarnings("unchecked")
     static <T> Optional<T> convert(ConversionService conversionService, ArgumentConversionContext<T> context, List<String> values) {
         if (values.isEmpty()) {
@@ -800,7 +814,7 @@ public final class FormBinding {
         }
         Argument<T> argument = context.getArgument();
         if (ReadableArguments.isReadable(argument)) {
-            return convertReadable(context, argument, values.get(0));
+            return convertReadable(context, argument, values.get(0), context.getCharset());
         }
         boolean many = isMany(argument);
         if (many && argument.getType() == Optional.class) {
@@ -829,13 +843,13 @@ public final class FormBinding {
      * The text of the field, not the resource it names.
      */
     @SuppressWarnings("unchecked")
-    private static <T> Optional<T> convertReadable(ArgumentConversionContext<T> context, Argument<T> argument, String value) {
+    private static <T> Optional<T> convertReadable(ArgumentConversionContext<T> context, Argument<T> argument, String value, Charset charset) {
         boolean optional = argument.getType() == Optional.class && argument.getFirstTypeVariable().orElseThrow().getType() == Readable.class;
         if (!optional && argument.getType() != Readable.class) {
             context.reject(value, ReadableArguments.error(argument));
             return Optional.empty();
         }
-        Readable readable = ContentReadable.of(value.getBytes(context.getCharset()), context.getCharset(), name(argument));
+        Readable readable = ContentReadable.of(value.getBytes(charset), charset, name(argument));
         return Optional.of((T) (optional ? Optional.of(readable) : readable));
     }
 
