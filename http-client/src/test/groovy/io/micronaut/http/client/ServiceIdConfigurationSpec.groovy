@@ -109,6 +109,29 @@ class ServiceIdConfigurationSpec extends Specification {
         ctx.close()
     }
 
+    void "a service whose id differs only in the hyphen does not provide the configuration of the client id #clientId"() {
+        given:
+        ApplicationContext ctx = ApplicationContext.run([
+                'micronaut.http.services.foobar.url'          : 'http://localhost:1',
+                'micronaut.http.services.foobar.read-timeout' : '5s',
+                'micronaut.http.services.foo-bar.url'         : 'http://localhost:2',
+                'micronaut.http.services.foo-bar.read-timeout': '7s',
+        ])
+
+        expect:
+        client(ctx, clientId).configuration.readTimeout.get() == Duration.ofSeconds(readTimeout)
+
+        cleanup:
+        ctx.close()
+
+        where:
+        clientId  | readTimeout
+        'fooBar'  | 7
+        'foo_bar' | 7
+        'foo-bar' | 7
+        'foobar'  | 5
+    }
+
     void "an id without a service configuration uses the default configuration"() {
         given:
         ApplicationContext ctx = ApplicationContext.run(['micronaut.http.client.read-timeout': '4s'])

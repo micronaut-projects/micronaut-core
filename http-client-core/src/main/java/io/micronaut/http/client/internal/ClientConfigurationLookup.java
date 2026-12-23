@@ -48,16 +48,19 @@ public final class ClientConfigurationLookup {
      */
     public static HttpClientConfiguration find(BeanContext beanContext, String clientId, HttpClientConfiguration defaultConfiguration) {
         HttpClientConfiguration named = beanContext.findBean(HttpClientConfiguration.class, Qualifiers.byName(clientId)).orElse(null);
-        // the name "default" also matches the primary configuration, which hides a service of that name
-        if (named != null && !clientId.equals(DEFAULT_NAME)) {
-            return named;
-        }
         HttpClientConfiguration fallback = named == null ? defaultConfiguration : named;
         if (clientId.indexOf('/') > -1) {
             // a URL or a path, not a service id
             return fallback;
         }
-        return beanContext.findBean(ServiceHttpClientConfiguration.class, Qualifiers.byName(NameUtils.hyphenate(clientId)))
+        // the id that the load balancer uses
+        String serviceId = NameUtils.hyphenate(clientId);
+        // names match regardless of case, so "fooBar" also finds a service "foobar", and "default"
+        // also finds the primary configuration: neither may hide the service that the id selects
+        if (named != null && !(named instanceof ServiceHttpClientConfiguration) && !serviceId.equals(DEFAULT_NAME)) {
+            return named;
+        }
+        return beanContext.findBean(ServiceHttpClientConfiguration.class, Qualifiers.byName(serviceId))
             .map(HttpClientConfiguration.class::cast)
             .orElse(fallback);
     }
