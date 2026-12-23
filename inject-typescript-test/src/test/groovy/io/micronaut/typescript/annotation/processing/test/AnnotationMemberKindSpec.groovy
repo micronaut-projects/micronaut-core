@@ -15,6 +15,7 @@
  */
 package io.micronaut.typescript.annotation.processing.test
 
+import io.micronaut.context.ApplicationContext
 import io.micronaut.context.annotation.Requires
 import io.micronaut.core.annotation.AnnotationClassValue
 import io.micronaut.core.annotation.AnnotationMetadata
@@ -463,5 +464,54 @@ export class Holiday {
         errors('{ duration: "PT1D" }') == []
         errors('{ duration: "junk" }').any { it.contains("@TimeOff.duration: invalid duration (junk)") }
         errors('{ duration: "PT1D", reason: "" }').any { it.contains("@TimeOff.reason: ") }
+    }
+
+    void "a constant that an annotation of Java declares is a value of a member, and one that the JavaScript reads"() {
+        given:
+        java('''
+package marks;
+
+import java.lang.annotation.Retention;
+import java.lang.annotation.RetentionPolicy;
+
+@Retention(RetentionPolicy.RUNTIME)
+public @interface Reference {
+    int WORLD = 4326;
+    int EUROPE = 4258;
+    String name = "reference";
+    long[] KNOWN = {WORLD, EUROPE};
+
+    int value();
+
+    Kind kind() default Kind.FLAT;
+
+    enum Kind {
+        FLAT, ROUND
+    }
+}
+''')
+        ApplicationContext context = buildContext('''
+import { Reference } from "java:marks";
+import { Singleton } from "java:jakarta.inject";
+
+@Singleton
+@Reference({ value: Reference.EUROPE, kind: Reference.Kind.ROUND })
+export class Place {
+    @Reference(Reference.WORLD)
+    read(): string {
+        const known = Reference.EUROPE;
+        return `${known} ${Reference.name} ${Reference.KNOWN[0]} ${Reference.Kind.FLAT}`;
+    }
+}
+''')
+        def definition = getBeanDefinition(context, "app.Place")
+
+        expect:
+        definition.intValue("marks.Reference", "value").asInt == 4258
+        definition.stringValue("marks.Reference", "kind").get() == "ROUND"
+        getBean(context, "app.Place").read() == "4258 reference 4326 FLAT"
+
+        cleanup:
+        context.close()
     }
 }

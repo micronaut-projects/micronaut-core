@@ -114,6 +114,25 @@ export class Greeting {
         !entry(reflection, "nativebase.Base")
     }
 
+    void "a constant of an annotation is registered where the JavaScript reads it"() {
+        when:
+        List<Map> reflection = metadata("nativeconstant", '''
+import { Singleton } from "java:jakarta.inject";
+import { Numbered } from "java:io.micronaut.typescript.annotation.processing.test.fixture";
+
+@Singleton
+@Numbered(Numbered.WRITTEN)
+export class Reader {
+    read(): number {
+        return Numbered.READ;
+    }
+}
+''')
+
+        then:
+        entry(reflection, "io.micronaut.typescript.annotation.processing.test.fixture.Numbered").fields == [[name: "READ"]]
+    }
+
     void "the metadata of a build that names its group and module is kept under those names"() {
         given:
         processorOptions(["micronaut.processing.group": "com.example", "micronaut.processing.module": "shop"])

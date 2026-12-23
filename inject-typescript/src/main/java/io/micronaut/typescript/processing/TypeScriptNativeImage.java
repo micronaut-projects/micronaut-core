@@ -30,6 +30,7 @@ import javax.lang.model.type.TypeKind;
 import javax.lang.model.type.TypeMirror;
 import javax.lang.model.type.TypeVariable;
 import javax.lang.model.type.WildcardType;
+import javax.lang.model.util.ElementFilter;
 import javax.lang.model.util.Elements;
 import javax.lang.model.util.Types;
 import java.nio.charset.StandardCharsets;
@@ -184,7 +185,14 @@ final class TypeScriptNativeImage {
                 members(name);
             }
             if (type.getKind() == ElementKind.ANNOTATION_TYPE) {
-                // an annotation is a class where Java takes one, and JavaScript calls nothing of it
+                // an annotation is a class where Java takes one, and JavaScript calls nothing of it, but may read a
+                // constant it declares
+                for (VariableElement constant : ElementFilter.fieldsIn(type.getEnclosedElements())) {
+                    if (isPublic(type) && names.contains(constant.getSimpleName().toString())) {
+                        members(name).fields.add(constant.getSimpleName().toString());
+                        mention(constant.asType());
+                    }
+                }
                 continue;
             }
             for (TypeElement declaring : hierarchy(type)) {

@@ -37,6 +37,7 @@ import java.nio.file.attribute.FileTime;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -82,6 +83,7 @@ public final class JsModuleFileSystem implements FileSystem {
     private static final String MODULE_MIME_TYPE = "application/javascript+module";
     private static final String ANNOTATION_KIND = "annotation";
     private static final String FACTORY_KIND = "factory";
+    private static final String CONSTANT_KIND = "constant";
     // The module the build has a module of the application import its console from, by the name of its logger
     private static final String CONSOLE_SCHEME = "micronaut-console:";
     private static final Path CONSOLE_ROOT = JsModulePath.of("/micronaut-console");
@@ -682,6 +684,8 @@ public final class JsModuleFileSystem implements FileSystem {
         private final Map<String, String> exports = new LinkedHashMap<>();
         // the types an exported annotation declares, by the name of the annotation and then by their own
         private final Map<String, Map<String, String>> nested = new LinkedHashMap<>();
+        // the constants an exported annotation declares, by its name
+        private final Map<String, Set<String>> constants = new LinkedHashMap<>();
 
         private JavaModule(String name) {
             this.name = name;
@@ -726,12 +730,16 @@ public final class JsModuleFileSystem implements FileSystem {
          * given them.
          *
          * @param annotation The simple name of the annotation that declares the type
-         * @param simpleName The simple name of the type
+         * @param simpleName The simple name of the type, or the name of the constant
          * @param kind What the type is: {@code annotation}, {@code factory} for an annotation whose value is a
-         *     class, or anything else for a Java type
+         *     class, {@code constant} for a constant the annotation declares, or anything else for a Java type
          * @return This module
          */
         public synchronized JavaModule nested(String annotation, String simpleName, String kind) {
+            if (kind.equals(CONSTANT_KIND)) {
+                constants.computeIfAbsent(annotation, ignored -> new LinkedHashSet<>()).add(simpleName);
+                return this;
+            }
             String type = quote(name + "." + annotation + "$" + simpleName);
             String expression = switch (kind) {
                 case ANNOTATION_KIND, FACTORY_KIND -> "named(" + kind + ", " + type + ")";
@@ -770,8 +778,10 @@ public final class JsModuleFileSystem implements FileSystem {
                 .append(", { get: () => Java.type(type) });\n");
             exports.forEach((exported, expression) -> {
                 Map<String, String> declared = nested.get(exported);
-                source.append("export const ").append(exported).append(" = ");
-                if (!(expression.equals(ANNOTATION_KIND) || expression.equals(FACTORY_KIND))) {
+                boolean isAnnotation = expression.equals(ANNOTATION_KIND) || expression.equals(FACTORY_KIND);
+                Set<String> read = isAnnotation ? constants.getOrDefault(exported, Set.of()) : Set.of();
+                source.append("export const ").append(exported).append(" = ").append(read.isEmpty() ? "" : "Object.defineProperties(");
+                if (!isAnnotation) {
                     source.append(expression);
                 } else if (declared == null) {
                     source.append("named(").append(expression).append(", ").append(quote(name + "." + exported)).append(')');
@@ -779,6 +789,13 @@ public final class JsModuleFileSystem implements FileSystem {
                     // and it has the types it declares, as Mapper has Mapper.Mapping
                     source.append("Object.assign(named(").append(expression).append(", ").append(quote(name + "." + exported)).append("), {");
                     declared.forEach((simpleName, member) -> source.append(' ').append(simpleName).append(": ").append(member).append(','));
+                    source.append(" })");
+                }
+                if (!read.isEmpty()) {
+                    // and the constants it declares, which are looked up as its type is
+                    source.append(", {");
+                    read.forEach(constant -> source.append(' ').append(constant).append(": { get: () => Java.type(").append(quote(name + "." + exported))
+                        .append(").").append(constant).append(" },"));
                     source.append(" })");
                 }
                 source.append(";\n");

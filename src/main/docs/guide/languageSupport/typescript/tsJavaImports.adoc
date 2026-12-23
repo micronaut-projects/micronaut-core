@@ -6,7 +6,7 @@ During compilation, the build generates TypeScript declarations (`.d.ts`) from t
 
 * **Automatically declared**: Micronaut and Jakarta packages, every Java package directly imported by your TypeScript sources (for example, `import { LoggerFactory } from "java:org.slf4j"` requires no extra setup), and any JDK types imported by your sources or referenced by declared APIs.
 * **Transitively referenced packages**: For any other package on the classpath, the build declares types directly referenced by declared APIs—for example, a Netty type returned by a Micronaut method is type-checked even if you never import Netty. Types referenced only transitively by those types fall back to `any`.
-* **Full type metadata**: Annotations are declared as decorators, and classes include constructors, methods, fields, generics, and nullability.
+* **Full type metadata**: Annotations are declared as decorators, and classes include constructors, methods, fields, generics, and nullability. The constants that an annotation declares are read as in Java, for example `@Srid(Srid.ETRS_89)`.
 
 Editors also consume these generated declarations; see <<tsEditors, Editors>> below.
 

@@ -58,6 +58,10 @@ final class JavaModuleWriter {
     private final JavaTypeRenderer types;
     private final StringBuilder body = new StringBuilder();
 
+    // names Java can give a constant and JavaScript cannot
+    private static final Set<String> NOT_A_CONSTANT = Set.of("arguments", "await", "debugger", "delete", "eval", "export", "function", "in", "let", "typeof", "var",
+        "with", "yield");
+
     private JavaModuleWriter(JavaApiModel model, String packageName) {
         this.model = model;
         this.packageName = packageName;
@@ -80,6 +84,18 @@ final class JavaModuleWriter {
             files.put("java/" + entry.getKey() + ".d.ts", module.finish());
         }
         return model.toResult(files, byPackage.size());
+    }
+
+    private void writeConstant(FieldModel field, String indent) {
+        body.append(indent).append("export const ").append(field.fieldName().stringValue()).append(": ").append(fieldType(field, JavaApiModel.Scope.EMPTY)).append(";\n");
+        model.incrementMembers();
+    }
+
+    private String fieldType(FieldModel field, JavaApiModel.Scope scope) {
+        Signature signature = field.findAttribute(Attributes.signature())
+            .map(attribute -> attribute.asTypeSignature())
+            .orElseGet(() -> Signature.of(field.fieldTypeSymbol()));
+        return types.type(signature, scope) + (JavaNullability.isNullable(field) ? JavaApiModel.OR_NULL : "");
     }
 
     private String finish() {
@@ -109,8 +125,14 @@ final class JavaModuleWriter {
         List<String> nested = value != null && !value.equals(JavaApiModel.ANY) && !value.equals("void") ? List.of() : model.classes().keySet().stream()
             .filter(candidate -> candidate.startsWith(name + "$") && candidate.indexOf('$', name.length() + 1) < 0)
             .toList();
-        if (!nested.isEmpty()) {
+        // an annotation is a function, which has the constants it declares by the namespace too
+        List<FieldModel> constants = JavaApiModel.isAnnotation(classModel) ? classModel.fields().stream()
+            .filter(field -> field.flags().has(AccessFlag.PUBLIC) && !field.flags().has(AccessFlag.SYNTHETIC))
+            .filter(field -> !NOT_A_CONSTANT.contains(field.fieldName().stringValue()) && !model.hasClass(name + "$" + field.fieldName().stringValue()))
+            .toList() : List.of();
+        if (!nested.isEmpty() || !constants.isEmpty()) {
             body.append(indent).append("export namespace ").append(simpleName).append(" {\n");
+            constants.forEach(field -> writeConstant(field, indent + "    "));
             nested.forEach(candidate -> writeType(candidate, depth + 1));
             body.append(indent).append("}\n");
         }
@@ -255,11 +277,7 @@ final class JavaModuleWriter {
                 || methodNames.contains(fieldName)) {
                 continue;
             }
-            Signature signature = field.findAttribute(Attributes.signature())
-                .map(attribute -> attribute.asTypeSignature())
-                .orElseGet(() -> Signature.of(field.fieldTypeSymbol()));
-            body.append(inner).append(prefix).append("readonly ").append(fieldName).append(": ").append(types.type(signature, JavaApiModel.Scope.EMPTY))
-                .append(JavaNullability.isNullable(field) ? JavaApiModel.OR_NULL : "").append(";\n");
+            body.append(inner).append(prefix).append("readonly ").append(fieldName).append(": ").append(fieldType(field, JavaApiModel.Scope.EMPTY)).append(";\n");
             model.incrementMembers();
         }
         for (JavaApiModel.Member member : methods) {
@@ -366,10 +384,7 @@ final class JavaModuleWriter {
             if (methodNames.contains((isStatic ? STATIC_PREFIX : "") + fieldName) || model.hasClass(name + "$" + fieldName)) {
                 continue;
             }
-            Signature signature = field.findAttribute(Attributes.signature())
-                .map(attribute -> attribute.asTypeSignature())
-                .orElseGet(() -> Signature.of(field.fieldTypeSymbol()));
-            String fieldType = types.type(signature, isStatic ? JavaApiModel.Scope.EMPTY : scope) + (JavaNullability.isNullable(field) ? JavaApiModel.OR_NULL : "");
+            String fieldType = fieldType(field, isStatic ? JavaApiModel.Scope.EMPTY : scope);
             body.append(inner).append(isStatic ? STATIC_PREFIX : "").append(field.flags().has(AccessFlag.FINAL) ? "readonly " : "")
                 .append(fieldName).append(": ").append(fieldType).append(";\n");
             model.incrementMembers();

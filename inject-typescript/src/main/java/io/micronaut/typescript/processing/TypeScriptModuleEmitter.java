@@ -20,6 +20,7 @@ import io.micronaut.core.annotation.Internal;
 import io.micronaut.inject.ast.ClassElement;
 import io.micronaut.inject.ast.Element;
 import io.micronaut.inject.ast.ElementQuery;
+import io.micronaut.inject.ast.FieldElement;
 import io.micronaut.inject.ast.MethodElement;
 import io.micronaut.inject.visitor.VisitorContext;
 import io.micronaut.inject.writer.GeneratedFile;
@@ -189,8 +190,13 @@ final class TypeScriptModuleEmitter {
                 if (kind.equals("type")) {
                     constructedJavaTypes.add(qualifiedName);
                 } else {
-                    // The types an annotation declares, as Mapper.Mapping. An annotation is a function at run time,
-                    // which has them only if it is given them; a Java class has its nested types by itself.
+                    // The types and the constants an annotation declares, as Mapper.Mapping. An annotation is a function
+                    // at run time, which has them only if it is given them; a Java class has its own by itself.
+                    for (FieldElement declared : type.getEnclosedElements(ElementQuery.ALL_FIELDS)) {
+                        if (declared.isPublic() && declared.isStatic()) {
+                            imports.add("constant " + imported.packageName() + " " + imported.name() + "." + declared.getName());
+                        }
+                    }
                     for (ClassElement declared : type.getEnclosedElements(ElementQuery.of(ClassElement.class))) {
                         if (declared.isPublic()) {
                             imports.add(importKind(declared) + " " + imported.packageName() + " " + imported.name() + "." + declared.getSimpleName().substring(declared.getSimpleName().lastIndexOf('$') + 1));
