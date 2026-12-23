@@ -27,6 +27,7 @@ import io.micronaut.core.annotation.Internal;
 import org.jspecify.annotations.Nullable;
 import io.micronaut.core.annotation.UsedByGeneratedCode;
 import io.micronaut.core.type.ReturnType;
+import io.micronaut.core.util.ArrayUtils;
 import io.micronaut.inject.BeanDefinition;
 import io.micronaut.inject.BeanDefinitionMethodReference;
 import io.micronaut.inject.ExecutableMethod;
@@ -135,7 +136,7 @@ public final class MethodInterceptorChain<T, R> extends InterceptorChain<T, R> i
      */
     public MethodInterceptorChain<T, R> fork() {
         // a proxy of the JDK gives no array for a method without arguments
-        @Nullable Object[] arguments = originalParameters == null ? EMPTY_OBJECT_ARRAY : originalParameters.clone();
+        @Nullable Object[] arguments = ArrayUtils.isEmpty(originalParameters) ? EMPTY_OBJECT_ARRAY : originalParameters.clone();
         MethodInterceptorChain<T, R> fork = new MethodInterceptorChain<>(interceptors, target, executionHandle, kind, arguments);
         fork.attributes = getAttributes();
         return fork;

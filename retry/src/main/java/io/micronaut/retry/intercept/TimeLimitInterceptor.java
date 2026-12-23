@@ -89,7 +89,7 @@ public final class TimeLimitInterceptor implements MethodInterceptor<Object, Obj
         try {
             // the plan of a method is never null: the function that makes it answers one for every method
             plan = Objects.requireNonNull(context.getCachedValue(Plan.class, Plan::of), "plan");
-        } catch (IllegalStateException e) {
+        } catch (RuntimeException e) {
             return InterceptedMethod.of(context, conversionService).handleException(e);
         }
         if (plan.nanos() == Plan.NONE) {

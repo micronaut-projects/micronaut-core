@@ -155,9 +155,8 @@ public final class BulkheadInterceptor implements MethodInterceptor<Object, Obje
     public Object intercept(MethodInvocationContext<Object, Object> context) {
         BulkheadPlan plan;
         try {
-            // the plan of a method is never null: the function that makes it answers one for every method
-            plan = Objects.requireNonNull(context.getCachedValue(BulkheadPlan.class, planOf), "plan");
-        } catch (IllegalStateException e) {
+            plan = plan(context);
+        } catch (RuntimeException e) {
             return InterceptedMethod.of(context, conversionService).handleException(e);
         }
         if (plan.maxConcurrent() == BulkheadPlan.NONE) {
@@ -185,17 +184,25 @@ public final class BulkheadInterceptor implements MethodInterceptor<Object, Obje
         }
     }
 
+    /**
+     * What the annotation says now, read by way of the call: an expression can depend on it.
+     */
+    private BulkheadPlan plan(MethodInvocationContext<Object, Object> context) {
+        // never null: the function that makes the plan answers one for every method
+        return Objects.requireNonNull(context.getCachedValue(BulkheadPlan.class, planOf), "plan");
+    }
+
     private BulkheadPermits permits(BulkheadPlan plan, MethodInvocationContext<Object, Object> context) {
         if (plan.name().isEmpty()) {
             Key key = new Key(context.getTarget().getClass(), context.getExecutableMethod());
             BulkheadPermits permits = unnamed.get(key);
-            return permits != null && permits.maxConcurrent() == plan.maxConcurrent() ? permits : declare(key, user(context));
+            return permits != null && permits.maxConcurrent() == plan.maxConcurrent() ? permits : declare(key, context);
         }
         String user = "@Bulkhead of " + user(context);
         try {
             return named.join(plan.name(), plan.maxConcurrent(), user);
         } catch (IllegalStateException e) {
-            BulkheadPlan now = Objects.requireNonNull(context.getCachedValue(BulkheadPlan.class, planOf), "plan");
+            BulkheadPlan now = plan(context);
             if (now.equals(plan)) {
                 throw e;
             }
@@ -208,14 +215,12 @@ public final class BulkheadInterceptor implements MethodInterceptor<Object, Obje
      * Gives a method the bulkhead of the number it declares now: the one that an equal method of the same class has,
      * and a new one otherwise, also where the number is one it had before. The calls that hold a place of the one that
      * goes leave that one.
-     *
-     * @throws IllegalStateException where the number cannot be read any more
      */
-    private BulkheadPermits declare(Key key, String user) {
+    private BulkheadPermits declare(Key key, MethodInvocationContext<Object, Object> context) {
         lock.lock();
         try {
             // read again: a call that read the number before the configuration changed does not bring the old one back
-            int maxConcurrent = maxConcurrent(key);
+            int maxConcurrent = plan(context).maxConcurrent();
             BulkheadPermits permits = unnamed.get(key);
             if (permits != null && permits.maxConcurrent() == maxConcurrent) {
                 return permits;
@@ -227,7 +232,7 @@ public final class BulkheadInterceptor implements MethodInterceptor<Object, Obje
                 .filter(entry -> entry.getKey().isLike(key) && entry.getValue().maxConcurrent() == maxConcurrent)
                 .map(Map.Entry::getValue)
                 .findFirst()
-                .orElseGet(() -> new BulkheadPermits(user, maxConcurrent, user));
+                .orElseGet(() -> new BulkheadPermits(user(context), maxConcurrent, user(context)));
             unnamed.put(key, permits);
             return permits;
         } finally {
@@ -235,16 +240,13 @@ public final class BulkheadInterceptor implements MethodInterceptor<Object, Obje
         }
     }
 
-    private int maxConcurrent(Key key) {
-        return Objects.requireNonNull(key.method().getCachedValue(BulkheadPlan.class, planOf), "plan").maxConcurrent();
-    }
-
     private boolean isCurrent(Key key, BulkheadPermits permits) {
         try {
-            return maxConcurrent(key) == permits.maxConcurrent();
-        } catch (IllegalStateException e) {
-            // a number that cannot be read any more, which each call of the method says
-            return false;
+            BulkheadPlan plan = key.method().getCachedValue(BulkheadPlan.class, planOf);
+            return plan == null || plan.maxConcurrent() == permits.maxConcurrent();
+        } catch (RuntimeException e) {
+            // e.g. a number that only a call of the method can read
+            return true;
         }
     }
 

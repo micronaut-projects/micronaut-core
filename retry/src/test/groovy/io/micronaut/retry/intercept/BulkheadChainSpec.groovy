@@ -409,6 +409,38 @@ class BulkheadChainSpec extends Specification {
         method << ["unnamed", "one"]
     }
 
+    void "a number that an expression reads from the bean limits its calls, and two that differ are a disagreement"() {
+        given:
+        ApplicationContext context = start('spec.expressions': true)
+        Expressions expressions = context.getBean(Expressions)
+
+        expect:
+        !expressions.unnamed().done
+        failure(expressions.unnamed()) instanceof BulkheadFullException
+
+        and: "which leaves the bulkhead of the other method as it is"
+        !expressions.one().done
+        failure(expressions.two()) instanceof IllegalStateException
+        failure(expressions.one()) instanceof BulkheadFullException
+
+        cleanup:
+        context.close()
+    }
+
+    void "a value whose placeholder has none fails the result and not the call, of #method"() {
+        given:
+        ApplicationContext context = start('spec.missing': true)
+
+        expect:
+        failure(context.getBean(Missing)."$method"()).message.contains("chain.missing")
+
+        cleanup:
+        context.close()
+
+        where:
+        method << ["bulkhead", "limited"]
+    }
+
     private static void limit(ApplicationContext context, int limit) {
         context.environment.addPropertySource(PropertySource.of("refreshed", ['chain.refreshed': limit], Integer.MAX_VALUE))
         context.environment.refresh()
@@ -594,6 +626,47 @@ class BulkheadChainSpec extends Specification {
         @Bulkhead(maxConcurrent = '${chain.refreshed}')
         Client second() {
             new Client()
+        }
+    }
+
+    @Singleton
+    @Requires(property = "spec.expressions")
+    static class Expressions {
+        int getNarrow() {
+            1
+        }
+
+        int getWide() {
+            2
+        }
+
+        @Bulkhead(maxConcurrent = "#{this.narrow}")
+        CompletableFuture<String> unnamed() {
+            new CompletableFuture<String>()
+        }
+
+        @Bulkhead(name = "chain-expressions", maxConcurrent = "#{this.narrow}")
+        CompletableFuture<String> one() {
+            new CompletableFuture<String>()
+        }
+
+        @Bulkhead(name = "chain-expressions", maxConcurrent = "#{this.wide}")
+        CompletableFuture<String> two() {
+            new CompletableFuture<String>()
+        }
+    }
+
+    @Singleton
+    @Requires(property = "spec.missing")
+    static class Missing {
+        @Bulkhead(maxConcurrent = '${chain.missing}')
+        CompletableFuture<String> bulkhead() {
+            new CompletableFuture<String>()
+        }
+
+        @TimeLimit('${chain.missing}')
+        CompletableFuture<String> limited() {
+            new CompletableFuture<String>()
         }
     }
 

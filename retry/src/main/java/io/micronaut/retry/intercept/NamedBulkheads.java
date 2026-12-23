@@ -159,7 +159,10 @@ public final class NamedBulkheads implements BulkheadRegistry, ExecutableMethodP
                     return new BulkheadPlan(name, BulkheadPlan.NONE, 0);
                 }
             });
-            declareAnew(name);
+            // methods that all read their number from the call, by an expression, declare none here: they disagree
+            if (declared.values().stream().anyMatch(plan -> plan.name().equals(name) && plan.maxConcurrent() != BulkheadPlan.NONE)) {
+                declareAnew(name);
+            }
         } finally {
             lock.unlock();
         }
