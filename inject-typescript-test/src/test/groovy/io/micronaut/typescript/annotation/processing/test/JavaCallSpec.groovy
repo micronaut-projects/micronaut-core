@@ -1182,6 +1182,11 @@ export class Asker {
         return this.book.tell(this.long.or(this.first)) + ", " + this.book.tell(this.long);
     }
 
+    generic(): string {
+        return [this.book.call(values => values.get(1)), this.book.largest(values => values.get(1)), this.book.unmade(values => values.get(0)),
+            this.book.size(() => 3)].join();
+    }
+
     async asked(): Promise<string> {
         return await this.book.ask(this.first) + ", " + await this.book.ask(this.long.or(this.first));
     }
@@ -1193,6 +1198,7 @@ export class Asker {
         asker.own() == "false true"
         asker.joined() == "true false"
         asker.told() == "rule true, rule false"
+        asker.generic() == "b,c,a,3"
         asker.asked().toCompletableFuture().get(10, TimeUnit.SECONDS) == "rule true, rule true"
 
         cleanup:

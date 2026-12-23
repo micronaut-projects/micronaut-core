@@ -32,11 +32,14 @@ import javax.lang.model.element.Element;
 import javax.lang.model.element.ExecutableElement;
 import javax.lang.model.element.Modifier;
 import javax.lang.model.element.TypeElement;
+import javax.lang.model.element.TypeParameterElement;
 import javax.lang.model.type.ArrayType;
 import javax.lang.model.type.DeclaredType;
 import javax.lang.model.type.ExecutableType;
+import javax.lang.model.type.IntersectionType;
 import javax.lang.model.type.TypeKind;
 import javax.lang.model.type.TypeMirror;
+import javax.lang.model.type.WildcardType;
 import javax.lang.model.util.ElementFilter;
 import javax.lang.model.util.Elements;
 import javax.lang.model.util.Types;
@@ -44,6 +47,8 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -143,14 +148,59 @@ final class TypeScriptFunctionTypes {
         if (method == null || !method.getTypeParameters().isEmpty()) {
             return null;
         }
-        // of an interface with type parameters the raw type is implemented, whose method has none of its own either
-        DeclaredType implemented = type.getTypeParameters().isEmpty() ? (DeclaredType) type.asType() : types.getDeclaredType(type);
-        ExecutableType member = (ExecutableType) types.asMemberOf(implemented, method);
+        // what the type makes of a type variable of an interface it extends counts, as Long of an extended Supplier<Long>
+        ExecutableType member = (ExecutableType) types.asMemberOf((DeclaredType) type.asType(), method);
         TypeDef returns = named(types, member.getReturnType());
-        if (returns == null || member.getParameterTypes().stream().anyMatch(parameter -> named(types, parameter) == null)) {
+        ClassTypeDef raw = ClassTypeDef.of(type.getQualifiedName().toString());
+        ClassTypeDef made = made(types, type, raw);
+        if (returns == null || made == null || member.getParameterTypes().stream().anyMatch(parameter -> named(types, parameter) == null)) {
             return null;
         }
-        return new Implemented(ClassTypeDef.of(type.getQualifiedName().toString()), method.getSimpleName().toString(), member.getParameterTypes().size(), returns);
+        return new Implemented(raw, made, method.getSimpleName().toString(), member.getParameterTypes().size(), returns);
+    }
+
+    // The type a lambda of an interface is made as, or null where Java has none. The raw type of an interface with type
+    // parameters is no functional interface where the interface overrides, by its own type variables, the method of one
+    // it extends: the two take different types once erased. With wildcards it is one, but Java refuses that where a
+    // type parameter has another, or itself, in its bound.
+    private static @Nullable ClassTypeDef made(Types types, TypeElement type, ClassTypeDef raw) {
+        List<? extends TypeParameterElement> parameters = type.getTypeParameters();
+        if (parameters.isEmpty()) {
+            return raw;
+        }
+        if (parameters.stream().flatMap(parameter -> parameter.getBounds().stream()).noneMatch(TypeScriptFunctionTypes::namesVariable)) {
+            return TypeDef.parameterized(raw, Collections.<TypeDef>nCopies(parameters.size(), TypeDef.wildcard()));
+        }
+        Map<String, Boolean> abstracts = new HashMap<>();
+        collectErased(types, type, abstracts);
+        // every object has these
+        abstracts.keySet().removeAll(Set.of("equals[java.lang.Object]", "hashCode[]", "toString[]"));
+        return abstracts.values().stream().filter(Boolean::booleanValue).count() == 1 ? raw : null;
+    }
+
+    // Whether a bound is written with a type variable
+    private static boolean namesVariable(@Nullable TypeMirror type) {
+        return type != null && (type.getKind() == TypeKind.TYPEVAR
+            || type instanceof WildcardType wildcard && (namesVariable(wildcard.getExtendsBound()) || namesVariable(wildcard.getSuperBound()))
+            || type instanceof ArrayType array && namesVariable(array.getComponentType())
+            || type instanceof IntersectionType both && both.getBounds().stream().anyMatch(TypeScriptFunctionTypes::namesVariable)
+            || type instanceof DeclaredType declared && declared.getTypeArguments().stream().anyMatch(TypeScriptFunctionTypes::namesVariable));
+    }
+
+    // The methods of an interface and of those it extends by their erased signatures, and whether each is abstract as
+    // the nearest interface says that has it
+    private static void collectErased(Types types, TypeElement type, Map<String, Boolean> found) {
+        for (ExecutableElement method : ElementFilter.methodsIn(type.getEnclosedElements())) {
+            if (!method.getModifiers().contains(Modifier.STATIC) && !method.getModifiers().contains(Modifier.PRIVATE)) {
+                List<String> erased = method.getParameters().stream().map(parameter -> types.erasure(parameter.asType()).toString()).toList();
+                found.putIfAbsent(method.getSimpleName() + erased.toString(), method.getModifiers().contains(Modifier.ABSTRACT));
+            }
+        }
+        for (TypeMirror extended : type.getInterfaces()) {
+            if (types.asElement(extended) instanceof TypeElement element) {
+                collectErased(types, element, found);
+            }
+        }
     }
 
     // Whether the class path has all that a type extends
@@ -211,11 +261,12 @@ final class TypeScriptFunctionTypes {
      * An interface as the generated class implements it.
      *
      * @param type The interface, without type arguments
+     * @param made The type a lambda of it is made as
      * @param method The name of its method
      * @param parameters The number of parameters of the method
      * @param returns What the method returns, without type arguments
      */
-    private record Implemented(ClassTypeDef type, String method, int parameters, TypeDef returns) {
+    private record Implemented(ClassTypeDef type, ClassTypeDef made, String method, int parameters, TypeDef returns) {
 
         // (arg0, arg1) -> call.call(new Object[] {arg0, arg1})
         ExpressionDef lambda(ExpressionDef call) {
@@ -225,7 +276,7 @@ final class TypeScriptFunctionTypes {
             }
             MethodDef target = declared.build();
             // the call is the body also where the method returns nothing: Java allows a call there
-            return new ExpressionDef.Lambda(type, target, MethodDef.override(target)
+            return new ExpressionDef.Lambda(made, target, MethodDef.override(target)
                 .build((aThis, given) -> call.invoke("call", returns, TypeDef.OBJECT.array().instantiate(given)).returning()));
         }
     }
