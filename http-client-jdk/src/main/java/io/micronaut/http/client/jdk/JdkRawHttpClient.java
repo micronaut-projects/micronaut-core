@@ -63,7 +63,7 @@ final class JdkRawHttpClient extends AbstractJdkHttpClient implements RawHttpCli
     private static final String OPTIONS_PARAMETER = "options";
     private static final String ALLOW_RESTRICTED_HEADERS_PROPERTY = "jdk.httpclient.allowRestrictedHeaders";
     /**
-     * Request attribute with the {@link UploadListener} of the request body.
+     * Request attribute with the {@link RawHttpClientSupport.RequestUploads} of the request body.
      */
     /**
      * The headers {@link java.net.http.HttpClient} manages itself, and refuses to take from the
@@ -273,15 +273,15 @@ final class JdkRawHttpClient extends AbstractJdkHttpClient implements RawHttpCli
      * @return The flow of the response
      */
     private ExecutionFlow<MutableHttpResponse<?>> send(MutableHttpRequest<?> request, RawRequestOptions options) {
-        UploadListener uploads = null;
+        RawHttpClientSupport.RequestUploads uploads = null;
         if (options.getResponseTimeout() != null) {
             // the response timeout does not count the upload of the body, see toJdkRequest
-            uploads = new UploadListener(new CompletableFuture<>(), new CompletableFuture<>());
+            uploads = new RawHttpClientSupport.RequestUploads();
             request.setAttribute(UPLOAD_LISTENER_ATTRIBUTE, uploads);
         }
         ExecutionFlow<HttpResponse<?>> flow = pipelineClient().rawExchangeFlow(request, null);
         if (uploads != null) {
-            flow = RawHttpClientSupport.withResponseTimeout(flow, options.getResponseTimeout(), uploads.started(), uploads.uploaded());
+            flow = RawHttpClientSupport.withResponseTimeout(flow, options.getResponseTimeout(), uploads);
         }
         return flow.map(RawHttpClientSupport::toMutableResponse);
     }
