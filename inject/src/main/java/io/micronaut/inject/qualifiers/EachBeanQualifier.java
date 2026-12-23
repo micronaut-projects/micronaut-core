@@ -28,14 +28,14 @@ import java.util.stream.Stream;
 
 /**
  * Qualifies the origin bean definition that was used to create an each bean, or for another type the beans derived from
- * that origin.
+ * that origin. It chooses among all the candidates, so it is not a {@link FilteringQualifier}.
  *
  * @param <T> The type
  * @author Denis Stepanov
  * @since 4.6
  */
 @Internal
-public final class EachBeanQualifier<T> extends FilteringQualifier<T> {
+public final class EachBeanQualifier<T> implements Qualifier<T> {
 
     private final BeanDefinition<?> beanDefinition;
 
@@ -94,7 +94,9 @@ public final class EachBeanQualifier<T> extends FilteringQualifier<T> {
      */
     private boolean isDerived(BeanType<T> candidate) {
         Qualifier<T> declaredQualifier = candidate instanceof QualifiedBeanType<T> qualified ? qualified.getDeclaredQualifier() : null;
-        return declaredQualifier != null && declaredQualifier.contains(this);
+        return declaredQualifier != null
+            && !declaredQualifier.contains(AnyQualifier.INSTANCE) // contains every qualifier, but is not derived
+            && declaredQualifier.contains(this);
     }
 
     @Override

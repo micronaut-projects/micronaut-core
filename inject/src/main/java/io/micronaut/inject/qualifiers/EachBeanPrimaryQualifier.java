@@ -26,7 +26,8 @@ import java.util.stream.Stream;
 
 /**
  * The qualifier of an {@link io.micronaut.context.annotation.EachBean @EachBean} bean whose origin bean is
- * {@link io.micronaut.context.annotation.Primary @Primary} and has no other qualifier.
+ * {@link io.micronaut.context.annotation.Primary @Primary} and has no other qualifier, when it is not the only primary
+ * bean of its type.
  *
  * <p>It selects the primary beans, as {@link PrimaryQualifier} does. Only when there are several of them does it
  * select the origin bean, or the beans that are derived from it. A primary bean that is not derived from the origin is

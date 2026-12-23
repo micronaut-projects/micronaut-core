@@ -680,9 +680,11 @@ final class DefaultApplicationContext extends DefaultBeanContext implements Conf
                     Qualifier<?> qualifier = dependentCandidate.getDeclaredQualifier();
                     if (qualifier == null) {
                         if (dependentCandidate.isPrimary()) {
-                            // `getDeclaredQualifier` strips @Primary, which alone does not tell the origin from another
-                            // primary bean, so the qualifier also carries the origin
-                            qualifier = new EachBeanPrimaryQualifier<>(dependentCandidate);
+                            // Backwards compatibility, `getDeclaredQualifier` strips @Primary
+                            // This should be removed if @Primary is no longer qualifier
+                            // @Primary alone does not tell the origin from another primary bean
+                            qualifier = hasOtherPrimary(dependentCandidates, dependentCandidate)
+                                ? new EachBeanPrimaryQualifier<>(dependentCandidate) : PrimaryQualifier.INSTANCE;
                         } else {
                             // @EachBean needs to have something of qualifier to find its origin
                             qualifier = new EachBeanQualifier<>(dependentCandidate);
@@ -710,6 +712,16 @@ final class DefaultApplicationContext extends DefaultBeanContext implements Conf
                 }
             }
         }
+    }
+
+    @SuppressWarnings("rawtypes")
+    private static boolean hasOtherPrimary(Collection<BeanDefinition> candidates, BeanDefinition<?> primary) {
+        for (BeanDefinition<?> candidate : candidates) {
+            if (candidate != primary && candidate.isPrimary()) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private <T> void transformEachPropertyBeanDefinition(BeanResolutionContext resolutionContext,

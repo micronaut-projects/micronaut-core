@@ -1,10 +1,15 @@
 package io.micronaut.inject.foreach.origin
 
 import io.micronaut.context.ApplicationContext
+import io.micronaut.context.RuntimeBeanDefinition
 import io.micronaut.inject.BeanDefinition
+import io.micronaut.inject.qualifiers.EachBeanPrimaryQualifier
+import io.micronaut.inject.qualifiers.EachBeanQualifier
 import io.micronaut.inject.qualifiers.PrimaryQualifier
 import io.micronaut.inject.qualifiers.Qualifiers
 import spock.lang.Specification
+
+import java.util.function.Supplier
 
 class EachBeanOriginSpec extends Specification {
 
@@ -69,6 +74,7 @@ class EachBeanOriginSpec extends Specification {
         operations.name() == 'factory'
         operations.is(context.getBean(DbOperations, PrimaryQualifier.instance()))
         context.getBeanDefinition(DbOperations).primary
+        context.getBeanDefinition(DbOperations).declaredQualifier == PrimaryQualifier.instance()
 
         cleanup:
         context.close()
@@ -97,6 +103,46 @@ class EachBeanOriginSpec extends Specification {
 
         expect:
         context.getBean(DbName).origin().is(context.getBean(Db))
+
+        cleanup:
+        context.close()
+    }
+
+    void "a lookup of every type by the qualifier of an unqualified origin selects only the origin"() {
+        given:
+        ApplicationContext context = run('unqualified', null)
+        BeanDefinition<Db> origin = context.getBeanDefinition(Db)
+
+        expect:
+        context.getBeanDefinitions(new EachBeanQualifier<Object>(origin)).toList() == [origin]
+
+        cleanup:
+        context.close()
+    }
+
+    void "a bean of any qualifier is not derived from an origin"() {
+        given:
+        ApplicationContext context = run('unqualified', null)
+        BeanDefinition<Db> origin = context.getBeanDefinition(Db)
+        context.registerBeanDefinition(RuntimeBeanDefinition.builder(HasName, { { -> 'any' } as HasName } as Supplier).qualifier(Qualifiers.any()).build())
+
+        expect:
+        context.getBeanDefinitions(HasName, new EachBeanQualifier<HasName>(origin)).toList() == [origin]
+        !new EachBeanQualifier<HasName>(origin).doesQualify(HasName, context.getBeanDefinitions(HasName).find { it.declaredQualifier == Qualifiers.any() })
+
+        cleanup:
+        context.close()
+    }
+
+    void "a runtime bean with the qualifier of an unnamed primary origin is primary, and one of any qualifier is not"() {
+        given:
+        ApplicationContext context = run('two-primaries', null)
+        def qualifier = context.getBeanDefinitions(DbOperations).first().declaredQualifier
+
+        expect:
+        qualifier instanceof EachBeanPrimaryQualifier
+        RuntimeBeanDefinition.builder(String, { 'a' } as Supplier).qualifier(qualifier).build().primary
+        !RuntimeBeanDefinition.builder(String, { 'a' } as Supplier).qualifier(Qualifiers.any()).build().primary
 
         cleanup:
         context.close()

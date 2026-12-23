@@ -35,6 +35,7 @@ import io.micronaut.inject.InjectionPoint;
 import io.micronaut.inject.DisposableBeanDefinition;
 import io.micronaut.inject.annotation.MutableAnnotationMetadata;
 import io.micronaut.inject.qualifiers.ClosestTypeArgumentQualifier;
+import io.micronaut.inject.qualifiers.EachBeanPrimaryQualifier;
 import io.micronaut.inject.qualifiers.PrimaryQualifier;
 import io.micronaut.inject.qualifiers.TypeArgumentQualifier;
 
@@ -186,7 +187,7 @@ sealed class DefaultRuntimeBeanDefinition<T> extends AbstractBeanContextConditio
 
     @Override
     public boolean isPrimary() {
-        return (qualifier != null && qualifier.contains(PrimaryQualifier.instance())) || RuntimeBeanDefinition.super.isPrimary();
+        return qualifier == PrimaryQualifier.INSTANCE || qualifier instanceof EachBeanPrimaryQualifier<?> || RuntimeBeanDefinition.super.isPrimary();
     }
 
     @Override
