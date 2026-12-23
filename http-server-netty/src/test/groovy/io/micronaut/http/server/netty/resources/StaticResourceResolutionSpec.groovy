@@ -44,7 +44,7 @@ class StaticResourceResolutionSpec extends AbstractMicronautSpec {
     static {
         tempFile = File.createTempFile("staticResourceResolutionSpec", ".html")
         tempFile.write("<html><head></head><body>HTML Page from static file</body></html>")
-        tempSubDir = new File(tempFile.getParentFile(), "doesntexist")
+        tempSubDir = new File(tempFile.getParentFile(), tempFile.getName() + "-doesntexist")
     }
 
     @Override
@@ -55,6 +55,7 @@ class StaticResourceResolutionSpec extends AbstractMicronautSpec {
     @Override
     void cleanupSpec() {
         tempFile.delete()
+        tempSubDir.deleteDir()
     }
 
     void "test resources from the file system are returned"() {
@@ -74,14 +75,19 @@ class StaticResourceResolutionSpec extends AbstractMicronautSpec {
     }
 
     void "test a name the file system does not allow is not found"() {
+        given: "a server of its own, because a location is looked up once and other tests create theirs later"
+        EmbeddedServer server = ApplicationContext.run(EmbeddedServer, [
+                'micronaut.router.static-resources.default.paths': ['file:' + tempFile.parent]], Environment.TEST)
+
         when: "the name has a NUL character, which no file system allows"
-        def connection = (HttpURLConnection) new URL(embeddedServer.URL, "/a%00.html").openConnection()
+        def connection = (HttpURLConnection) new URL(server.URL, "/a%00.html").openConnection()
 
         then:
         connection.responseCode == 404
 
         cleanup:
         connection?.disconnect()
+        server.close()
     }
 
     void "test resources from the classpath are returned"() {

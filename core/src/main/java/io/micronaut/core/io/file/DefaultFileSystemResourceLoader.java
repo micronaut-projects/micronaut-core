@@ -143,7 +143,8 @@ public class DefaultFileSystemResourceLoader implements FileSystemResourceLoader
                 return Paths.get(path);
             }
         } catch (InvalidPathException e) {
-            // a name the file system does not allow, e.g. with a NUL character, or a? on Windows
+            // a name that cannot be a path here, e.g. with a NUL character, a? on Windows, or a character
+            // the file name encoding of the JVM does not have
             return null;
         }
     }
