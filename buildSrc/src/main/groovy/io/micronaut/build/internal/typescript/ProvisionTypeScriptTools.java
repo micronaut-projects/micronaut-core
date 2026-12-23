@@ -286,6 +286,10 @@ public abstract class ProvisionTypeScriptTools extends DefaultTask {
 
     private static URI redirected(URI address, String location) throws RefusedDownload {
         try {
+            if (location.startsWith("?")) {
+                // URI.resolve drops the last segment of the path here, which RFC 3986 keeps
+                return URI.create(address.getScheme() + "://" + address.getRawAuthority() + address.getRawPath() + location);
+            }
             return address.resolve(location);
         } catch (IllegalArgumentException e) {
             throw new RefusedDownload("a redirect to " + location + ", which is no address");

@@ -38,7 +38,7 @@ import java.util.zip.GZIPOutputStream;
 
 /**
  * A registry of npm on this machine: it serves tarballs under the paths the public registry serves them, and keeps
- * the paths it was asked for. It also writes the lock that pins what it serves.
+ * the paths it was asked for, with their queries. It also writes the lock that pins what it serves.
  */
 final class LocalRegistry implements AutoCloseable {
 
@@ -52,9 +52,10 @@ final class LocalRegistry implements AutoCloseable {
         server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
         server.createContext("/", exchange -> {
             String path = exchange.getRequestURI().getPath();
-            requests.add(path);
+            String request = exchange.getRequestURI().toString();
+            requests.add(request);
             byte[] body = tarballs.get(path);
-            String location = redirects.get(path);
+            String location = redirects.get(request);
             if (location != null) {
                 exchange.getResponseHeaders().set("Location", location);
                 exchange.sendResponseHeaders(302, -1);

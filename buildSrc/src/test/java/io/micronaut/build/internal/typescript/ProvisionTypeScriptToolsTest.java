@@ -243,6 +243,16 @@ class ProvisionTypeScriptToolsTest {
         assertEquals("export const assert = 1;\n", Files.readString(nodeModules.resolve("chai/lib/chai/assert.js")));
         assertTrue(registry.requests().contains("/moved.tgz"), registry.requests().toString());
 
+        // the address has a query alone, which keeps the path
+        deleteRecursively(nodeModules);
+        deleteRecursively(tarballs);
+        registry.redirect(chai, "?mirror=2");
+
+        runner().build();
+
+        assertEquals("export const assert = 1;\n", Files.readString(nodeModules.resolve("chai/lib/chai/assert.js")));
+        assertTrue(registry.requests().contains(chai + "?mirror=2"), registry.requests().toString());
+
         for (Map.Entry<String, String> refused : Map.of(
             "http://registry.example/chai.tgz", "Refusing to download chai 6.3.0 from http://registry.example/chai.tgz",
             chai, "more than 5 redirects"
