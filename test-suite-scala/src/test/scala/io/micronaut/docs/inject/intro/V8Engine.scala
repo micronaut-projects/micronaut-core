@@ -18,7 +18,7 @@ package io.micronaut.docs.inject.intro
 import jakarta.inject.Singleton
 
 // tag::class[]
-@Singleton
+@Singleton // <2>
 class V8Engine extends Engine:
   override def start(): String = "Starting V8"
 // end::class[]

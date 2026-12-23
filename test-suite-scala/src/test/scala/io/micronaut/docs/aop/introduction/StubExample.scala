@@ -15,8 +15,14 @@
  */
 package io.micronaut.docs.aop.introduction
 
+import java.time.LocalDateTime
+
 // tag::class[]
 @Stub
 trait StubExample:
-  def number(): Int
+
+  @Stub("10")
+  def number: Int
+
+  def date: LocalDateTime
 // end::class[]

@@ -20,12 +20,10 @@ import io.micronaut.context.exceptions.BeanInstantiationException
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Assertions.fail
-import org.junit.jupiter.api.Disabled
 import org.junit.jupiter.api.Test
 
 import scala.jdk.CollectionConverters.*
 
-@Disabled("pending: scala-docs-061 - Scala trait @ConfigurationProperties does not attach configuration introduction advice to the nested configuration method at runtime")
 class VehicleSpec:
 
   @Test

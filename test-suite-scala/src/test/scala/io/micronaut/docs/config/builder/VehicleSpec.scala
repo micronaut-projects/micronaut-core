@@ -17,7 +17,6 @@ package io.micronaut.docs.config.builder
 
 import io.micronaut.context.ApplicationContext
 import org.junit.jupiter.api.Assertions.assertEquals
-import org.junit.jupiter.api.Disabled
 import org.junit.jupiter.api.Test
 
 import scala.jdk.CollectionConverters.*
@@ -25,7 +24,6 @@ import scala.jdk.CollectionConverters.*
 class VehicleSpec:
 
   @Test
-  @Disabled("pending: scala-docs-041..043 - @ConfigurationBuilder does not populate Scala builder properties at runtime")
   def testStartVehicle(): Unit =
     // tag::start[]
     val properties = Map[String, Object](

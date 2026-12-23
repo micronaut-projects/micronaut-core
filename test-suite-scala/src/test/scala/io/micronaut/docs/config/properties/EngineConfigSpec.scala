@@ -39,7 +39,7 @@ class EngineConfigSpec:
       val config = context.getBean(classOf[EngineConfig])
       assertEquals(8, config.cylinders)
       assertEquals("Ford", config.manufacturer)
-      assertEquals(java.lang.Double.valueOf(6.0d), config.crankShaft.rodLength)
+      assertEquals(Some(6.0d), config.crankShaft.rodLength)
     finally
       context.close()
 

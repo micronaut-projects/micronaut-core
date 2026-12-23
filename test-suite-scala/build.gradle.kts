@@ -27,6 +27,7 @@ dependencies {
     testImplementation(projects.micronautContextPropagation)
     // the reload harness of the development mode guide
     testImplementation(projects.micronautDevTck)
+    testImplementation(projects.micronautInjectJava)
     testImplementation(projects.micronautHttpServerNetty)
     testImplementation(projects.micronautHttpClient)
     testImplementation(projects.micronautRuntime)
@@ -46,11 +47,13 @@ dependencies {
 }
 
 // The compiler plugin 1.0.0-M3 overflows the stack on an annotation whose meta-annotation names the annotation
-// itself, as @Endpoint and @ServerWebSocket do with @Indexed (micronaut-scala#61).
+// itself, as @Endpoint and @ServerWebSocket do with @Indexed, and it bundles Micronaut Core 5.2, which cannot run
+// the visitor of @TypeHierarchyImport (micronaut-scala#61).
 sourceSets.test {
     scala.exclude(
         "io/micronaut/docs/server/endpoint/**",
-        "io/micronaut/docs/http/server/netty/websocket/**"
+        "io/micronaut/docs/http/server/netty/websocket/**",
+        "io/micronaut/docs/ioc/hierarchy/**"
     )
 }
 

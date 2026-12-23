@@ -29,15 +29,17 @@ import reactor.core.publisher.Flux
 @Requires(property = "spec.filter", value = "TraceFilterSpec")
 // tag::clazz[]
 @Filter(Array("/hello/**")) // <1>
-class TraceFilter(traceService: TraceService) extends HttpServerFilter: // <2>
+class TraceFilter(
+    traceService: TraceService // <3>
+) extends HttpServerFilter: // <2>
 
   override def doFilter(
       request: HttpRequest[?],
       chain: ServerFilterChain
   ): Publisher[MutableHttpResponse[?]] =
-    Flux.from(traceService.trace(request)) // <3>
-      .switchMap(_ => chain.proceed(request)) // <4>
+    Flux.from(traceService.trace(request)) // <4>
+      .switchMap(_ => chain.proceed(request)) // <5>
       .doOnNext(response =>
-        response.getHeaders.add("X-Trace-Enabled", "true") // <5>
+        response.getHeaders.add("X-Trace-Enabled", "true") // <6>
       )
 // end::clazz[]

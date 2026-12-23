@@ -16,17 +16,20 @@
 package io.micronaut.docs.aop.introduction
 
 // tag::imports[]
-import io.micronaut.aop.Interceptor
-import io.micronaut.aop.InvocationContext
+import io.micronaut.aop.InterceptorBean
+import io.micronaut.aop.MethodInterceptor
+import io.micronaut.aop.MethodInvocationContext
 import jakarta.inject.Singleton
 // end::imports[]
 
 // tag::class[]
 @Singleton
-class StubIntroduction extends Interceptor[AnyRef, Object]: // <1>
-  var invocations: Int = 0
+@InterceptorBean(Array(classOf[Stub])) // <1>
+class StubIntroduction extends MethodInterceptor[Object, Object]: // <2>
 
-  override def intercept(context: InvocationContext[AnyRef, Object]): Object =
-    invocations = invocations + 1
-    Integer.valueOf(10) // <2>
+  override def intercept(context: MethodInvocationContext[Object, Object]): Object =
+    context.getValue( // <3>
+      classOf[Stub],
+      context.getReturnType.getType
+    ).orElse(null) // <4>
 // end::class[]

@@ -19,7 +19,7 @@ import io.micronaut.context.annotation.Factory
 import io.micronaut.context.annotation.Prototype
 import io.micronaut.inject.InjectionPoint
 
-// end::class[]
+// tag::class[]
 @Factory
 class EngineFactory:
 
@@ -32,4 +32,4 @@ class EngineFactory:
       case 6 => V6Engine(crankShaft)
       case 8 => V8Engine(crankShaft)
       case _ => throw IllegalArgumentException("Unsupported number of cylinders specified: " + cylinders)
-// tag::class[]
+// end::class[]

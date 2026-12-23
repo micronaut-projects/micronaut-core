@@ -27,7 +27,7 @@ import java.util.Optional
 
 // tag::class[]
 @Prototype
-class MapToLocalDateConverter(conversionService: ConversionService)
+class MapToLocalDateConverter(conversionService: ConversionService) // <2>
     extends TypeConverter[java.util.Map[?, ?], LocalDate]: // <1>
 
   override def convert(

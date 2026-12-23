@@ -21,5 +21,6 @@ import io.micronaut.core.annotation.Introspected
 
 // tag::class[]
 @Introspected
-case class Person(name: String | Null, age: Int = 18)
+class Person(var name: String):
+  var age: Int = 18
 // end::class[]

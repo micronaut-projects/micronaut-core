@@ -16,6 +16,6 @@
 package io.micronaut.docs.inject.intro
 
 // tag::class[]
-trait Engine:
+trait Engine: // <1>
   def start(): String
 // end::class[]

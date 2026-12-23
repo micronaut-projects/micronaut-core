@@ -13,7 +13,7 @@ dependencies {
 }
 
 tasks.withType<ScalaCompile>().configureEach {
-    options.release.set(25)
+    scalaCompileOptions.additionalParameters.add("-release:25")
     scalaCompileOptions.additionalParameters.add("-J--add-modules=java.compiler")
 }
 // end::gradle[]

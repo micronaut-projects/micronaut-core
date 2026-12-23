@@ -17,7 +17,7 @@ package io.micronaut.docs.aop.introduction
 
 // tag::imports[]
 import io.micronaut.aop.Introduction
-import io.micronaut.context.annotation.Type
+import io.micronaut.context.annotation.Bean
 
 import java.lang.annotation.Documented
 import java.lang.annotation.ElementType
@@ -29,9 +29,10 @@ import scala.annotation.StaticAnnotation
 
 // tag::class[]
 @Introduction // <1>
-@Type(Array(classOf[StubIntroduction])) // <2>
+@Bean // <2>
 @Documented
 @Retention(RetentionPolicy.RUNTIME)
-@Target(Array(ElementType.TYPE))
-class Stub extends StaticAnnotation
+@Target(Array(ElementType.TYPE, ElementType.ANNOTATION_TYPE, ElementType.METHOD))
+class Stub(val value: String = "") extends StaticAnnotation, java.lang.annotation.Annotation:
+  override def annotationType(): Class[? <: java.lang.annotation.Annotation] = classOf[Stub]
 // end::class[]

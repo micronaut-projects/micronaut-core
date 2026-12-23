@@ -31,10 +31,10 @@ class TraceService:
   private val log = LoggerFactory.getLogger(classOf[TraceService])
 
   def trace(request: HttpRequest[?]): Publisher[java.lang.Boolean] =
-    Mono.fromCallable(() =>
+    Mono.fromCallable(() => // <1>
       log.debug("Tracing request: {}", request.getUri)
-      // trace logic here, potentially performing I/O <1>
+      // trace logic here, potentially performing I/O <2>
       java.lang.Boolean.TRUE
-    ).subscribeOn(Schedulers.boundedElastic()) // <2>
+    ).subscribeOn(Schedulers.boundedElastic()) // <3>
       .flux()
 // end::class[]

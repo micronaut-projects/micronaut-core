@@ -20,7 +20,6 @@ import io.micronaut.context.annotation.ConfigurationProperties
 import io.micronaut.core.bind.annotation.Bindable
 import jakarta.validation.constraints.Min
 import jakarta.validation.constraints.NotBlank
-import org.jspecify.annotations.Nullable
 // end::imports[]
 
 // tag::class[]
@@ -34,7 +33,7 @@ case class EngineConfig(
 object EngineConfig:
   @ConfigurationProperties("crank-shaft")
   case class CrankShaft(
-      @Nullable rodLength: java.lang.Double | Null // <5>
+      rodLength: Option[Double] // <5>
   )
 // end::class[]
 

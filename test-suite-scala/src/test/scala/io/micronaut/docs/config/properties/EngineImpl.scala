@@ -26,5 +26,5 @@ class EngineImpl(val config: EngineConfig) extends Engine: // <1>
   override def cylinders: Int = config.cylinders
 
   override def start(): String = // <2>
-    s"${config.manufacturer} Engine Starting V${config.cylinders} [rodLength=${Option(config.crankShaft.rodLength).getOrElse(6.0d)}]"
+    s"${config.manufacturer} Engine Starting V${config.cylinders} [rodLength=${config.crankShaft.rodLength.getOrElse(6.0d)}]"
 // end::class[]

@@ -32,7 +32,7 @@ import org.reactivestreams.Publisher
 @Filter(Array("/proxy/**"))
 class ProxyFilter(
     client: ProxyHttpClient,
-    embeddedServer: EmbeddedServer
+    embeddedServer: EmbeddedServer // <2>
 ) extends HttpServerFilter: // <1>
 
   override def doFilter(

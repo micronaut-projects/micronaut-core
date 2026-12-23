@@ -33,17 +33,17 @@ import jakarta.inject.Named
 
 import java.util.Collections
 
+// tag::class[]
 object SecondaryNettyServer:
   final val SERVER_ID = "another" // <1>
 
 @Requires(property = "secondary.enabled", value = StringUtils.TRUE)
-// tag::class[]
 @Factory
 class SecondaryNettyServer:
 
   @Named(SecondaryNettyServer.SERVER_ID)
   @Context
-  @Bean // <2>
+  @Bean(preDestroy = "close") // <2>
   @Requires(beans = Array(classOf[Environment]))
   def nettyEmbeddedServer(
       serverFactory: NettyEmbeddedServerFactory // <3>

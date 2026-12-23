@@ -18,6 +18,7 @@ package io.micronaut.docs.aop.introduction
 import io.micronaut.aop.Intercepted
 import io.micronaut.context.ApplicationContext
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
@@ -30,11 +31,11 @@ class IntroductionSpec:
       // tag::test[]
       val stubExample = context.getBean(classOf[StubExample])
 
-      assertEquals(10, stubExample.number())
+      assertEquals(10, stubExample.number)
+      assertNull(stubExample.date)
       // end::test[]
 
       assertTrue(stubExample.isInstanceOf[Intercepted])
-      assertEquals(1, context.getBean(classOf[StubIntroduction]).invocations)
     finally
       context.close()
 

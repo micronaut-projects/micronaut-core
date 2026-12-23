@@ -19,6 +19,6 @@ import jakarta.inject.Singleton
 
 // tag::class[]
 @Singleton
-class Vehicle(private val engine: Engine):
+class Vehicle(engine: Engine): // <3>
   def start(): String = engine.start()
 // end::class[]
