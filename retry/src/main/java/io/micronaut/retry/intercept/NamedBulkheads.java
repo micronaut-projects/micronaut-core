@@ -40,12 +40,14 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.stream.Stream;
 
 /**
  * The bulkheads that have a name, shared by the methods annotated {@code @Bulkhead(name = "...")}.
@@ -331,10 +333,21 @@ public final class NamedBulkheads implements BulkheadRegistry, ExecutableMethodP
 
         /**
          * @param other A method, which is never the very one: a call has another object for it than the watch
-         * @return Whether it is the same method, declared the same way, as an equal one can be declared otherwise
+         * @return Whether it is the same method, declared the same way, as an equal one can be declared otherwise, or the
+         * method in the class as it was before or is after a reload in development
          */
         boolean isLike(ExecutableMethod<?, ?> other) {
+            if (!method.getMethodName().equals(other.getMethodName())) {
+                return false;
+            }
+            if (method.getDeclaringType() != other.getDeclaringType()) {
+                return signature(method).equals(signature(other));
+            }
             return method.equals(other) && Objects.equals(method.getAnnotation(Bulkhead.class), other.getAnnotation(Bulkhead.class));
+        }
+
+        private static List<String> signature(ExecutableMethod<?, ?> method) {
+            return Stream.concat(Stream.of(method.getDeclaringType()), Stream.of(method.getArgumentTypes())).map(Class::getName).toList();
         }
 
         boolean isCallOf(ExecutableMethod<?, ?> other) {
