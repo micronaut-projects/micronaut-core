@@ -16,6 +16,7 @@
 package io.micronaut.http.ssl;
 
 import io.micronaut.core.annotation.Experimental;
+import io.micronaut.core.annotation.Internal;
 import org.jspecify.annotations.Nullable;
 import io.micronaut.core.util.StringUtils;
 import io.micronaut.core.util.Toggleable;
@@ -24,6 +25,7 @@ import org.slf4j.LoggerFactory;
 
 import javax.net.ssl.SSLContext;
 import java.time.Duration;
+import java.util.Arrays;
 import java.util.Objects;
 import java.util.Optional;
 
@@ -416,6 +418,64 @@ public class SslConfiguration implements Toggleable {
     @Experimental
     public void setPreferOpenssl(boolean preferOpenssl) {
         this.preferOpenssl = preferOpenssl;
+    }
+
+    /**
+     * Copy the TLS settings of a client or its proxy, including mutable store settings. Internal:
+     * use {@code HttpClientConfiguration#copy()} to copy the TLS settings of a client.
+     *
+     * @param source The TLS settings to copy
+     * @return An independent configuration using the same SSL context and hostname verifier
+     * @since 5.3.3
+     */
+    @Internal
+    public static SslConfiguration copyOf(SslConfiguration source) {
+        SslConfiguration copy;
+        if (source instanceof AbstractClientSslConfiguration client) {
+            ClientSslConfiguration target = new ClientSslConfiguration();
+            target.setInsecureTrustAllCertificates(client.isInsecureTrustAllCertificates());
+            target.setEndpointIdentification(client.isEndpointIdentification());
+            target.setHostnameVerifier(client.getHostnameVerifier());
+            copy = target;
+        } else {
+            copy = new SslConfiguration();
+        }
+        copy.enabled = source.isEnabled();
+        copy.port = source.getPort();
+        copy.buildSelfSigned = source.buildSelfSigned();
+        KeyConfiguration key = source.getKey();
+        copy.key.password = key.getPassword().orElse(null);
+        copy.key.alias = key.getAlias().orElse(null);
+        KeyStoreConfiguration store = source.getKeyStore();
+        copy.keyStore.path = store.getPath().orElse(null);
+        copy.keyStore.keyPath = store.getKeyPath();
+        copy.keyStore.certificatePath = store.getCertificatePath();
+        copy.keyStore.password = store.getPassword().orElse(null);
+        copy.keyStore.type = store.getType().orElse(null);
+        copy.keyStore.provider = store.getProvider().orElse(null);
+        TrustStoreConfiguration trust = source.getTrustStore();
+        copy.trustStore.path = trust.getPath().orElse(null);
+        copy.trustStore.password = trust.getPassword().orElse(null);
+        copy.trustStore.type = trust.getType().orElse(null);
+        copy.trustStore.provider = trust.getProvider().orElse(null);
+        copy.keyName = source.getKeyName();
+        copy.trustName = source.getTrustName();
+        copy.clientAuthentication = source.getClientAuthentication().orElse(null);
+        copy.ciphers = source.getCiphers().map(String[]::clone).orElse(null);
+        // getProtocols() derives TLS 1.3 from the strict policy when none are set: keep it derived, not pinned,
+        // unless the source returns another list, for example from an overridden getter
+        String[] protocols = source.getProtocols().orElse(null);
+        boolean derivedProtocols = source.protocols == null
+            && source.getPqcPolicy() == PqcPolicy.STRICT
+            && Arrays.equals(protocols, new String[]{KeyExchangeGroups.TLS_13});
+        copy.protocols = derivedProtocols || protocols == null ? null : protocols.clone();
+        copy.keyExchangeGroups = source.getKeyExchangeGroups().map(String[]::clone).orElse(null);
+        copy.pqcPolicy = source.getPqcPolicy();
+        copy.protocol = source.getProtocol().orElse(DEFAULT_PROTOCOL);
+        copy.handshakeTimeout = source.getHandshakeTimeout();
+        copy.preferOpenssl = source.isPreferOpenssl();
+        copy.sslContext = source.getSslContext();
+        return copy;
     }
 
     /**
