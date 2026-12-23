@@ -130,8 +130,9 @@ public final class TimeLimitInterceptor implements MethodInterceptor<Object, Obj
             // the limit cancels the publisher and ends what it relayed, and the failure follows that end: the one of the
             // two that is first says how the call ends, also where the other comes while that is relayed
             AtomicReference<Outcome> outcome = new AtomicReference<>(Outcome.RUNNING);
+            // a limit that is not the first says nothing: the end of the publisher is on its way
             Mono<Long> limit = Mono.delay(Duration.ofNanos(left), reactiveScheduler)
-                .doOnNext(tick -> outcome.compareAndSet(Outcome.RUNNING, Outcome.EXCEEDED));
+                .flatMap(tick -> outcome.compareAndSet(Outcome.RUNNING, Outcome.EXCEEDED) ? Mono.just(tick) : Mono.never());
             return Flux.<Object>from(publisher)
                 .onErrorMap(failure -> {
                     if (outcome.compareAndSet(Outcome.RUNNING, Outcome.ENDED)) {
