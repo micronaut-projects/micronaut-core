@@ -53,8 +53,8 @@ public final class JsDataCopy {
      * @param module The absolute path of the module of the class
      * @param exportName The name the class is exported with
      * @param javaType The generated Java type of the class
-     * @param source The function, which takes the class, the Java type, what the functions of all data classes share
-     *     and the converters, and returns the function that copies
+     * @param source The function, which takes the class, the Java type, the Java types of the data it copies by their
+     *     own functions and the converters, and returns the function that copies
      * @param nested The Java types of data classes whose objects the function copies by their own functions
      * @param converters The converters the function calls for the properties it does not convert itself
      */
@@ -92,25 +92,20 @@ public final class JsDataCopy {
      */
     @SuppressWarnings("resource") // the loop is the run time's, which closes it
     public Value function() {
-        JsEventLoop loop = JsEventLoop.current();
-        if (loop == null) {
-            throw new IllegalStateException("A JavaScript object is copied on its event loop");
-        }
-        return loop.dataCopy(this);
+        return requireLoop().dataCopy(this);
     }
 
     /**
      * Evaluates the function on a loop.
      *
      * @param loop The loop the function is evaluated on
-     * @param parts What the functions of all data classes share, see {@link JsScript#DATA_COPIES}
      * @return The function that copies, for the loop
      */
-    Value evaluate(JsEventLoop loop, Value parts) {
+    Value evaluate(JsEventLoop loop) {
         Object[] arguments = new Object[3 + converters.length];
         arguments[0] = loop.exported(module, exportName);
         arguments[1] = javaType;
-        arguments[2] = parts.execute(this, nested);
+        arguments[2] = nested;
         System.arraycopy(converters, 0, arguments, 3, converters.length);
         org.graalvm.polyglot.Source function = compiled.get();
         if (function == null) {
@@ -118,6 +113,32 @@ public final class JsDataCopy {
             compiled.set(function);
         }
         return loop.eval(function).execute(arguments);
+    }
+
+    /**
+     * What the function shares with those of the other data classes, for the function to call as it is evaluated.
+     *
+     * @return The parts {@link JsScript#DATA_COPIES} makes for this class, on the loop of the calling thread
+     */
+    @SuppressWarnings("resource") // the loop is the run time's, which closes it
+    public Value parts() {
+        return requireLoop().dataCopyParts().execute(this, nested);
+    }
+
+    /**
+     * @return Whether a class compiled after this one extends it, as one of an application extends one of a library
+     */
+    @SuppressWarnings("resource") // the loop is the run time's, which closes it
+    public boolean isExtendedLater() {
+        return requireLoop().isExtendedLater(javaType);
+    }
+
+    private static JsEventLoop requireLoop() {
+        JsEventLoop loop = JsEventLoop.current();
+        if (loop == null) {
+            throw new IllegalStateException("A JavaScript object is copied on its event loop");
+        }
+        return loop;
     }
 
     // The lists a function makes. A parameter that says String takes a string of JavaScript as it is, where the
@@ -132,11 +153,7 @@ public final class JsDataCopy {
      */
     @SuppressWarnings("resource") // the loop is the run time's, which closes it
     public Value type() {
-        JsEventLoop loop = JsEventLoop.current();
-        if (loop == null) {
-            throw new IllegalStateException("A JavaScript object is copied on its event loop");
-        }
-        return loop.exported(module, exportName);
+        return requireLoop().exported(module, exportName);
     }
 
     /**

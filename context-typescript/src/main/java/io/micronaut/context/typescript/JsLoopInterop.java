@@ -89,15 +89,21 @@ final class JsLoopInterop {
         loop.requireEventLoop();
         Value function = dataCopies.get(copy);
         if (function == null) {
-            Value parts = dataCopyParts;
-            if (parts == null) {
-                parts = loop.context().eval(JsScript.DATA_COPIES.source());
-                dataCopyParts = parts;
-            }
-            function = copy.evaluate(loop, parts);
+            function = copy.evaluate(loop);
             dataCopies.put(copy, function);
         }
         return function;
+    }
+
+    // the function that makes, for one of those functions, what all of them share
+    Value dataCopyParts() {
+        loop.requireEventLoop();
+        Value parts = dataCopyParts;
+        if (parts == null) {
+            parts = loop.context().eval(JsScript.DATA_COPIES.source());
+            dataCopyParts = parts;
+        }
+        return parts;
     }
 
     void creating(@Nullable Value type) {
@@ -110,6 +116,10 @@ final class JsLoopInterop {
 
     void laterSubclasses(Map<Class<?>, List<JsClassMapping<?>>> subclasses) {
         this.laterSubclasses = subclasses;
+    }
+
+    boolean isExtendedLater(Class<?> type) {
+        return laterSubclasses.containsKey(type);
     }
 
     @Nullable Object laterSubclass(Value value, Class<?> type) {
