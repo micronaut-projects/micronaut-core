@@ -26,6 +26,8 @@ import io.micronaut.core.util.Toggleable;
 import io.micronaut.http.context.ServerContextPathProvider;
 
 import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -78,6 +80,8 @@ public class StaticResourceConfiguration implements Toggleable {
      */
     public static final int DEFAULT_CACHE_MAX_ENTRY_SIZE = 65536;
 
+    private static final Logger LOG = LoggerFactory.getLogger(StaticResourceConfiguration.class);
+
     private boolean enabled = DEFAULT_ENABLED;
     private List<String> paths = Collections.emptyList();
     private String mapping = DEFAULT_MAPPING;
@@ -116,6 +120,9 @@ public class StaticResourceConfiguration implements Toggleable {
                 if (path.equals(ClassPathResourceLoader.PREFIX)) {
                     throw new ConfigurationException("A path value of [classpath:] will allow access to class files!");
                 }
+                if (isClassPathRoot(path)) {
+                    LOG.warn("The static resource path [{}] serves the root of the classpath, including class files and configuration such as application.yml. If this is not intended, use a directory instead, e.g. [classpath:public]", path);
+                }
                 Optional<ResourceLoader> loader = resourceResolver.getLoaderForBasePath(path);
                 if (loader.isPresent()) {
                     loaders.add(loader.get());
@@ -126,6 +133,11 @@ public class StaticResourceConfiguration implements Toggleable {
             return loaders;
         }
         return Collections.emptyList();
+    }
+
+    private static boolean isClassPathRoot(String path) {
+        return path.startsWith(ClassPathResourceLoader.PREFIX)
+            && path.chars().skip(ClassPathResourceLoader.PREFIX.length()).allMatch(c -> c == '/' || c == '.');
     }
 
     /**
@@ -214,7 +226,7 @@ public class StaticResourceConfiguration implements Toggleable {
     }
 
     /**
-     * A list of paths either starting with `classpath:` or `file:`. You can serve files from anywhere on disk or the classpath. For example to serve static resources from `src/main/resources/public`, you would use `classpath:public` as the path.
+     * A list of paths either starting with `classpath:` or `file:`. You can serve files from anywhere on disk or the classpath. For example to serve static resources from `src/main/resources/public`, you would use `classpath:public` as the path. The root of the classpath, `classpath:/`, also serves class files and configuration, so a warning is logged for it.
      *
      * @param paths The paths
      */
