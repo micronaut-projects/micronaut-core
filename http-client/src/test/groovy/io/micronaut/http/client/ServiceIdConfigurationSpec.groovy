@@ -132,6 +132,21 @@ class ServiceIdConfigurationSpec extends Specification {
         'foobar'  | 5
     }
 
+    void "a client id does not get the configuration of a similar service if its own service has none"() {
+        given:
+        ApplicationContext ctx = ApplicationContext.run([
+                'micronaut.http.client.read-timeout'         : '4s',
+                'micronaut.http.services.foobar.url'         : 'http://localhost:1',
+                'micronaut.http.services.foobar.read-timeout': '5s',
+        ])
+
+        expect:
+        client(ctx, 'fooBar').configuration.readTimeout.get() == Duration.ofSeconds(4)
+
+        cleanup:
+        ctx.close()
+    }
+
     void "an id without a service configuration uses the default configuration"() {
         given:
         ApplicationContext ctx = ApplicationContext.run(['micronaut.http.client.read-timeout': '4s'])
